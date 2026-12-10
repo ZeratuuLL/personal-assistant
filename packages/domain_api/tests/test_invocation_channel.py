@@ -4,12 +4,13 @@ import os
 from pathlib import Path
 import socket
 import threading
+import time
 from unittest.mock import patch
 
 import anyio
 from mcp.shared.memory import create_connected_server_and_client_session
 
-from packages.domain_api import errors, generate, invoke, trace
+from packages.domain_api import errors, execute, generate, invoke, trace
 from packages.domain_api.invocation_channel import (
     ADDRESS_ENV, TOKEN_ENV, SCOPE_ENV, Authority, ChannelError, Client, Server, binding_for, execution_id,
 )
@@ -161,6 +162,248 @@ class InvocationChannelTest(DispatchCase):
         self.assertEqual(self.ledger.records(), [])
         self.assertEqual(self.launches(), [])
         self.assertEqual(self.authority.seal(0), expected)
+
+    def test_request_stop_and_close_are_bounded_behind_begin_acknowledgment(self):
+        at_begin, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        begin_patch = patch.object(self.registry, "begin", wraps=self.registry.begin)
+        begin = begin_patch.start()
+        self.addCleanup(begin_patch.stop)
+
+        def before(record):
+            if record["phase"] == "begin":
+                at_begin.set()
+                if not release.wait(5):
+                    raise AssertionError("begin gate was not released")
+        self.ledger.before = before
+        client, server = self.server()
+        work = Background(lambda: client.begin("probe", ARGS, "host-call").wait())
+        self.assertTrue(at_begin.wait(5))
+        started = time.monotonic()
+        self.assertFalse(self.authority.request_stop(0.03))
+        self.assertLess(time.monotonic() - started, 0.2)
+        with patch.object(self.ledger, "lookup", wraps=self.ledger.lookup) as lookup:
+            with self.assertRaisesRegex(ChannelError, "admission_closed"):
+                self.call("fresh-after-stop")
+            lookup.assert_not_called()
+        self.assertEqual(self.ledger.records(), [])
+        self.assertIsNone(self.authority.seal(0.01))
+        with patch.object(self.authority, "cancel_all", side_effect=AssertionError("unbounded stop")):
+            started = time.monotonic()
+            self.assertFalse(server.close(timeout=0.04))
+            self.assertLess(time.monotonic() - started, 0.2)
+        release.set()
+        with self.assertRaises(ChannelError):
+            work.result()  # the closing handler gives no unconfirmed reply
+        self.assertTrue(self.authority.wait(2))
+        self.assertEqual(self.ledger.records()[-1]["result"], errors.not_started_summary())
+        self.assertEqual(self.ledger.records()[-1]["outcome"], "cancelled")
+        self.assertEqual(self.launches(), [])
+        self.assertEqual(self.owned, [])
+        begin.assert_not_called()
+        self.assertEqual(self.authority.seal(1)["admitted"], [execution_id(self.binding())])
+        self.assertTrue(server.close(timeout=1))
+
+    def test_begin_ack_failure_after_stop_does_not_fabricate_result_or_seal(self):
+        at_begin, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        def after(record):
+            at_begin.set()
+            if not release.wait(5):
+                raise AssertionError("begin gate was not released")
+            raise OSError("synthetic begin acknowledgment failure")
+        self.ledger.after = after
+        work = Background(self.call)
+        self.assertTrue(at_begin.wait(5))
+        self.assertFalse(self.authority.request_stop(0))
+        release.set()
+        with self.assertRaisesRegex(ChannelError, "acknowledgment_failed"):
+            work.result()
+        self.assertEqual([record["phase"] for record in self.ledger.records()], ["begin"])
+        self.assertEqual(self.launches(), [])
+        self.assertIsNone(self.authority.seal(0))
+
+    def test_stop_after_child_check_preserves_actual_released_call_result(self):
+        checked, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        original_spawn = execute._spawn
+
+        def spawn(argv, cwd, payload, on_child, call_id):
+            def child(owned):
+                on_child(owned)  # Authority's final pre-release check has passed.
+                checked.set()
+                if not release.wait(5):
+                    raise AssertionError("post-check gate was not released")
+            process = original_spawn(argv, cwd, payload, child, call_id)
+            process.wait(timeout=5)  # prove utility execution before returning its handle
+            return process
+
+        with patch.object(execute, "_spawn", side_effect=spawn):
+            work = Background(self.call)
+            self.assertTrue(checked.wait(5))
+            self.assertEqual(self.launches(), [])
+            self.assertTrue(self.authority.request_stop(0))
+            self.assertIsNone(self.authority.seal(0))
+            release.set()
+            answer = work.result()
+        self.assertEqual(len(self.launches()), 1)
+        self.assertEqual(answer, {"outcome": "completed", "result": {
+            "status": "ok", "data": {"facts": [1, 2]}}})
+        self.assertEqual(self.ledger.records()[-1]["result"], answer["result"])
+
+    def test_request_stop_delivers_cancel_to_started_call_and_records_actual_result(self):
+        ready = threading.Event()
+        authority = self.authority_for(self.ledger, sink=lambda event: ready.set() if event["kind"] == "readiness" else None)
+        work = Background(lambda: self.call(name="probe_write", arguments={"operation": "slow_write", "seconds": 30},
+                                           authority=authority))
+        self.assertTrue(ready.wait(5))
+        active = authority._active[execution_id(self.binding())]
+        with patch.object(active.call, "cancel", wraps=active.call.cancel) as cancel:
+            self.assertTrue(authority.request_stop(0.1))
+            cancel.assert_called_once_with()
+        answer = work.result()
+        self.assertEqual(answer["outcome"], "uncertain")
+        self.assertEqual(answer["result"]["error"], "cancelled")
+        self.assertEqual(self.ledger.records()[-1]["result"], answer["result"])
+
+    def test_failed_stop_delivery_does_not_invent_result_for_started_call(self):
+        at_result, release_result = threading.Event(), threading.Event()
+        locked, release_lock = threading.Event(), threading.Event()
+        self.addCleanup(release_result.set)
+        self.addCleanup(release_lock.set)
+
+        def before(record):
+            if record["phase"] == "result":
+                at_result.set()
+                if not release_result.wait(5):
+                    raise AssertionError("result gate was not released")
+        def hold():
+            with self.authority._lock:
+                locked.set()
+                if not release_lock.wait(5):
+                    raise AssertionError("authority lock was not released")
+        self.ledger.before = before
+        work = Background(self.call)
+        self.assertTrue(at_result.wait(5))
+        holder = Background(hold)
+        self.assertTrue(locked.wait(5))
+        active = self.authority._active[execution_id(self.binding())]
+        with patch.object(active.call, "cancel", wraps=active.call.cancel) as cancel:
+            self.assertFalse(self.authority.request_stop(0))
+            cancel.assert_not_called()
+        self.assertEqual([record["phase"] for record in self.ledger.records()], ["begin"])
+        self.assertFalse(self.authority.wait(0.01))
+        release_lock.set()
+        holder.result()
+        release_result.set()
+        answer = work.result()
+        self.assertEqual(answer["outcome"], "completed")
+        self.assertEqual(self.ledger.records()[-1]["result"], answer["result"])
+
+    def test_bounded_close_does_not_wait_for_cancel_handler_holding_on_lock(self):
+        locked, release = threading.Event(), threading.Event()
+        cancel_entered = threading.Event()
+        self.addCleanup(release.set)
+        def hold():
+            with self.authority._lock:
+                locked.set()
+                if not release.wait(5):
+                    raise AssertionError("authority lock was not released")
+        original_cancel = self.authority.cancel
+        def cancel(binding):
+            cancel_entered.set()
+            return original_cancel(binding)
+        holder = Background(hold)
+        self.assertTrue(locked.wait(5))
+        client, server = self.server()
+        with patch.object(self.authority, "cancel", side_effect=cancel):
+            work = Background(lambda: client.exchange("cancel", self.binding()))
+            self.assertTrue(cancel_entered.wait(5))
+            started = time.monotonic()
+            self.assertFalse(server.close(timeout=0.04))
+            self.assertLess(time.monotonic() - started, 0.2)
+            release.set()
+            holder.result()
+            with self.assertRaises(ChannelError):
+                work.result()
+        self.assertTrue(server.close(timeout=1))
+        self.assertEqual(self.ledger.records(), [])
+
+    def test_wait_uses_one_deadline_for_all_active_calls(self):
+        # Each admitted owner has its own terminal-record gate. Finishing the
+        # first late in the budget must not give the second a fresh budget.
+        ready = {name: threading.Event() for name in ("first", "second")}
+        releases = {name: threading.Event() for name in ready}
+        for release in releases.values():
+            self.addCleanup(release.set)
+        def before(record):
+            if record["phase"] == "result":
+                name = record["binding"]["host_call_id"]
+                ready[name].set()
+                if not releases[name].wait(5):
+                    raise AssertionError("result gate was not released")
+        self.ledger.before = before
+        first = Background(lambda: self.call("first"))
+        self.assertTrue(ready["first"].wait(5))
+        second = Background(lambda: self.call("second"))
+        self.assertTrue(ready["second"].wait(5))
+        timer = threading.Timer(0.12, releases["first"].set)
+        timer.start()
+        started = time.monotonic()
+        self.assertFalse(self.authority.wait(0.15))
+        self.assertLess(time.monotonic() - started, 0.24)
+        releases["second"].set()
+        timer.join()
+        first.result()
+        second.result()
+        self.assertTrue(self.authority.wait(0))
+
+    def test_close_shares_deadline_and_late_result_obeys_ledger_settlement(self):
+        for settled in (False, True):
+            with self.subTest(settled=settled):
+                at_result, release_result = threading.Event(), threading.Event()
+                locked, release_lock = threading.Event(), threading.Event()
+                self.addCleanup(release_result.set)
+                self.addCleanup(release_lock.set)
+                def before(record):
+                    if record["phase"] == "result":
+                        at_result.set()
+                        if not release_result.wait(5):
+                            raise AssertionError("result gate was not released")
+                        if settled:
+                            raise OSError("synthetic settled ledger refuses late result")
+                ledger = Ledger(self.scratch / ("late-result-" + str(settled) + ".jsonl"), before=before)
+                authority = self.authority_for(ledger)
+                def hold():
+                    with authority._lock:
+                        locked.set()
+                        if not release_lock.wait(5):
+                            raise AssertionError("authority lock was not released")
+                client, server = self.server(authority)
+                work = Background(lambda: client.begin("probe", ARGS, "host-call").wait())
+                self.assertTrue(at_result.wait(5))
+                holder = Background(hold)
+                self.assertTrue(locked.wait(5))
+                timer = threading.Timer(0.12, release_lock.set)
+                timer.start()
+                started = time.monotonic()
+                self.assertFalse(server.close(timeout=0.15))
+                self.assertLess(time.monotonic() - started, 0.24)
+                timer.join()
+                holder.result()
+                self.assertIsNone(authority.seal(0))
+                self.assertEqual([record["phase"] for record in ledger.records()], ["begin"])
+                release_result.set()
+                with self.assertRaises(ChannelError):
+                    work.result()
+                self.assertTrue(authority.wait(2))
+                if settled:
+                    self.assertEqual([record["phase"] for record in ledger.records()], ["begin"])
+                    self.assertIsNone(authority.seal(0))
+                else:
+                    self.assertEqual(ledger.records()[-1]["result"], {"status": "ok", "data": {"facts": [1, 2]}})
+                    self.assertTrue(authority.seal(0)["drained"])
+                self.assertTrue(server.close(timeout=1))
 
     def test_seal_has_sorted_ids_and_returns_independent_scope_and_list(self):
         self.call("z")

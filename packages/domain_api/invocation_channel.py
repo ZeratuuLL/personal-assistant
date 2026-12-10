@@ -95,7 +95,7 @@ class Authority:
         self._lock = threading.RLock()
         self._active = {}
         self._cancelled = set()
-        self._stopping = False
+        self._stopping = threading.Event()
         self._admission_closed = threading.Event()
         self._admitted = {}
         self._ack_failed = threading.Event()
@@ -134,6 +134,8 @@ class Authority:
             payload = _canonical({"name": name, "arguments": arguments})
         except (TypeError, ValueError):
             raise ChannelError("invalid_call") from None
+        if self._admission_closed.is_set() and identity not in self._admitted:
+            raise ChannelError("admission_closed")
         with self._lock:
             if self._admission_closed.is_set() and identity not in self._admitted:
                 raise ChannelError("admission_closed")
@@ -159,7 +161,7 @@ class Authority:
                 self._commit(fact)  # acknowledgment MUST precede any utility or skill read
                 self._admitted[identity] = fact
                 active = self._active[identity] = _Active()
-                if self._stopping or identity in self._cancelled:
+                if self._stopping.is_set() or identity in self._cancelled:
                     active.cancelled.set()
                 owner = True
         if not owner:
@@ -168,13 +170,13 @@ class Authority:
             return self.invoke(binding, name, arguments)
 
         def child(owned):
-            if active.cancelled.is_set():
+            if active.cancelled.is_set() or self._stopping.is_set():
                 active.not_started = True
                 raise ChannelError("cancelled_before_start")
             if self.on_child is None:
                 raise ChannelError("child_owner_unavailable")
             self.on_child(_copy({**owned, "call_id": binding["host_call_id"]}))
-            if active.cancelled.is_set():
+            if active.cancelled.is_set() or self._stopping.is_set():
                 active.not_started = True
                 raise ChannelError("cancelled_before_start")
 
@@ -183,13 +185,13 @@ class Authority:
                 self.sink(_copy({**event, "call_id": binding["host_call_id"]}))
 
         try:
-            if active.cancelled.is_set():
+            if active.cancelled.is_set() or self._stopping.is_set():
                 result = errors.not_started_summary()
             else:
                 call = self.registry.begin(name, fact["arguments"], progress, binding["host_call_id"], on_child=child)
                 with self._lock:
                     active.call = call
-                    if active.cancelled.is_set():
+                    if active.cancelled.is_set() or self._stopping.is_set():
                         call.cancel()
                 result = call.wait()
                 if active.not_started:
@@ -216,17 +218,44 @@ class Authority:
 
     def cancel_all(self):
         with self._lock:
-            self._stopping = True
+            self._stopping.set()
             for active in self._active.values():
                 active.cancelled.set()
                 if active.call is not None:
                     active.call.cancel()
 
+    def request_stop(self, timeout=0.0):
+        """Close admission immediately; return cancellation delivery, never an outcome.
+
+        No ledger operation or execution wait belongs here. Call.cancel only
+        signals the owned process and schedules escalation; it does not await exit.
+        A launch already past its child callback may still release before its
+        handle is available. That owner cancels the handle and keeps its real result.
+        """
+        self._admission_closed.set()
+        self._stopping.set()
+        if not self._lock.acquire(timeout=max(0, timeout)):
+            return False
+        try:
+            for active in self._active.values():
+                active.cancelled.set()
+                if active.call is not None:
+                    active.call.cancel()
+            return True
+        finally:
+            self._lock.release()
+
     def wait(self, timeout=None):
         """Wait for owned execution and result recording after Stop; True only when all ended."""
-        with self._lock:
+        deadline = None if timeout is None else time.monotonic() + max(0, timeout)
+        if not self._lock.acquire(timeout=-1 if deadline is None else max(0, deadline - time.monotonic())):
+            return False
+        try:
             active = list(self._active.values())
-        return all(item.ended.wait(timeout) for item in active)
+        finally:
+            self._lock.release()
+        return all(item.ended.wait(None if deadline is None else max(0, deadline - time.monotonic()))
+                   for item in active)
 
     def seal(self, timeout):
         """Close admission and certify this owner's acknowledged, terminal ledger facts.
@@ -278,6 +307,9 @@ class Server:
         if not isinstance(token, str) or not token:
             raise ValueError("invocation token required")
         self.authority, self.token = authority, token
+        self._closing = threading.Event()
+        self._shutdown_requested = threading.Event()
+        self._shutdown_complete = threading.Event()
         parent = self
 
         class Handler(socketserver.StreamRequestHandler):
@@ -285,6 +317,8 @@ class Server:
                 self.connection.settimeout(5)
                 try:
                     request = json.loads(self.rfile.readline())
+                    if parent._closing.is_set():
+                        return
                     supplied = request.get("token")
                     if (request.get("version") != 1 or not isinstance(supplied, str)
                             or not hmac.compare_digest(supplied, parent.token)):
@@ -292,7 +326,9 @@ class Server:
                     binding = request.get("binding")
                     parent.authority._binding(binding)
                     if request.get("method") == "cancel":
-                        _send(self.connection, {"ok": True, **parent.authority.cancel(binding)})
+                        reply = {"ok": True, **parent.authority.cancel(binding)}
+                        if not parent._closing.is_set():
+                            _send(self.connection, reply)
                         return
                     if request.get("method") != "invoke":
                         raise ChannelError("invalid_request")
@@ -313,15 +349,18 @@ class Server:
                     disconnected = False
                     self.connection.settimeout(None)
                     while not ended.wait(0.05):
+                        if parent._closing.is_set():
+                            return
                         if not disconnected and select.select([self.connection], [], [], 0)[0]:
                             # No further bytes belong to this request. EOF or extra input closes its owner.
                             parent.authority.cancel(binding)
                             disconnected = True
-                    if not disconnected:
+                    if not disconnected and not parent._closing.is_set():
                         _send(self.connection, reply)
                 except ChannelError as error:
                     try:
-                        _send(self.connection, {"ok": False, "error": str(error)})
+                        if not parent._closing.is_set():
+                            _send(self.connection, {"ok": False, "error": str(error)})
                     except OSError:
                         pass
                 except (OSError, ValueError, TypeError, AttributeError):
@@ -334,12 +373,34 @@ class Server:
         self._thread = threading.Thread(target=lambda: self._server.serve_forever(poll_interval=0.05), daemon=True)
         self._thread.start()
 
-    def close(self):
-        self.authority.cancel_all()
-        self._server.shutdown()
-        self._server.server_close()
-        self.authority.wait()
-        self._thread.join()
+        def shutdown():
+            self._shutdown_requested.wait()
+            self._server.shutdown()
+            self._server.server_close()  # joins handlers, including a blocked cancel handler
+            self._shutdown_complete.set()
+        self._closer = threading.Thread(target=shutdown, daemon=True)
+        self._closer.start()
+
+    def close(self, timeout=None):
+        """Drain owned work, or return False within one explicit timeout budget.
+
+        A timed-out handler/worker may finish later; this does not claim to kill
+        it. Synchronous ledger callbacks still must return or raise. The legacy
+        no-timeout path retains its cancellation and complete-drain behavior.
+        """
+        deadline = None if timeout is None else time.monotonic() + max(0, timeout)
+        remaining = lambda: None if deadline is None else max(0, deadline - time.monotonic())
+        if deadline is None:
+            self.authority.cancel_all()
+            delivered = True
+        else:
+            delivered = self.authority.request_stop(remaining())
+            self._closing.set()
+        self._shutdown_requested.set()
+        handlers = self._shutdown_complete.wait(remaining())
+        drained = self.authority.wait(remaining())
+        self._thread.join(remaining())
+        return delivered and handlers and drained and not self._thread.is_alive()
 
 
 class Client:
