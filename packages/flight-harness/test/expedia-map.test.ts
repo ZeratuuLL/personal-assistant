@@ -5,7 +5,8 @@ import { applyFilters, comparison, productFilter, timeWindow, type Filters } fro
 import type { SearchResult } from '../src/types.js';
 import type { FlightLeg, FlightResult, SearchFlightsResponse } from '../../expedia/src/types.js';
 
-// Hand-built shapes from the documented types; no live Expedia response exists yet.
+// Hand-built shapes from the documented types. Only the field names and types of one
+// live response were observed (the no-carrier case below); every value here is synthetic.
 const oneWay: ExpediaQuery = { profile: 'fixture', origin: 'SEA', destination: 'SFO', depart: '2027-02-10', adults: 2, children: 0, points: false };
 const roundTrip: ExpediaQuery = { ...oneWay, returnDate: '2027-02-14' };
 const leg = (from: string, to: string, day: string, via?: string): FlightLeg => via ? {
@@ -75,6 +76,52 @@ test('one-way offers keep provider times, airports, carriers, durations and the 
     indicators: ['reported total for 2 adult(s): $401.20', 'taxes included', 'bags not included; extra fees may apply'],
     link: 'https://www.expedia.com/Flights-Search?offer=o1&x=1',
   }]);
+});
+
+test('segments without a carrier take the designator their own flight number leads with', () => {
+  // The observed shape: no `carrier` on any segment, `airline: {code, name}` on the offer,
+  // flight numbers that already start with the carrier code.
+  const withoutCarrier = (l: FlightLeg): FlightLeg => JSON.parse(JSON.stringify(l, (key, value) => key === 'carrier' ? undefined : value));
+  const source = withoutCarrier(leg('SEA', 'SFO', '2027-02-10', 'PDX'));
+  assert.deepEqual(source.segments.map(s => Object.keys(s).sort()), Array(2).fill(['arrival_airport', 'arrival_time', 'departure_airport', 'departure_time', 'duration_minutes', 'flight_number']));
+  const synthetic = { code: 'AS', name: 'Synthetic Air' };
+  const o = mapped(oneWay, [offer({ airline: synthetic, outbound: source })]).outbound[0]!;
+  assert.deepEqual(o.segments.map(s => [s.marketingAirline, s.operatingAirline, s.operatingCarrier]), [['AS', undefined, undefined], ['AS', undefined, undefined]]);
+  assert.deepEqual(o.segments.map(s => s.flightNumber), source.segments.map(s => s.flight_number));
+  const back = mapped(roundTrip, [offer({ airline: synthetic, outbound: source, return: withoutCarrier(leg('SFO', 'SEA', '2027-02-14', 'PDX')) })]).outbound[0]!;
+  assert.deepEqual(back.returnSegments!.map(s => [s.marketingAirline, s.flightNumber]), [['AS', 'AS100'], ['AS', 'AS200']]);
+  // A carrier the segment does supply is still kept as sent, whatever the offer names.
+  assert.equal(mapped(oneWay, [offer({ airline: { code: 'ZZ', name: 'Synthetic Air' } })]).outbound[0]!.segments[0]!.marketingAirline, 'UA');
+  // With no carrier supplied, a segment's designator is read from its own number: two characters or
+  // three letters, then any spaces or hyphens, then a digit. The number itself is never changed.
+  const numbered = (number: string, l = withoutCarrier(leg('SEA', 'SFO', '2027-02-10'))): FlightLeg => { l.segments[0]!.flight_number = number; return l; };
+  for (const [number, code] of [['AS100', 'AS'], ['AS 7', 'AS'], ['AS-100', 'AS'], ['AS12345', 'AS'], ['AS100A', 'AS'], ['B6123', 'B6'], ['9K45', '9K'], ['ASA100', 'ASA']] as const) {
+    const s = mapped(oneWay, [offer({ airline: synthetic, outbound: numbered(number) })]).outbound[0]!.segments[0]!;
+    assert.deepEqual([s.marketingAirline, s.flightNumber, s.operatingAirline, s.operatingCarrier], [code, number, undefined, undefined]);
+  }
+  // A mixed-carrier itinerary keeps each segment's own designator, outbound and return, whatever the offer names.
+  const mixed = withoutCarrier(leg('SEA', 'SFO', '2027-02-10', 'PDX')); mixed.segments[1]!.flight_number = 'UA200';
+  const mixedBack = withoutCarrier(leg('SFO', 'SEA', '2027-02-14', 'PDX')); mixedBack.segments[0]!.flight_number = 'UA300';
+  const m = mapped(roundTrip, [offer({ airline: synthetic, outbound: mixed, return: mixedBack })]).outbound[0]!;
+  assert.deepEqual(m.segments.map(s => [s.marketingAirline, s.flightNumber]), [['AS', 'AS100'], ['UA', 'UA200']]);
+  assert.deepEqual(m.returnSegments!.map(s => [s.marketingAirline, s.flightNumber]), [['UA', 'UA300'], ['AS', 'AS200']]);
+  assert.deepEqual([...m.segments, ...m.returnSegments!].map(s => s.flightNumber), [...mixed.segments, ...mixedBack.segments].map(s => s.flight_number));
+  assert.deepEqual([...m.segments, ...m.returnSegments!].map(s => [s.operatingAirline, s.operatingCarrier]), Array(4).fill([undefined, undefined]));
+  // The offer's airline is not a segment fact: it is neither used nor required.
+  for (const airline of [{ code: 'ZZ', name: 'Synthetic Air' }, undefined, null]) {
+    const s = mapped(oneWay, [offer({ airline: airline as unknown as FlightResult['airline'], outbound: numbered('UA100') })]).outbound[0]!.segments[0]!;
+    assert.deepEqual([s.marketingAirline, s.flightNumber], ['UA', 'UA100']);
+  }
+  const request = toRequest(oneWay), rtRequest = toRequest(roundTrip);
+  const reject = (resp: SearchFlightsResponse, req = request, label = '') => assert.throws(() => toResult(resp, req), { code: 'UNEXPECTED_RESPONSE', reason: 'carrier' }, label);
+  // A bare or unrecognized number with no supplied carrier states no carrier, outbound or return.
+  for (const number of ['100', 'AS', 'ASAA100', 'as100', '1A', 'AS.100']) {
+    reject(response([offer({ airline: synthetic, outbound: numbered(number) })]), request, number);
+    reject(response([offer({ airline: synthetic, outbound: source, return: numbered(number, withoutCarrier(leg('SFO', 'SEA', '2027-02-14'))) })]), rtRequest, number);
+  }
+  // A blank carrier a segment does send is still malformed, not absent.
+  const blank = leg('SEA', 'SFO', '2027-02-10'); blank.segments[0]!.carrier = ' ';
+  reject(response([offer({ airline: synthetic, outbound: blank })]));
 });
 
 test('segment times are the provider text unchanged in every accepted form', () => {

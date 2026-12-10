@@ -25,8 +25,8 @@ export const expediaNonexhaustiveNote = "Other fares (including Basic Economy va
 
 /**
  * Returns the first reason this search cannot be sent, or undefined. Call it
- * before any credential or provider access. Expedia segments carry one carrier
- * code without a stated marketing/operating role, so the existing
+ * before any credential or provider access. Expedia states one airline per
+ * offer and no operating carrier per segment, so the existing
  * operating-airline restriction is rejected rather than guessed or dropped.
  */
 export function unsupported(query: ExpediaQuery, filters: Filters = {}): ExpediaUnsupported | undefined {
@@ -83,7 +83,8 @@ export class ExpediaFlightMappingError extends FlightError {
 
 const fail = (reason: ExpediaFlightMappingReason): never => { throw new ExpediaFlightMappingError(reason); };
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
-const text = (value: unknown, reason: ExpediaFlightMappingReason): string => typeof value === 'string' && value.trim() ? value.trim() : fail(reason);
+const absent = (value: unknown): boolean => value === undefined || value === null;
+const text =(value: unknown, reason: ExpediaFlightMappingReason): string => typeof value === 'string' && value.trim() ? value.trim() : fail(reason);
 const airport = (value: unknown): string => typeof value === 'string' && /^[A-Z]{3}$/.test(value) ? value : fail('airport');
 const positive = (value: unknown): number | undefined => typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
 const currencyCode = (value: unknown): string | undefined => typeof value === 'string' && /^[A-Z]{3}$/.test(value) ? value : undefined;
@@ -105,6 +106,15 @@ function minutesBetween(from: LocalTime, to: LocalTime): number {
 }
 
 interface MappedLeg { segments: FlightSegment[]; durationMinutes: number; layoverMinutes: number[] }
+// The service sends no carrier on a segment. Its marketing designator is then the
+// one that segment's own flight number leads with, as providers/airport-local.ts
+// reads it: a two-character or three-letter designator followed, after any spaces
+// or hyphens, by the flight digits. The number itself is kept unchanged. Nothing is
+// taken from the offer's airline, and no name or operating carrier is inferred. A
+// number without a recognizable designator leaves the segment with no stated carrier.
+const LEADING_DESIGNATOR = /^([A-Z][A-Z0-9]|[0-9][A-Z]|[A-Z]{3})[\s-]*\d/;
+const numberDesignator = (flightNumber: string): string => LEADING_DESIGNATOR.exec(flightNumber)?.[1] ?? fail('carrier');
+
 function mapLeg(leg: FlightLeg | undefined): MappedLeg {
   if (!isRecord(leg)) return fail('leg');
   if (!Array.isArray(leg.segments) || !leg.segments.length) return fail('leg-segments');
@@ -125,7 +135,10 @@ function mapLeg(leg: FlightLeg | undefined): MappedLeg {
       layoverMinutes.push(layover);
     }
     previous = { destination, arrival: arrives };
-    segments.push({ marketingAirline: text(s.carrier, 'carrier'), flightNumber: text(s.flight_number, 'flight-number'), origin, destination, departure, arrival });
+    // A carrier the segment supplies is kept as sent, as before.
+    const supplied = absent(s.carrier) ? undefined : text(s.carrier, 'carrier');
+    const flightNumber = text(s.flight_number, 'flight-number');
+    segments.push({ marketingAirline: supplied ?? numberDesignator(flightNumber), flightNumber, origin, destination, departure, arrival });
   }
   return { segments, durationMinutes: leg.duration_minutes, layoverMinutes };
 }
@@ -175,7 +188,9 @@ function safeLink(value: unknown): string | undefined {
 /**
  * Maps one Expedia response to complete itineraries: one option and one fare per
  * offer, with return legs on `returnSegments`. `request` must be the exact
- * object sent. Synthetic data, malformed offers or a trip shape that contradicts
+ * object sent. Flight numbers are the provider's text unchanged; a segment
+ * without its own carrier takes the designator its own flight number leads
+ * with, and is rejected when the number has none. Synthetic data, malformed offers or a trip shape that contradicts
  * the request throw UNEXPECTED_RESPONSE as an ExpediaFlightMappingError naming
  * the failed check; an empty result throws NO_RESULTS.
  */
