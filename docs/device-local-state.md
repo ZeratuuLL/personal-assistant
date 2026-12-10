@@ -25,8 +25,17 @@ consent for the current runtime; [Maps setup](route-planning.md#setup) owns that
 The agent's OpenAI and Anthropic API keys use separate secure-store records,
 independent of native Codex/Claude Code logins and conversation folders. Follow
 [API key enrollment](../packages/agent/README.md#api-key-enrollment) to enroll or
-check saved status. No key or native authenticated session is copied into a
-worktree or between devices.
+check saved status. No API key, native credential store or authenticated browser
+profile is copied into a worktree or between devices.
+
+The agent's own storage also retains conversation history, provider-private
+continuation evidence and source-bound Claude model captures. By default, native
+response streams live under `agent/turns/native-captures/`, separately from the
+vendor clients' own session stores. Treat these captures as private conversation data;
+they can contain full instructions, service results and partial model output.
+Transport authentication headers and native credential stores are excluded.
+See the [agent storage layout](../packages/agent/README.md#where-the-transcript-is-saved)
+for the records used during restart and history reconstruction.
 
 Old inactive browser profiles may remain in a worktree. What matters is that
 current tools use the device store and do not silently fall back to those copies.

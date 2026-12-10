@@ -21,6 +21,10 @@ interface. Existing browser controls continue selecting a chat's model and
 effort; per-turn backend changes use the agent's settings API. This package does
 not add a backend-switching control to an existing chat.
 
+History reconstruction and backend-specific continuation failures belong to the
+server; the browser does not rebuild or replay a refused handoff. See the
+[native runtime boundaries](../agent/README.md#native-runtime-boundaries).
+
 ## Run
 
 From the repository root:

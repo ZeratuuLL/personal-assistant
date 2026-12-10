@@ -100,6 +100,12 @@ establish that a native host meets this contract. Verify actual model requests
 and calls through that host, including a valid call before skill expansion.
 The app does not rewrite global client registrations.
 
+The app's Claude Code bridge enforces disclosure and execution boundaries around
+the native loop, using source-bound context and capture-before-execution. The
+current Codex path has different limits. See
+[native runtime boundaries](../agent/README.md#native-runtime-boundaries) for
+prerequisites, history recovery, refusal cases and live-verification limits.
+
 ### Skill loading and structured calls
 
 Bootstrap contains canonical skill names/descriptions and the single loader

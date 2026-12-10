@@ -34,6 +34,7 @@ You need:
 - this repository checked out
 - for `codex-local`, the Codex CLI (`codex`), installed and logged in
 - for `claude-code-local`, the Claude Code CLI (`claude`), installed and logged in
+  and `/usr/bin/sandbox-exec` for its mandatory native bridge
 - for an API runtime, that provider's key [enrolled below](#api-key-enrollment)
 
 Check that the commands are on your `PATH`:
@@ -215,11 +216,14 @@ above and a model/effort pair listed for that runtime; `backend` is not an alias
 Omitting `runtime` keeps the current runtime. A successful change applies to the
 next turn; earlier turns retain their own settings and conversation history.
 
-Current native imports of foreign-backend history or uncertain partial native
-history fail before launch with `session_unavailable`. Ordinary same-backend
-native continuation is separate from those imports. The refused handoffs remain
-unresolved behavior; the app does not replay actions or silently start without
-the required context.
+The Claude Code bridge can reconstruct complete source-bound conversation
+history, including history from another backend. Missing or conflicting source
+evidence, or incompatible required provider state, ends with
+`session_unavailable`. Uncaptured legacy history may therefore be unavailable.
+The current Codex path refuses nonempty foreign-backend history before launch.
+See [native runtime boundaries](#native-runtime-boundaries) for the implemented
+contracts and remaining verification limits. Refused handoffs do not replay
+actions or start with silently missing context.
 
 Settings cannot change while a turn is running. Invalid or busy requests save
 nothing. The `/turns` request remains a message submission and rejects settings
@@ -264,11 +268,45 @@ final turn events expose `usage` and `conversation_usage`. Each turn uses its
 last cumulative snapshot, not a sum of its intermediate snapshots. Usage is
 client metadata, not an instruction or addition to model history.
 
-Native runtimes continue owning their vendor session protocols. Current native
-profiles do not enforce this full context boundary; installing the task server
-or setting CLI flags is insufficient. They remain native delegation paths, not
-verified skill-only or machine-independent context modes. Native compliance
-requires actual captured requests and end-to-end call evidence.
+#### Native runtime boundaries
+
+Native clients own their model loops, logins and vendor session protocols. The
+Claude Code adapter requires the app's private invocation/capture services and
+macOS confinement. It creates a private plugin, model gateway and authentication
+proxy for each launch. There is no unwrapped fallback if that bridge cannot start.
+The controlled production-module checks used Claude Code 2.1.340; this is not a
+coded version check or a guarantee for every newer version.
+
+The Claude gateway assembles model context from immutable, source-bound app
+snapshots. It validates the actual current user input and a single-use request
+receipt before forwarding to the configured provider. Missing, conflicting or
+uncaptured history, changed prefixes, invalid receipts, unsupported additions
+and compaction requests are refused. Complete compatible history can be restored
+or imported. Optional completed provider state may be omitted from a target's
+wire context while remaining privately retained; incompatible required state in
+an open tool exchange prevents continuation. Neither case replays an action.
+
+Complete model responses are captured before frames can trigger registered tool
+execution. Calls and results require durable acknowledgements. The gateway
+forwards native authentication headers transiently to the same provider origin;
+headers are excluded from captures and model context. The authentication proxy
+passes encrypted CONNECT traffic only to `platform.claude.com:443` and
+`claude.ai:443`; model traffic must pass through the gateway. Actual native OAuth
+refresh and provider-signature compatibility remain
+unverified live. Controlled gateway tests are not live native acceptance.
+
+The current Codex adapter retains its legacy execution path and own-session
+check. It does not yet provide the Claude bridge's gateway, capture reconstruction
+or context/effect guarantees. Installing the MCP wrapper or setting CLI flags
+alone does not establish those guarantees; actual requests and calls must be
+verified for each host.
+
+Missing native executables report `runtime_not_installed`. Missing bridge
+services, confinement or required history report `session_unavailable`; other
+launch, transport or cleanup failures report `runtime_failed`. Claude login and
+model refusals retain `runtime_not_logged_in` and `model_or_effort_rejected`.
+
+#### Events and settlement
 
 The turn stream carries `tool_progress`, `tool_readiness` and `tool_result`
 events without periodic conversation/status reads. A keepalive every two seconds
@@ -285,7 +323,8 @@ When a turn ends normally, the server waits up to five seconds for its tool
 server to close. Results received within that wait are delivered before the
 turn's final event. If the tool server has not closed, calls
 still missing a result end on the stream as `lost` before the final event; later
-events from those calls are dropped.
+events do not change that settled client stream. Acknowledged execution facts
+remain in the private ledger; unresolved writes remain uncertain.
 The drain covers connections queued before its acceptance marker; a tool server
 making its first connection after that marker is outside this guarantee.
 
@@ -294,11 +333,17 @@ wait, ends the turn as `turn_cancelled`, never completed. Its open calls end as
 `cancelled`, without waiting for late events. Once the outcome is decided,
 cancellation is refused with `not_running`.
 
-A second loopback listener receives correlated task events using per-turn
+Private loopback listeners receive correlated task events and calls using per-turn
 credentials kept out of model parameters. The app's overall call backstop is
 64,800 seconds; each operation and provider keeps its own shorter deadlines,
 including the unchanged 600-second human-login window. A stopped turn marks its
 remaining open calls cancelled; uncertain writes are not replayed.
+
+For the Claude bridge, cleanup closes admission, reaps owned processes and drains
+admitted calls/captures before closing its gateway, proxy and launch configuration
+and settling the turn. A cleanup failure prevents a completed outcome; an
+accepted Stop still ends as cancelled, with no saved reply. Read-only snapshot
+inspection during the drain never admits another request or action.
 
 ## Where the transcript is saved
 
@@ -312,17 +357,21 @@ The server saves each conversation under its storage folder, shown in the
     chat-id/       one folder per chat, named by its id
       meta.json    current runtime/model/effort, per-backend native state/cursors,
                    and dismissed turns
-      turns.jsonl  messages, per-turn settings/outcomes, tool calls/results,
-                   usage and completed assistant history
+      turns.jsonl  messages, per-turn settings/outcomes, calls/results, usage,
+                   public history and private source captures/evidence
+  turns/native-captures/  native provider response streams by conversation/turn
 ```
 
 A reply is saved only when its turn completed. If a turn fails, is cancelled or is
 interrupted, you keep your message, outcome and execution evidence but no reply
 text, even if some text was shown while it ran. An attempted or uncertain action
 is not made safe to repeat by the absence of a saved reply. App-owned API records
-retain complete skill expansions and ordered call/result exchanges; they are not
-a full native transcript. Native runtimes keep their own session data in their own
-usual places; this app never touches it.
+retain complete skill expansions and ordered call/result exchanges. The Claude
+bridge also saves source-bound model prefixes/responses, history imports and
+execution evidence. Private captures can retain partial output from failed or
+cancelled turns without turning it into a saved conversation reply. These records
+are not a full native client transcript. Native clients manage their usual vendor
+session stores separately; the app does not copy their credential stores.
 
 The folder and files are readable only by you. Chat text is stored there in plain
 form, so treat it as private. The app stores its own transcripts locally and adds
