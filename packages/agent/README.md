@@ -240,12 +240,18 @@ backend. Native development sessions retain their coding tools separately.
 Bootstrap context contains the canonical skill names/descriptions and
 `expand_skill_details(name)`. The loader accepts a canonical name and returns
 that skill's exact complete authored instructions as its correlated tool result.
-Functional tool instructions come only from that text, without appended schemas
-or a separately injected catalog. A valid registered call executes regardless of
-whether its skill has been loaded; disclosure is not an execution permission.
+Direct tools are visible initially; at present that is the loader only. After a
+skill expands, its associated normal tool definitions join the model's tool list
+and remain for that conversation, including after restart. Further expansions
+add definitions without removing earlier ones. Unexpanded skills expose no
+functional names, schemas or deferred inventories. A valid complete registered
+call can execute before expansion; disclosure is not an execution permission.
 Read/write bindings still retain their declared effects. Generic runners,
 commands, code/file tools and machine details do not belong in product-model
 context. The app loads [assistant-mode text](assistant-mode.md) from one source.
+These app limits do not apply to standalone native clients, where the connected
+task server publishes all task definitions by default and skills teach usage.
+See the [shared visibility contract](../domain_api/README.md#tool-visibility-by-mode).
 
 The app owns API context construction and the model/tool loop. API requests use
 the complete app-owned shared history and current exchanges, without compaction,

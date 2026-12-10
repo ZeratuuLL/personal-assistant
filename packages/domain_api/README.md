@@ -5,8 +5,9 @@
 Use registered domain tools with typed parameters. The
 [canonical skills](../../docs/capabilities.md) contain their tool arguments,
 task selection, authorization and result interpretation. Each domain has its own
-parameter set. Functional definitions stay private to validation and execution;
-they are not a separately injected model catalog.
+parameter set. The shared definitions supply validation and the normal tool
+schemas exposed under the [mode-specific visibility contract](#tool-visibility-by-mode).
+Private utility mappings are never model input.
 
 An unsupported tool or operation returns `unsupported_operation`. Missing,
 unknown, mistyped or incompatible parameters return `invalid_parameter`, naming
@@ -92,13 +93,30 @@ The repository app loads
 [assistant-mode instructions](../agent/assistant-mode.md) only for its assistant
 runtime. Native development sessions retain their coding tools.
 
-`bin/pa-tools` provides an optional stdio MCP wrapper over the same backend.
-MCP is a transport, not the model's tool-disclosure channel. A host must keep its
-functional registry private rather than automatically inject names, schemas,
-deferred inventories or search results. Registering a server does not itself
-establish that a native host meets this contract. Verify actual model requests
-and calls through that host, including a valid call before skill expansion.
-The app does not rewrite global client registrations.
+`bin/pa-tools` provides a stdio MCP wrapper over the same backend. MCP registration
+connects ordinary native clients to these tools; it does not move their model
+loops into the repository app. Actual model requests and calls establish whether
+an app adapter applies its visibility policy correctly.
+
+### Tool visibility by mode
+
+- **Standalone Claude Code or Codex:** the connected task server publishes every
+  task tool's normal name and parameter schema from the start. Skills teach use;
+  they do not unlock registration. The native client keeps its normal built-in
+  tools, environment and authentication.
+- **Repository app with a native backend:** the vendor's client owns its loop and
+  login. The app exposes direct tools initially, then adds normal definitions for
+  tools associated with each expanded skill.
+- **Repository app with its own API loop:** the app owns model requests and
+  context, using the same direct-versus-skill visibility policy. This change
+  supports OpenAI and Anthropic APIs.
+
+The app's initial direct tool is the skill loader. Skill-associated definitions
+accumulate for the conversation, including after later turns and restart; loading
+two skills retains both sets. Unloaded skills do not expose their tool names,
+schemas or deferred inventories. This policy changes model visibility, not the
+registry's callable set: complete valid registered calls can execute before
+expansion, subject to ordinary operation, parameter and read/write authorization.
 
 The app's Claude Code bridge enforces disclosure and execution boundaries around
 the native loop, using source-bound context and capture-before-execution. The
@@ -108,11 +126,12 @@ prerequisites, history recovery, refusal cases and live-verification limits.
 
 ### Skill loading and structured calls
 
-Bootstrap contains canonical skill names/descriptions and the single loader
+App bootstrap contains canonical skill names/descriptions and the direct loader
 `expand_skill_details`, whose arguments are `{"name":"weather"}` for that
 skill. The name is canonical, not a file path or opaque ID. Its result is the
-complete authored skill text with nothing appended. That text alone teaches
-functional tool names and arguments; loading never injects a separate schema.
+complete authored skill text with nothing appended. After that result, associated
+normal tool definitions join the app model's tool list. Definitions for tools
+associated only with unexpanded skills remain absent.
 
 Provider adapters assemble complete structured calls, validate their arguments
 through the shared registry and return the public result using the provider's
@@ -150,9 +169,10 @@ single-backtick text are decoded; fenced examples are never dispatched or answer
 Unsupported emitted calls and invalid emitted input receive concise rejections,
 without being executed. No string is evaluated as Python, JavaScript or shell.
 
-The host owns model context, authorized bindings and lifecycle delivery. Trusted
-definitions are private configuration, never model parameters or a separately
-injected catalog. Preserve the read/write boundary when authorizing execution.
+The host owns model context, authorized bindings and lifecycle delivery. Model
+data cannot change trusted definitions or their private utility mappings. Export
+normal schemas under the mode-specific visibility policy and preserve the
+read/write boundary when authorizing execution.
 
 ### Delivery and evidence
 
