@@ -283,6 +283,13 @@ proxy for each launch. There is no unwrapped fallback if that bridge cannot star
 The controlled production-module checks used Claude Code 2.1.340; this is not a
 coded version check or a guarantee for every newer version.
 
+The saved Claude model selection and its `--model` argument stay unchanged. The
+bridge binds that selection to the exact wire model ID from a fresh, successfully
+validated native-client catalog. Expired bindings refresh; a failed, malformed,
+unlisted or conflicting binding refuses the turn rather than reusing an old
+success. Provider-private continuation state still requires actual-model
+compatibility.
+
 The Claude gateway assembles model context from immutable, source-bound app
 snapshots. It validates the actual current user input and a single-use request
 receipt before forwarding to the configured provider. Missing, conflicting or
