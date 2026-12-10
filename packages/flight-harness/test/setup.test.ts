@@ -47,14 +47,14 @@ test('all independent installation steps finish before connection preparation',a
 // mapsStatus: the fake bin/route-plan's status for each successive call (the last one repeats).
 // platform: the platform setup.mjs observes; the default is the real one.
 function setupFixture(t:TestContext,{status=0,stdout=JSON.stringify({status:'complete'}),stderr='UNTRUSTED_CHILD_STDERR',buildStatus=0,
-  mapsStatus=['enrolled'] as string[]|string,platform=undefined as string|undefined}={}){
+  mapsStatus=['enrolled'] as string[]|string,platform=undefined as string|undefined,registration='present'}={}){
   // An ordinary working folder under the checkout's ignored .dev; the leaf must not already exist.
   const parent=path.resolve(import.meta.dirname,'../../../.dev/test-work/setup-interface');
   fs.mkdirSync(parent,{recursive:true});
   const root=path.join(fs.realpathSync(parent),`${process.pid}-${randomUUID()}`);
   fs.mkdirSync(root,{mode:0o700});
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
-  for(const folder of ['scripts','bin','fake-bin','packages/browser-extension'])fs.mkdirSync(path.join(root,folder),{recursive:true});
+  for(const folder of ['scripts','bin','fake-bin','packages/browser-extension','home','.codex'])fs.mkdirSync(path.join(root,folder),{recursive:true});
   fs.copyFileSync(new URL('../../../scripts/setup.mjs',import.meta.url),path.join(root,'scripts/setup.mjs'));
   const log=path.join(root,'calls.jsonl');
   const record=`import fs from 'node:fs';\nfs.appendFileSync(${JSON.stringify(log)},JSON.stringify([process.argv[1].split('/').at(-1),...process.argv.slice(2)])+'\\n');\n`;
@@ -68,9 +68,25 @@ function setupFixture(t:TestContext,{status=0,stdout=JSON.stringify({status:'com
   executable('bin/route-plan',`const statuses=${JSON.stringify(statuses)};const index=fs.existsSync(${JSON.stringify(counter)})?Number(fs.readFileSync(${JSON.stringify(counter)},'utf8')):0;
 fs.writeFileSync(${JSON.stringify(counter)},String(index+1));const status=statuses[Math.min(index,statuses.length-1)];
 process.stdout.write(JSON.stringify({schema_version:'route-plan.v1',status,message:'UNTRUSTED_MAPS_OUTPUT'}));process.exitCode=['enrolled','authorized'].includes(status)?0:2;`);
-  const platformOverride=platform?['--import',`data:text/javascript,Object.defineProperty(process,"platform",{value:${JSON.stringify(platform)}})`]:[];
+  fs.symlinkSync(process.execPath,path.join(root,'fake-bin/node'));
+  const home=path.join(root,'home'), command=path.join(root,'bin/pa-tools');
+  if(registration!=='missing'){
+    executable('fake-bin/codex',`process.stdout.write('fixture client');`);
+    executable('fake-bin/claude',`if(process.argv[2]==='mcp'){
+const file=process.env.HOME+'/.claude.json';const value=fs.existsSync(file)?JSON.parse(fs.readFileSync(file,'utf8')):{};
+value.projects??={};value.projects[process.cwd()]??={};value.projects[process.cwd()].mcpServers??={};
+value.projects[process.cwd()].mcpServers.pa={type:'stdio',command:process.argv.at(-1),args:[],env:{}};
+fs.writeFileSync(file,JSON.stringify(value));}process.stdout.write('fixture client');`);
+  }
+  if(registration==='present'){
+    fs.writeFileSync(path.join(root,'.codex/config.toml'),`[mcp_servers.pa]\ncommand = ${JSON.stringify(command)}\nargs = []\n`);
+    fs.writeFileSync(path.join(home,'.claude.json'),JSON.stringify({projects:{[root]:{mcpServers:{pa:{command,args:[]}}}}}));
+  }
+  const bootstrap=`import os from 'node:os';const original=os.userInfo;os.userInfo=()=>({...original(),homedir:${JSON.stringify(home)}});`+
+    (platform?`Object.defineProperty(process,'platform',{value:${JSON.stringify(platform)}});`:'');
   return {
-    run:(...options:string[])=>spawnSync(process.execPath,[...platformOverride,path.join(root,'scripts/setup.mjs'),...options],{encoding:'utf8',env:{...process.env,PATH:path.join(root,'fake-bin')+path.delimiter+process.env.PATH,TMPDIR:root}}),
+    root,home,command,
+    run:(...options:string[])=>spawnSync(process.execPath,['--import',`data:text/javascript,${encodeURIComponent(bootstrap)}`,path.join(root,'scripts/setup.mjs'),...options],{encoding:'utf8',env:{...process.env,PATH:path.join(root,'fake-bin'),HOME:home,TMPDIR:root}}),
     calls:()=>fs.readFileSync(log,'utf8').trim().split('\n').map(line=>JSON.parse(line)),
   };
 }
@@ -85,14 +101,14 @@ for(const [name,status,value,exit,message] of [
     const f=setupFixture(t,{platform:'linux',status,...(status===0 ? {stdout:JSON.stringify(value)} : {stdout:'UNTRUSTED_CHILD_STDOUT',stderr:JSON.stringify(value)})});
     const result=f.run();
     assert.equal(result.status,exit,result.stderr);
-    assert.deepEqual(f.calls(),[['uv','--version'],['npm','ci'],['uv','sync','--frozen'],['build.mjs'],['device-state','migrate-slack']]);
+    assert.deepEqual(f.calls(),[['uv','--version'],['npm','ci'],['uv','sync','--frozen'],['build.mjs'],['codex','--version'],['claude','--version'],['device-state','migrate-slack']]);
     const output=result.stdout+result.stderr;
     assert.match(output,message);
     assert.doesNotMatch(output,/UNTRUSTED_CHILD_STDOUT|UNTRUSTED_CHILD_STDERR|connection is verified/);
     if(name==='busy'){
       assert.match(output,/Repository installation is complete/);
       assert.match(output,/Retry \.\/bin\/device-state migrate-slack/);
-      assert.doesNotMatch(output,/Saved Slack state is prepared|ready|verified/);
+      assert.doesNotMatch(output,/Saved Slack state is prepared|\bready\b|\bverified\b/);
     }
     if(name==='conflict')assert.match(output,/Installation finished/);
   });
@@ -148,7 +164,7 @@ test('setup options: --maps is independent of --credentials and unknown or repea
   for(const argv of [['--maps','--maps'],['--map'],['--maps','extra']])assert.equal(setupOptions(argv),undefined);
 });
 
-const installed=[['uv','--version'],['npm','ci'],['uv','sync','--frozen'],['build.mjs'],['device-state','migrate-slack']];
+const installed=[['uv','--version'],['npm','ci'],['uv','sync','--frozen'],['build.mjs'],['codex','--version'],['claude','--version'],['device-state','migrate-slack']];
 const statusCall=['route-plan','auth','status','--json'], authorizeCall=['route-plan','auth','authorize','--json'];
 // Plain setup and --maps on macOS (simulated where needed), with no credential install steps.
 for(const [name,options,mapsStatus,exit,calls,message] of [
@@ -264,4 +280,120 @@ test('Maps stage: cancelled, failed or unverified authorization is actionable an
   assert.equal(disappeared.status,'error');
   assert.match(disappeared.message,/No Google Maps key is enrolled[\s\S]*auth enroll/);
   assert.equal(removed.calls.length,2);
+});
+
+test('normal setup adds only project task entries and a second run is byte-identical',t=>{
+  const f=setupFixture(t,{platform:'linux',registration:'empty'});
+  const codex=path.join(f.root,'.codex/config.toml'), userCodex=path.join(f.home,'.codex/config.toml');
+  const claude=path.join(f.home,'.claude.json');
+  const original='# Keep this comment and order.\nmodel = "fixture"\n[mcp_servers.other]\ncommand = "other-command"\n';
+  fs.writeFileSync(codex,original);
+  fs.mkdirSync(path.dirname(userCodex));
+  const personal='model = "personal-model"\n[mcp_servers.other]\ncommand = "personal-other"\n';
+  fs.writeFileSync(userCodex,personal);
+  const previous={account:{marker:'SYNTHETIC_ACCOUNT_UNCHANGED'},mcpServers:{other:{command:'other'}},
+    projects:{[f.root]:{hasTrustDialogAccepted:false,allowedTools:['Read'],mcpServers:{other:{command:'project-other'}}}}};
+  fs.writeFileSync(claude,JSON.stringify(previous,null,2));
+  const first=f.run();
+  assert.equal(first.status,0,first.stdout+first.stderr);
+  assert.match(first.stdout,/Codex: registered pa task tools \(trusted project\)\./);
+  assert.match(first.stdout,/Claude Code: registered pa task tools \(local project\)\./);
+  assert.equal(fs.readFileSync(codex,'utf8'),original+`\n[mcp_servers.pa]\ncommand = ${JSON.stringify(f.command)}\nargs = []\n`);
+  assert.equal(fs.readFileSync(userCodex,'utf8'),personal);
+  assert.deepEqual(JSON.parse(fs.readFileSync(claude,'utf8')),{
+    ...previous,projects:{[f.root]:{...previous.projects[f.root],mcpServers:{other:{command:'project-other'},
+      pa:{type:'stdio',command:f.command,args:[],env:{}}}}},
+  });
+  assert.equal(fs.existsSync(path.join(f.root,'.mcp.json')),false);
+  assert.deepEqual(f.calls().filter(call=>call[0]==='claude'&&call[1]==='mcp'),[
+    ['claude','mcp','add','--scope','local','--transport','stdio','pa','--',f.command],
+  ]);
+  const before=[codex,userCodex,claude].map(file=>fs.readFileSync(file,'utf8'));
+  const second=f.run();
+  assert.equal(second.status,0,second.stderr);
+  assert.match(second.stdout,/Codex: pa task tools already present; unchanged\./);
+  assert.match(second.stdout,/Claude Code: pa task tools already present; unchanged\./);
+  assert.deepEqual([codex,userCodex,claude].map(file=>fs.readFileSync(file,'utf8')),before);
+  assert.equal(f.calls().filter(call=>call[0]==='claude'&&call[1]==='mcp').length,1);
+});
+
+for(const scope of ['project','personal'] as const){
+  test(`setup preserves conflicting ${scope} pa entries without exposing their contents`,t=>{
+    const f=setupFixture(t,{platform:'linux',registration:'empty'});
+    const codex=path.join(scope==='project'?f.root:f.home,'.codex/config.toml');
+    fs.mkdirSync(path.dirname(codex),{recursive:true});
+    const codexText='[mcp_servers.pa]\ncommand = "SYNTHETIC_PRIVATE_COMMAND"\n[mcp_servers.pa.env]\nTOKEN="SYNTHETIC_PRIVATE_TOKEN"\n';
+    fs.writeFileSync(codex,codexText);
+    const claude=path.join(f.home,'.claude.json');
+    const entry={command:'SYNTHETIC_PRIVATE_COMMAND',env:{TOKEN:'SYNTHETIC_PRIVATE_TOKEN'}};
+    const claudeText=JSON.stringify(scope==='project'?{projects:{[f.root]:{mcpServers:{pa:entry}}}}:{mcpServers:{pa:entry}});
+    fs.writeFileSync(claude,claudeText);
+    const result=f.run();
+    assert.equal(result.status,1,result.stderr);
+    for(const client of ['Codex','Claude Code'])assert.ok(result.stdout.includes(`${client}: different pa entry left untouched; task-tool setup is unresolved.`));
+    assert.equal(fs.readFileSync(codex,'utf8'),codexText);
+    assert.equal(fs.readFileSync(claude,'utf8'),claudeText);
+    assert.equal(f.calls().some(call=>call[0]==='claude'&&call[1]==='mcp'),false);
+    assert.doesNotMatch(result.stdout+result.stderr,/SYNTHETIC_PRIVATE/);
+    const log=result.stdout.match(/Setup log: (.+)/)?.[1];
+    assert.ok(log);
+    assert.doesNotMatch(fs.readFileSync(log,'utf8'),/SYNTHETIC_PRIVATE/);
+  });
+}
+
+test('setup leaves invalid config untouched and reports unresolved registration',t=>{
+  const f=setupFixture(t,{platform:'linux',registration:'empty'});
+  const files=[path.join(f.root,'.codex/config.toml'),path.join(f.home,'.claude.json')];
+  for(const file of files)fs.writeFileSync(file,'SYNTHETIC_INVALID_CONFIG');
+  const result=f.run();
+  assert.equal(result.status,1);
+  assert.equal((result.stdout.match(/registration could not be confirmed/g)??[]).length,2);
+  for(const file of files)assert.equal(fs.readFileSync(file,'utf8'),'SYNTHETIC_INVALID_CONFIG');
+  assert.doesNotMatch(result.stdout+result.stderr,/SYNTHETIC_INVALID_CONFIG/);
+  assert.equal(f.calls().some(call=>call[0]==='claude'&&call[1]==='mcp'),false);
+});
+
+test('missing optional clients are reported without failing default setup or installing clients',t=>{
+  const f=setupFixture(t,{platform:'linux',registration:'missing'});
+  const result=f.run();
+  assert.equal(result.status,0,result.stderr);
+  for(const client of ['Codex','Claude Code'])assert.ok(result.stdout.includes(`${client}: client not found; task-tool registration skipped (unavailable).`));
+  assert.equal(fs.existsSync(path.join(f.root,'.codex/config.toml')),false);
+  assert.equal(fs.existsSync(path.join(f.home,'.claude.json')),false);
+  assert.deepEqual(f.calls(),[['uv','--version'],['npm','ci'],['uv','sync','--frozen'],['build.mjs'],['device-state','migrate-slack']]);
+});
+
+test('registration command failures stay private and do not prevent the retained Maps stage',t=>{
+  const f=setupFixture(t,{platform:'darwin',registration:'empty'});
+  fs.writeFileSync(path.join(f.root,'fake-bin/claude'),
+    '#!/usr/bin/env node\nif(process.argv[2]!=="--version"){process.stdout.write("SYNTHETIC_PRIVATE_OUTPUT");process.stderr.write("SYNTHETIC_PRIVATE_ERROR");process.exitCode=1;}\n',
+    {mode:0o700});
+  const result=f.run();
+  assert.equal(result.status,1);
+  assert.match(result.stdout,/Claude Code: task-tool registration could not be confirmed/);
+  assert.match(result.stdout,/Google Maps key access is ready/);
+  assert.equal(fs.existsSync(path.join(f.home,'.claude.json')),false);
+  assert.doesNotMatch(result.stdout+result.stderr,/SYNTHETIC_PRIVATE/);
+  const log=result.stdout.match(/Setup log: (.+)/)?.[1];
+  assert.ok(log);
+  assert.doesNotMatch(fs.readFileSync(log,'utf8'),/SYNTHETIC_PRIVATE/);
+});
+
+test('malformed configuration sections and symlinked configs are left untouched',t=>{
+  for(const kind of ['section','symlink']){
+    const f=setupFixture(t,{platform:'linux',registration:'empty'});
+    const codex=path.join(f.root,'.codex/config.toml'),claude=path.join(f.home,'.claude.json');
+    const original=kind==='section'?['mcp_servers = []\n','{"mcpServers":[]}']:['# preserved\n','{}'];
+    for(const [index,file] of [codex,claude].entries()){
+      if(kind==='symlink'){
+        fs.writeFileSync(file+'.target',original[index]!);
+        fs.symlinkSync(file+'.target',file);
+      }else fs.writeFileSync(file,original[index]!);
+    }
+    const result=f.run();
+    assert.equal(result.status,1,result.stderr);
+    assert.equal((result.stdout.match(/registration could not be confirmed/g)??[]).length,2);
+    for(const [index,file] of [codex,claude].entries())assert.equal(fs.readFileSync(file,'utf8'),original[index]);
+    assert.equal(f.calls().some(call=>call[0]==='claude'&&call[1]==='mcp'),false);
+  }
 });

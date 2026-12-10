@@ -85,6 +85,99 @@ export async function setupMaps({root, run, required = false, notify = message =
   return {status:'error', message:'macOS approved one read, but a fresh prompt-free check still failed. ' + mapsAuthorizeAgain};
 }
 
+// Registration reads only MCP entry metadata. No status command starts servers,
+// and child output is never copied to setup logs because it may contain config.
+function readConfig(file, parse) {
+  try {
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile() || stat.isSymbolicLink()) throw new Error('Unsafe config');
+    const text = fs.readFileSync(file, 'utf8');
+    const value = parse(text);
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid config');
+    return {text, value};
+  } catch (error) {
+    if (error.code === 'ENOENT') return {text:null, value:{}};
+    throw error;
+  }
+}
+
+function taskEntry(value, keys) {
+  for (const key of keys) {
+    if (value === undefined) return undefined;
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid config section');
+    value = value[key];
+  }
+  return value;
+}
+
+function sameTaskServer(entry, command) {
+  return entry && entry.command === command &&
+    (entry.args === undefined || Array.isArray(entry.args) && entry.args.length === 0) &&
+    (entry.env === undefined || entry.env && typeof entry.env === 'object' && !Array.isArray(entry.env) &&
+      Object.keys(entry.env).length === 0) &&
+    (entry.type === undefined || entry.type === 'stdio') &&
+    Object.keys(entry).every(key => ['command','args','env','type'].includes(key));
+}
+
+export async function setupTaskTools({root, home, run, notify = message => console.log(message)}) {
+  const command = path.join(root, 'bin/pa-tools');
+  const outcomes = [];
+  for (const client of ['codex','claude']) {
+    const label = client === 'codex' ? 'Codex' : 'Claude Code';
+    const scope = client === 'codex' ? 'trusted project' : 'local project';
+    let status;
+    try {
+      const probe = await run(`Check ${label} client`, client, ['--version'],
+        {capture:true, privateOutput:true, allowMissing:true});
+      if (probe.missing) status = 'missing';
+      else if (probe.status !== 0) status = 'error';
+      else if (client === 'codex') {
+        const {parse} = await import('smol-toml');
+        const file = path.join(root, '.codex/config.toml');
+        const current = readConfig(file, parse);
+        const personal = readConfig(path.join(home, '.codex/config.toml'), parse);
+        const existing = [taskEntry(current.value, ['mcp_servers','pa']), taskEntry(personal.value, ['mcp_servers','pa'])]
+          .filter(x => x !== undefined);
+        if (existing.some(entry => !sameTaskServer(entry, command))) status = 'conflict';
+        else if (existing.length) status = 'present';
+        else {
+          const addition = `\n[mcp_servers.pa]\ncommand = ${JSON.stringify(command)}\nargs = []\n`;
+          parse((current.text ?? '') + addition); // Refuse incompatible TOML layouts before writing.
+          fs.mkdirSync(path.dirname(file), {recursive:true});
+          if (fs.lstatSync(path.dirname(file)).isSymbolicLink()) throw new Error('Unsafe config directory');
+          if (readConfig(file, parse).text !== current.text) throw new Error('Config changed');
+          fs.writeFileSync(file, addition, {flag:current.text === null ? 'wx' : 'a', mode:0o600});
+          status = 'registered';
+        }
+      } else {
+        const config = readConfig(path.join(home, '.claude.json'), JSON.parse).value;
+        const project = readConfig(path.join(root, '.mcp.json'), JSON.parse).value;
+        const existing = [taskEntry(config, ['projects',root,'mcpServers','pa']),
+          taskEntry(project, ['mcpServers','pa']), taskEntry(config, ['mcpServers','pa'])]
+          .filter(x => x !== undefined);
+        if (existing.some(entry => !sameTaskServer(entry, command))) status = 'conflict';
+        else if (existing.length) status = 'present';
+        else {
+          const added = await run('Register Claude Code task tools', 'claude',
+            ['mcp','add','--scope','local','--transport','stdio','pa','--',command],
+            {capture:true, privateOutput:true});
+          status = added.status === 0 ? 'registered' : 'error';
+        }
+      }
+    } catch { status = 'error'; }
+    const messages = {
+      registered:`${label}: registered pa task tools (${scope}).`,
+      present:`${label}: pa task tools already present; unchanged.`,
+      conflict:`${label}: different pa entry left untouched; task-tool setup is unresolved.`,
+      missing:`${label}: client not found; task-tool registration skipped (unavailable).`,
+      error:`${label}: task-tool registration could not be confirmed; existing settings were not replaced.`,
+    };
+    notify(messages[status]);
+    outcomes.push({client, status});
+  }
+  return outcomes;
+}
+
 export function assessConnectionPreparation(result) {
   const unresolved = {status:'error', message:'Could not check saved Slack state. Run ./bin/device-state migrate-slack to resolve the connection.'};
   try {
@@ -104,7 +197,7 @@ export function assessConnectionPreparation(result) {
 
 async function main(argv) {
   if (argv.length === 1 && argv[0] === '--help') {
-    console.log(`Repository setup: npm run setup [-- --credentials] [--maps]\nFirst-time guide: ${SETUP_GUIDE}\nInstalls npm and uv dependencies and builds the browser extension. On macOS it also checks that this device's runtime can read an enrolled Google Maps key and, if macOS needs approval, asks once; a missing key is reported as unconfigured.\n--credentials also validates and installs macOS Keychain support for airline and hotel sign-in.\n--maps makes the Google Maps check required: setup fails if no key is enrolled.\nAccount credential enrollment is a separate native step with explicit source/profile.`);
+    console.log(`Repository setup: npm run setup [-- --credentials] [--maps]\nFirst-time guide: ${SETUP_GUIDE}\nInstalls npm and uv dependencies, builds the browser extension and registers pa task tools for Codex and Claude Code in this project. On macOS it also checks that this device's runtime can read an enrolled Google Maps key and, if macOS needs approval, asks once; a missing key is reported as unconfigured.\n--credentials also validates and installs macOS Keychain support for airline and hotel sign-in.\n--maps makes the Google Maps check required: setup fails if no key is enrolled.\nAccount credential enrollment is a separate native step with explicit source/profile.`);
     return 0;
   }
   const options = setupOptions(argv);
@@ -140,7 +233,7 @@ async function main(argv) {
   };
   process.once('SIGINT', interrupt); process.once('SIGTERM', interrupt);
   const env = {PATH:process.env.PATH ?? '/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin', HOME:home, LANG:'en_US.UTF-8', TMPDIR:os.tmpdir()};
-  const run = async (label, file, args, {capture = false} = {}) => {
+  const run = async (label, file, args, {capture = false, privateOutput = false, allowMissing = false} = {}) => {
     if (interrupted) throw new Error('Setup cancelled');
     console.log(label + '…');
     fs.writeSync(log, '\n' + label + '\n');
@@ -151,13 +244,16 @@ async function main(argv) {
       const bytes = {stdout:0, stderr:0};
       for (const stream of ['stdout','stderr']) {
         child[stream]?.on('data', chunk => {
-          fs.writeSync(log, chunk);
+          if (!privateOutput) fs.writeSync(log, chunk);
           bytes[stream] += chunk.length;
           if (bytes[stream] <= 65_536) chunks[stream].push(chunk);
         });
       }
       const output = stream => bytes[stream] <= 65_536 ? Buffer.concat(chunks[stream]).toString('utf8') : undefined;
-      child.once('error', () => reject(new Error(label)));
+      child.once('error', error => {
+        if (allowMissing && error.code === 'ENOENT') resolve({missing:true});
+        else reject(new Error(label));
+      });
       child.once('close', code => {
         current = undefined;
         clearTimeout(killTimer); killTimer = undefined;
@@ -181,6 +277,7 @@ async function main(argv) {
       return JSON.parse(fs.readFileSync(file,'utf8'));
     }});
     installationComplete = true;
+    const registration = await setupTaskTools({root:repository, home, run});
     const connection = assessConnectionPreparation(await run('Prepare device-local saved connections',
       path.join(repository, 'bin/device-state'), ['migrate-slack'], {capture:true}));
     let mapsResult;
@@ -191,7 +288,7 @@ async function main(argv) {
           'Google Maps key access could not be checked. Run npm run setup again.'};
       }
     }
-    let exit = 0;
+    let exit = registration.some(item => !['registered','present','missing'].includes(item.status)) ? 1 : 0;
     if (connection.status === 'error') {
       console.error('Installation finished, but the Slack connection remains unresolved. ' + connection.message);
       exit = 1;
