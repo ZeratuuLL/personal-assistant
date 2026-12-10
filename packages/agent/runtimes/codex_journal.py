@@ -8,6 +8,7 @@ import uuid
 from ..api import wire
 from ..context import NativeHistoryUnavailable, history_digest, public_entry
 from .base import NativeCapture, native_item_matches
+from .native_journal import prepare_snapshot
 
 PROVIDER = "openai"
 WIRE_FORMAT = "openai-native-v1"
@@ -52,7 +53,8 @@ class CodexJournal:
         self.scope_id = history_digest(scope)
         self.source_id = f"codex-native-v1:{self.origin_id}:{self.scope_id}"
         self.launch_digest = None
-        self.snapshot = self._snapshot()
+        self.snapshot = prepare_snapshot(services, turn=turn, provider=PROVIDER, runtime=RUNTIME,
+                                         wire_format=WIRE_FORMAT, validate_captures=self._captures)
         self.history = self.snapshot.public_history
         current = self.snapshot.current_exchange
         if len(current) != 1 or current[0]["type"] != "user" or current[0]["turn"] != turn:
@@ -97,17 +99,18 @@ class CodexJournal:
             raise NativeHistoryUnavailable()
         self.turn_id = turn_id
 
-    def _captures(self):
-        records = {r["seq"]: r for r in self.snapshot.source_private_segments}
+    def _captures(self, snapshot=None):
+        snapshot = self.snapshot if snapshot is None else snapshot
+        records = {r["seq"]: r for r in snapshot.source_private_segments}
         captures = []
-        for segment in self.snapshot.private_segments:
+        for segment in snapshot.private_segments:
             record = records[segment["seq"]]
             capture = NativeCapture.from_dict(record.get("capture"))
             source = re.fullmatch(r"codex-native-v1:([0-9a-f]{64}):([0-9a-f]{64}):([0-9a-f]{64}):([1-9][0-9]*):[0-9a-f]{32}",
                                   segment["source_id"])
-            launches = [r for r in self.snapshot.source_records if r["type"] == "launch"
+            launches = [r for r in snapshot.source_records if r["type"] == "launch"
                         and r["turn"] == segment["source_turn"]]
-            refs = {r["seq"]:r for r in self.snapshot.source_records}
+            refs = {r["seq"]:r for r in snapshot.source_records}
             if (capture.declared_pair != (PROVIDER, WIRE_FORMAT)
                     or source is None or source[3] not in {r["digest"] for r in launches}
                     or int(source[4]) != segment["source_turn"]
@@ -117,6 +120,10 @@ class CodexJournal:
                     or capture.source_response.get("model") != capture.model
                     or capture.source_response["output"] != segment["response"]["output"]
                     or response_public(capture.source_response["output"]) != segment["response"]["public"]):
+                raise NativeHistoryUnavailable()
+            # Additional type check: retain every structural refusal above.
+            if (history_digest(capture.source_response["output"]) != history_digest(segment["response"]["output"])
+                    or history_digest(response_public(capture.source_response["output"])) != history_digest(segment["response"]["public"])):
                 raise NativeHistoryUnavailable()
             captures.append((segment, capture))
         return captures

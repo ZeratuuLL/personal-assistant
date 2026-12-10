@@ -8,7 +8,8 @@ import uuid
 
 from ..api import wire
 from ..api.transport import ProviderError
-from ..context import NativeHistoryUnavailable, public_entry
+from ..context import NativeHistoryUnavailable, history_digest, public_entry
+from ...domain_api.errors import not_started_summary
 from ...domain_api.invoke import visible_definitions
 from .base import NativeCapture
 from .native_protocol import NativeNames, NativeProtocolError, public_response
@@ -58,6 +59,103 @@ def _visible_tools(history, anchor=None):
             for definition in visible_definitions(wire.loaded_skills(history))]
 
 
+def prepare_snapshot(services, *, turn, provider, runtime, wire_format, validate_captures):
+    """Propose only a sealed previous turn's missing outcomes to the Store.
+
+    Fingerprints are not admission evidence. The import callback alone validates
+    the full seal and excludes admitted identities under the Store lock. Neither
+    callback's return authorizes forwarding: only the refreshed snapshot does.
+    """
+    try:
+        snapshot = services.refresh_snapshot(provider=provider, wire_format=wire_format)
+    except ValueError:
+        raise NativeHistoryUnavailable() from None
+    if snapshot.history_through_turn != turn - 1:
+        raise NativeHistoryUnavailable()
+    if snapshot.complete:
+        return snapshot
+    previous = turn - 1
+    if previous < 1 or not snapshot.issues or set(snapshot.issues) != {f"turn:{previous}:capture_incomplete"}:
+        raise NativeHistoryUnavailable()
+    try:
+        refs = snapshot.source_records
+        selected = [r for r in refs if r["turn"] == previous]
+        if any(sum(r["type"] == kind for r in selected) != 1
+               for kind in ("launch", "admission_seal", "end")):
+            raise NativeHistoryUnavailable()
+        end = next(r for r in selected if r["type"] == "end")
+        # Their target is deliberately private. Do not guess which older turn
+        # a later import/evidence record belongs to, or retry a partial repair.
+        if any(r["seq"] > end["seq"] and r["type"] in ("history_import", "history_evidence") for r in refs):
+            raise NativeHistoryUnavailable()
+        sources = [r for r in snapshot.source_private_segments
+                   if r.get("source_turn", r["turn"]) == previous]
+        segments = [s for s in snapshot.private_segments if s["source_turn"] == previous]
+        by_seq = {r["seq"]: r for r in refs}
+        if (not sources or len(sources) != len(segments)
+                or {r["seq"] for r in sources} != {s["seq"] for s in segments}):
+            raise NativeHistoryUnavailable()
+        for record in sources:
+            segment = record["segment"]
+            if (history_digest(record) != by_seq[record["seq"]]["digest"]
+                    or not segment["complete"]
+                    or (segment["provider"], segment["runtime"], segment["wire_format"]) != (provider, runtime, wire_format)):
+                raise NativeHistoryUnavailable()
+        if [s["response"]["anchor"] for s in segments] != sorted(s["response"]["anchor"] for s in segments):
+            raise NativeHistoryUnavailable()
+        validate_captures(snapshot)
+        entries = [public_entry(e) for e in snapshot.public_history if e["turn"] == previous]
+        if not entries or entries[0]["type"] != "user" or entries[-1]["type"] != "turn_end":
+            raise NativeHistoryUnavailable()
+        calls = [e for s in segments for e in s["response"]["public"] if e["type"] == "tool_call"]
+        ids = [c["call_id"] for c in calls]
+        if len(set(ids)) != len(ids):
+            raise NativeHistoryUnavailable()
+        known = [e for e in entries if e["type"] == "tool_call"]
+        if any(e["call_id"] not in ids for e in known):
+            raise NativeHistoryUnavailable()
+        missing = []
+        for call in calls:
+            matches = [e for e in known if e["call_id"] == call["call_id"]]
+            results = [e for e in entries if e["type"] == "tool_result" and e["call_id"] == call["call_id"]]
+            if not matches and not results:
+                missing.append(call)
+            elif (len(matches) != 1 or len(results) != 1
+                  or history_digest(matches[0]) != history_digest(call)):
+                raise NativeHistoryUnavailable()
+        last = [e for e in segments[-1]["response"]["public"] if e["type"] == "tool_call"]
+        missing_ids = {e["call_id"] for e in missing}
+        if not missing or not missing_ids <= {e["call_id"] for e in last}:
+            raise NativeHistoryUnavailable()
+        # Preserve every recorded entry's order, including admitted uncertainty.
+        # Insert missing proposals in captured order, before their next recorded
+        # sibling (or the end); their canonical outcomes follow before the end.
+        for index, call in enumerate(last):
+            if call["call_id"] not in missing_ids:
+                continue
+            following = {e["call_id"] for e in last[index + 1:] if e["call_id"] not in missing_ids}
+            position = next((i for i, e in enumerate(entries)
+                             if e["type"] == "tool_call" and e["call_id"] in following), len(entries) - 1)
+            entries.insert(position, copy.deepcopy(call))
+        entries[-1:-1] = [{"type": "tool_result", "call_id": call["call_id"],
+                           "result": not_started_summary(), "outcome": "cancelled"} for call in missing]
+        sequences = tuple(s["seq"] for s in segments)
+        source_id = f"{runtime}-sealed-{previous}-{snapshot.digest}"
+        services.import_public_history(target_turn=previous, source_id=source_id,
+            entries=tuple(entries), capture_sequences=sequences, through_seq=snapshot.sequence, refines=())
+        services.attest_history(target_turn=previous, source_id=source_id, complete=True,
+            segment_sequences=sequences, supersedes=end["seq"])
+        refreshed = services.refresh_snapshot(provider=provider, wire_format=wire_format)
+        actual = [public_entry(e) for e in refreshed.public_history if e["turn"] == previous]
+        if (not refreshed.complete or refreshed.history_through_turn != previous
+                or history_digest(actual) != history_digest(entries)
+                or refreshed.source_records[:len(refs)] != refs):
+            raise NativeHistoryUnavailable()
+        return refreshed
+    except (ValueError, KeyError, TypeError, NativeProtocolError):
+        raise NativeHistoryUnavailable() from None
+
+
 class NativeJournal:
     """One launch, bound to runner-owned storage and invocation services."""
     def __init__(self, services, *, turn, selected_model, policy, context_update, names=None):
@@ -81,7 +179,8 @@ class NativeJournal:
         self.source_id = "native-launch-" + uuid.uuid4().hex
         if services.inspect_snapshot is None:
             raise NativeHistoryUnavailable()
-        self.snapshot = self._snapshot()
+        self.snapshot = prepare_snapshot(services, turn=turn, provider=PROVIDER, runtime=RUNTIME,
+                                         wire_format=WIRE_FORMAT, validate_captures=self._captures)
         users = [record for record in self.snapshot.source_records
                  if record["turn"] == turn and record["type"] == "user"]
         if len(users) != 1:
@@ -114,6 +213,11 @@ class NativeJournal:
             capture = NativeCapture.from_dict(data)
             if (capture.source_response.get("content") != segment["response"]["output"]
                     or normalized_response(capture.source_response, self.names) != segment["response"]["public"]):
+                raise NativeHistoryUnavailable()
+            # Retain the structural checks above; additionally reject Python's
+            # bool/int equality where the captured JSON types differ.
+            if (history_digest(capture.source_response.get("content")) != history_digest(segment["response"]["output"])
+                    or history_digest(normalized_response(capture.source_response, self.names)) != history_digest(segment["response"]["public"])):
                 raise NativeHistoryUnavailable()
             captures.append((segment, capture))
         return captures

@@ -196,4 +196,11 @@ class CodexJournalTests(unittest.TestCase):
                 self.assertEqual(journal.sequences,[])
 
 
+from packages.agent.tests import test_native_journal as sealed_fixture
+
+
+class CodexSealedJournalTests(sealed_fixture.SealedJournalTests):
+    provider, runtime, wire_format = PROVIDER, RUNTIME, WIRE_FORMAT
+
+
 if __name__=='__main__':unittest.main()

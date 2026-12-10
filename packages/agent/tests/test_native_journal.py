@@ -355,5 +355,363 @@ class NativeJournalTests(unittest.TestCase):
                 self.assertEqual(self.store.records(self.cid),before)
 
 
+class SealedJournalTests(unittest.TestCase):
+    """Real Store and runner callbacks, shared by the two native journals."""
+    provider, runtime, wire_format = PROVIDER, RUNTIME, WIRE_FORMAT
+
+    def setUp(self):
+        from packages.agent.runner import Turns
+        from unittest.mock import patch
+        self.root = ROOT / uuid.uuid4().hex
+        self.store = Store(self.root)
+        self.addCleanup(shutil.rmtree, self.root)
+        self.cid = self.store.create(self.runtime, 'model', 'high')['id']
+        self.runner = object.__new__(Turns)
+        self.runner.store = self.store
+        blocked = patch('packages.domain_api.invoke.Registry.begin', side_effect=AssertionError('must remain inert'))
+        self.effects = blocked.start()
+        self.addCleanup(blocked.stop)
+        self.origin = 'http://127.0.0.1:12345'
+        self.account = BINDING
+
+    def begin_turn(self, number):
+        from packages.agent.runner import _Turn
+        self.turn = _Turn(self.cid, number)
+        self.turn.meta = self.store.meta(self.cid)
+        self.turn.native_pair = (self.provider, self.wire_format)
+        self.turn.launch_acknowledged = True
+        self.store.append(self.cid, number, 'user', text='first user' if number == 1 else 'second user')
+        self.store.append(self.cid, number, 'launch', runtime=self.runtime, model='model', effort='high',
+            launch_id=self.turn.launch_id, invocation_scope=self.turn.invocation_scope,
+            native_pair={'provider': self.provider, 'wire_format': self.wire_format})
+        self.services = self.runner._native_services(self.turn, {
+            'PA_INVOCATION_ADDRESS':'127.0.0.1:1', 'PA_INVOCATION_TOKEN':'fixture',
+            'PA_INVOCATION_SCOPE':json.dumps(self.turn.invocation_scope)})
+
+    def journal(self):
+        if self.provider == 'anthropic':
+            return NativeJournal(self.services, turn=self.turn.number, selected_model='model',
+                                 policy='owned policy', context_update='UTC '+str(self.turn.number))
+        from packages.agent.runtimes.codex_journal import CodexJournal
+        journal = CodexJournal(self.services, turn=self.turn.number, selected_model='model',
+            policy='owned policy', context_update='UTC '+str(self.turn.number), origin=self.origin,
+            scope=self.turn.invocation_scope, account_binding=self.account)
+        journal.bind_input(thread={'id':'synthetic-thread','turns':[]}, text=journal.user)
+        return journal
+
+    def raw(self, journal):
+        if self.provider == 'anthropic':
+            return {'model':'model','messages':[], 'tools':[], 'system':'native harness', 'stream':True}
+        return {'model':'model','input':[{'role':'user','content':[{'type':'input_text','text':journal.user}]}],
+                'tools':[], 'stream':True}
+
+    def assemble(self, journal):
+        if self.provider == 'anthropic':
+            receipt = {'binding':journal.input_binding,'count':1,'origin':{'kind':'sdk'},
+                       'text':journal.user_text,'forbidden':[]}
+            body = journal.assemble(self.raw(journal), input_receipt=receipt, account_binding=self.account)
+            journal.admit_request(journal._snapshot().digest)
+            return body
+        body = journal.assemble(self.raw(journal)); journal.admit()
+        return body
+
+    def seed(self, *, admitted=False, defect=None, mixed=False, recorded_result=None):
+        from packages.agent.runner import _InvocationLedger
+        from packages.domain_api.invocation_channel import Authority, binding_for, execution_id
+        self.begin_turn(1)
+        journal = self.journal(); self.assemble(journal)
+        calls = [copy.deepcopy(CALL)]
+        if defect == 'typed_args':
+            calls[0]['arguments']['country'] = 1
+        if mixed:
+            calls.append({**copy.deepcopy(CALL), 'call_id':'host-2'})
+        if self.provider == 'anthropic':
+            output = [copy.deepcopy(OPAQUE), *[{'type':'tool_use','id':c['call_id'],
+                       'name':c['name'],'input':c['arguments']} for c in calls]]
+            response = {'id':'response','type':'message','role':'assistant','model':'model',
+                        'content':output,'stop_reason':'tool_use','stop_sequence':None,'usage':{}}
+        else:
+            output = [{'type':'reasoning','id':'reasoning-id','summary':[], 'encrypted_content':'inert+/='},
+                      *[{'type':'function_call','id':'item-'+c['call_id'],'call_id':c['call_id'],
+                         'name':c['name'],'arguments':json.dumps(c['arguments']), 'status':'completed'} for c in calls]]
+            response = {'id':'response','object':'response','status':'completed','model':'model','output':output}
+        journal.capture(response)
+        self.output = copy.deepcopy(output)
+        ledger = _InvocationLedger(self.store, self.turn)
+        authority = Authority(scope=self.turn.invocation_scope, ledger=ledger)
+        certified = authority.seal(.1)
+        if admitted or mixed:
+            call = calls[-1]
+            binding = binding_for(self.turn.invocation_scope, call['call_id'])
+            identity = execution_id(binding)
+            begin = {'version':1,'phase':'begin','execution_id':identity,'binding':binding,
+                     'name':call['name'],'arguments':call['arguments']}
+            ledger.commit(begin)
+            ledger.commit({**begin,'phase':'result','result':recorded_result,
+                           'outcome':'uncertain' if recorded_result is None else 'completed'})
+            certified['admitted'] = [identity]
+        saved = self.store.records(self.cid)
+        seal = {'version':1, **certified, 'through_seq':saved[-1]['seq']}
+        self.store.append(self.cid, 1, 'admission_seal', launch_id=self.turn.launch_id, seal=seal)
+        saved = self.store.records(self.cid)
+        end = {'seq':saved[-1]['seq']+1,'turn':1,'type':'end','status':'cancelled'}
+        saved.append(end)
+        if defect == 'wrong_conversation':
+            saved[-2]['seal']['scope']['conversation_id'] = 'other'
+        elif defect == 'wrong_launch':
+            saved[-2]['launch_id'] = 'other'
+        elif defect == 'recovered':
+            end['recovered'] = True
+        elif defect == 'missing_seal':
+            saved.pop(-2); end['seq'] -= 1
+        elif defect in ('wrong_args','typed_args'):
+            saved[2]['segment']['response']['public'][0]['arguments']['country'] = True
+        elif defect == 'capture_gap':
+            saved[2]['segment']['complete'] = False
+        elif defect == 'missing_result':
+            saved[:] = [r for r in saved if r['type'] != 'tool_result']
+            for seq, record in enumerate(saved, 1):
+                record['seq'] = seq
+            saved[-2]['seal']['through_seq'] = saved[-3]['seq']
+        end['history_evidence'] = history_evidence(saved, turn=1, source_id='original-incomplete',
+            complete=False, segment_sequences=journal.sequences)
+        self.write_records(saved)
+        self.original = copy.deepcopy(saved)
+        self.begin_turn(2)
+        self.before = self.store.records(self.cid)
+
+    def write_records(self, records):
+        path = self.store._dir(self.cid) / 'turns.jsonl'
+        path.write_text(''.join(json.dumps(r)+'\n' for r in records))
+
+    def snapshot(self):
+        return self.services.refresh_snapshot(provider=self.provider, wire_format=self.wire_format)
+
+    def test_sealed_exclusion_imports_once_with_real_runner_callbacks_and_exact_opaque(self):
+        from packages.domain_api.errors import not_started_summary
+        self.seed()
+        journal = self.journal(); body = self.assemble(journal)
+        snapshot = self.snapshot()
+        self.assertTrue(snapshot.complete)
+        calls = [e for e in snapshot.public_history if e['type']=='tool_call']
+        results = [e for e in snapshot.public_history if e['type']=='tool_result']
+        self.assertEqual(calls, [{'turn':1, **CALL}])
+        self.assertEqual(results, [{'turn':1,'type':'tool_result','call_id':'host-1',
+                                   'result':not_started_summary(),'outcome':'cancelled'}])
+        items = body['messages'] if self.provider == 'anthropic' else body['input']
+        if self.provider == 'anthropic':
+            self.assertEqual(items[2]['content'], self.output)
+        else:
+            self.assertEqual(items[2:4], self.output)
+        self.assertEqual(self.store.records(self.cid)[:len(self.before)], self.before)
+        self.assertEqual([r['type'] for r in self.store.records(self.cid)[len(self.before):]],
+                         ['history_import','history_evidence'])
+        before = self.store.records(self.cid)
+        self.assemble(self.journal())
+        self.assertEqual(self.store.records(self.cid), before)
+        for private in ('invocation_scope','admission_seal','execution_id',self.turn.launch_id):
+            self.assertNotIn(private, json.dumps(body))
+            self.assertNotIn(private, json.dumps(snapshot.public_history))
+        self.effects.assert_not_called()
+
+    def test_initial_invalid_seal_or_capture_refuses_without_append(self):
+        for defect in ('wrong_conversation','wrong_launch','recovered','missing_seal','wrong_args','typed_args','capture_gap'):
+            with self.subTest(defect=defect):
+                case = type(self)(); case.setUp()
+                try:
+                    case.seed(defect=defect)
+                    with case.assertRaises(NativeHistoryUnavailable):case.journal()
+                    case.assertEqual(case.store.records(case.cid), case.before)
+                    case.effects.assert_not_called()
+                finally:case.doCleanups()
+
+    def test_admitted_uncertainty_is_not_reclassified(self):
+        self.seed(admitted=True)
+        with self.assertRaises(NativeHistoryUnavailable):self.journal()
+        self.assertEqual(self.store.records(self.cid), self.before)
+        result = next(e for e in self.snapshot().public_history if e['type']=='tool_result')
+        self.assertEqual((result['outcome'],result['result']), ('uncertain',None))
+
+    def test_admitted_begin_without_terminal_record_remains_unknown_and_refused(self):
+        self.seed(admitted=True, defect='missing_result')
+        self.assertFalse(any(r['type']=='tool_result' for r in self.original))
+        with self.assertRaises(NativeHistoryUnavailable):self.journal()
+        self.assertEqual(self.store.records(self.cid), self.before)
+        projected = next(e for e in self.snapshot().public_history if e['type']=='tool_result')
+        self.assertEqual((projected['outcome'],projected['result']), ('uncertain',None))
+        self.effects.assert_not_called()
+
+    def test_mixed_admitted_unknown_is_preserved_beside_excluded_call(self):
+        self.seed(mixed=True)
+        self.assemble(self.journal())
+        results = {e['call_id']:e for e in self.snapshot().public_history if e['type']=='tool_result'}
+        self.assertEqual((results['host-2']['outcome'],results['host-2']['result']), ('uncertain',None))
+        self.assertEqual(results['host-1']['result']['error'], 'not_started')
+        self.effects.assert_not_called()
+
+    def test_recorded_typed_result_preserved_and_changed_boolean_refused(self):
+        from dataclasses import replace
+        from unittest.mock import patch
+        from packages.agent.context import history_digest
+        value = {'count':1,'flag':True}
+        self.seed(mixed=True, recorded_result=value)
+        snapshot = self.snapshot()
+        data = json.loads(snapshot.payload)
+        next(e for e in data['public_history'] if e['type']=='tool_result')['result']['count'] = True
+        altered = replace(snapshot,payload=json.dumps(data).encode())
+        with patch.object(self.runner, '_native_snapshot', return_value=altered):
+            with self.assertRaises(NativeHistoryUnavailable):self.journal()
+        self.assertEqual(self.store.records(self.cid),self.before)
+        self.assemble(self.journal())
+        result = next(e for e in self.snapshot().public_history if e.get('call_id')=='host-2' and e['type']=='tool_result')
+        self.assertEqual(history_digest(result['result']),history_digest(value))
+        self.assertIs(type(result['result']['count']),int)
+        self.assertIs(type(result['result']['flag']),bool)
+        self.effects.assert_not_called()
+
+    def test_callback_failure_keeps_import_and_refuses_retry(self):
+        from unittest.mock import patch
+        self.seed()
+        with patch.object(self.runner, '_attest_native_history', side_effect=ValueError('fixture')):
+            with self.assertRaises(NativeHistoryUnavailable):self.journal()
+        after = self.store.records(self.cid)
+        self.assertEqual(after[-1]['type'], 'history_import')
+        with self.assertRaises(NativeHistoryUnavailable):self.journal()
+        self.assertEqual(self.store.records(self.cid), after)
+
+    def test_wrong_supersession_appends_unusable_evidence_and_refuses(self):
+        from unittest.mock import patch
+        self.seed()
+        original = self.runner._attest_native_history
+        def wrong(*args, **kwargs):
+            return original(*args, **{**kwargs, 'supersedes':1})
+        with patch.object(self.runner, '_attest_native_history', side_effect=wrong):
+            with self.assertRaises(NativeHistoryUnavailable):self.journal()
+        self.assertEqual(self.store.records(self.cid)[-1]['type'], 'history_evidence')
+        self.assertIn('turn:1:conflicting_evidence', self.snapshot().issues)
+
+    def test_prior_later_evidence_refuses(self):
+        self.seed()
+        self.services.attest_history(target_turn=1,source_id='previous-attempt',complete=False,
+            segment_sequences=(3,),supersedes=self.original[-1]['seq'])
+        before = self.store.records(self.cid)
+        with self.assertRaises(NativeHistoryUnavailable):self.journal()
+        self.assertEqual(self.store.records(self.cid), before)
+
+    def test_mutated_seal_invalidates_reconciled_snapshot(self):
+        self.seed(); self.journal()
+        records = self.store.records(self.cid)
+        next(r for r in records if r['type']=='admission_seal')['seal']['drained'] = False
+        self.write_records(records)
+        with self.assertRaises(ValueError):self.snapshot()
+        with self.assertRaises(NativeHistoryUnavailable):self.journal()
+
+    def test_required_opaque_still_refuses_unknown_account_after_reconciliation(self):
+        self.seed()
+        self.account = None
+        with self.assertRaises(NativeHistoryUnavailable):self.assemble(self.journal())
+        self.assertEqual(self.store.records(self.cid)[2], self.original[2])
+        self.effects.assert_not_called()
+
+    def test_mutated_capture_ref_refuses_before_callbacks(self):
+        from dataclasses import replace
+        from unittest.mock import patch
+        self.seed()
+        snapshot = self.snapshot()
+        data = json.loads(snapshot.payload)
+        next(r for r in data['source_records'] if r['type']=='private_segment')['digest'] = '0'*64
+        altered = replace(snapshot, payload=json.dumps(data).encode())
+        with patch.object(self.runner, '_native_snapshot', return_value=altered):
+            with self.assertRaises(NativeHistoryUnavailable):self.journal()
+        self.assertEqual(self.store.records(self.cid), self.before)
+
+    def test_separate_consumer_receives_not_started_once_through_production_gateway(self):
+        import http.client
+        import http.server
+        import threading
+        from urllib.parse import urlsplit
+        from packages.agent.api import wire
+        from packages.agent.runtimes.base import TurnContext
+        from packages.agent.runtimes.native_gateway import NativeGateway
+        from packages.agent.runtimes.native_identity import account_binding
+        from packages.agent.tests.test_native_protocol import frame
+        from packages.domain_api.errors import not_started_summary
+        observed = []
+        if self.provider == 'anthropic':
+            payload = b''.join([
+                frame('message_start', message={'id':'done','type':'message','role':'assistant',
+                      'model':'model','content':[],'stop_reason':None,'usage':{}}),
+                frame('content_block_start', index=0,content_block={'type':'text','text':'Done.'}),
+                frame('content_block_stop', index=0),
+                frame('message_delta', delta={'stop_reason':'end_turn','stop_sequence':None}),
+                frame('message_stop')])
+        else:
+            from packages.agent.tests.test_codex_gateway import events, message
+            payload = b''.join(events([message()]))
+        class Consumer(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):pass
+            def do_POST(self):
+                observed.append(json.loads(self.rfile.read(int(self.headers['Content-Length']))))
+                self.send_response(200); self.send_header('Content-Type','text/event-stream')
+                self.end_headers(); self.wfile.write(payload)
+        server = http.server.ThreadingHTTPServer(('127.0.0.1',0), Consumer)
+        thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
+        self.addCleanup(thread.join, 2)
+        self.addCleanup(server.server_close); self.addCleanup(server.shutdown)
+        self.origin = 'http://127.0.0.1:'+str(server.server_port)
+        metadata = {'user_id':json.dumps({'account_uuid':'11111111-1111-4111-8111-111111111111'})}
+        self.account = account_binding({'metadata':metadata}, self.origin)
+        self.seed()
+        context = TurnContext(self.cid,2,self.root,self.root/'private','fixture-sink','fixture-token',
+                              native_services=self.services)
+        if self.provider == 'anthropic':
+            gateway = NativeGateway(context,upstream=self.origin,selected_model='model',
+                                    policy='owned policy',context_update='UTC 2')
+        else:
+            from packages.agent.runtimes.codex_gateway import CodexGateway
+            gateway = CodexGateway(context,upstream=self.origin,selected_model='model',
+                policy='owned policy',context_update='UTC 2',account_binding=self.account)
+            gateway.journal.bind_input(thread={'id':'thread','turns':[]},text='second user')
+        self.addCleanup(gateway.close)
+        def post(path, body, headers):
+            endpoint = urlsplit(gateway.address)
+            conn = http.client.HTTPConnection(endpoint.hostname,endpoint.port,timeout=3)
+            try:
+                conn.request('POST',path,body=body,headers={'Content-Type':'application/json',**headers})
+                reply = conn.getresponse(); data = reply.read()
+                self.assertEqual(reply.status,200)
+                return data
+            finally:conn.close()
+        raw = self.raw(gateway.journal)
+        if self.provider == 'anthropic':
+            raw['metadata'] = metadata
+            receipt = {'binding':gateway.journal.input_binding,'count':1,'origin':{'kind':'sdk'},
+                       'text':'second user','forbidden':[]}
+            reply = post('/assemble',json.dumps({'source':{'compose':True,'context':True,'input':receipt},'raw':raw}),
+                         {'x-pa-bridge':gateway._token})
+            post('/v1/messages',json.loads(reply)['body'],{})
+        else:
+            post('/v1/responses',json.dumps(raw),{'x-pa-native':gateway._token})
+        self.assertEqual(len(observed),1)
+        body = observed[0]
+        items = body['messages'] if self.provider == 'anthropic' else body['input']
+        # Store snapshots canonicalize object keys before wire.result_text.
+        # Assert those exact bytes, without normalizing the observed body.
+        canonical = json.loads(json.dumps(not_started_summary(), sort_keys=True))
+        result = {'type':'tool_result','call_id':'host-1','result':canonical,'outcome':'cancelled'}
+        if self.provider == 'anthropic':
+            self.assertEqual(items[2]['content'],self.output)
+            outcomes = [b for m in items if isinstance(m.get('content'),list) for b in m['content'] if b.get('type')=='tool_result']
+            self.assertEqual(outcomes,[{'type':'tool_result','tool_use_id':'host-1','content':wire.result_text(result),'is_error':True}])
+        else:
+            self.assertEqual(items[2:4],self.output)
+            self.assertEqual([i for i in items if i.get('type')=='function_call_output'],
+                             [{'type':'function_call_output','call_id':'host-1','output':wire.result_text(result)}])
+        for private in ('admission_seal','invocation_scope','execution_id','account_uuid'):
+            self.assertNotIn(private,json.dumps(body))
+        self.assertEqual(self.store.records(self.cid)[:len(self.before)],self.before)
+        self.effects.assert_not_called()
+
+
 if __name__=="__main__":
     unittest.main()
