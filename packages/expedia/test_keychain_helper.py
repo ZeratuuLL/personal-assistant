@@ -379,7 +379,8 @@ class SessionTests(Workspace):
         self.assertEqual((caught.exception.reply, caught.exception.code), ({'status': 'closed'}, 0))
 
     def test_open_refuses_invalid_profiles_and_lock_roots_without_creating_anything(self):
-        for profile in ('', 'Main', '../main', 'a/b', 'a' * 33, 'main\n', 7, None):
+        for profile in ('', 'Main', '../main', 'a/b', 'a' * 33, 'main\n', '.', '..', '.main', 'main.', 'a..b',
+                        'lifeng.wei\n', 'a' * 16 + '.' + 'b' * 16, 7, None):
             self.assertEqual(self.stops(self.session(), {'op': 'open', 'profile': profile, 'lock_root': self.lock_root}),
                              {'status': 'error'})
         for lock_root in ('profiles', '', self.lock_root + '/../profiles', self.lock_root + '/', 7, None,
@@ -398,6 +399,13 @@ class SessionTests(Workspace):
         self.assertFalse(os.get_inheritable(session.lock))
         self.stops(session, {'op': 'close'})
         self.assertTrue(self.lock_path.exists())
+
+    def test_a_dotted_profile_has_its_own_lock_file_and_keychain_account(self):
+        session = self.opened('lifeng.wei')
+        self.assertTrue(self.lock_path.with_name('lifeng.wei.lock').is_file())
+        self.assertFalse(self.lock_path.exists())
+        self.assertEqual(session.handle({'op': 'enroll', 'contact': CONTACT})['status'], 'written')
+        self.assertEqual(list(self.store.items), [(SERVICE, 'lifeng.wei')])
 
     def test_existing_loose_lock_directories_and_file_are_made_private(self):
         self.lock_path.parent.mkdir(parents=True)

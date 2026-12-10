@@ -751,7 +751,8 @@ test("the readiness line is fixed text and the validated profile name; an invali
     "Enter the Expedia verification code for profile 'main' in the dialog on this Mac. This request will resume automatically; press Cancel in the dialog to cancel.",
   );
   assert.equal(verificationReadyLine("work_2-b").startsWith("Enter the Expedia verification code for profile 'work_2-b' "), true);
-  for (const profile of ["", "Main", "a b", "x'; rm", "a".repeat(33), "main\n", undefined as unknown as string]) {
+  assert.equal(verificationReadyLine("lifeng.wei").startsWith("Enter the Expedia verification code for profile 'lifeng.wei' "), true);
+  for (const profile of ["", "Main", "a b", "x'; rm", "a".repeat(33), "main\n", ".", "..", ".main", "main.", "a..b", "lifeng.wei\n", "a".repeat(16) + "." + "b".repeat(16), undefined as unknown as string]) {
     assert.throws(() => verificationReadyLine(profile), (error) => failureKind(error) === "invalid-request");
     const world = new World();
     await rejects(searchStays(profile, STAYS_REQUEST, world.options()), "invalid-request", "invalid-profile");

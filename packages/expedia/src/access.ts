@@ -27,7 +27,8 @@ import type {
 export const DIALOG_WINDOW_MS = 600_000;
 const BUSY_RETRY_MS = 1_000;
 const BUSY_WAIT_MS = 30_000;
-const PROFILE_PATTERN = /^[a-z0-9_-]{1,32}$/;
+// 1-32 characters: segments of a-z, 0-9, _ or -, joined by single dots (never leading, trailing or doubled).
+const PROFILE_PATTERN = /^(?=.{1,32}$)[a-z0-9_-]+(?:\.[a-z0-9_-]+)*$/;
 
 /** Every failure of this package's access functions is one of these; see `failureKind`. */
 export type AccessFailureKind =

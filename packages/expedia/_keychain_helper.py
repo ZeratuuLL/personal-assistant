@@ -42,7 +42,8 @@ LEASE_SECONDS = 900
 # Generations stay exact in the JavaScript caller.
 MAX_GENERATION = 2 ** 53 - 1
 
-_PROFILE = re.compile(r'[a-z0-9_-]{1,32}')
+# 1-32 characters: segments of a-z, 0-9, _ or -, joined by single dots. Always used with fullmatch.
+_PROFILE = re.compile(r'(?=.{1,32}\Z)[a-z0-9_-]+(?:\.[a-z0-9_-]+)*')
 _CONTACT = re.compile(r'[^\s@]+@[^\s@]+\.[^\s@]+')
 _TOKEN = re.compile(r'[\x21-\x7e]{1,4096}')
 _TENANT = re.compile(r'[\x21-\x7e]{1,128}')

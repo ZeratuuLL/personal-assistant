@@ -492,11 +492,19 @@ describe("private record", () => {
     assert.deepEqual([saved_.stages, saved_.comparisons], [[], []]);
   });
 
+  it("records a dotted profile name", (t) => {
+    const root = folder(t);
+    assert.equal(startRecord({ tool: "flight", operation: "search", profile: "lifeng.wei" }, root).finish(), true);
+    assert.equal(saved(root)!.record.profile, "lifeng.wei");
+  });
+
   it("writes nothing for an invalid start", (t) => {
     const root = folder(t);
     for (const start of [
       { tool: "flight", operation: "search", profile: "Travel" },
       { tool: "flight", operation: "search", profile: "../x" },
+      { tool: "flight", operation: "search", profile: "lifeng..wei" },
+      { tool: "flight", operation: "search", profile: "lifeng.wei\n" },
       { tool: "train", operation: "search", profile: "p" },
       { tool: "hotel", operation: "book", profile: "p" },
     ]) {

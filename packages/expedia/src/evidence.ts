@@ -97,7 +97,7 @@ const STAGES: Record<AccessStage, true> = {
   "content-dispatched": true,
   "content-returned": true,
 };
-const PROFILE_PATTERN = /^[a-z0-9_-]{1,32}$/;
+const PROFILE_PATTERN = /^(?=.{1,32}$)[a-z0-9_-]+(?:\.[a-z0-9_-]+)*$/;
 const MAX_STAGES = 64;
 const MAX_COMPARISONS = 8;
 

@@ -139,6 +139,13 @@ describe("dialog transport", () => {
     assert.match(stub.record().script as string, /email address/);
   });
 
+  it("passes a dotted profile name as the one argument, never in the script", async () => {
+    const stub = stubCase("reply", "answer:123456\n");
+    assert.equal(await runDialog("code", options({ profile: "lifeng.wei" }), stub.launcher), "123456");
+    assert.deepEqual(stub.record().args, ["-", "lifeng.wei"]);
+    assert.doesNotMatch(stub.record().script as string, /lifeng/);
+  });
+
   it("bounds the dialog's own give-up time by the remaining shared window", async () => {
     const stub = stubCase("reply", "answer:1\n");
     await runDialog("code", options({ deadlineMs: later(4_500) }), stub.launcher);
@@ -214,6 +221,9 @@ describe("no dialog without a valid live request", () => {
   for (const [name, overrides, kind] of [
     ["an invalid profile", { profile: "../Owner" }, "invalid-input"],
     ["an uppercase profile", { profile: "Travel" }, "invalid-input"],
+    ["a profile with a doubled dot", { profile: "lifeng..wei" }, "invalid-input"],
+    ["a profile ending in a dot", { profile: "lifeng." }, "invalid-input"],
+    ["a profile ending in a newline", { profile: "lifeng.wei\n" }, "invalid-input"],
     ["a non-finite deadline", { deadlineMs: Number.NaN }, "invalid-input"],
     ["an already-aborted signal", { signal: AbortSignal.abort() }, "aborted"],
     ["an expired shared deadline", { deadlineMs: Date.now() - 1 }, "login-timeout"],

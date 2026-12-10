@@ -48,7 +48,7 @@ export class ExpediaPromptError extends Error {
 }
 
 export interface PromptOptions {
-  /** Expedia profile name (`[a-z0-9_-]{1,32}`), shown in the dialog text. */
+  /** Expedia profile name (1-32 characters: segments of a-z, 0-9, _ or -, joined by single dots), shown in the dialog text. */
   profile: string;
   /** Request cancellation; aborting closes the dialog and terminates its process. */
   signal: AbortSignal;
@@ -67,7 +67,7 @@ const PROMPTS: Record<PromptKind, { text: string; maxLength: number }> = {
   email: { text: "Enter the contact email address for Personal Assistant Expedia profile ", maxLength: 254 },
 };
 
-const PROFILE_PATTERN = /^[a-z0-9_-]{1,32}$/;
+const PROFILE_PATTERN = /^(?=.{1,32}$)[a-z0-9_-]+(?:\.[a-z0-9_-]+)*$/;
 const MAX_OUTPUT_BYTES = 1024;
 const ANSWER_PREFIX = "answer:";
 const DIALOG_ENV = { PATH: "/usr/bin:/bin", LANG: "en_US.UTF-8" };
