@@ -368,14 +368,31 @@ interface Segment {
 
 const trimmed = (value: unknown): string | undefined => (typeof value === "string" && value.trim() ? value.trim() : undefined);
 
+// The airline designator that leads a flight number: two characters with at
+// least one letter, or three letters, where the flight digits follow, directly
+// or after spaces or hyphens.
+const LEADING_DESIGNATOR = /^([A-Z][A-Z0-9]|[0-9][A-Z]|[A-Z]{3})(?=[\s-]*[0-9])/;
+
+/**
+ * The marketing carrier Expedia states for a segment: the carrier the segment
+ * supplies, else the designator that leads the segment's own flight number.
+ * The offer's airline is never used, since one offer may mix carriers. A
+ * segment with neither states no carrier, and so can match nothing shown.
+ */
+function statedCarrier(supplied: unknown, flightNumber: string | undefined): string | undefined {
+  if (supplied !== undefined && supplied !== null) return trimmed(supplied);
+  return flightNumber === undefined ? undefined : LEADING_DESIGNATOR.exec(flightNumber)?.[1];
+}
+
 function rawSegments(leg: unknown): Segment[] | undefined {
   if (!isRecord(leg) || !Array.isArray(leg.segments) || !leg.segments.length) return undefined;
   return leg.segments.map((s: unknown) => {
     if (!isRecord(s)) return {};
     const segment = s as unknown as RawSegment;
+    const flightNumber = trimmed(segment.flight_number);
     return {
-      carrier: trimmed(segment.carrier),
-      flightNumber: trimmed(segment.flight_number),
+      carrier: statedCarrier(segment.carrier, flightNumber),
+      flightNumber,
       from: str(segment.departure_airport),
       to: str(segment.arrival_airport),
       departure: time(segment.departure_time),

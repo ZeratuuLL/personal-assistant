@@ -443,6 +443,94 @@ describe("flight comparison", () => {
     assert.equal(flights(t, response, [option(oneWay, [fare(215, "USD", "https://www.expedia.com/f/a")])]).verdict, "match");
     assert.equal(flights(t, response, [option(a, [fare(215, "USD", "https://www.expedia.com/f/a")])]).verdict, "mismatch");
   });
+
+  // The shape the service sends: no carrier on a segment, an airline code on the
+  // offer, and flight numbers that already start with a designator.
+  const observed = (change: (segments: FlightResult["outbound"]["segments"]) => void = () => {}, over: Partial<FlightResult> = {}): FlightResult => {
+    const source = structuredClone(offer("a", over));
+    const segments = [...source.outbound.segments, ...(source.return?.segments ?? [])];
+    for (const s of segments) delete (s as { carrier?: string }).carrier;
+    change(segments);
+    return source;
+  };
+  // A display that states a carrier for each segment of the offer: one for all, or one per segment in order.
+  const claiming = (source: FlightResult, carrier: string | string[] = "AS"): FlightOption[] => {
+    const shown = option(source, [fare(215, "USD", "https://www.expedia.com/f/a")]);
+    [...shown.segments, ...(shown.returnSegments ?? [])].forEach((s, i) => (s.marketingAirline = typeof carrier === "string" ? carrier : carrier[i]!));
+    return [shown];
+  };
+
+  it("takes a segment's missing carrier from its own flight number", (t) => {
+    const source = observed();
+    const response = flightsResponse([source]);
+    const result = flights(t, response, claiming(source));
+    assert.deepEqual([result.verdict, result.matched, result.unmatched], ["match", 1, 0]);
+    const other = flights(t, response, claiming(source, ["AS", "UA", "AS", "AS"]));
+    assert.equal(other.verdict, "mismatch");
+    assert.equal(other.unmatchedByField.carrier, 1);
+    // A null carrier is missing too.
+    const nulled = observed((segments) => {
+      for (const s of segments) (s as { carrier: string | null }).carrier = null;
+    });
+    assert.equal(flights(t, flightsResponse([nulled]), claiming(nulled)).verdict, "match");
+    // A designator may end in a digit; the flight digits follow it.
+    const digit = observed((segments) => segments.forEach((s, i) => (s.flight_number = `X9${i + 1}0`)));
+    assert.equal(flights(t, flightsResponse([digit]), claiming(digit, "X9")).verdict, "match");
+    assert.equal(flights(t, flightsResponse([digit]), claiming(digit, "X")).verdict, "mismatch");
+    // Spaces or hyphens before the digits, a suffix letter and a long number still lead with the designator.
+    for (const number of ["AS 340", "AS-340", "AS340A", "AS34012"]) {
+      const varied = observed((segments) => (segments[1]!.flight_number = number));
+      assert.equal(flights(t, flightsResponse([varied]), claiming(varied)).verdict, "match", number);
+    }
+  });
+
+  it("keeps each segment's own designator where an offer mixes carriers", (t) => {
+    // On an outbound segment, then on a return segment.
+    for (const index of [1, 2]) {
+      const mixed = observed((segments) => (segments[index]!.flight_number = "UA200"));
+      const response = flightsResponse([mixed]);
+      const carriers = ["AS", "AS", "AS", "AS"];
+      carriers[index] = "UA";
+      const result = flights(t, response, claiming(mixed, carriers));
+      assert.deepEqual([result.verdict, result.matched, result.unmatched], ["match", 1, 0], String(index));
+      // The offer's airline is not the carrier of every segment.
+      const all = flights(t, response, claiming(mixed));
+      assert.deepEqual([all.verdict, all.matched, all.unmatched], ["mismatch", 0, 1], String(index));
+      assert.equal(all.unmatchedByField.carrier, 1, String(index));
+      // Nor does the other carrier belong to a different segment.
+      assert.equal(flights(t, response, claiming(mixed, [...carriers].reverse())).verdict, "mismatch", String(index));
+    }
+    // The offer's airline neither supplies nor overrides a segment's carrier.
+    for (const airline of [undefined, null, {}, { code: "" }, { code: "UA" }, { code: 12 }]) {
+      const source = observed(undefined, { airline: airline as unknown as FlightResult["airline"] });
+      const response = flightsResponse([source]);
+      const result = flights(t, response, claiming(source));
+      assert.deepEqual([result.verdict, result.matched, result.unmatched], ["match", 1, 0], String(JSON.stringify(airline)));
+      assert.equal(flights(t, response, claiming(source, "UA")).verdict, "mismatch", String(JSON.stringify(airline)));
+    }
+  });
+
+  it("keeps a carrier the segment supplies over its flight number's designator", (t) => {
+    const source = offer("a", { outbound: { ...a.outbound, stops: 0, segments: [segment("AS12", "SEA", "SFO", "2027-02-10T08:05", "2027-02-10T10:20", "QX")] }, return: undefined });
+    const response = flightsResponse([source]);
+    assert.equal(flights(t, response, [option(source, [fare(215, "USD", "https://www.expedia.com/f/a")])]).verdict, "match");
+    assert.equal(flights(t, response, claiming(source)).verdict, "mismatch");
+    // A supplied but blank carrier is not a missing one: the designator does not stand in.
+    const blank = observed((segments) => (segments[0]!.carrier = "  "));
+    assert.equal(flights(t, flightsResponse([blank]), claiming(blank)).verdict, "mismatch");
+  });
+
+  it("states no carrier for a flight number that leads with no designator", (t) => {
+    // A bare number, no digits, four letters, lower case, another separator.
+    for (const number of ["340", "AS", "ASXY340", "as340", "AS/340"]) {
+      // On an outbound segment, then on a return segment: one leg never vouches for the other.
+      for (const index of [1, 2]) {
+        const source = observed((segments) => (segments[index]!.flight_number = number));
+        const result = flights(t, flightsResponse([source]), claiming(source));
+        assert.deepEqual([result.verdict, result.matched, result.unmatched], ["mismatch", 0, 1], `${number} at ${index}`);
+      }
+    }
+  });
 });
 
 // --- Record ---
