@@ -67,10 +67,24 @@ export function toRequest(query: ExpediaQuery, filters: Filters = {}): SearchFli
   };
 }
 
-const fail = (): never => { throw new FlightError('UNEXPECTED_RESPONSE'); };
+/** Which response check rejected the mapping. A fixed label per check; never a provider value. */
+export type ExpediaFlightMappingReason =
+  | 'envelope' | 'synthetic' | 'results' | 'warnings' | 'party' | 'offer' | 'trip-shape'
+  | 'leg' | 'leg-segments' | 'leg-duration' | 'leg-stops' | 'segment' | 'airport'
+  | 'time-text' | 'time-format' | 'time-date' | 'carrier' | 'flight-number'
+  | 'connection' | 'layover' | 'cabin' | 'price';
+/**
+ * The UNEXPECTED_RESPONSE raised by `toResult`, with the same public code, message
+ * and exit code. `reason` is for private diagnostics only.
+ */
+export class ExpediaFlightMappingError extends FlightError {
+  constructor(readonly reason: ExpediaFlightMappingReason) { super('UNEXPECTED_RESPONSE'); }
+}
+
+const fail = (reason: ExpediaFlightMappingReason): never => { throw new ExpediaFlightMappingError(reason); };
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
-const text = (value: unknown): string => typeof value === 'string' && value.trim() ? value.trim() : fail();
-const airport = (value: unknown): string => typeof value === 'string' && /^[A-Z]{3}$/.test(value) ? value : fail();
+const text = (value: unknown, reason: ExpediaFlightMappingReason): string => typeof value === 'string' && value.trim() ? value.trim() : fail(reason);
+const airport = (value: unknown): string => typeof value === 'string' && /^[A-Z]{3}$/.test(value) ? value : fail('airport');
 const positive = (value: unknown): number | undefined => typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
 const currencyCode = (value: unknown): string | undefined => typeof value === 'string' && /^[A-Z]{3}$/.test(value) ? value : undefined;
 
@@ -80,9 +94,9 @@ interface LocalTime { stamp: string; offset?: string }
 // validate it and to measure layovers.
 function localTime(value: string): LocalTime {
   const m = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})(?::00(?:\.0+)?)?([+-]\d{2}:\d{2})?$/.exec(value);
-  if (!m) return fail();
+  if (!m) return fail('time-format');
   const stamp = `${m[1]}:00`;
-  if (!Number.isFinite(Date.parse(`${stamp}Z`)) || new Date(`${stamp}Z`).toISOString().slice(0, 19) !== stamp) fail();
+  if (!Number.isFinite(Date.parse(`${stamp}Z`)) || new Date(`${stamp}Z`).toISOString().slice(0, 19) !== stamp) fail('time-date');
   return m[2] ? { stamp, offset: m[2] } : { stamp };
 }
 function minutesBetween(from: LocalTime, to: LocalTime): number {
@@ -92,24 +106,26 @@ function minutesBetween(from: LocalTime, to: LocalTime): number {
 
 interface MappedLeg { segments: FlightSegment[]; durationMinutes: number; layoverMinutes: number[] }
 function mapLeg(leg: FlightLeg | undefined): MappedLeg {
-  if (!isRecord(leg) || !Array.isArray(leg.segments) || !leg.segments.length) return fail();
-  if (!Number.isSafeInteger(leg.duration_minutes) || leg.duration_minutes < 0 || leg.stops !== leg.segments.length - 1) fail();
+  if (!isRecord(leg)) return fail('leg');
+  if (!Array.isArray(leg.segments) || !leg.segments.length) return fail('leg-segments');
+  if (!Number.isSafeInteger(leg.duration_minutes) || leg.duration_minutes < 0) fail('leg-duration');
+  if (leg.stops !== leg.segments.length - 1) fail('leg-stops');
   const segments: FlightSegment[] = [], layoverMinutes: number[] = [];
   let previous: { destination: string; arrival: LocalTime } | undefined;
   for (const s of leg.segments) {
-    if (!isRecord(s)) fail();
+    if (!isRecord(s)) fail('segment');
     const origin = airport(s.departure_airport), destination = airport(s.arrival_airport);
-    const departure = text(s.departure_time), arrival = text(s.arrival_time);
+    const departure = text(s.departure_time, 'time-text'), arrival = text(s.arrival_time, 'time-text');
     const departs = localTime(departure), arrives = localTime(arrival);
     if (previous) {
       // A layover is only meaningful, and its clocks only comparable, at one airport.
-      if (previous.destination !== origin) fail();
+      if (previous.destination !== origin) fail('connection');
       const layover = minutesBetween(previous.arrival, departs);
-      if (!Number.isSafeInteger(layover) || layover < 0) fail();
+      if (!Number.isSafeInteger(layover) || layover < 0) fail('layover');
       layoverMinutes.push(layover);
     }
     previous = { destination, arrival: arrives };
-    segments.push({ marketingAirline: text(s.carrier), flightNumber: text(s.flight_number), origin, destination, departure, arrival });
+    segments.push({ marketingAirline: text(s.carrier, 'carrier'), flightNumber: text(s.flight_number, 'flight-number'), origin, destination, departure, arrival });
   }
   return { segments, durationMinutes: leg.duration_minutes, layoverMinutes };
 }
@@ -119,11 +135,11 @@ function money(amount: number, currency: string | undefined): string {
 }
 
 function mapFare(result: FlightResult, request: SearchFlightsRequest, responseCurrency: unknown): Fare {
-  const product = text(result.cabin_class);
+  const product = text(result.cabin_class, 'cabin');
   const cabin = product.toUpperCase().replace(/[\s-]+/g, '_');
   const basicExcluded = request.filters?.exclude_basic_economy === true;
   const tier = cabin === 'FIRST' ? 'First' : cabin === 'PREMIUM_ECONOMY' || (cabin === 'ECONOMY' && basicExcluded) ? 'Main' : undefined;
-  if (result.price !== undefined && result.price !== null && !isRecord(result.price)) fail();
+  if (result.price !== undefined && result.price !== null && !isRecord(result.price)) fail('price');
   const price = result.price ?? undefined;
   const cash = positive(price?.amount_per_person), total = positive(price?.amount_total);
   const currency = currencyCode(price?.currency) ?? currencyCode(responseCurrency);
@@ -160,15 +176,19 @@ function safeLink(value: unknown): string | undefined {
  * Maps one Expedia response to complete itineraries: one option and one fare per
  * offer, with return legs on `returnSegments`. `request` must be the exact
  * object sent. Synthetic data, malformed offers or a trip shape that contradicts
- * the request throw UNEXPECTED_RESPONSE; an empty result throws NO_RESULTS.
+ * the request throw UNEXPECTED_RESPONSE as an ExpediaFlightMappingError naming
+ * the failed check; an empty result throws NO_RESULTS.
  */
 export function toResult(response: SearchFlightsResponse, request: SearchFlightsRequest, searchedAt = new Date().toISOString()): ExpediaMapped {
-  if (!isRecord(response) || response.synthetic === true || !Array.isArray(response.results)) return fail();
-  if (response.warnings !== undefined && (!Array.isArray(response.warnings) || response.warnings.some(w => typeof w !== 'string'))) fail();
-  if (isRecord(response.party) && (response.party.adults !== request.adults || response.party.children || response.party.infants_lap || response.party.infants_seat)) fail();
+  if (!isRecord(response)) return fail('envelope');
+  if (response.synthetic === true) return fail('synthetic');
+  if (!Array.isArray(response.results)) return fail('results');
+  if (response.warnings !== undefined && (!Array.isArray(response.warnings) || response.warnings.some(w => typeof w !== 'string'))) fail('warnings');
+  if (isRecord(response.party) && (response.party.adults !== request.adults || response.party.children || response.party.infants_lap || response.party.infants_seat)) fail('party');
   if (!response.results.length) throw new FlightError('NO_RESULTS');
   const outbound = response.results.map((result): FlightOption => {
-    if (!isRecord(result) || (request.return_date ? !isRecord(result.return) : (result.return ?? undefined) !== undefined)) return fail();
+    if (!isRecord(result)) return fail('offer');
+    if (request.return_date ? !isRecord(result.return) : (result.return ?? undefined) !== undefined) return fail('trip-shape');
     const out = mapLeg(result.outbound);
     const back = request.return_date ? mapLeg(result.return) : undefined;
     return {
