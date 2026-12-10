@@ -45,7 +45,7 @@ from packages.agent import procs  # noqa: E402
 from packages.agent.context import NativeHistoryUnavailable, history_digest, private_segment  # noqa: E402
 from packages.agent.runtimes.base import CatalogModel, Final, Launch, Native, NativeCapture, Text  # noqa: E402
 from packages.domain_api.invoke import loader_definition  # noqa: E402
-from stub_runtime import (BRIDGE_CONFIG, FIXTURE_STATE_SIGNATURE, bridge_json,  # noqa: E402
+from stub_runtime import (BRIDGE_CONFIG, FIXTURE_STATE_SIGNATURE, RECOVERY_SLEEP, bridge_json,  # noqa: E402
                           bridge_message, bridge_request, fixture_state_block, write_bridge_json)
 
 WORK_ROOT = REPO / ".dev" / "agent-tests"
@@ -646,6 +646,70 @@ class ManagedHistoryBridgeStubRuntime(BridgeStubRuntime):
         return super().launch(model, effort, native, context)
 
 
+RECOVERY_FIXTURE_SOURCE = "stub-fixture:recovery-pre-input:"
+
+
+class RecoverySourceBridgeStubRuntime(BridgeStubRuntime):
+    """Reconcile only the independently observed, closed pre-input recovery probe."""
+
+    def launch(self, model, effort, native, context):
+        services = context.native_services
+        if services is None:
+            raise NativeHistoryUnavailable()
+        snapshot = services.refresh_snapshot(**STUB_BRIDGE_PAIR)
+        if not snapshot.complete:
+            if native or context.turn != 2 or snapshot.issues != ("turn:1:capture_evidence_missing",):
+                raise NativeHistoryUnavailable()
+            try:
+                path = Path(os.environ["STUB_DIR"]) / "recovery-source" / f"{context.conversation_id}.json"
+                receipt = json.loads(path.read_text())
+                control = receipt["control"]
+                child = receipt["child"]
+                [launch] = [record for record in snapshot.source_records
+                            if record["turn"] == 1 and record["type"] == "launch"]
+                expected_launch = {"seq": launch["seq"], "turn": 1, "type": "launch",
+                                   "argv": list(RECOVERY_SLEEP), "model": control["model"],
+                                   "effort": control["effort"], "child": child}
+                expected_history = [{"turn": 1, "type": "user", "text": control["user"]},
+                                    {"turn": 1, "type": "turn_end", "status": "interrupted"}]
+                if (control["conversation_id"] != context.conversation_id or control["turn"] != 1
+                        or receipt["entered_model"] is not False or receipt["argv"] != list(RECOVERY_SLEEP)
+                        or procs.owned(child) or launch["digest"] != history_digest(expected_launch)
+                        or bridge_json(snapshot.public_history) != bridge_json(expected_history)
+                        or snapshot.source_private_segments):
+                    raise NativeHistoryUnavailable()
+            except (OSError, KeyError, ValueError, TypeError) as error:
+                raise NativeHistoryUnavailable() from error
+            services.attest_history(target_turn=1, source_id=RECOVERY_FIXTURE_SOURCE + history_digest(receipt),
+                                    complete=True, segment_sequences=())
+        return super().launch(model, effort, native, context)
+
+
+def recovery_fixture_sleeper(workspace, conversation_id, user, model, effort):
+    """Start the foreign probe, which records its pre-input phase and execs sleep."""
+    control = {"conversation_id": conversation_id, "turn": 1, "user": user, "model": model, "effort": effort}
+    process = subprocess.Popen([sys.executable, str(STUB_SCRIPT), "stub-one", "--recovery-sleeper"],
+                               cwd=REPO, env={"STUB_DIR": str(workspace.stub_dir), "PYTHONDONTWRITEBYTECODE": "1"},
+                               stdin=subprocess.PIPE, encoding="utf-8", process_group=0)
+    try:
+        with process.stdin as stream:
+            stream.write(bridge_json(control))
+
+        def sleeping():
+            if process.poll() is not None:
+                raise AssertionError("recovery fixture exited before entering sleep")
+            command = subprocess.run(["/bin/ps", "-p", str(process.pid), "-o", "comm="],
+                                     capture_output=True, text=True, timeout=1).stdout.strip()
+            return Path(command).name == Path(RECOVERY_SLEEP[0]).name
+
+        wait_until(sleeping, "the recovery fixture to exec sleep", timeout=5)
+    except BaseException:
+        process.kill()
+        process.wait()
+        raise
+    return process
+
+
 NEUTRAL = (FixedStubRuntime("stub-one", "stub-one"), FixedStubRuntime("stub-two", "stub-two"),
            FixedStubRuntime("stub-missing", "stub-never-installed"))
 # The neutral names again, ``stub-two`` and its models taking efforts that ``stub-one`` does not.
@@ -667,9 +731,10 @@ BRIDGE = (BridgeStubRuntime("stub-one", "stub-one"), BridgeStubRuntime("stub-two
 BRIDGE_MANAGED = (*(ManagedHistoryBridgeStubRuntime(name, name) for name in MANAGED_FIXTURE_COMPATIBLE),
                   NEUTRAL[2], ManagedSourceStubRuntime())
 BRIDGE_LEGACY = (LegacySourceBridgeStubRuntime("stub-one", "stub-one"), *BRIDGE[1:])
+BRIDGE_RECOVERY = (RecoverySourceBridgeStubRuntime("stub-one", "stub-one"), *BRIDGE[1:])
 SETS = {"neutral": NEUTRAL, "wide": WIDE, "catalog": CATALOG, "seed": SEED,
         "managed": (*NEUTRAL, ManagedStubRuntime()), "bridge": BRIDGE, "bridge-managed": BRIDGE_MANAGED,
-        "bridge-legacy": BRIDGE_LEGACY}
+        "bridge-legacy": BRIDGE_LEGACY, "bridge-recovery": BRIDGE_RECOVERY}
 SET_SETTING = "PA_AGENT_KIT_SET"
 # JSON object of attributes to set on the server's catalog module before it serves, such as a shorter deadline.
 CATALOG_TUNING_SETTING = "PA_AGENT_KIT_CATALOG_TUNING"

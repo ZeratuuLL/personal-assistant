@@ -75,6 +75,7 @@ def emit(**line) -> None:
 
 
 BRIDGE_CONFIG = "PA_STUB_BRIDGE_CONFIG"
+RECOVERY_SLEEP = ("/bin/sleep", "300")
 FIXTURE_STATE_SIGNATURE = "synthetic-stub-session-v1"
 
 
@@ -281,11 +282,31 @@ def managed_receipt(name: str) -> int:
     return 0
 
 
+def recovery_sleeper(stub_dir: Path) -> int:
+    """Observe the closed pre-input probe between receiving control and execing sleep."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+    from packages.agent import procs
+
+    control = json.load(sys.stdin)
+    if uuid.UUID(hex=control["conversation_id"]).hex != control["conversation_id"] or control["turn"] != 1:
+        return 3
+    child = procs.identity(os.getpid())
+    if child is None or child["pid"] != child["pgid"]:
+        return 3
+    folder = stub_dir / "recovery-source"
+    folder.mkdir(exist_ok=True, mode=0o700)
+    write_bridge_json(folder / f"{control['conversation_id']}.json",
+                      {"control": control, "child": child, "argv": list(RECOVERY_SLEEP), "entered_model": False})
+    os.execv(RECOVERY_SLEEP[0], RECOVERY_SLEEP)
+
+
 def main() -> int:
     name, args = sys.argv[1], sys.argv[2:]
     if args == ["--managed-receipt"]:
         return managed_receipt(name)
     stub_dir = Path(os.environ["STUB_DIR"])
+    if args == ["--recovery-sleeper"]:
+        return recovery_sleeper(stub_dir)
     if args[:1] == ["--catalog"]:
         return catalog(stub_dir, name, args)
     prompt = sys.stdin.read()
