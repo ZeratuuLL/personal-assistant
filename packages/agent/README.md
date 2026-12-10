@@ -292,6 +292,14 @@ or imported. Optional completed provider state may be omitted from a target's
 wire context while remaining privately retained; incompatible required state in
 an open tool exchange prevents continuation. Neither case replays an action.
 
+For the immediately previous bridge turn, a complete capture and valid durable
+settlement seal can establish that a captured call was never admitted. Recovery
+can then record a `not_started` result with a `cancelled` outcome. Admitted or
+uncertain actions retain their recorded outcomes. Recovery uses a refreshed complete Store
+snapshot; a missing, changed or foreign seal, a recovered end record, or unknown
+later evidence prevents continuation. A failed import or attestation can leave
+saved evidence, but refuses continuation without automatic rollback or retry.
+
 Complete model responses are captured before frames can trigger registered tool
 execution. Calls and results require durable acknowledgements. The gateway
 forwards native authentication headers transiently to the same provider origin;
