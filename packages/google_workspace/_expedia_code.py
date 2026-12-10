@@ -59,20 +59,23 @@ class _Cancellation:
     """One KeyboardInterrupt in the main thread for the first of: budget timer, SIGTERM/SIGINT, stdin closed.
 
     Later triggers are ignored, so the Google session's own unwinding (device lock, API client, DNS and
-    Keychain child processes) is never interrupted a second time.
+    Keychain child processes) is never interrupted a second time. ``expired`` records that the one
+    interrupt was this helper's own budget timer rather than the caller ending the request.
     """
 
     def __init__(self):
         self.fired = False
+        self.expired = False
         self._closed = False
 
     def install(self):
         for number in (signal.SIGALRM, signal.SIGTERM, signal.SIGINT):
             signal.signal(number, self._deliver)
 
-    def _deliver(self, _number, _frame):
+    def _deliver(self, number, _frame):
         if not (self.fired or self._closed):
             self.fired = True
+            self.expired = number == signal.SIGALRM
             raise KeyboardInterrupt
 
     def limit(self, milliseconds):
@@ -311,7 +314,8 @@ def run(descriptor, output, **session):
         # Arrives here only after with_session has released its lock, client and child processes.
         cancellation.close()
     if reply is None or cancellation.fired:
-        reply = {"status": "cancelled"}
+        # Running out of this helper's own budget is a lookup that could not finish, not the caller cancelling.
+        reply = {"status": "unavailable" if cancellation.expired else "cancelled"}
     line = json.dumps(reply, separators=(",", ":")).encode() + b"\n"
     if len(line) > MAX_REPLY_BYTES:
         line = b'{"status":"unavailable"}\n'

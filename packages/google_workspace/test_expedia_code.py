@@ -308,10 +308,10 @@ class CancellationTests(HelperTest):
                 time.sleep(5)
         return FakeMailbox([message("m1")], on_read=on_read)
 
-    def test_budget_interrupts_a_blocked_read_and_releases_the_session(self):
+    def test_budget_expiry_interrupts_a_blocked_read_and_is_unavailable_not_cancelled(self):
         mailbox = self.blocked()
         started = time.monotonic()
-        self.assertEqual(self.find(mailbox, budget_ms=200), {"status": "cancelled"})
+        self.assertEqual(self.find(mailbox, budget_ms=200), {"status": "unavailable"})
         self.assertLess(time.monotonic() - started, 4)
         self.assertNotIn("get", mailbox.names)
         self.assert_session_released()
