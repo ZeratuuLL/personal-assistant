@@ -270,10 +270,14 @@ class NativeServices:
     import_public_history: ImportPublicHistory = field(repr=False)
     attest_history: AttestHistory = field(repr=False)
     finish_capture: FinishCapture = field(repr=False)
+    # Non-admitting inspection remains valid during drain until revocation or
+    # settlement; the runner binds the latest snapshot to this launch.
+    inspect_snapshot: RefreshSnapshot | None = field(default=None, repr=False)
 
     def __init__(self, *, invocation_env: dict[str, str], refresh_snapshot: RefreshSnapshot,
                  append_segment: AppendSegment, import_public_history: ImportPublicHistory,
-                 attest_history: AttestHistory, finish_capture: FinishCapture):
+                 attest_history: AttestHistory, finish_capture: FinishCapture,
+                 inspect_snapshot: RefreshSnapshot | None = None):
         allowed = {"PA_INVOCATION_ADDRESS", "PA_INVOCATION_TOKEN", "PA_INVOCATION_SCOPE"}
         if set(invocation_env) != allowed or any(not isinstance(v, str) or not v
                                                 for v in invocation_env.values()):
@@ -285,6 +289,9 @@ class NativeServices:
             if not callable(callback):
                 raise ValueError("native service requires a callback")
             object.__setattr__(self, name, callback)
+        if inspect_snapshot is not None and not callable(inspect_snapshot):
+            raise ValueError("native inspection requires a callback")
+        object.__setattr__(self, "inspect_snapshot", inspect_snapshot)
 
     @property
     def invocation_env(self) -> dict[str, str]:

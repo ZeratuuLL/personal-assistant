@@ -124,6 +124,7 @@ class NativeContractTests(unittest.TestCase):
         services.invocation_env.clear()
         self.assertEqual(services.invocation_env["PA_INVOCATION_TOKEN"], "private-token")
         self.assertEqual(calls, [])
+        self.assertIsNone(services.inspect_snapshot)
         self.assertEqual(services.append_segment(source_id="source"), 7)
         self.assertEqual(calls, [{"source_id": "source"}])
         context = TurnContext("cid", 1, Path("."), Path("."), "sink", "sink-token",
@@ -136,6 +137,41 @@ class NativeContractTests(unittest.TestCase):
             NativeServices(invocation_env={**env, "EXTRA": "data"}, refresh_snapshot=callback,
                            append_segment=callback, import_public_history=callback,
                            attest_history=callback, finish_capture=callback)
+
+    def test_optional_inspection_uses_snapshot_protocol_and_stays_private(self):
+        from packages.agent.context import build_history_snapshot
+        snapshot = build_history_snapshot([], provider="anthropic", runtime="native",
+                                          wire_format="synthetic", through_turn=0)
+        calls = []
+
+        class Inspect:
+            def __repr__(self):
+                return "private-inspection-callback"
+
+            def __call__(self, *, provider, wire_format):
+                calls.append((provider, wire_format))
+                return snapshot
+
+        def unused(**kwargs):
+            raise AssertionError("unrelated callback must not be invoked")
+
+        arguments = dict(
+            invocation_env={"PA_INVOCATION_ADDRESS": "address", "PA_INVOCATION_TOKEN": "private-token",
+                            "PA_INVOCATION_SCOPE": "scope"},
+            refresh_snapshot=unused, append_segment=unused, import_public_history=unused,
+            attest_history=unused, finish_capture=unused)
+        inspect = Inspect()
+        services = NativeServices(**arguments, inspect_snapshot=inspect)
+        self.assertEqual(calls, [])
+        self.assertIs(services.inspect_snapshot(provider="anthropic", wire_format="synthetic"), snapshot)
+        self.assertEqual(calls, [("anthropic", "synthetic")])
+        self.assertNotIn("private-inspection-callback", repr(services))
+        self.assertNotIn("private-token", repr(services))
+        self.assertIsNone(NativeServices(**arguments, inspect_snapshot=None).inspect_snapshot)
+        with self.assertRaises(FrozenInstanceError):
+            services.inspect_snapshot = None
+        with self.assertRaises(ValueError):
+            NativeServices(**arguments, inspect_snapshot="not callable")
 
 
 if __name__ == "__main__":
