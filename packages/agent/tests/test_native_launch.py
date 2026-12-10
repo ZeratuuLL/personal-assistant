@@ -23,7 +23,7 @@ class NativeLaunchTests(unittest.TestCase):
             with self.subTest(native=native),patch.object(native_gateway,"NativeGateway",return_value=gateway) as bridge,patch.object(claude_code_local,"command_prefix",return_value=("wrapper","policy")):
                 launch=claude_code_local.ClaudeCodeLocal().launch("selected-model","high",native,context)
                 self.assertEqual(launch.command_prefix,("wrapper","policy"))
-                self.assertEqual(bridge.call_args.kwargs["selected_model"],"selected-model")
+                self.assertEqual(bridge.call_args.kwargs["expected_model"],"selected-model")
                 self.assertEqual(launch.argv[launch.argv.index("--model")+1],"selected-model")
                 self.assertEqual(launch.argv[launch.argv.index("--effort")+1],"high")
                 self.assertEqual("--resume" in launch.argv,bool(native))

@@ -158,10 +158,10 @@ def prepare_snapshot(services, *, turn, provider, runtime, wire_format, validate
 
 class NativeJournal:
     """One launch, bound to runner-owned storage and invocation services."""
-    def __init__(self, services, *, turn, selected_model, policy, context_update, names=None):
-        if not isinstance(selected_model, str) or not selected_model:
+    def __init__(self, services, *, turn, expected_model, policy, context_update, names=None):
+        if not isinstance(expected_model, str) or not expected_model:
             raise NativeHistoryUnavailable()
-        self.selected_model = selected_model
+        self.expected_model = expected_model
         self.services, self.turn = services, turn
         self.names = NativeNames() if names is None else names
         self.policy, self.update = policy, context_update
@@ -322,7 +322,7 @@ class NativeJournal:
         if snapshot.public_history != self.historical:
             raise NativeHistoryUnavailable()
         if self.model is None:
-            if native_body["model"] != self.selected_model:
+            if native_body["model"] != self.expected_model:
                 raise NativeHistoryUnavailable()
             self.account_binding = account_binding
             self.model = native_body["model"]

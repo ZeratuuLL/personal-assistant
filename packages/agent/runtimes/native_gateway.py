@@ -39,7 +39,7 @@ def _encoded(value):
 
 
 class NativeGateway:
-    def __init__(self, context, *, upstream, selected_model, policy, context_update, registry=None):
+    def __init__(self, context, *, upstream, expected_model, policy, context_update, registry=None):
         if context.native_services is None:
             raise NativeHistoryUnavailable()
         endpoint = urlsplit(upstream)
@@ -50,7 +50,7 @@ class NativeGateway:
         self.endpoint, self.context = endpoint, context
         self.registry = invoke.Registry() if registry is None else registry
         self.names = NativeNames(self.registry)
-        self.journal = NativeJournal(context.native_services, turn=context.turn, selected_model=selected_model, policy=policy,
+        self.journal = NativeJournal(context.native_services, turn=context.turn, expected_model=expected_model, policy=policy,
                                      context_update=context_update, names=self.names)
         config = context.native_services.invocation_env
         try:

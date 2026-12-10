@@ -46,7 +46,7 @@ class ClaudeCodeLocal:
         from .native_gateway import NativeGateway
 
         prefix = command_prefix()
-        gateway = NativeGateway(context, selected_model=model, upstream=os.environ.get("ANTHROPIC_BASE_URL", "https://api.anthropic.com"),
+        gateway = NativeGateway(context, expected_model=model, upstream=os.environ.get("ANTHROPIC_BASE_URL", "https://api.anthropic.com"),
                                 policy=assistant_mode.text_with_skills(), context_update=assistant_mode.context_update())
         proxy = None
         try:

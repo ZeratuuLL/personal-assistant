@@ -89,7 +89,7 @@ class GatewayTests(unittest.TestCase):
         self.addCleanup(self.upstream.shutdown)
         self.addCleanup(self.release.set)
         context=TurnContext(self.cid,1,self.root,self.root/"private","sink","sink-token",native_services=self.services)
-        self.gateway=NativeGateway(context,selected_model="model",upstream="http://127.0.0.1:"+str(self.upstream.server_port),
+        self.gateway=NativeGateway(context,expected_model="model",upstream="http://127.0.0.1:"+str(self.upstream.server_port),
                                    policy="owned policy",context_update="UTC first",registry=self.registry)
         self.addCleanup(self.gateway.close)
 
@@ -237,7 +237,7 @@ class GatewayTests(unittest.TestCase):
         for field,value in variants:
             # Each defect starts with a fresh bound journal so a previous
             # invalidation cannot accidentally make a later assertion pass.
-            self.gateway.journal=journal_fixture.NativeJournal(self.services,selected_model="model",turn=1,
+            self.gateway.journal=journal_fixture.NativeJournal(self.services,expected_model="model",turn=1,
                 policy="owned policy",context_update="UTC first",names=self.gateway.names)
             original=self.source()
             source=copy.deepcopy(original)
