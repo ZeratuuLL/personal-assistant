@@ -43,6 +43,10 @@ test('ordinary reads validate the shared ancestors and profile marker read-only,
     const shared = path.join(root, 'hotels'), profile = path.join(shared, 'personal'), marker = path.join(profile, '.harness-profile.json');
     const original = fs.readFileSync(marker, 'utf8');
     assert.deepEqual(bridge.readHotelBridge(root, 'personal'), f.connection);
+    // A dotted name is a valid profile that has no connection here; malformed dots are refused as input.
+    assert.throws(() => bridge.readHotelBridge(root, 'lifeng.wei'), invalid);
+    for (const name of ['.wei', 'lifeng.', 'lifeng..wei', 'lifeng.wei\n'])
+        assert.throws(() => bridge.readHotelBridge(root, name), (error: unknown) => error instanceof HotelError && error.code === 'INVALID_INPUT', JSON.stringify(name));
     const refuse = (label: string) => {
         const before = tree(f.root);
         assert.throws(() => bridge.readHotelBridge(root, 'personal'), invalid, label);

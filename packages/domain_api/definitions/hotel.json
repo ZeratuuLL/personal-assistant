@@ -14,7 +14,7 @@
         "type": "object",
         "properties": {
           "source": {"type": "string", "description": "The hotel chain.", "enum": ["ihg", "hilton", "marriott"]},
-          "profile": {"type": "string", "description": "Name of the saved account for that chain.", "pattern": "^[a-z0-9_-]{1,32}$"}
+          "profile": {"type": "string", "description": "Name of the saved account for that chain.", "pattern": "^(?![\\s\\S]{33})[a-z0-9_-]+(\\.[a-z0-9_-]+)*(?![\\s\\S])"}
         },
         "required": ["source", "profile"]
       },

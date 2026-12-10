@@ -176,7 +176,7 @@ function parseArguments(argv: readonly string[]): Arguments {
     const root = flags.get('--root'), profile = flags.get('--profile');
     if (profile === undefined) throw new CommandError('usage', 'Name the target profile with --profile; there is no default profile.');
     if (root === undefined) throw new CommandError('usage', 'Name the profiles root with --root; there is no default root.');
-    if (!/^[a-z0-9_-]{1,32}$/.test(profile)) throw new CommandError('usage', '--profile must be 1-32 characters of a-z, 0-9, _ or -.');
+    if (!/^(?=.{1,32}$)[a-z0-9_-]+(?:\.[a-z0-9_-]+)*$/.test(profile)) throw new CommandError('usage', '--profile must be 1-32 characters of a-z, 0-9, _ or -, with single dots only between them.');
     if (!path.isAbsolute(root)) throw new CommandError('usage', '--root must be an absolute path.');
     const parsed: Arguments = {mode, root: path.resolve(root), profile, rePair: flags.has('--re-pair'),
         build: flags.get('--build'), worker: flags.get('--worker'), workerSha256: flags.get('--worker-sha256'), releaseDir: flags.get('--release-dir'),

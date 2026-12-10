@@ -13,7 +13,7 @@ const bindingFile='.extension-account-binding.json';
 const invalid=():never=>{throw new FlightError('ACCOUNT_BINDING_INVALID');};
 export function validExtensionBinding(v:unknown,source:AccountSource,profile:string,extensionId:string):v is ExtensionBinding {
  return exactKeys(v,['version','transport','source','profile','extensionId','salt','identityDigest','establishedAt']) &&
-  v.version===2&&v.transport==='extension'&&v.source===source&&v.profile===profile&&/^[a-z0-9_-]{1,32}$/.test(profile)&&
+  v.version===2&&v.transport==='extension'&&v.source===source&&v.profile===profile&&/^(?=.{1,32}$)[a-z0-9_-]+(?:\.[a-z0-9_-]+)*$/.test(profile)&&
   v.extensionId===extensionId&&/^[a-p]{32}$/.test(extensionId)&&validProof({salt:v.salt,identityDigest:v.identityDigest})&&Number.isSafeInteger(v.establishedAt)&&Number(v.establishedAt)>0;
 }
 export function readExtensionBinding(directory:string,source:AccountSource,profile:string,extensionId:string,fileName=bindingFile):ExtensionBinding|undefined {

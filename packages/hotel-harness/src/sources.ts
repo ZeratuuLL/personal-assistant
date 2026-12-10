@@ -14,8 +14,10 @@ export interface HotelCapabilities {
 export function isHotelSource(value: unknown): value is HotelSource {
     return typeof value === 'string' && Object.hasOwn(hotelSourceCatalog, value);
 }
+/** A profile name: 1-32 characters, segments of a-z, 0-9, _ or - joined by single dots (never leading, trailing or doubled). */
+export const hotelProfilePattern = /^(?=.{1,32}$)[a-z0-9_-]+(?:\.[a-z0-9_-]+)*$/;
 export function validateHotelProfile(source: string | undefined, profile: string | undefined): asserts profile is string {
-    if (!isHotelSource(source) || !profile || !/^[a-z0-9_-]{1,32}$/.test(profile))
+    if (!isHotelSource(source) || !profile || !hotelProfilePattern.test(profile))
         throw new HotelError('INVALID_INPUT');
 }
 export const hotelCapabilities: Record<HotelSource, HotelCapabilities> = {

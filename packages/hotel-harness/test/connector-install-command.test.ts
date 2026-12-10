@@ -318,6 +318,13 @@ test('every mode refuses without an explicitly named profile or root and creates
     assert.equal(f.err[0], 'usage: Name the profiles root with --root; there is no default root.');
     assert.equal(await f.run(['install', '--root', 'relative', '--profile', f.profile], '1.0.0'), 2);
     assert.equal(f.err[0], 'usage: --root must be an absolute path.');
+    // A dotted profile name passes the name check, so the next refusal is the root's; malformed dots do not.
+    assert.equal(await f.run(['install', '--root', 'relative', '--profile', 'lifeng.wei'], '1.0.0'), 2);
+    assert.equal(f.err[0], 'usage: --root must be an absolute path.');
+    for (const profile of ['.wei', 'lifeng.', 'lifeng..wei', 'lifeng.wei\n']) {
+        assert.equal(await f.run(['install', '--root', 'relative', '--profile', profile], '1.0.0'), 2);
+        assert.equal(f.err[0], 'usage: --profile must be 1-32 characters of a-z, 0-9, _ or -, with single dots only between them.');
+    }
     assert.equal(await f.run([], '1.0.0'), 2);
     assert.equal(f.err[0], 'usage: Name a mode.');
     assert.equal(await f.run(['install', ...f.base('1.0.0'), '--re-pair'], '1.0.0'), 2);

@@ -22,8 +22,10 @@ export interface FailureContext { operation?: string; source?: string; profile?:
 type Trace = { events: Event[]; routeAttempts?:Attempt[]; deltaInjection?:DeltaInjectionDiagnostic; deltaTimings?:DeltaDomTiming[]; deltaLayout?:DeltaLayoutDiagnostic; readiness?:ReadinessDiagnostic; deltaQuery?:DeltaQueryDiagnostic; deltaList?:DeltaListDiagnostic; unitedList?:UnitedListDiagnostic; unitedTimings?:UnitedTiming[]; unitedCost?:UnitedCost; unitedResponseComparison?:UnitedResponseComparison[]; deltaCurrency?:DeltaCurrencyDiagnostic;deltaFarePanel?:DeltaFarePanelDiagnostic; browserPid?: number; live?: {logPath: string; context: FailureContext; status: 'running' | 'complete' | 'failed'; failure?: {code: string; explanation: string}} };
 const traces = new AsyncLocalStorage<Trace>();
 const label = (value: string | undefined) => value && /^[a-z0-9_-]{1,32}$/.test(value) ? value : undefined;
+// A profile alias may also join its segments with single dots; operation and source may not.
+const profileLabel = (value: string | undefined) => value && /^(?=.{1,32}$)[a-z0-9_-]+(?:\.[a-z0-9_-]+)*$/.test(value) ? value : undefined;
 const safeContext = (context: FailureContext): FailureContext => ({
-  operation: label(context.operation), source: label(context.source), profile: label(context.profile),
+  operation: label(context.operation), source: label(context.source), profile: profileLabel(context.profile),
 });
 const note = 'Safe operation diagnostics only. Unknown exception details are intentionally omitted.';
 // Run logs live under the application folder, in runs/flight beside the other tools'
