@@ -176,6 +176,8 @@ function mapFare(result: FlightResult, request: SearchFlightsRequest, responseCu
   };
 }
 
+const runs = (segments: FlightSegment[], from: string, to: string): boolean => segments[0]?.origin === from && segments.at(-1)?.destination === to;
+
 // Only an absolute https URL without embedded credentials is passed through, unchanged.
 function safeLink(value: unknown): string | undefined {
   if (typeof value !== 'string' || /[\s\x00-\x1f\x7f]/.test(value)) return undefined;
@@ -190,7 +192,9 @@ function safeLink(value: unknown): string | undefined {
  * offer, with return legs on `returnSegments`. `request` must be the exact
  * object sent. Flight numbers are the provider's text unchanged; a segment
  * without its own carrier takes the designator its own flight number leads
- * with, and is rejected when the number has none. Synthetic data, malformed offers or a trip shape that contradicts
+ * with, and is rejected when the number has none. A valid offer whose outbound
+ * does not run from the requested origin to the requested destination, or whose
+ * return does not run back, is omitted. Synthetic data, malformed offers or a trip shape that contradicts
  * the request throw UNEXPECTED_RESPONSE as an ExpediaFlightMappingError naming
  * the failed check; an empty result throws NO_RESULTS.
  */
@@ -201,7 +205,7 @@ export function toResult(response: SearchFlightsResponse, request: SearchFlights
   if (response.warnings !== undefined && (!Array.isArray(response.warnings) || response.warnings.some(w => typeof w !== 'string'))) fail('warnings');
   if (isRecord(response.party) && (response.party.adults !== request.adults || response.party.children || response.party.infants_lap || response.party.infants_seat)) fail('party');
   if (!response.results.length) throw new FlightError('NO_RESULTS');
-  const outbound = response.results.map((result): FlightOption => {
+  const offers = response.results.map((result): FlightOption => {
     if (!isRecord(result)) return fail('offer');
     if (request.return_date ? !isRecord(result.return) : (result.return ?? undefined) !== undefined) return fail('trip-shape');
     const out = mapLeg(result.outbound);
@@ -217,6 +221,11 @@ export function toResult(response: SearchFlightsResponse, request: SearchFlights
       fares: [mapFare(result, request, response.currency)],
     };
   });
+  // The service can answer with a nearby airport. Only itineraries that start and end
+  // at the requested airports are kept, here and so before any display limit; the rest
+  // are omitted like any other local non-match, never relabelled and never replaced.
+  const outbound = offers.filter(o => runs(o.segments, request.origin, request.destination)
+    && (!o.returnSegments || runs(o.returnSegments, request.destination, request.origin)));
   const warnings = [
     ...(response.warnings ?? []),
     ...(response.cached === true ? [`Expedia returned a cached result${typeof response.cached_at === 'string' ? ` from ${response.cached_at}` : ''}.`] : []),

@@ -124,6 +124,43 @@ test('segments without a carrier take the designator their own flight number lea
   reject(response([offer({ airline: synthetic, outbound: blank })]));
 });
 
+test('offers that do not start and end at the requested airports are omitted before the display limit', () => {
+  // Observed live: one valid nearby-airport offer among offers for the requested airport. Every value here is synthetic.
+  const cheap = { amount_total: 100, amount_per_person: 50, currency: 'USD', taxes_included: true };
+  const mixedLeg = (from: string, to: string, day: string) => { const l = leg(from, to, day, 'PDX'); l.segments[1]!.carrier = 'UA'; l.segments[1]!.flight_number = 'UA200'; return l; };
+  const nearby = offer({ offer_id: 'near', price: cheap, outbound: leg('PAE', 'SFO', '2027-02-10'), deeplink_url: 'https://www.expedia.com/near' });
+  const elsewhere = offer({ offer_id: 'far', price: cheap, outbound: leg('SEA', 'OAK', '2027-02-10', 'PDX'), deeplink_url: 'https://www.expedia.com/far' });
+  const kept = [offer({ offer_id: 'mixed', outbound: mixedLeg('SEA', 'SFO', '2027-02-10') }), offer()];
+  const r = mapped(oneWay, [nearby, kept[0]!, elsewhere, kept[1]!]);
+  // Matching itineraries keep their order and every mapped field, including mixed carriers.
+  assert.deepEqual(r.outbound, mapped(oneWay, kept).outbound);
+  assert.deepEqual(r.outbound.map(o => o.segments.map(s => [s.marketingAirline, s.flightNumber, s.origin, s.destination])), [
+    [['AS', 'AS100', 'SEA', 'PDX'], ['UA', 'UA200', 'PDX', 'SFO']],
+    [['UA', 'UA555', 'SEA', 'SFO']],
+  ]);
+  assert.deepEqual(r.outbound.map(o => [o.fares[0]!.cash, o.fares[0]!.link]), Array(2).fill([205.6, 'https://www.expedia.com/Flights-Search?offer=o1&x=1']));
+  // The omitted offers are cheaper, so they would lead a price-sorted, limited display had they been kept.
+  const limited = applyFilters(r, { limit: 1 });
+  assert.deepEqual([limited.displayLimit, limited.outbound.map(o => [o.segments[0]!.origin, o.segments.at(-1)!.destination])], [1, [['SEA', 'SFO'], ['SEA', 'SFO']]]);
+  // Round trips: the outbound must run origin to destination and the return must run back.
+  const back = (from: string, to: string) => leg(from, to, '2027-02-14');
+  const rt = mapped(roundTrip, [
+    offer({ offer_id: 'a', outbound: leg('PAE', 'SFO', '2027-02-10'), return: back('SFO', 'SEA') }),
+    offer({ offer_id: 'b', return: back('SFO', 'PAE') }),
+    offer({ offer_id: 'c', return: back('OAK', 'SEA') }),
+    offer({ offer_id: 'd', return: back('SEA', 'SFO') }),
+    offer({ offer_id: 'e', outbound: mixedLeg('SEA', 'SFO', '2027-02-10'), return: mixedLeg('SFO', 'SEA', '2027-02-14') }),
+  ]);
+  assert.deepEqual(rt.outbound.map(o => [o.segments, o.returnSegments].map(l => l!.map(s => [s.marketingAirline, s.flightNumber, s.origin, s.destination]))), [[
+    [['AS', 'AS100', 'SEA', 'PDX'], ['UA', 'UA200', 'PDX', 'SFO']],
+    [['AS', 'AS100', 'SFO', 'PDX'], ['UA', 'UA200', 'PDX', 'SEA']],
+  ]]);
+  // When nothing matches, no flight is shown and the existing local no-match note applies.
+  const none = mapped(oneWay, [nearby, elsewhere]);
+  assert.deepEqual([none.outbound, none.warnings], [[], [expediaNonexhaustiveNote]]);
+  assert.equal(applyFilters(none).warnings.length, 2);
+});
+
 test('segment times are the provider text unchanged in every accepted form', () => {
   const forms = ['2027-02-10T09:15', '2027-02-10T09:15:00', '2027-02-10T09:15:00.000', '2027-02-10T09:15-08:00', '2027-02-10T09:15:00+05:30'];
   for (const form of forms) {
