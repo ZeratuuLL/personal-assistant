@@ -7,6 +7,8 @@ from ..context import public_entry
 from ..runtimes.base import AssistantMessage, ToolCall
 from .transport import ProviderError, decode_json
 
+PROTOCOLS = {"openai": "responses-v1", "anthropic": "messages-2026-10-21"}
+
 
 def encoded(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
@@ -52,49 +54,185 @@ def _unavailable():
     raise ProviderError("session_unavailable")
 
 
-def initial(provider, history, continuation, *, target, bootstrap, turn, context_update):
-    """Restore exact captured prefixes, then append one owned logical-turn update.
+def _source(provider, history, state):
+    """Validate source declarations without changing their JSON field order."""
+    if (not isinstance(state, dict) or state.get("version") != 3 or state.get("provider") != provider
+            or provider not in ("openai", "anthropic") or not isinstance(state["target"], dict)
+            or any(not isinstance(state["target"].get(k), str) or not state["target"][k]
+                   for k in ("model", "protocol"))
+            or any(not isinstance(state[k], list) for k in ("updates", "responses", "input"))):
+        _unavailable()
+    if state["target"]["protocol"] != PROTOCOLS[provider]:
+        _unavailable()
+    bootstrap = state["bootstrap"]
+    keys = {"prefix", "tools"} if provider == "openai" else {"system", "tools"}
+    if (not isinstance(bootstrap, dict) or set(bootstrap) != keys or not isinstance(bootstrap["tools"], list)
+            or (provider == "openai" and not isinstance(bootstrap["prefix"], list))
+            or (provider == "anthropic" and not isinstance(bootstrap["system"], (str, list)))):
+        _unavailable()
+    anchors, count = {}, 0
+    for entry in history:
+        count += entry["type"] != "assistant"
+        if entry["type"] == "user" and "turn" in entry:
+            if entry["turn"] in anchors:
+                _unavailable()
+            anchors[entry["turn"]] = count
+    turns, previous_anchor, previous_turn = set(), 0, 0
+    for update in state["updates"]:
+        if (set(update) != {"turn", "anchor", "item"} or type(update["turn"]) is not int
+                or update["turn"] <= previous_turn or update["turn"] in turns
+                or type(update["anchor"]) is not int or update["anchor"] <= previous_anchor
+                or (anchors and update["turn"] not in anchors)
+                or (update["turn"] in anchors and update["anchor"] != anchors[update["turn"]])
+                or not isinstance(update["item"], dict) or set(update["item"]) != {"role", "content"}
+                or update["item"]["role"] != ("developer" if provider == "openai" else "system")
+                or not isinstance(update["item"]["content"], str)):
+            _unavailable()
+        users = [entry for entry in history if entry["type"] == "user"
+                 and entry.get("turn") == update["turn"]]
+        if users:
+            pair = [{"role": "user", "content": users[0]["text"]}, update["item"]]
+            if not any(state["input"][i:i + 2] == pair for i in range(len(state["input"]) - 1)):
+                _unavailable()
+        turns.add(update["turn"])
+        previous_anchor, previous_turn = update["anchor"], update["turn"]
+    declarations = state.get("context_updates", [])
+    if "context_updates" in state and declarations != _declarations(state):
+        _unavailable()
+    return declarations
 
-    v2 recorded outputs but not their policy/tools/time prefix. It cannot be
-    migrated by guessing the context under which opaque blocks were produced.
+
+def _declarations(state):
+    return [{"turn": u["turn"], "text": u["item"]["content"]}
+            for u in sorted(state["updates"], key=lambda u: u["turn"])]
+
+
+def validate_source(provider, history, state):
+    """Pure saved-v3 validation/projection; no active user or clock capture.
+
+    Returns fresh ``input``, explicit ``context_updates`` and ``covered_turns``.
+    Coverage binds public model/action facts to this source, not provider
+    consumption or current credential/model compatibility. Saved
+    output digests retain their original insertion-order-sensitive format.
     """
     try:
-        return _initial(provider, history, continuation, target=target, bootstrap=bootstrap,
-                        turn=turn, context_update=context_update)
-    except (KeyError, TypeError, ValueError, AttributeError):
-        # Missing/corrupt saved source is unavailable, never a guessed prefix.
+        declarations = _source(provider, history, state)
+        _, native, _, covered = _restore(provider, history, state)
+        return {"input": copy.deepcopy(native), "context_updates": copy.deepcopy(declarations),
+                "covered_turns": covered}
+    except (KeyError, TypeError, ValueError, AttributeError, ProviderError):
         _unavailable()
 
 
-def _initial(provider, history, continuation, *, target, bootstrap, turn, context_update):
-    public = [public_entry(entry) for entry in history]
-    if not public or public[-1]["type"] != "user":
+def snapshot_context(snapshot, history, *, provider, continuation):
+    """Accept only source coverage independently established by this backend."""
+    sources, covered = set(), set()
+    for origin, state in snapshot.source_continuations.items():
+        if isinstance(state, dict) and state.get("version") == 3:
+            validated = validate_source(origin, history, state)
+            covered.update(validated["covered_turns"])
+            sources.add(origin)
+    native_starts = {entry["turn"] for entry in snapshot.source_records if entry["type"] == "native_tool_start"}
+    allowed = {f"continuation:{origin}:source_not_established" for origin in sources}
+    allowed.update(f"turn:{turn}:capture_evidence_missing" for turn in covered - native_starts)
+    if any(issue not in allowed for issue in snapshot.issues):
+        _unavailable()
+    selected = snapshot.source_continuations.get(provider)
+    if selected is not None and selected != continuation:
+        _unavailable()
+    responses = continuation.get("responses", []) if isinstance(continuation, dict) else []
+    captured = [{key: response[key] for key in ("anchor", "public", "output")} for response in responses]
+    if any(segment["response"] not in captured for segment in snapshot.private_segments):
+        # Native required material needs its original prefix; an API cannot
+        # silently present public text while dropping a required signed block.
+        _unavailable()
+    return snapshot.owned_context_updates
+
+
+def initial(provider, history, continuation, *, target, bootstrap, turn, context_update,
+            owned_context_updates=()):
+    """Restore exact prefixes, projecting explicit foreign clocks once per turn."""
+    try:
+        return _initial(provider, history, continuation, target=target, bootstrap=bootstrap,
+                        turn=turn, context_update=context_update, owned_context_updates=owned_context_updates)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        _unavailable()
+
+
+def _initial(provider, history, continuation, *, target, bootstrap, turn, context_update, owned_context_updates):
+    if not history or history[-1]["type"] != "user":
         _unavailable()
     if continuation is None:
         state = {"version": 3, "provider": provider, "target": copy.deepcopy(target),
-                 "bootstrap": copy.deepcopy(bootstrap), "updates": [], "responses": [], "input": []}
+                 "bootstrap": copy.deepcopy(bootstrap), "updates": [], "context_updates": [],
+                 "responses": [], "input": []}
     else:
+        validate_source(provider, history, continuation)
         state = copy.deepcopy(continuation)
-        if (not isinstance(state, dict) or state.get("version") != 3 or state.get("provider") != provider
-                or state.get("bootstrap") != bootstrap):
+        if state["bootstrap"] != bootstrap:
             _unavailable()
-        if state.get("target") != target:
-            # An unpriced/model-switch recovery can retain public-only output.
-            # We have no proof that another target accepts signed/encrypted state.
+        if state["target"] != target:
             opaque = any(block.get("type") in ("reasoning", "thinking", "redacted_thinking")
                          for response in state["responses"] for block in response["output"])
             if opaque or {k: v for k, v in state["target"].items() if k != "model"} != {
                     k: v for k, v in target.items() if k != "model"}:
                 _unavailable()
             state["target"] = copy.deepcopy(target)
-    native, cursor, anchor = copy.deepcopy(bootstrap.get("prefix", [])), 0, 0
+    anchors, count = {}, 0
+    for entry in history:
+        count += entry["type"] != "assistant"
+        if entry["type"] == "user" and "turn" in entry:
+            anchors[entry["turn"]] = count
+    if history[-1].get("turn", turn) != turn:
+        _unavailable()
+    anchors[turn] = count
+    updates = {u["turn"]: u for u in state["updates"]}
+    for declaration in owned_context_updates:
+        if (set(declaration) != {"turn", "text"} or type(declaration["turn"]) is not int
+                or declaration["turn"] not in anchors or not isinstance(declaration["text"], str)):
+            _unavailable()
+        number = declaration["turn"]
+        update = {"turn": number, "anchor": anchors[number],
+                  "item": {"role": "developer" if provider == "openai" else "system", "content": declaration["text"]}}
+        if number in updates and updates[number] != update:
+            _unavailable()
+        updates[number] = update
+    state["updates"] = sorted(updates.values(), key=lambda u: u["anchor"])
+    # Existing response inputs and final captured input still constrain the
+    # merged source. A new declaration cannot rewrite an old signed prefix.
+    public, native, anchor, _ = _restore(provider, history, state)
+    previous = updates.get(turn)
+    if previous is not None:
+        if previous["anchor"] != anchor:
+            _unavailable()
+    else:
+        if any(u["turn"] >= turn for u in state["updates"]):
+            _unavailable()
+        item = {"role": "developer" if provider == "openai" else "system", "content": context_update()}
+        state["updates"].append({"turn": turn, "anchor": anchor, "item": item})
+        native.append(copy.deepcopy(item))
+    state["context_updates"] = _declarations(state)
+    state["input"] = copy.deepcopy(native)
+    return public, native, state
+
+
+def _restore(provider, history, state):
+    public = [public_entry(entry) for entry in history]
+    native, cursor, anchor = copy.deepcopy(state["bootstrap"].get("prefix", [])), 0, 0
     updates = {}
     for update in state["updates"]:
         at = update["anchor"]
         if type(at) is not int or at <= 0 or at in updates:
             _unavailable()
         updates[at] = update
-    applied = set()
+    applied, matched, seen_calls = set(), set(), set()
+    turn_at_anchor, count, active_turn = {}, 0, None
+    for entry in history:
+        if entry["type"] == "user":
+            active_turn = entry.get("turn")
+        count += entry["type"] != "assistant"
+        turn_at_anchor[count] = active_turn
+    candidates = {u["turn"] for u in state["updates"][-1:]}
 
     def append_public(entry):
         nonlocal anchor
@@ -107,8 +245,13 @@ def _initial(provider, history, continuation, *, target, bootstrap, turn, contex
             applied.add(anchor)
 
     for response in state["responses"]:
-        if digest(response["output"]) != response.get("output_digest"):
+        events = openai_events(response["output"]) if provider == "openai" else anthropic_events(response["output"])
+        ids = [event.call_id for event in events if isinstance(event, ToolCall)]
+        if ([public_event(event) for event in events] != response["public"]
+                or digest(response["output"]) != response.get("output_digest")
+                or len(ids) != len(set(ids)) or seen_calls.intersection(ids)):
             _unavailable()
+        seen_calls.update(ids)
         at = response["anchor"]
         if type(at) is not int or at < anchor:
             _unavailable()
@@ -117,6 +260,8 @@ def _initial(provider, history, continuation, *, target, bootstrap, turn, contex
             cursor += 1
         if anchor != at or native != response["input"]:
             _unavailable()
+        if turn_at_anchor.get(at) is not None:
+            candidates.add(turn_at_anchor[at])
         # Failed turns omit public assistant text. Stable anchors count only
         # user/call/result/outcome entries, retaining their captured native output.
         expected = response["public"]
@@ -136,6 +281,7 @@ def _initial(provider, history, continuation, *, target, bootstrap, turn, contex
                 results[entry["call_id"]] = entry
             else:
                 break
+            matched.add(cursor)
             anchor += kind != "assistant"
             cursor += 1
         native_results = []
@@ -152,18 +298,11 @@ def _initial(provider, history, continuation, *, target, bootstrap, turn, contex
         append_public(entry)
     if applied != set(updates) or native[:len(state["input"])] != state["input"]:
         _unavailable()
-    previous = next((u for u in state["updates"] if u["turn"] == turn), None)
-    if previous is not None:
-        if previous["anchor"] != anchor:
-            _unavailable()
-    else:
-        if any(u["turn"] >= turn for u in state["updates"]):
-            _unavailable()
-        item = {"role": "developer" if provider == "openai" else "system", "content": context_update()}
-        state["updates"].append({"turn": turn, "anchor": anchor, "item": item})
-        native.append(copy.deepcopy(item))
-    state["input"] = copy.deepcopy(native)
-    return public, native, state
+    # Replaying public projection does not establish its source. Every model
+    # message/action in a covered turn must match captured output.
+    uncovered = {entry.get("turn") for i, entry in enumerate(history)
+                 if entry["type"] in ("assistant", "tool_call", "tool_result") and i not in matched}
+    return public, native, anchor, sorted(candidates - uncovered)
 
 
 def append_output(provider, wire, output, results):

@@ -64,10 +64,16 @@ class APIRuntime:
                 from ...domain_api.invoke import Registry
                 registry = Registry()
             bootstrap = wire.bootstrap(self.provider, assistant_mode.text_with_skills())
-            target = {"model": request.model, "protocol": "responses-v1" if self.provider == "openai" else "messages-2026-10-21"}
+            target = {"model": request.model, "protocol": self.history_wire_format,
+                      "credential_binding": key.private_binding(self.provider)}
+            owned_updates = []
+            if request.snapshot is not None:
+                owned_updates = wire.snapshot_context(request.snapshot, request.history,
+                                                      provider=self.provider, continuation=request.continuation)
             public, native, state = wire.initial(self.provider, request.history, request.continuation,
                                                  target=target, bootstrap=bootstrap, turn=request.turn,
-                                                 context_update=assistant_mode.context_update)
+                                                 context_update=assistant_mode.context_update,
+                                                 owned_context_updates=owned_updates)
             seen = {entry["call_id"] for entry in public if entry["type"] == "tool_call"}
             model = next((m for m in self.models if m.id == request.model), None)
             if model is not None and request.effort not in model.efforts:
@@ -162,8 +168,10 @@ class APIRuntime:
 class OpenAIRuntime(APIRuntime):
     provider = "openai"
     name = "openai-api"
+    history_wire_format = wire.PROTOCOLS["openai"]
 
 
 class AnthropicRuntime(APIRuntime):
     provider = "anthropic"
     name = "anthropic-api"
+    history_wire_format = wire.PROTOCOLS["anthropic"]
