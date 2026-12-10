@@ -38,6 +38,51 @@ export async function installRepository({root, node, run, credentials, readIdent
   }
 }
 
+export function setupOptions(argv) {
+  const known = new Set(['--credentials','--maps']);
+  if (argv.some(option => !known.has(option)) || new Set(argv).size !== argv.length) return undefined;
+  return {credentials:argv.includes('--credentials'), maps:argv.includes('--maps')};
+}
+
+const mapsAuthorizeAgain = 'Run npm run setup -- --maps again and choose Always Allow in the macOS dialog.';
+const mapsMessages = {
+  setup_required: 'No Google Maps key is enrolled; Maps stays optional. To use it, run bin/route-plan auth enroll in a terminal, then npm run setup -- --maps.',
+  keychain_cancelled: 'Google Maps key authorization was cancelled at the macOS dialog. Run npm run setup -- --maps again when ready.',
+  keychain_access_denied: 'macOS did not allow this device\'s runtime to read the saved Google Maps key. ' + mapsAuthorizeAgain,
+  keychain_interaction_required: 'macOS approval for the saved Google Maps key did not complete, or the login Keychain is locked. Unlock it if needed. ' + mapsAuthorizeAgain,
+  keychain_unavailable: 'macOS Keychain is unavailable. Sign in to a macOS desktop session, then run npm run setup -- --maps again.',
+  keychain_invalid_item: 'The saved Google Maps key is unreadable. Replace it with bin/route-plan auth enroll in a terminal, then run npm run setup -- --maps.',
+};
+const mapsUnresolved = 'Google Maps key access could not be confirmed. Run bin/route-plan auth status in a terminal for the cause, then npm run setup -- --maps again.';
+
+function routePlanStatus(result) {
+  try {
+    const value = JSON.parse(result.stdout);
+    if (typeof value?.status === 'string') return {code:value.status, ok:result.status === 0};
+  } catch {}
+  return {code:'unreadable', ok:false};
+}
+
+// Exported to verify the Maps stage without a real Keychain. Child output is
+// classified by its fixed status only; its messages never reach the terminal.
+export async function setupMaps({root, run, notify = message => console.log(message)}) {
+  const routePlan = path.join(root, 'bin/route-plan');
+  const check = async label => routePlanStatus(await run(label, routePlan, ['auth','status','--json'], {capture:true}));
+  const first = await check('Check Google Maps key access');
+  if (first.code === 'enrolled' && first.ok) return {status:'complete', message:'Google Maps key access is ready.'};
+  if (first.code === 'setup_required') return {status:'optional', message:mapsMessages.setup_required};
+  if (first.code !== 'keychain_access_denied' && first.code !== 'keychain_interaction_required') {
+    return {status:'error', message:mapsMessages[first.code] ?? mapsUnresolved};
+  }
+  notify('macOS will ask once whether this device\'s runtime may read the saved Google Maps key. Choose Always Allow; enter your Mac password only in that macOS dialog.');
+  const authorized = routePlanStatus(await run('Authorize Google Maps key access', routePlan, ['auth','authorize','--json'], {capture:true}));
+  if (authorized.code === 'setup_required') return {status:'optional', message:mapsMessages.setup_required};
+  if (authorized.code !== 'authorized' || !authorized.ok) return {status:'error', message:mapsMessages[authorized.code] ?? mapsUnresolved};
+  const fresh = await check('Verify Google Maps key access without a prompt');
+  if (fresh.code === 'enrolled' && fresh.ok) return {status:'complete', message:'Google Maps key access is authorized and verified without a prompt.'};
+  return {status:'error', message:'macOS approved one read, but a fresh prompt-free check still failed. ' + mapsAuthorizeAgain};
+}
+
 export function assessConnectionPreparation(result) {
   const unresolved = {status:'error', message:'Could not check saved Slack state. Run ./bin/device-state migrate-slack to resolve the connection.'};
   try {
@@ -57,15 +102,19 @@ export function assessConnectionPreparation(result) {
 
 async function main(argv) {
   if (argv.length === 1 && argv[0] === '--help') {
-    console.log('Repository setup: npm run setup [-- --credentials]\nInstalls npm and uv dependencies and builds the browser extension. --credentials also validates and installs macOS Keychain support.\nAccount credential enrollment is a separate native step with explicit source/profile.');
+    console.log('Repository setup: npm run setup [-- --credentials] [--maps]\nInstalls npm and uv dependencies and builds the browser extension. --credentials also validates and installs macOS Keychain support.\n--maps checks that this device\'s runtime can read the saved Google Maps key and, if macOS needs approval, asks once.\nAccount credential enrollment is a separate native step with explicit source/profile.');
     return 0;
   }
-  if (argv.length > 1 || (argv.length === 1 && argv[0] !== '--credentials')) {
+  const options = setupOptions(argv);
+  if (!options) {
     console.error('Unknown setup option. Use --help.'); return 2;
   }
-  const credentials = argv.includes('--credentials');
+  const {credentials, maps} = options;
   if (credentials && process.platform !== 'darwin') {
     console.error('Credential setup currently requires macOS.'); return 2;
+  }
+  if (maps && process.platform !== 'darwin') {
+    console.error('Google Maps key setup currently requires macOS.'); return 2;
   }
   if (Number(process.versions.node.split('.')[0]) < 22) {
     console.error('Repository setup requires Node 22 or newer.'); return 2;
@@ -129,17 +178,30 @@ async function main(argv) {
     installationComplete = true;
     const connection = assessConnectionPreparation(await run('Prepare device-local saved connections',
       path.join(repository, 'bin/device-state'), ['migrate-slack'], {capture:true}));
+    let mapsResult;
+    if (maps) {
+      try { mapsResult = await setupMaps({root:repository, run}); }
+      catch {
+        mapsResult = {status:'error', message:interrupted ? 'Google Maps key setup was cancelled. Run npm run setup -- --maps again when ready.' :
+          'Google Maps key access could not be checked. Run npm run setup -- --maps again.'};
+      }
+    }
+    let exit = 0;
     if (connection.status === 'error') {
       console.error('Installation finished, but the Slack connection remains unresolved. ' + connection.message);
-      console.log('Setup log: ' + logPath);
-      return 1;
+      exit = 1;
+    } else {
+      console.log(credentials ? 'Repository and Keychain support installation is complete. Account enrollment and login verification are separate.' : 'Repository installation is complete.');
+      if (connection.status === 'busy') {
+        console.log('Slack connection checking is deferred. ' + connection.message + ' Retry ./bin/device-state migrate-slack when the other operation finishes.');
+      } else console.log('Saved Slack state is prepared.');
     }
-    console.log(credentials ? 'Repository and Keychain support installation is complete. Account enrollment and login verification are separate.' : 'Repository installation is complete.');
-    if (connection.status === 'busy') {
-      console.log('Slack connection checking is deferred. ' + connection.message + ' Retry ./bin/device-state migrate-slack when the other operation finishes.');
-    } else console.log('Saved Slack state is prepared.');
+    if (mapsResult?.status === 'error') {
+      console.error('Google Maps key setup is unresolved. ' + mapsResult.message);
+      exit = 1;
+    } else if (mapsResult) console.log(mapsResult.message);
     console.log('Setup log: ' + logPath);
-    return 0;
+    return exit;
   } catch {
     const message = installationComplete ? 'Installation finished, but the Slack connection remains unresolved. Retry ./bin/device-state migrate-slack.' :
       interrupted ? 'Setup cancelled.' : 'Setup did not complete.';

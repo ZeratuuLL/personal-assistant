@@ -37,8 +37,9 @@ def parser():
     route.add_argument("--transit-preference", choices=["any", "rail"])
     route.add_argument("--rail-only", action="store_true", default=None)
     route.add_argument("--units", choices=["metric", "imperial"])
-    auth = commands.add_parser("auth", help="Secure local API-key enrollment and status.")
-    auth.add_argument("action", choices=["status", "enroll"])
+    auth = commands.add_parser("auth", help="Secure local API-key enrollment, status and runtime authorization.")
+    auth.add_argument("action", choices=["status", "enroll", "authorize"],
+                      help="authorize: allow this device's runtime to read the existing key (one macOS dialog).")
     auth.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     return p
 
@@ -95,11 +96,14 @@ def main(argv=None):
     try:
         args = parser().parse_args(argv)
         as_json = getattr(args, "json", False)
-        from .credentials import get_key, store_key
+        from .credentials import authorize_existing, get_key, store_key
         if args.command == "auth":
             if args.action == "status":
                 get_key()
                 result = {"schema_version": "route-plan.v1", "status": "enrolled", "message": "A Google Maps key is readable in macOS Keychain. API validity, enablement and billing are not checked."}
+            elif args.action == "authorize":
+                authorize_existing()
+                result = {"schema_version": "route-plan.v1", "status": "authorized", "message": "The saved Google Maps key was read once with macOS approval. Confirm prompt-free access with bin/route-plan auth status."}
             else:
                 if not sys.stdin.isatty() or not sys.stderr.isatty():
                     raise RouteError("setup_required", "Run bin/route-plan auth enroll in an interactive terminal. Enter the key only at its hidden prompt, never in chat or command arguments.")
@@ -131,7 +135,7 @@ def main(argv=None):
     if result["status"] == "needs_clarification" and result.get("clarification"):
         # Which kind of imprecise match it was, as a fixed word callers can select a message by.
         print(f"Error detail: {result['clarification']}", file=sys.stderr)
-    return 0 if result["status"] in ("ok", "partial", "enrolled") else 2
+    return 0 if result["status"] in ("ok", "partial", "enrolled", "authorized") else 2
 
 
 if __name__ == "__main__":

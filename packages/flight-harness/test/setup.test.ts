@@ -6,7 +6,7 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {parseArgs} from '../src/args.js';
 // @ts-expect-error Setup is standalone JavaScript and runs without npm dependencies.
-import {setupCredentials, installRepository, assessConnectionPreparation} from '../../../scripts/setup.mjs';
+import {setupCredentials, installRepository, assessConnectionPreparation, setupMaps, setupOptions} from '../../../scripts/setup.mjs';
 
 test('setup gates installation on valid identity and real Keychain acceptance',async()=>{
   const identity={version:1,name:'Personal Assistant Local Code Signing',fingerprint:'A'.repeat(40)};
@@ -44,7 +44,7 @@ test('all independent installation steps finish before connection preparation',a
   ]);
 });
 
-function setupFixture(t:TestContext,{status=0,stdout=JSON.stringify({status:'complete'}),stderr='UNTRUSTED_CHILD_STDERR',buildStatus=0}={}){
+function setupFixture(t:TestContext,{status=0,stdout=JSON.stringify({status:'complete'}),stderr='UNTRUSTED_CHILD_STDERR',buildStatus=0,mapsStatus='enrolled'}={}){
   const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'setup-interface-')));
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
   for(const folder of ['scripts','bin','fake-bin','packages/browser-extension'])fs.mkdirSync(path.join(root,folder),{recursive:true});
@@ -57,8 +57,9 @@ function setupFixture(t:TestContext,{status=0,stdout=JSON.stringify({status:'com
   executable('fake-bin/uv','process.exitCode=0;');
   executable('packages/browser-extension/build.mjs',`process.exitCode=${buildStatus};`);
   executable('bin/device-state',`process.stderr.write(${JSON.stringify(stderr)});process.stdout.write(${JSON.stringify(stdout)});process.exitCode=${status};`);
+  executable('bin/route-plan',`process.stdout.write(JSON.stringify({schema_version:'route-plan.v1',status:${JSON.stringify(mapsStatus)},message:'UNTRUSTED_MAPS_OUTPUT'}));process.exitCode=${JSON.stringify(mapsStatus)}==='enrolled'?0:2;`);
   return {
-    run:()=>spawnSync(process.execPath,[path.join(root,'scripts/setup.mjs')],{encoding:'utf8',env:{...process.env,PATH:path.join(root,'fake-bin')+path.delimiter+process.env.PATH,TMPDIR:root}}),
+    run:(...options:string[])=>spawnSync(process.execPath,[path.join(root,'scripts/setup.mjs'),...options],{encoding:'utf8',env:{...process.env,PATH:path.join(root,'fake-bin')+path.delimiter+process.env.PATH,TMPDIR:root}}),
     calls:()=>fs.readFileSync(log,'utf8').trim().split('\n').map(line=>JSON.parse(line)),
   };
 }
@@ -126,4 +127,85 @@ test('failed independent build does not start saved-connection preparation',t=>{
   assert.deepEqual(f.calls(),[['uv','--version'],['npm','ci'],['uv','sync','--frozen'],['build.mjs']]);
   assert.match(result.stderr,/Setup did not complete/);
   assert.doesNotMatch(result.stdout+result.stderr,/installation is complete|Installation finished|connection remains unresolved/);
+});
+
+test('setup options: --maps is independent of --credentials and unknown or repeated options are refused',()=>{
+  assert.deepEqual(setupOptions([]),{credentials:false,maps:false});
+  assert.deepEqual(setupOptions(['--maps']),{credentials:false,maps:true});
+  assert.deepEqual(setupOptions(['--maps','--credentials']),{credentials:true,maps:true});
+  for(const argv of [['--maps','--maps'],['--map'],['--maps','extra']])assert.equal(setupOptions(argv),undefined);
+});
+
+for(const [name,mapsStatus,exit,message] of [
+  ['ready','enrolled',0,/Google Maps key access is ready/],
+  ['missing key','setup_required',0,/Maps stays optional.*bin\/route-plan auth enroll/],
+  ['unavailable Keychain','keychain_unavailable',1,/Google Maps key setup is unresolved.*macOS Keychain is unavailable/],
+] as const){
+  test(`setup --maps after installation (${name}) runs no credential install steps`,{skip:process.platform!=='darwin'},t=>{
+    const f=setupFixture(t,{mapsStatus});
+    const result=f.run('--maps');
+    assert.equal(result.status,exit,result.stderr);
+    assert.deepEqual(f.calls(),[['uv','--version'],['npm','ci'],['uv','sync','--frozen'],['build.mjs'],['device-state','migrate-slack'],['route-plan','auth','status','--json']]);
+    assert.match(result.stdout+result.stderr,message);
+    assert.match(result.stdout,/Repository installation is complete/);
+    assert.doesNotMatch(result.stdout+result.stderr,/UNTRUSTED/);
+  });
+}
+
+function mapsRun(...responses:Array<{code:number,status?:string,stdout?:string}>){
+  const calls:Array<{label:string,args:string[]}>=[];
+  const run=async(label:string,file:string,args:string[],options:{capture?:boolean})=>{
+    assert.equal(file,'/fixture/bin/route-plan');
+    assert.equal(options.capture,true);
+    calls.push({label,args});
+    const response=responses.shift();
+    if(!response)throw Error('Unexpected Maps step');
+    return {status:response.code,stdout:response.stdout ?? JSON.stringify({schema_version:'route-plan.v1',status:response.status,message:'UNTRUSTED_MAPS_OUTPUT'}),stderr:''};
+  };
+  return {run,calls};
+}
+const notices=()=>{const lines:string[]=[];return {lines,notify:(line:string)=>{lines.push(line);}};};
+
+test('Maps stage: readable key needs no dialog; missing key stays optional and is never enrolled',async()=>{
+  for(const [status,code,expected] of [['enrolled',0,'complete'],['setup_required',2,'optional']] as const){
+    const f=mapsRun({code,status}), n=notices();
+    const result=await setupMaps({root:'/fixture',run:f.run,notify:n.notify});
+    assert.equal(result.status,expected);
+    assert.deepEqual(f.calls.map(call=>call.args),[['auth','status','--json']]);
+    assert.deepEqual(n.lines,[]);
+    assert.doesNotMatch(result.message,/UNTRUSTED/);
+  }
+});
+
+test('Maps stage: denied access gets one OS-dialog notice, authorization, then a fresh prompt-free status',async()=>{
+  for(const denied of ['keychain_access_denied','keychain_interaction_required']){
+    const f=mapsRun({code:2,status:denied},{code:0,status:'authorized'},{code:0,status:'enrolled'}), n=notices();
+    const result=await setupMaps({root:'/fixture',run:f.run,notify:n.notify});
+    assert.deepEqual(result,{status:'complete',message:'Google Maps key access is authorized and verified without a prompt.'});
+    assert.deepEqual(f.calls.map(call=>call.args),[['auth','status','--json'],['auth','authorize','--json'],['auth','status','--json']]);
+    assert.equal(n.lines.length,1);
+    assert.match(n.lines[0]!,/macOS will ask once[\s\S]*Always Allow/);
+  }
+});
+
+test('Maps stage: cancelled, failed or unverified authorization is actionable and never complete',async()=>{
+  const cases=[
+    {responses:[{code:2,status:'keychain_access_denied'},{code:2,status:'keychain_cancelled'}],message:/cancelled at the macOS dialog[\s\S]*npm run setup -- --maps/,steps:2},
+    {responses:[{code:2,status:'keychain_access_denied'},{code:2,status:'keychain_access_denied'}],message:/did not allow[\s\S]*Always Allow/,steps:2},
+    {responses:[{code:2,status:'keychain_access_denied'},{code:2,status:'internal_error'}],message:/could not be confirmed/,steps:2},
+    {responses:[{code:2,status:'keychain_access_denied'},{code:0,status:'authorized'},{code:2,status:'keychain_interaction_required'}],message:/fresh prompt-free check still failed/,steps:3},
+    {responses:[{code:2,status:'keychain_access_denied'},{code:2,status:'authorized'},],message:/could not be confirmed/,steps:2},
+    {responses:[{code:2,status:'keychain_invalid_item'}],message:/unreadable[\s\S]*auth enroll/,steps:1},
+    {responses:[{code:2,stdout:'not json UNTRUSTED'}],message:/could not be confirmed/,steps:1},
+  ];
+  for(const {responses,message,steps} of cases){
+    const f=mapsRun(...responses);
+    const result=await setupMaps({root:'/fixture',run:f.run,notify:()=>{}});
+    assert.equal(result.status,'error');
+    assert.match(result.message,message);
+    assert.doesNotMatch(result.message,/UNTRUSTED/);
+    assert.equal(f.calls.length,steps);
+  }
+  const removed=mapsRun({code:2,status:'keychain_access_denied'},{code:2,status:'setup_required'});
+  assert.equal((await setupMaps({root:'/fixture',run:removed.run,notify:()=>{}})).status,'optional');
 });
