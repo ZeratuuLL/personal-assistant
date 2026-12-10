@@ -17,6 +17,7 @@ import ssl
 import shutil
 import socket
 import threading
+import time
 import uuid
 import zlib
 from urllib.parse import urlsplit
@@ -28,6 +29,9 @@ from .native_journal import NativeJournal
 from .native_identity import account_binding
 from .native_plugin import create_plugin
 from .native_protocol import NativeNames, NativeProtocolError, ResponseStream
+
+
+WRITE_TIMEOUT_SECONDS = 60
 
 
 def _encoded(value):
@@ -238,11 +242,13 @@ class NativeGateway:
         if errors or self._closed_event.is_set():
             raise NativeProtocolError()
 
-    def _send(self, connection, data):
+    def _send(self, connection, data, deadline):
         # Nonblocking writes let the close flag and each actual write share one
         # lock without holding cancellation behind a blocked network send.
         remaining = memoryview(data)
         while remaining:
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Native request write timed out")
             readable, writable = [], []
             with self._lock:
                 if self._closing or connection.sock is None:
@@ -258,7 +264,7 @@ class NativeGateway:
                     readable = [sock]
                 except (BlockingIOError, ssl.SSLWantWriteError):
                     writable = [sock]
-            select.select(readable, writable, [], 0.05)
+            select.select(readable, writable, [], min(0.05, max(0, deadline - time.monotonic())))
 
     def _forward(self, handler, raw):
         endpoint = self.endpoint
@@ -280,7 +286,10 @@ class NativeGateway:
                 if self._closing or conn.sock is None:
                     raise NativeProtocolError()
                 conn.sock.setblocking(False)
-            conn.send = lambda data: self._send(conn, data)
+            # One deadline covers all header/body writes, including repeated
+            # SSL readiness waits and peers accepting only a trickle of bytes.
+            write_deadline = time.monotonic() + WRITE_TIMEOUT_SECONDS
+            conn.send = lambda data: self._send(conn, data, write_deadline)
             conn.request("POST", path, body=raw, headers=headers)
             with self._lock:
                 if self._closing or conn.sock is None:

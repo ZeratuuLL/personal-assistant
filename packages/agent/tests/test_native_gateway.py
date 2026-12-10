@@ -329,6 +329,59 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(self.seen,[])
         self.assertEqual(self.executions,[])
 
+    def test_connected_peer_that_stops_reading_hits_write_deadline_without_stop(self):
+        import socket
+        from unittest.mock import patch
+        from packages.agent.runtimes import native_gateway
+        listener=socket.socket()
+        listener.bind(("127.0.0.1",0))
+        listener.listen()
+        listener.settimeout(2)
+        accepted,release,timed_out=threading.Event(),threading.Event(),threading.Event()
+        def peer():
+            connection=None
+            try:
+                connection,_=listener.accept()
+                connection.setsockopt(socket.SOL_SOCKET,socket.SO_RCVBUF,4096)
+                accepted.set()
+                release.wait(5)  # Deliberately never consume request bytes.
+            finally:
+                if connection is not None:connection.close()
+        peer_thread=threading.Thread(target=peer)
+        peer_thread.start()
+        self.gateway.endpoint=urlsplit("http://127.0.0.1:"+str(listener.getsockname()[1]))
+        self.gateway.journal.policy="Owned fixture policy "+("x"*(4*1024*1024))
+        body=self.assembled()
+        connect=self.gateway._connect
+        send=self.gateway._send
+        def small_buffer(connection):
+            connect(connection)
+            connection.sock.setsockopt(socket.SOL_SOCKET,socket.SO_SNDBUF,8192)
+        def observed_send(connection,data,deadline):
+            try:return send(connection,data,deadline)
+            except TimeoutError:
+                timed_out.set()
+                raise
+        try:
+            with patch.object(native_gateway,"WRITE_TIMEOUT_SECONDS",0.15),patch.object(self.gateway,"_connect",small_buffer),patch.object(self.gateway,"_send",observed_send):
+                started=time.monotonic()
+                status,_=self.request("/v1/messages",body)
+                self.assertEqual(status,403)
+                self.assertTrue(accepted.is_set())
+                self.assertTrue(timed_out.is_set(),"failure was not the bounded write deadline")
+                self.assertLess(time.monotonic()-started,2)
+                self.assertFalse(self.gateway._closing,"deadline must work without Stop")
+            self.assertTrue(self.gateway.failed)
+            self.assertEqual(self.gateway.journal.sequences,[])
+            self.assertEqual(self.executions,[])
+            self.assertFalse(self.gateway._connections)
+        finally:
+            release.set()
+            peer_thread.join(2)
+            listener.close()
+        self.assertFalse(peer_thread.is_alive())
+
+
 
 if __name__=="__main__":
     unittest.main()
