@@ -1,6 +1,6 @@
 """Opaque, per-launch CONNECT transport for native-owned authentication.
 
-Only the two documented authentication authorities are reachable. The tunnel
+Only one of the two approved authentication authority sets is reachable. The tunnel
 does not terminate TLS, interpret bytes inside it, or retain traffic.
 """
 import select
@@ -15,8 +15,15 @@ AUTH_AUTHORITIES = frozenset({"platform.claude.com:443", "claude.ai:443"})
 
 
 class NativeAuthProxy:
-    def __init__(self, *, model_origin, connector=socket.create_connection):
-        if (urlsplit(model_origin).hostname or "").lower() + ":443" in AUTH_AUTHORITIES:
+    def __init__(self, *, model_origin, connector=socket.create_connection,
+                 authorities=AUTH_AUTHORITIES):
+        try:
+            self._authorities = frozenset(authorities)
+        except TypeError as error:
+            raise NativeHistoryUnavailable() from error
+        if self._authorities not in (AUTH_AUTHORITIES, frozenset({"auth.openai.com:443"})):
+            raise NativeHistoryUnavailable()
+        if (urlsplit(model_origin).hostname or "").lower() + ":443" in self._authorities:
             raise NativeHistoryUnavailable()
         self._connector = connector
         self._lock = threading.Lock()
@@ -49,7 +56,7 @@ class NativeAuthProxy:
                             or pieces[2] not in (b"HTTP/1.0", b"HTTP/1.1")):
                         raise ValueError
                     authority = pieces[1].decode("ascii").lower()
-                    if authority not in AUTH_AUTHORITIES:
+                    if authority not in owner._authorities:
                         raise ValueError
                     header_bytes = 0
                     while True:

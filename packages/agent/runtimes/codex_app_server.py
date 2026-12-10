@@ -10,6 +10,7 @@ import selectors
 import subprocess
 import threading
 import time
+from urllib.parse import urlsplit
 
 from ...domain_api import generate, invoke
 from .. import procs
@@ -17,17 +18,27 @@ from ..context import NativeHistoryUnavailable
 from .base import Final, Native, Text
 from .codex_gateway import CodexGateway, MODEL_HEADER, MODEL_TOKEN_ENV
 from .codex_local import _failure
+from .native_auth_proxy import NativeAuthProxy
 from .native_protocol import NativeProtocolError
 
 PROVIDER_NAME = "pa_native_bridge"
+CODEX_AUTH_AUTHORITIES = frozenset({"auth.openai.com:443"})
+CODEX_MODEL_AUTHORITIES = frozenset({"chatgpt.com:443", "api.openai.com:443"})
 
 
 class CodexAppServer:
     """Own one fresh SDK thread and one app turn; not a registered runtime."""
     def __init__(self, context, *, upstream, model, effort, policy, context_update, account_binding=None):
+        if CODEX_AUTH_AUTHORITIES & CODEX_MODEL_AUTHORITIES:
+            raise NativeHistoryUnavailable()
         self.context, self.model, self.effort = context, model, effort
         self.gateway = CodexGateway(context, upstream=upstream, selected_model=model,
             policy=policy, context_update=context_update, account_binding=account_binding)
+        try:
+            self.auth_proxy = NativeAuthProxy(model_origin=upstream, authorities=CODEX_AUTH_AUTHORITIES)
+        except BaseException:
+            self.gateway.close()
+            raise
         self._lock = threading.RLock()
         self._cancel = threading.Event()
         self._process = None
@@ -35,11 +46,13 @@ class CodexAppServer:
         self._closed = False
 
     def command(self, executable):
-        # Only this owned listener is reachable. No native model/auth origin or
-        # inherited proxy is a fallback; native refresh remains native-owned.
+        # Model requests reach only the gateway. Native-owned refresh can use
+        # the opaque, authority-pinned tunnel; neither permits model bypass.
         port = self.gateway._server.server_port
+        auth_port = urlsplit(self.auth_proxy.address).port
         profile = ('(version 1)(allow default)(deny network*)'
                    f'(allow network-outbound (remote ip "localhost:{port}"))'
+                   f'(allow network-outbound (remote ip "localhost:{auth_port}"))'
                    '(allow network-bind network-inbound (local ip "localhost:*"))')
         provider = {'name': PROVIDER_NAME, 'base_url': self.gateway.address+'/v1',
                     'wire_api': 'responses', 'requires_openai_auth': True, 'supports_websockets': False,
@@ -93,9 +106,7 @@ class CodexAppServer:
             raise NativeHistoryUnavailable()
         child_env = procs.clean_env(os.environ if env is None else env)
         child_env.update({MODEL_TOKEN_ENV:self.gateway._token,
-            **{key:'' for key in ('HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','http_proxy','https_proxy','all_proxy')},
-            'NO_PROXY':self.gateway.address.removeprefix('http://'),
-            'no_proxy':self.gateway.address.removeprefix('http://')})
+                          **self.auth_proxy.environment(self.gateway.address)})
         # No credential value is read, interpreted, copied out, or retained.
         try:
             process = subprocess.Popen(self.command(executable), cwd=self.context.checkout, env=child_env,
@@ -213,12 +224,15 @@ class CodexAppServer:
         try:
             self.gateway.close()
         finally:
-            if process is not None:
-                procs.terminate(process)
-                process.wait(timeout=3)
-                for stream in (process.stdin,process.stdout):
-                    stream.close()
-            for worker in self._workers:
-                worker.join(timeout=5)
-            if any(worker.is_alive() for worker in self._workers):
-                raise RuntimeError('Native invocation drain unavailable')
+            try:
+                if process is not None:
+                    procs.terminate(process)
+                    process.wait(timeout=3)
+                    for stream in (process.stdin,process.stdout):
+                        stream.close()
+                for worker in self._workers:
+                    worker.join(timeout=5)
+                if any(worker.is_alive() for worker in self._workers):
+                    raise RuntimeError('Native invocation drain unavailable')
+            finally:
+                self.auth_proxy.close()

@@ -1,0 +1,77 @@
+"""Codex-only opaque auth transport; no native login or upstream traffic."""
+import socket
+import unittest
+from unittest.mock import patch
+from urllib.parse import urlsplit
+
+from packages.agent.context import NativeHistoryUnavailable
+from packages.agent.runtimes.codex_app_server import CODEX_AUTH_AUTHORITIES
+from packages.agent.runtimes.native_auth_proxy import AUTH_AUTHORITIES, NativeAuthProxy
+from packages.agent.tests import test_native_auth_proxy as fixture
+
+
+class CodexAuthProxyTests(unittest.TestCase):
+    connect = fixture.NativeAuthProxyTests.connect
+
+    def setUp(self):
+        self.calls, self.peers = [], []
+
+        def connector(address, timeout):
+            self.calls.append(address)
+            remote, peer = socket.socketpair()
+            self.peers.append(peer)
+            return remote
+
+        self.proxy = NativeAuthProxy(model_origin="https://chatgpt.com/backend-api/codex",
+                                     authorities=CODEX_AUTH_AUTHORITIES, connector=connector)
+        self.addCleanup(self.proxy.close)
+        self.addCleanup(lambda: [peer.close() for peer in self.peers])
+
+    def test_exact_auth_host_relays_opaque_bytes_and_close_releases_port(self):
+        client, response = self.connect("auth.openai.com:443")
+        self.assertTrue(response.startswith(b"HTTP/1.1 200 "))
+        outgoing, incoming = b"\x16\x03\x01dummy-opaque\x00\xff", b"\x17\x03\x03dummy-reply"
+        client.sendall(outgoing)
+        self.assertEqual(self.peers[0].recv(100), outgoing)
+        self.peers[0].sendall(incoming)
+        self.assertEqual(client.recv(100), incoming)
+        self.assertEqual(self.calls, [("auth.openai.com", 443)])
+        address = urlsplit(self.proxy.address)
+        self.proxy.close()
+        self.assertEqual(client.recv(1), b"")
+        self.assertEqual(self.peers[0].recv(1), b"")
+        self.assertFalse(self.proxy._thread.is_alive())
+        self.assertEqual(self.proxy._sockets, set())
+        with socket.socket() as probe:
+            self.assertNotEqual(probe.connect_ex((address.hostname, address.port)), 0)
+
+    def test_model_origins_other_native_hosts_and_unapproved_routes_never_connect(self):
+        for target in ("chatgpt.com:443", "api.openai.com:443", "claude.ai:443",
+                       "platform.claude.com:443", "example.com:443", "auth.openai.com:80",
+                       "127.0.0.1:443", "[::1]:443", "auth.openai.com.attacker:443"):
+            with self.subTest(target=target):
+                _, response = self.connect(target)
+                self.assertTrue(response.startswith(b"HTTP/1.1 403 "))
+        self.assertEqual(self.calls, [])
+
+    def test_default_claude_proxy_still_refuses_codex_auth(self):
+        self.proxy.close()
+        self.proxy = NativeAuthProxy(model_origin="https://api.anthropic.com",
+                                    connector=lambda *a, **k: self.fail("Unexpected connection"))
+        _, response = self.connect("auth.openai.com:443")
+        self.assertTrue(response.startswith(b"HTTP/1.1 403 "))
+        self.proxy.close()
+
+    def test_constructor_accepts_only_two_fixed_sets_and_rejects_model_overlap(self):
+        for authorities in (None, (), {"example.com:443"}, AUTH_AUTHORITIES | CODEX_AUTH_AUTHORITIES,
+                            CODEX_AUTH_AUTHORITIES | {"chatgpt.com:443"}, {"auth.openai.com:80"}):
+            with self.subTest(authorities=authorities), patch(
+                    'socketserver.TCPServer.__init__', side_effect=AssertionError('Listener must not start')
+                    ), self.assertRaises(NativeHistoryUnavailable):
+                NativeAuthProxy(model_origin="https://api.openai.com", authorities=authorities)
+        with self.assertRaises(NativeHistoryUnavailable):
+            NativeAuthProxy(model_origin="https://auth.openai.com/model", authorities=CODEX_AUTH_AUTHORITIES)
+
+
+if __name__ == "__main__":
+    unittest.main()

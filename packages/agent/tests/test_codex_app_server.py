@@ -1,12 +1,15 @@
 """Owned subprocess/RPC lifecycle; scripted SDK tests are not vendor acceptance."""
 import json
+import os
 from pathlib import Path
+from urllib.parse import urlsplit
 import sys
 import threading
 import unittest
 from unittest.mock import patch
 
 from packages.agent.runtimes.base import Final, Native, Text, TurnContext
+from packages.agent.context import NativeHistoryUnavailable
 from packages.agent.runtimes.codex_app_server import CodexAppServer
 from packages.agent.tests import test_codex_gateway as fixture
 from packages.domain_api import dispatch
@@ -14,6 +17,8 @@ from packages.domain_api import dispatch
 SDK = r'''
 import http.client,json,os,sys
 from urllib.parse import urlsplit
+assert os.environ['HTTPS_PROXY']==os.environ['FIXTURE_AUTH_PROXY']
+assert os.environ['NO_PROXY']==os.environ['FIXTURE_MODEL_URL'].removeprefix('http://')
 def send(m):print(json.dumps(m),flush=True)
 def receive():return json.loads(sys.stdin.readline())
 assert receive()['method']=='initialize'
@@ -71,7 +76,8 @@ class CodexControllerTests(unittest.TestCase):
     def run_driver(self,seen):
         with patch.object(self.driver,'command',return_value=[sys.executable,str(self.program)]):
             return self.driver.run('unused',self.user,on_event=seen.append,
-                env={'FIXTURE_MODEL_URL':self.driver.gateway.address})
+                env={'FIXTURE_MODEL_URL':self.driver.gateway.address,
+                     'FIXTURE_AUTH_PROXY':self.driver.auth_proxy.address})
 
     def test_typed_subprocess_loop_uses_private_registry_and_streams_exact_text(self):
         self.outputs=[[fixture.fixture.OPAQUE,fixture.fixture.call()],[fixture.message('SDK answer')]]
@@ -83,6 +89,7 @@ class CodexControllerTests(unittest.TestCase):
         self.assertEqual(len([e for e in seen if isinstance(e,Native) and e.input_accepted]),1)
         self.assertIsNotNone(self.driver._process.poll())
         self.assertFalse(self.driver.gateway._thread.is_alive())
+        self.assertFalse(self.driver.auth_proxy._thread.is_alive())
         self.assertFalse(any(w.is_alive() for w in self.driver._workers))
         self.assertEqual((self.driver.gateway.originated_requests,self.driver.gateway.forwarded_requests),(2,2))
 
@@ -107,11 +114,25 @@ class CodexControllerTests(unittest.TestCase):
         self.assertEqual(len(self.seen),1)
         self.assertIsNotNone(self.driver._process.poll())
         self.assertFalse(self.driver.gateway._thread.is_alive())
+        self.assertFalse(self.driver.auth_proxy._thread.is_alive())
 
     def test_start_failure_closes_listener_and_never_uses_an_unwrapped_fallback(self):
         with patch.object(self.driver,'command',return_value=['/no-such-fixture-executable']):
             with self.assertRaises(FileNotFoundError):self.driver.run('unused',self.user,env={})
         self.assertFalse(self.driver.gateway._thread.is_alive());self.assertEqual(self.seen,[])
+        self.assertFalse(self.driver.auth_proxy._thread.is_alive())
+
+    def test_auth_proxy_setup_failure_closes_already_created_model_listener(self):
+        created=[]
+        def gateway(*args,**kwargs):
+            made=fixture.CodexGateway(*args,**kwargs);created.append(made);return made
+        with patch('packages.agent.runtimes.codex_app_server.CodexGateway',side_effect=gateway), patch(
+                'packages.agent.runtimes.codex_app_server.NativeAuthProxy',side_effect=NativeHistoryUnavailable()):
+            with self.assertRaises(NativeHistoryUnavailable):
+                CodexAppServer(self.driver.context,upstream=self.origin,model='model',effort='high',
+                               policy='Owned policy',context_update='UTC 1')
+        self.assertEqual(len(created),1)
+        self.assertFalse(created[0]._thread.is_alive())
 
     def test_initial_rpc_write_failure_reaps_child_and_closes_listener(self):
         with patch.object(self.driver,'_send',side_effect=BrokenPipeError()):
@@ -132,11 +153,24 @@ class CodexControllerTests(unittest.TestCase):
         load=fixture.fixture.call('expand_skill_details','load',{'name':'weather'})
         self.outputs=[[load]]
         self.program.write_text(SDK.replace("items.extend(complete['output'])",
-            "items.extend({k:v for k,v in item.items() if k!='id'} for item in complete['output'])"))
+            "items.extend({**item,'id':'changed-id'} for item in complete['output'])"))
         result=self.run_driver([])
         self.assertEqual(result,Final(False,'session_unavailable'))
         self.assertEqual(len(self.seen),1);self.assertEqual(self.effects,[])
         self.assertEqual(len(self.driver.gateway.journal.sequences),1)
+
+    def test_optional_call_input_id_is_restored_from_capture_at_consumer(self):
+        self.outputs=[[fixture.fixture.call()],[fixture.message('Done')]]
+        self.program.write_text(SDK.replace("items.extend(complete['output'])",
+            "items.extend({k:v for k,v in item.items() if k!='id'} if item['type']=='function_call' else item for item in complete['output'])"))
+        before={key:os.environ.get(key) for key in ('HTTPS_PROXY','HTTP_PROXY','ALL_PROXY','NO_PROXY')}
+        with patch.object(dispatch.execute,'start',side_effect=self.counter):result=self.run_driver([])
+        self.assertEqual(result,Final(True))
+        self.assertEqual(self.effects,['call-1'])
+        forwarded=next(i for i in self.seen[1]['body']['input'] if i.get('type')=='function_call')
+        self.assertEqual(forwarded,fixture.fixture.call())
+        self.assertEqual({key:os.environ.get(key) for key in before},before)
+        self.assertFalse(self.driver.auth_proxy._thread.is_alive())
 
     def test_production_command_retains_native_auth_and_pins_one_model_route(self):
         command=self.driver.command('/synthetic/codex')
@@ -145,6 +179,8 @@ class CodexControllerTests(unittest.TestCase):
         self.assertIn('env_http_headers',' '.join(command))
         self.assertNotIn(self.driver.gateway._token,' '.join(command))
         self.assertIn('localhost:'+str(self.driver.gateway._server.server_port),command[2])
+        self.assertIn('localhost:'+str(urlsplit(self.driver.auth_proxy.address).port),command[2])
+        self.assertEqual(command[2].count('(allow network-outbound'),2)
 
 
 if __name__=='__main__':unittest.main()
