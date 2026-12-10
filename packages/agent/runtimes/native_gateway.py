@@ -12,6 +12,8 @@ import http.server
 import json
 import os
 import secrets
+import select
+import ssl
 import shutil
 import socket
 import threading
@@ -33,7 +35,7 @@ def _encoded(value):
 
 
 class NativeGateway:
-    def __init__(self, context, *, upstream, policy, context_update, registry=None):
+    def __init__(self, context, *, upstream, selected_model, policy, context_update, registry=None):
         if context.native_services is None:
             raise NativeHistoryUnavailable()
         endpoint = urlsplit(upstream)
@@ -44,7 +46,7 @@ class NativeGateway:
         self.endpoint, self.context = endpoint, context
         self.registry = invoke.Registry() if registry is None else registry
         self.names = NativeNames(self.registry)
-        self.journal = NativeJournal(context.native_services, turn=context.turn, policy=policy,
+        self.journal = NativeJournal(context.native_services, turn=context.turn, selected_model=selected_model, policy=policy,
                                      context_update=context_update, names=self.names)
         config = context.native_services.invocation_env
         try:
@@ -56,6 +58,8 @@ class NativeGateway:
         self._lock = threading.RLock()
         self._receipts, self._pending = {}, {}
         self._calls, self._connections, self._streams = set(), set(), set()
+        self._clients, self._connectors = set(), set()
+        self._closed_event = threading.Event()
         self._closing, self.failed = False, False
         self._inflight = False
         self._captured_response_count = 0
@@ -69,6 +73,18 @@ class NativeGateway:
             def setup(self):
                 super().setup()
                 self.connection.settimeout(5)
+                with parent._lock:
+                    if parent._closing:
+                        self.connection.close()
+                    else:
+                        parent._clients.add(self.connection)
+
+            def finish(self):
+                try:
+                    super().finish()
+                finally:
+                    with parent._lock:
+                        parent._clients.discard(self.connection)
 
             def log_message(self, *args):
                 pass
@@ -191,10 +207,64 @@ class NativeGateway:
             with self._lock:
                 self._calls.discard(call)
 
+    def _connect(self, connection):
+        # DNS/connect/TLS establishment may block without an attached socket.
+        # That worker may establish only a transport, never send a request. A
+        # cancelled worker closes any late socket before publishing completion.
+        ready = threading.Event()
+        errors = []
+
+        def establish():
+            try:
+                connection.connect()
+            except Exception:
+                errors.append(True)
+            finally:
+                with self._lock:
+                    if self._closing or errors:
+                        connection.close()
+                    self._connectors.discard(threading.current_thread())
+                ready.set()
+
+        worker = threading.Thread(target=establish, daemon=True)
+        with self._lock:
+            if self._closing:
+                raise NativeProtocolError()
+            self._connectors.add(worker)
+            worker.start()
+        while not ready.wait(0.05):
+            if self._closed_event.is_set():
+                raise NativeProtocolError()
+        if errors or self._closed_event.is_set():
+            raise NativeProtocolError()
+
+    def _send(self, connection, data):
+        # Nonblocking writes let the close flag and each actual write share one
+        # lock without holding cancellation behind a blocked network send.
+        remaining = memoryview(data)
+        while remaining:
+            readable, writable = [], []
+            with self._lock:
+                if self._closing or connection.sock is None:
+                    raise NativeProtocolError()
+                sock = connection.sock
+                try:
+                    sent = sock.send(remaining)
+                    if sent == 0:
+                        raise NativeProtocolError()
+                    remaining = remaining[sent:]
+                    continue
+                except ssl.SSLWantReadError:
+                    readable = [sock]
+                except (BlockingIOError, ssl.SSLWantWriteError):
+                    writable = [sock]
+            select.select(readable, writable, [], 0.05)
+
     def _forward(self, handler, raw):
         endpoint = self.endpoint
         cls = http.client.HTTPSConnection if endpoint.scheme == "https" else http.client.HTTPConnection
-        conn = cls(endpoint.hostname, endpoint.port, timeout=60)
+        conn = cls(endpoint.hostname, endpoint.port, timeout=5)
+        conn.auto_open = 0
         with self._lock:
             if self._closing:
                 raise NativeProtocolError()
@@ -204,8 +274,18 @@ class NativeGateway:
                    if key.lower() not in ("host", "content-length", "content-encoding", "connection", "x-pa-bridge")}
         response, response_socket = None, None
         try:
-            # No redirect, URL substitution, retry or alternative upstream.
+            # No redirect, automatic reconnect, retry or alternative upstream.
+            self._connect(conn)
+            with self._lock:
+                if self._closing or conn.sock is None:
+                    raise NativeProtocolError()
+                conn.sock.setblocking(False)
+            conn.send = lambda data: self._send(conn, data)
             conn.request("POST", path, body=raw, headers=headers)
+            with self._lock:
+                if self._closing or conn.sock is None:
+                    raise NativeProtocolError()
+                conn.sock.settimeout(60)
             response = conn.getresponse()
             # HTTP/1.0 responses detach the connection socket. Retain an owned
             # duplicate solely to interrupt a blocked response read on Stop.
@@ -268,13 +348,15 @@ class NativeGateway:
             if self._closing:
                 return
             self._closing = True
+            self._closed_event.set()
             calls, connections, streams = list(self._calls), list(self._connections), list(self._streams)
+            clients = list(self._clients)
         for call in calls:
             try:
                 call.cancel()
             except invocation_channel.ChannelError:
                 pass
-        for stream in streams:
+        for stream in [*streams, *clients]:
             try:
                 stream.shutdown(socket.SHUT_RDWR)
             except OSError:

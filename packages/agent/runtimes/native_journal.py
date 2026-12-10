@@ -41,7 +41,10 @@ def _anchor(history, turn):
 
 class NativeJournal:
     """One launch, bound to runner-owned storage and invocation services."""
-    def __init__(self, services, *, turn, policy, context_update, names=None):
+    def __init__(self, services, *, turn, selected_model, policy, context_update, names=None):
+        if not isinstance(selected_model, str) or not selected_model:
+            raise NativeHistoryUnavailable()
+        self.selected_model = selected_model
         self.services, self.turn = services, turn
         self.names = NativeNames() if names is None else names
         self.policy, self.update = policy, context_update
@@ -53,6 +56,7 @@ class NativeJournal:
         self.updates = []
         self.model = None
         self.account_binding = None
+        self.request_account_binding = None
         self.admission = None
         self.input_rejected = False
         self.source_id = "native-launch-" + uuid.uuid4().hex
@@ -192,13 +196,19 @@ class NativeJournal:
         if snapshot.public_history != self.historical:
             raise NativeHistoryUnavailable()
         if self.model is None:
+            if native_body["model"] != self.selected_model:
+                raise NativeHistoryUnavailable()
             self.account_binding = account_binding
             self.model = native_body["model"]
             bootstrap,messages = self._initial(self.model)
         else:
-            if (native_body["model"] != self.model or self.response is None
-                    or self.account_binding is not None and account_binding is not None
-                    and self.account_binding != account_binding and _opaque(self.response["content"])):
+            if native_body["model"] != self.model or self.response is None:
+                raise NativeHistoryUnavailable()
+            retained_opaque = _opaque(self.response["content"]) or any(
+                message.get("role") == "assistant" and isinstance(message.get("content"), list)
+                and _opaque(message["content"]) for message in self.body["messages"])
+            if (retained_opaque and self.account_binding is not None and account_binding is not None
+                    and self.account_binding != account_binding):
                 raise NativeHistoryUnavailable()
             bootstrap = {key:copy.deepcopy(self.body[key]) for key in ("system","tools")}
             messages = copy.deepcopy(self.body["messages"])
@@ -234,7 +244,12 @@ class NativeJournal:
         if self.body is not None and (body["system"]!=self.body["system"] or body["tools"]!=self.body["tools"]
                 or body["messages"][:len(self.body["messages"])]!=self.body["messages"]):
             raise NativeHistoryUnavailable()
-        self.account_binding = account_binding
+        # Unknown observations do not erase a known boundary for material
+        # retained in this uninterrupted loop. Captures still record only the
+        # current request's observed marker, never an inferred identity.
+        if account_binding is not None:
+            self.account_binding = account_binding
+        self.request_account_binding = account_binding
         self.body,self.response,self.pending = body,None,[]
         self.admission = None
         return copy.deepcopy(body)
@@ -256,7 +271,7 @@ class NativeJournal:
         public=normalized_response(response,self.names)
         capture=NativeCapture(model=self.model,projected_prefix={k:copy.deepcopy(self.body[k]) for k in ("system","tools","messages")},
             source_response=response,context_updates=tuple(self.updates),context_bindings=tuple(self.bindings),
-            account_binding=self.account_binding)
+            account_binding=self.request_account_binding)
         sequence=self.services.append_segment(provider=PROVIDER,wire_format=WIRE_FORMAT,
             source_id="native-response-"+uuid.uuid4().hex,compatible_runtimes=(RUNTIME,),required_runtimes=(RUNTIME,),
             response={"anchor":anchor,"public":public,"output":response["content"]},complete=True,capture=capture)

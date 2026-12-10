@@ -88,7 +88,7 @@ class GatewayTests(unittest.TestCase):
         self.addCleanup(self.upstream.shutdown)
         self.addCleanup(self.release.set)
         context=TurnContext(self.cid,1,self.root,self.root/"private","sink","sink-token",native_services=self.services)
-        self.gateway=NativeGateway(context,upstream="http://127.0.0.1:"+str(self.upstream.server_port),
+        self.gateway=NativeGateway(context,selected_model="model",upstream="http://127.0.0.1:"+str(self.upstream.server_port),
                                    policy="owned policy",context_update="UTC first",registry=self.registry)
         self.addCleanup(self.gateway.close)
 
@@ -175,7 +175,7 @@ class GatewayTests(unittest.TestCase):
         for field,value in variants:
             # Each defect starts with a fresh bound journal so a previous
             # invalidation cannot accidentally make a later assertion pass.
-            self.gateway.journal=journal_fixture.NativeJournal(self.services,turn=1,
+            self.gateway.journal=journal_fixture.NativeJournal(self.services,selected_model="model",turn=1,
                 policy="owned policy",context_update="UTC first",names=self.gateway.names)
             original=self.source()
             source=copy.deepcopy(original)
@@ -264,6 +264,69 @@ class GatewayTests(unittest.TestCase):
         self.gateway.close()
         self.assertEqual(len(self.finishes),1)
         self.assertFalse(self.finishes[0]["complete"])
+        self.assertEqual(self.executions,[])
+
+    def test_close_during_connection_setup_is_bounded_and_never_sends_later(self):
+        self._assert_close_while_connecting()
+
+    def test_cancel_next_connection_preserves_prior_capture_and_latest_result_fence(self):
+        self.assertEqual(self.request("/v1/messages",self.assembled())[0],200)
+        self.assertEqual(self.request("/invoke",{"call_id":"host-call","name":"weather",
+            "arguments":{"operation":"search","query":"/Users/example/literal"}},authorized=True)[0],200)
+        self._assert_close_while_connecting()
+
+    def _assert_close_while_connecting(self):
+        from unittest.mock import patch
+        prior_seen=copy.deepcopy(self.seen)
+        prior_executions=copy.deepcopy(self.executions)
+        prior_sequences=list(self.gateway.journal.sequences)
+        entered,release,closed=threading.Event(),threading.Event(),threading.Event()
+        original=http.client.HTTPConnection.connect
+        def connect(connection):
+            if connection.port==self.upstream.server_port:
+                entered.set()
+                if not release.wait(8):
+                    raise OSError("fixture connect not released")
+            return original(connection)
+        body=self.assembled()
+        results=[]
+        def request():
+            try:results.append(self.request("/v1/messages",body))
+            except OSError:pass
+        def close():
+            try:self.gateway.close()
+            finally:closed.set()
+        with patch.object(http.client.HTTPConnection,"connect",connect):
+            requester=threading.Thread(target=request)
+            requester.start()
+            closer=None
+            try:
+                self.assertTrue(entered.wait(2))
+                closer=threading.Thread(target=close)
+                closer.start()
+                self.assertTrue(closed.wait(1.5),"close waited for connection establishment")
+                self.assertEqual(self.seen,prior_seen)
+                self.assertFalse(self.finishes[0]["complete"])
+            finally:
+                release.set()
+                requester.join(2)
+                if closer is not None:closer.join(2)
+                deadline=time.monotonic()+2
+                while self.gateway._connectors and time.monotonic()<deadline:
+                    time.sleep(0.01)
+            self.assertFalse(requester.is_alive())
+            self.assertFalse(self.gateway._connectors)
+        self.assertEqual(self.seen,prior_seen,"a late connection sent an upstream request after close")
+        self.assertEqual(self.executions,prior_executions)
+        self.assertEqual(self.gateway.journal.sequences,prior_sequences)
+        self.assertEqual(self.finishes[0]["segment_sequences"],tuple(prior_sequences))
+        self.assertEqual(self.finishes[0]["through_seq"],self.store.records(self.cid)[-1]["seq"])
+
+    def test_first_wire_model_mismatch_has_zero_upstream_requests(self):
+        raw=self.native(self.gateway.journal.user_text,model="other-model")
+        status,_=self.request("/assemble",{"source":self.source(),"raw":raw},authorized=True)
+        self.assertEqual(status,403)
+        self.assertEqual(self.seen,[])
         self.assertEqual(self.executions,[])
 
 
