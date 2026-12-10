@@ -8,7 +8,7 @@ connection and credentials belong to this device.
 - [Node.js](https://nodejs.org/en/download), version 22 or later, with npm.
 - [uv](https://docs.astral.sh/uv/getting-started/installation/), available in your
   terminal. The repository uses a locked Python 3.12 environment.
-- Google Chrome if you plan to use flights or hotels.
+- Google Chrome for airline flight sources or IHG, Hilton and Marriott hotels.
 
 On another device, start with a fresh checkout. Install dependencies there instead
 of copying an old `.venv` or `node_modules` directory.
@@ -43,8 +43,9 @@ workspace. Credentials stay in the service's secure prompt or device storage.
 | Gmail and Google Calendar | Google client configuration and account consent | [Google profiles](google-workspace.md#profile-setup-and-migration) |
 | Notion | Account consent and workspace selection | [Notion connection](notion.md#connect-an-account-and-its-workspaces) |
 | Slack | Approved Slack app and workspace consent | [Slack setup](slack.md#setup) |
-| Flights | Native credential support, Chrome extension and selected airline/profile | [Flight setup](flight-accounts.md) |
-| Hotels | Native credential support, Hotels extension and selected provider/profile | [Hotel setup](../packages/hotel-harness/README.md#owner-credential-setup) |
+| Airline flight sources | Native credential support, Chrome extension and selected airline/profile | [Flight setup](flight-accounts.md) |
+| Hotel chain sources | Native credential support, Hotels extension and selected provider/profile | [Hotel setup](../packages/hotel-harness/README.md#owner-credential-setup) |
+| Expedia hotel and flight searches | Shared profile and private contact setup; email verification during a search | [Expedia setup](flight-accounts.md#expedia-profiles) |
 | Weather | No key or sign-in | [Weather](../packages/weather/README.md) |
 
 ### Maps
