@@ -1,0 +1,225 @@
+"""Authoritative native request reconstruction from acknowledged source captures.
+
+Native request history is an observation, not completeness evidence. The app
+snapshot and its retained projected prefixes supply the inert conversation.
+"""
+import copy
+import uuid
+
+from ..api import wire
+from ..api.transport import ProviderError
+from ..context import NativeHistoryUnavailable, public_entry
+from .base import NativeCapture
+from .native_protocol import NativeNames, NativeProtocolError, public_response
+
+PROVIDER = "anthropic"
+RUNTIME = "claude-code-local"
+WIRE_FORMAT = "anthropic-native-v1"
+PARAGRAPH = "\n\n"
+
+
+def normalized_response(response, names):
+    public = public_response(response, names)
+    for entry in public:
+        if entry["type"] == "assistant":
+            entry["text"] += PARAGRAPH
+    return public
+
+
+def _opaque(blocks):
+    return any(block.get("type") in ("thinking", "redacted_thinking") for block in blocks)
+
+
+def _anchor(history, turn):
+    count = 0
+    for entry in history:
+        count += entry["type"] != "assistant"
+        if entry["type"] == "user" and entry["turn"] == turn:
+            return count
+    raise NativeHistoryUnavailable()
+
+
+class NativeJournal:
+    """One launch, bound to runner-owned storage and invocation services."""
+    def __init__(self, services, *, turn, policy, context_update, names=None):
+        self.services, self.turn = services, turn
+        self.names = NativeNames() if names is None else names
+        self.policy, self.update = policy, context_update
+        self.sequences = []
+        self.body = None
+        self.response = None
+        self.pending = []
+        self.bindings = []
+        self.updates = []
+        self.model = None
+        self.source_id = "native-launch-" + uuid.uuid4().hex
+        self.snapshot = self._snapshot()
+        self.historical = self.snapshot.public_history
+        current = self.snapshot.current_exchange
+        if len(current) != 1 or current[0]["type"] != "user" or current[0]["turn"] != turn:
+            raise NativeHistoryUnavailable()
+        self.user_text = current[0]["text"]
+        self.initial_history = self.historical + current
+        self.captures = self._captures(self.snapshot)
+
+    def _snapshot(self):
+        snapshot = self.services.refresh_snapshot(provider=PROVIDER, wire_format=WIRE_FORMAT)
+        if not snapshot.complete or snapshot.history_through_turn != self.turn - 1:
+            raise NativeHistoryUnavailable()
+        return snapshot
+
+    def _captures(self, snapshot):
+        records = {record["seq"]: record for record in snapshot.source_private_segments}
+        captures = []
+        for segment in snapshot.private_segments:
+            record = records[segment["seq"]]
+            data = record.get("capture")
+            if data is None:
+                if _opaque(segment["response"]["output"]):
+                    raise NativeHistoryUnavailable()
+                continue
+            capture = NativeCapture.from_dict(data)
+            if (capture.source_response.get("content") != segment["response"]["output"]
+                    or normalized_response(capture.source_response, self.names) != segment["response"]["public"]):
+                raise NativeHistoryUnavailable()
+            captures.append((segment, capture))
+        return captures
+
+    def _initial(self, model):
+        bootstrap = wire.bootstrap(PROVIDER, self.policy)
+        state = None
+        updates = list(self.snapshot.owned_context_updates)
+        if self.captures:
+            first = self.captures[0][1].projected_prefix
+            bootstrap = {"system": first["system"], "tools": first["tools"]}
+            loader = bootstrap["tools"]
+            if len(loader) != 1 or loader[0].get("name") != "expand_skill_details":
+                raise NativeHistoryUnavailable()
+            state = {"version":3, "provider":PROVIDER, "target":{"runtime":RUNTIME,"model":model},
+                     "bootstrap":copy.deepcopy(bootstrap), "updates":[], "responses":[], "input":[]}
+            for segment, capture in self.captures:
+                if capture.model != model and _opaque(capture.source_response["content"]):
+                    raise NativeHistoryUnavailable()
+                prefix = capture.projected_prefix
+                if prefix["system"] != bootstrap["system"] or prefix["tools"] != bootstrap["tools"]:
+                    raise NativeHistoryUnavailable()
+                response = copy.deepcopy(segment["response"])
+                response.update(input=prefix["messages"], output_digest=wire.digest(response["output"]))
+                state["responses"].append(response)
+                state["input"] = copy.deepcopy(prefix["messages"])
+        # Neutral updates remain data with explicit provenance, including updates
+        # imported from another backend. Never discover them by matching text.
+        if updates:
+            if state is None:
+                state = {"version":3,"provider":PROVIDER,"target":{"runtime":RUNTIME,"model":model},
+                         "bootstrap":copy.deepcopy(bootstrap),"updates":[],"responses":[],"input":[]}
+            for update in updates:
+                if update["turn"] >= self.turn:
+                    raise NativeHistoryUnavailable()
+                state["updates"].append({"turn":update["turn"],"anchor":_anchor(self.initial_history,update["turn"]),
+                                        "item":{"role":"system","content":update["text"]}})
+        try:
+            public, messages, state = wire.initial(PROVIDER,self.initial_history,state,
+                target={"runtime":RUNTIME,"model":model},bootstrap=bootstrap,turn=self.turn,
+                context_update=lambda:self.update)
+        except ProviderError:
+            raise NativeHistoryUnavailable() from None
+        self.updates = [{"turn":u["turn"],"text":u["item"]["content"]} for u in state["updates"]]
+        # Explicit context positions are recovered from ordered user/turn facts,
+        # not from path-like or timestamp-like user strings.
+        cursor = 0
+        for update in self.updates:
+            user = next(e for e in self.initial_history if e["type"]=="user" and e["turn"]==update["turn"])
+            while cursor < len(messages):
+                if (messages[cursor]=={"role":"user","content":user["text"]}
+                        and cursor+1<len(messages) and messages[cursor+1]=={"role":"system","content":update["text"]}):
+                    self.bindings.append({"turn":update["turn"],"user_message_index":cursor,"update_message_index":cursor+1})
+                    cursor += 2
+                    break
+                cursor += 1
+            else:
+                raise NativeHistoryUnavailable()
+        self.public = public
+        return bootstrap,messages
+
+    def assemble(self, native_body):
+        if not isinstance(native_body,dict) or not isinstance(native_body.get("model"),str):
+            raise NativeProtocolError()
+        # Source hooks remove harness attachments. Verify the actual current CLI
+        # input is present as user data before replacing the engine envelope.
+        users = [m for m in native_body.get("messages",[]) if m.get("role")=="user"
+                 and (isinstance(m.get("content"),str) or any(b.get("type")=="text" for b in m.get("content",[])))]
+        if not users:
+            raise NativeHistoryUnavailable()
+        latest = users[-1]["content"]
+        text = latest if isinstance(latest,str) else "".join(b["text"] for b in latest if b.get("type")=="text")
+        if text != self.user_text:
+            raise NativeHistoryUnavailable()
+        snapshot = self._snapshot()
+        if snapshot.public_history != self.historical:
+            raise NativeHistoryUnavailable()
+        if self.model is None:
+            self.model = native_body["model"]
+            bootstrap,messages = self._initial(self.model)
+        else:
+            if native_body["model"] != self.model or self.response is None:
+                raise NativeHistoryUnavailable()
+            bootstrap = {key:copy.deepcopy(self.body[key]) for key in ("system","tools")}
+            messages = copy.deepcopy(self.body["messages"])
+            messages.append({"role":"assistant","content":copy.deepcopy(self.response["content"])})
+            results = []
+            current = snapshot.current_exchange
+            for call in self.pending:
+                matches = [e for e in current if e["type"]=="tool_call" and e["call_id"]==call["call_id"]]
+                outcomes = [e for e in current if e["type"]=="tool_result" and e["call_id"]==call["call_id"]]
+                if len(matches)!=1 or len(outcomes)!=1 or public_entry(matches[0])!={"type":"tool_call",**call}:
+                    raise NativeHistoryUnavailable()
+                result=outcomes[0]
+                results.append({"type":"tool_result","tool_use_id":call["call_id"],
+                                "content":wire.result_text(result),"is_error":result["outcome"]!="completed"})
+            if results:
+                messages.append({"role":"user","content":results})
+            elif self.response.get("stop_reason") != "tool_use":
+                raise NativeHistoryUnavailable()
+        body = copy.deepcopy(native_body)
+        body.update(system=copy.deepcopy(bootstrap["system"]),tools=copy.deepcopy(bootstrap["tools"]),messages=messages)
+        body.pop("metadata",None)
+        # Request options are native-owned; no hidden tool/search/code catalogs
+        # may survive outside the explicitly reconstructed system/tools/messages.
+        allowed={"model","messages","system","tools","max_tokens","thinking","context_management",
+                 "output_config","stream","temperature","top_p","top_k","stop_sequences","service_tier","speed","tool_choice"}
+        if set(body)-allowed:
+            raise NativeHistoryUnavailable()
+        if body.get("tool_choice",{"type":"auto"})!={"type":"auto"}:
+            raise NativeHistoryUnavailable()
+        for edit in body.get("context_management",{}).get("edits",[]):
+            if edit!={"type":"clear_thinking_20251015","keep":"all"}:
+                raise NativeHistoryUnavailable()
+        if self.body is not None and (body["system"]!=self.body["system"] or body["tools"]!=self.body["tools"]
+                or body["messages"][:len(self.body["messages"])]!=self.body["messages"]):
+            raise NativeHistoryUnavailable()
+        self.body,self.response,self.pending = body,None,[]
+        return copy.deepcopy(body)
+
+    def capture(self,response):
+        if self.body is None or self.response is not None or response.get("model")!=self.model:
+            raise NativeHistoryUnavailable()
+        snapshot=self._snapshot()
+        if snapshot.public_history!=self.historical:
+            raise NativeHistoryUnavailable()
+        current=snapshot.current_exchange
+        anchor=sum(e["type"]!="assistant" for e in self.historical+current)
+        public=normalized_response(response,self.names)
+        capture=NativeCapture(model=self.model,projected_prefix={k:copy.deepcopy(self.body[k]) for k in ("system","tools","messages")},
+            source_response=response,context_updates=tuple(self.updates),context_bindings=tuple(self.bindings))
+        sequence=self.services.append_segment(provider=PROVIDER,wire_format=WIRE_FORMAT,
+            source_id="native-response-"+uuid.uuid4().hex,compatible_runtimes=(RUNTIME,),required_runtimes=(RUNTIME,),
+            response={"anchor":anchor,"public":public,"output":response["content"]},complete=True,capture=capture)
+        self.sequences.append(sequence)
+        self.response=copy.deepcopy(response)
+        self.pending=[{key:entry[key] for key in ("call_id","name","arguments")} for entry in public if entry["type"]=="tool_call"]
+
+    def finish(self, *, complete):
+        snapshot=self._snapshot()
+        self.services.finish_capture(source_id=self.source_id,complete=complete,
+            segment_sequences=tuple(self.sequences),through_seq=snapshot.sequence)

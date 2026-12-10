@@ -1,0 +1,223 @@
+"""Real gateway, capture store and acknowledged invocation channel; loopback only."""
+import copy
+import http.client
+import http.server
+import json
+import threading
+import time
+import unittest
+from urllib.parse import urlsplit
+
+from packages.agent.runtimes.base import NativeServices, TurnContext
+from packages.agent.runtimes.native_gateway import NativeGateway
+from packages.agent.tests import test_native_journal as journal_fixture
+from packages.agent.tests.test_native_protocol import events, frame
+from packages.domain_api import invocation_channel, invoke, dispatch
+
+
+class GatewayTests(unittest.TestCase):
+    snapshot = journal_fixture.NativeJournalTests.snapshot
+    append_segment = journal_fixture.NativeJournalTests.append_segment
+    native = journal_fixture.NativeJournalTests.native
+
+    def setUp(self):
+        journal_fixture.NativeJournalTests.setUp(self)
+        owner = self
+        self.executions = []
+        class Registry(invoke.Registry):
+            def begin(self, name, arguments, *args, **kwargs):
+                if name == invoke.EXPAND_SKILL_DETAILS:
+                    return super().begin(name, arguments, *args, **kwargs)
+                owner.executions.append((name,copy.deepcopy(arguments)))
+                return dispatch.Dispatched("fixture-trace",settled={"status":"ok","literal":arguments.get("query")})
+        self.registry = Registry()
+        class Ledger:
+            def __init__(self):
+                self.records = {}
+            def lookup(self,identity):
+                return self.records.get(identity)
+            def commit(self,record):
+                self.records[record["execution_id"]] = copy.deepcopy(record)
+                if record["phase"] == "begin":
+                    owner.store.append(owner.cid,owner.turn,"tool_call",call_id=record["binding"]["host_call_id"],
+                                       name=record["name"],arguments=record["arguments"])
+                else:
+                    owner.store.append(owner.cid,owner.turn,"tool_result",call_id=record["binding"]["host_call_id"],
+                                       result=record["result"],outcome=record["outcome"])
+        self.scope = {"conversation_id":self.cid,"turn":1,"launch_id":"fixture-launch"}
+        authority=invocation_channel.Authority(scope=self.scope,registry=self.registry,ledger=Ledger())
+        self.invocations=invocation_channel.Server(authority,"fixture-channel-token")
+        self.addCleanup(self.invocations.close)
+        self.services=NativeServices(invocation_env={
+            "PA_INVOCATION_ADDRESS":self.invocations.address,"PA_INVOCATION_TOKEN":"fixture-channel-token",
+            "PA_INVOCATION_SCOPE":json.dumps(self.scope)},refresh_snapshot=self.snapshot,
+            append_segment=self.append_segment,import_public_history=lambda **k:None,
+            attest_history=lambda **k:None,finish_capture=lambda **k:self.finishes.append(k))
+        self.payload=b"".join(events())
+        self.upstream_status=200
+        self.seen=[]
+        self.release=threading.Event()
+        self.streaming=False
+        class Upstream(http.server.BaseHTTPRequestHandler):
+            def log_message(self,*args):
+                pass
+            def do_POST(self):
+                body=json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                owner.seen.append((self.path,body,self.headers.get("Authorization")))
+                self.send_response(owner.upstream_status)
+                self.send_header("Content-Type","text/event-stream")
+                if owner.upstream_status==302:
+                    self.send_header("Location","http://127.0.0.1:1/forbidden")
+                self.end_headers()
+                try:
+                    if owner.streaming:
+                        prefix=frame("message_start",message={"id":"m","type":"message","role":"assistant","model":"model","content":[],"usage":{},"stop_reason":None})
+                        prefix+=frame("content_block_start",index=0,content_block={"type":"text","text":""})
+                        prefix+=frame("content_block_delta",index=0,delta={"type":"text_delta","text":"early"})
+                        self.wfile.write(prefix);self.wfile.flush()
+                        owner.release.wait(5)
+                        self.wfile.write(frame("content_block_stop",index=0)+frame("message_delta",delta={"stop_reason":"end_turn","stop_sequence":None})+frame("message_stop"))
+                    else:
+                        self.wfile.write(owner.payload)
+                except OSError:
+                    pass
+        self.upstream=http.server.ThreadingHTTPServer(("127.0.0.1",0),Upstream)
+        self.server_thread=threading.Thread(target=self.upstream.serve_forever,daemon=True)
+        self.server_thread.start()
+        self.addCleanup(self.upstream.server_close)
+        self.addCleanup(self.upstream.shutdown)
+        self.addCleanup(self.release.set)
+        context=TurnContext(self.cid,1,self.root,self.root/"private","sink","sink-token",native_services=self.services)
+        self.gateway=NativeGateway(context,upstream="http://127.0.0.1:"+str(self.upstream.server_port),
+                                   policy="owned policy",context_update="UTC first",registry=self.registry)
+        self.addCleanup(self.gateway.close)
+
+    def request(self,path,body,*,authorized=False,read=True,headers=None):
+        endpoint=urlsplit(self.gateway.address)
+        connection=http.client.HTTPConnection(endpoint.hostname,endpoint.port,timeout=3)
+        data=body if isinstance(body,bytes) else json.dumps(body).encode()
+        supplied={"content-type":"application/json",**(headers or {})}
+        if authorized:
+            supplied["x-pa-bridge"]=self.gateway._token
+        connection.request("POST",path,body=data,headers=supplied)
+        response=connection.getresponse()
+        if not read:
+            return connection,response
+        status,payload=response.status,response.read()
+        connection.close()
+        return status,payload
+
+    def assembled(self):
+        status,payload=self.request("/assemble",{"source":{"compose":True,"context":True},
+                         "raw":self.native("First /Users/example/user")},authorized=True)
+        self.assertEqual(status,200)
+        return json.loads(payload)["body"].encode()
+
+    def test_valid_preload_call_is_captured_then_executed_through_shared_channel_once(self):
+        body=self.assembled()
+        status,payload=self.request("/v1/messages",body,headers={"Authorization":"synthetic-auth"})
+        self.assertEqual(status,200)
+        self.assertIn(b"mcp__pa_native__weather",payload)
+        self.assertEqual(self.executions,[])
+        self.assertEqual(len([r for r in self.store.records(self.cid) if r["type"]=="private_segment"]),1)
+        call={"call_id":"host-call","name":"weather","arguments":{"operation":"search","query":"/Users/example/literal"}}
+        for _ in range(2):
+            status,result=self.request("/invoke",call,authorized=True)
+            self.assertEqual(status,200)
+            self.assertEqual(json.loads(json.loads(result)["result"])["literal"],"/Users/example/literal")
+        self.assertEqual(len(self.executions),1)
+        self.assertEqual(self.seen[0][2],"synthetic-auth")
+        self.assertEqual([t["name"] for t in self.seen[0][1]["tools"]],["expand_skill_details"])
+        self.assertNotIn("metadata",self.seen[0][1])
+        for path in self.gateway._fragments.iterdir():
+            self.assertNotIn(b"synthetic-auth",path.read_bytes())
+
+    def test_forced_hidden_builtin_never_reaches_sdk_or_execution_channel(self):
+        self.payload=b"".join(events("Bash"))
+        status,payload=self.request("/v1/messages",self.assembled())
+        self.assertEqual(status,200)
+        self.assertNotIn(b"Bash",payload)
+        status,_=self.request("/invoke",{"call_id":"host-call","name":"Bash","arguments":{}},authorized=True)
+        self.assertEqual(status,403)
+        self.assertEqual(self.executions,[])
+        self.assertEqual(self.gateway.journal.sequences,[])
+
+    def test_missing_wrong_and_consumed_receipts_have_no_upstream(self):
+        body=self.assembled()
+        changed=json.loads(body);changed["model"]="changed"
+        self.assertEqual(self.request("/v1/messages",changed)[0],403)
+        self.assertEqual(self.seen,[])
+        self.assertEqual(self.request("/v1/messages",body)[0],200)
+        self.assertEqual(self.request("/v1/messages",body)[0],403)
+        self.assertEqual(len(self.seen),1)
+
+    def test_unacknowledged_or_changed_call_identity_never_executes(self):
+        call={"call_id":"invented","name":"weather","arguments":{"operation":"search"}}
+        self.assertEqual(self.request("/invoke",call,authorized=True)[0],403)
+        self.assertEqual(self.request("/invoke",call)[0],403)
+        self.assertEqual(self.executions,[])
+
+    def test_incomplete_tool_response_cannot_execute(self):
+        self.payload=b"".join(events()[:-1])
+        status,payload=self.request("/v1/messages",self.assembled())
+        self.assertNotIn(b"tool_use",payload)
+        self.assertEqual(self.gateway.journal.sequences,[])
+        self.assertEqual(self.gateway._pending,{})
+        self.assertEqual(self.executions,[])
+
+    def test_redirect_is_not_followed(self):
+        self.upstream_status=302
+        self.assertEqual(self.request("/v1/messages",self.assembled())[0],403)
+        self.assertEqual(len(self.seen),1)
+        self.assertEqual(self.executions,[])
+
+    def test_text_arrives_before_upstream_completion_and_capture(self):
+        self.streaming=True
+        connection,response=self.request("/v1/messages",self.assembled(),read=False)
+        try:
+            received=b""
+            while b"early" not in received:
+                received+=response.read1(4096)
+            self.assertFalse(self.release.is_set())
+            self.assertEqual(self.gateway.journal.sequences,[])
+            self.release.set()
+            response.read()
+        finally:
+            self.release.set();connection.close()
+        self.assertEqual(len(self.gateway.journal.sequences),1)
+
+    def test_changed_current_facts_invalidate_assembled_receipt(self):
+        body=self.assembled()
+        self.store.append(self.cid,1,"tool_call",call_id="late-source",name="weather",arguments={"operation":"search"})
+        self.assertEqual(self.request("/v1/messages",body)[0],403)
+        self.assertEqual(self.seen,[])
+        self.assertEqual(self.executions,[])
+
+    def test_stop_while_forwarding_closes_promptly_without_capture_or_late_effect(self):
+        self.streaming=True
+        connection,response=self.request("/v1/messages",self.assembled(),read=False)
+        received=b""
+        while b"early" not in received:
+            received+=response.read1(4096)
+        started=time.monotonic()
+        try:
+            self.gateway.close()
+            self.assertLess(time.monotonic()-started,2)
+        finally:
+            self.release.set()
+            response.close()
+            connection.close()
+        self.assertEqual(self.gateway.journal.sequences,[])
+        self.assertEqual(self.executions,[])
+        self.assertFalse(self.finishes[0]["complete"])
+
+    def test_close_is_idempotent_and_prevents_late_effect(self):
+        self.gateway.close()
+        self.gateway.close()
+        self.assertEqual(len(self.finishes),1)
+        self.assertFalse(self.finishes[0]["complete"])
+        self.assertEqual(self.executions,[])
+
+
+if __name__=="__main__":
+    unittest.main()

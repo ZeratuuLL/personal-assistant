@@ -1,0 +1,280 @@
+"""Receipt-gated native transport and scoped invocation client.
+
+Headers pass transiently to the pinned original origin, never into model context,
+journals, logs or argv. Native authentication remains the native client's concern.
+"""
+import copy
+import gzip
+import hashlib
+import hmac
+import http.client
+import http.server
+import json
+import os
+import secrets
+import shutil
+import socket
+import threading
+import uuid
+import zlib
+from urllib.parse import urlsplit
+
+from ...domain_api import invocation_channel, invoke
+from ..api.wire import result_text
+from ..context import NativeHistoryUnavailable
+from .native_journal import NativeJournal
+from .native_plugin import create_plugin
+from .native_protocol import NativeNames, NativeProtocolError, ResponseStream
+
+
+def _encoded(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
+
+
+class NativeGateway:
+    def __init__(self, context, *, upstream, policy, context_update, registry=None):
+        if context.native_services is None:
+            raise NativeHistoryUnavailable()
+        endpoint = urlsplit(upstream)
+        if (endpoint.scheme not in ("https", "http") or not endpoint.hostname or endpoint.username
+                or endpoint.password or endpoint.query or endpoint.fragment
+                or endpoint.scheme == "http" and endpoint.hostname not in ("127.0.0.1", "localhost")):
+            raise NativeHistoryUnavailable()
+        self.endpoint, self.context = endpoint, context
+        self.registry = invoke.Registry() if registry is None else registry
+        self.names = NativeNames(self.registry)
+        self.journal = NativeJournal(context.native_services, turn=context.turn, policy=policy,
+                                     context_update=context_update, names=self.names)
+        config = context.native_services.invocation_env
+        try:
+            self.client = invocation_channel.Client(config[invocation_channel.ADDRESS_ENV],
+                config[invocation_channel.TOKEN_ENV], json.loads(config[invocation_channel.SCOPE_ENV]))
+        except (ValueError, TypeError, invocation_channel.ChannelError):
+            raise NativeHistoryUnavailable() from None
+        self._token = secrets.token_urlsafe(32)
+        self._lock = threading.RLock()
+        self._receipts, self._pending = {}, {}
+        self._calls, self._connections, self._streams = set(), set(), set()
+        self._closing, self.failed = False, False
+        self._captured_response_count = 0
+        self._root = context.private_dir / ("native-" + context.conversation_id + "-" + str(context.turn) + "-" + uuid.uuid4().hex)
+        self._root.mkdir(parents=True, mode=0o700)
+        self._fragments = context.private_dir / "native-captures" / context.conversation_id / str(context.turn)
+        self._fragments.mkdir(parents=True, mode=0o700, exist_ok=True)
+        parent = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def setup(self):
+                super().setup()
+                self.connection.settimeout(5)
+
+            def log_message(self, *args):
+                pass
+
+            def reply(self, status, body):
+                payload = _encoded(body)
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def denied(self):
+                self.reply(403, {"type": "error", "error": {
+                    "type": "permission_error", "message": "Assistant request unavailable."}})
+
+            def do_POST(self):
+                try:
+                    with parent._lock:
+                        if parent._closing:
+                            raise NativeProtocolError()
+                    size = int(self.headers.get("Content-Length", "0"))
+                    if size < 0:
+                        raise NativeProtocolError()
+                    raw = self.rfile.read(size)
+                    if self.path in ("/assemble", "/invoke"):
+                        supplied = self.headers.get("x-pa-bridge", "")
+                        if not hmac.compare_digest(supplied, parent._token):
+                            raise NativeProtocolError()
+                        request = json.loads(raw)
+                        self.reply(200, parent._assemble(request) if self.path == "/assemble" else parent._invoke(request))
+                        return
+                    if self.path not in ("/v1/messages", "/v1/messages?beta=true"):
+                        raise NativeProtocolError()
+                    encoding = self.headers.get("Content-Encoding", "identity")
+                    if encoding == "gzip":
+                        raw = gzip.decompress(raw)
+                    elif encoding != "identity":
+                        raise NativeProtocolError()
+                    with parent._lock:
+                        receipt = parent._receipts.pop(hashlib.sha256(raw).hexdigest(), None)
+                    if (receipt is None or json.loads(raw) != receipt["body"]
+                            or parent.journal._snapshot().digest != receipt["snapshot_digest"]):
+                        raise NativeProtocolError()
+                    parent._forward(self, raw)
+                except Exception:
+                    # Callback/transport failures are private. No operator detail
+                    # or executable frame may escape a failed acknowledgment.
+                    parent.failed = True
+                    if not getattr(self, "response_started", False):
+                        try:
+                            self.denied()
+                        except OSError:
+                            pass
+                    self.close_connection = True
+
+        class Server(http.server.ThreadingHTTPServer):
+            daemon_threads = False
+        self._server = Server(("127.0.0.1", 0), Handler)
+        self.address = "http://127.0.0.1:" + str(self._server.server_port)
+        self._thread = threading.Thread(target=lambda: self._server.serve_forever(poll_interval=0.05), daemon=True)
+        self._thread.start()
+        try:
+            self.plugin = create_plugin(self._root / "plugin", address=self.address, token=self._token, registry=self.registry)
+        except BaseException:
+            self.close()
+            raise
+
+    def _assemble(self, request):
+        if set(request) != {"source", "raw"} or request["source"] != {"compose": True, "context": True}:
+            raise NativeProtocolError()
+        with self._lock:
+            if self._closing:
+                raise NativeProtocolError()
+            body = self.journal.assemble(request["raw"])
+            raw = _encoded(body)
+            self._receipts[hashlib.sha256(raw).hexdigest()] = {
+                "body": copy.deepcopy(body), "snapshot_digest": self.journal._snapshot().digest}
+        return {"body": raw.decode()}
+
+    def _admit(self, calls):
+        with self._lock:
+            if self._closing:
+                raise NativeProtocolError()
+            for call in calls:
+                old = self._pending.get(call["call_id"])
+                if old is not None and old != call:
+                    raise NativeProtocolError()
+                self._pending[call["call_id"]] = copy.deepcopy(call)
+
+    def _invoke(self, request):
+        if not isinstance(request, dict) or set(request) != {"call_id", "name", "arguments"}:
+            raise NativeProtocolError()
+        with self._lock:
+            if self._closing or self._pending.get(request["call_id"]) != request:
+                raise NativeProtocolError()
+            call = self.client.begin(request["name"], request["arguments"], request["call_id"])
+            self._calls.add(call)
+        try:
+            result = call.wait()
+            snapshot = self.journal._snapshot()
+            matches = [e for e in snapshot.current_exchange if e["type"] == "tool_result" and e["call_id"] == request["call_id"]]
+            if len(matches) != 1 or matches[0]["result"] != result:
+                raise NativeHistoryUnavailable()
+            return {"result": result_text(matches[0])}
+        finally:
+            with self._lock:
+                self._calls.discard(call)
+
+    def _forward(self, handler, raw):
+        endpoint = self.endpoint
+        cls = http.client.HTTPSConnection if endpoint.scheme == "https" else http.client.HTTPConnection
+        conn = cls(endpoint.hostname, endpoint.port, timeout=60)
+        with self._lock:
+            if self._closing:
+                raise NativeProtocolError()
+            self._connections.add(conn)
+        path = endpoint.path.rstrip("/") + handler.path
+        headers = {key: value for key, value in handler.headers.items()
+                   if key.lower() not in ("host", "content-length", "content-encoding", "connection", "x-pa-bridge")}
+        response, response_socket = None, None
+        try:
+            # No redirect, URL substitution, retry or alternative upstream.
+            conn.request("POST", path, body=raw, headers=headers)
+            response = conn.getresponse()
+            # HTTP/1.0 responses detach the connection socket. Retain an owned
+            # duplicate solely to interrupt a blocked response read on Stop.
+            response_socket = socket.socket(fileno=os.dup(response.fileno()))
+            with self._lock:
+                if self._closing:
+                    response_socket.shutdown(socket.SHUT_RDWR)
+                    raise NativeProtocolError()
+                self._streams.add(response_socket)
+            if 300 <= response.status < 400:
+                raise NativeProtocolError()
+            if response.status != 200:
+                payload = response.read()
+                handler.send_response(response.status)
+                handler.send_header("Content-Type", response.getheader("Content-Type", "application/json"))
+                handler.send_header("Content-Length", str(len(payload)))
+                handler.end_headers()
+                handler.response_started = True
+                handler.wfile.write(payload)
+                self.failed = True
+                return
+            encoding = response.getheader("Content-Encoding", "identity")
+            if encoding not in ("identity", "gzip") or "text/event-stream" not in response.getheader("Content-Type", ""):
+                raise NativeProtocolError()
+            decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS) if encoding == "gzip" else None
+            stream = ResponseStream(self.names, self.journal.capture, self._admit)
+            handler.send_response(200)
+            for key, value in response.getheaders():
+                if key.lower() not in ("content-length", "content-encoding", "connection", "transfer-encoding"):
+                    handler.send_header(key, value)
+            handler.end_headers()
+            handler.response_started = True
+            fragment = self._fragments / (uuid.uuid4().hex + ".sse")
+            with os.fdopen(os.open(fragment, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as saved:
+                while chunk := response.read1(65536):
+                    if decompressor is not None:
+                        chunk = decompressor.decompress(chunk)
+                    saved.write(chunk)
+                    saved.flush()
+                    for frame in stream.feed(chunk):
+                        handler.wfile.write(frame)
+                        handler.wfile.flush()
+                if decompressor is not None and not decompressor.eof:
+                    raise NativeProtocolError()
+                os.fsync(saved.fileno())
+            stream.finish()
+            self._captured_response_count += 1
+        finally:
+            if response is not None:
+                response.close()
+            if response_socket is not None:
+                response_socket.close()
+            conn.close()
+            with self._lock:
+                self._connections.discard(conn)
+                self._streams.discard(response_socket)
+
+    def close(self):
+        with self._lock:
+            if self._closing:
+                return
+            self._closing = True
+            calls, connections, streams = list(self._calls), list(self._connections), list(self._streams)
+        for call in calls:
+            try:
+                call.cancel()
+            except invocation_channel.ChannelError:
+                pass
+        for stream in streams:
+            try:
+                stream.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        for conn in connections:
+            try:
+                if conn.sock is not None:
+                    conn.sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            conn.close()
+        self._server.shutdown()
+        self._server.server_close()
+        self._thread.join()
+        try:
+            self.journal.finish(complete=not self.failed and self._captured_response_count > 0)
+        finally:
+            shutil.rmtree(self._root)

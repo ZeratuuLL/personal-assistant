@@ -1,0 +1,133 @@
+"""Production journal reconstruction against the real snapshot/capture store."""
+import copy
+import json
+import shutil
+import unittest
+import uuid
+from pathlib import Path
+
+from packages.agent.context import NativeHistoryUnavailable, history_evidence
+from packages.agent.runtimes.base import NativeServices
+from packages.agent.runtimes.native_journal import NativeJournal, PROVIDER, RUNTIME, WIRE_FORMAT
+from packages.agent.store import Store
+
+ROOT=Path(__file__).resolve().parents[3]/".dev"/"native-journal-tests"
+OPAQUE={"type":"thinking","thinking":"/Users/example/inert","signature":"synthetic-signature+/="}
+CALL={"type":"tool_call","call_id":"host-1","name":"weather","arguments":{"operation":"search","query":"Seattle","country":"US"}}
+RESULT={"type":"tool_result","call_id":"host-1","result":{"status":"ok","literal":"cwd=literal"},"outcome":"completed"}
+
+
+class NativeJournalTests(unittest.TestCase):
+    def setUp(self):
+        self.root=ROOT/uuid.uuid4().hex
+        self.store=Store(self.root)
+        self.addCleanup(shutil.rmtree,self.root)
+        self.cid=self.store.create(RUNTIME,"model","high")["id"]
+        self.turn=1
+        self.store.append(self.cid,1,"user",text="First /Users/example/user",next_actor="agent")
+        self.store.append(self.cid,1,"launch",runtime=RUNTIME,model="model",effort="high")
+        self.finishes=[]
+        self.services=NativeServices(invocation_env={"PA_INVOCATION_ADDRESS":"127.0.0.1:1","PA_INVOCATION_TOKEN":"fixture","PA_INVOCATION_SCOPE":"{}"},
+            refresh_snapshot=self.snapshot,append_segment=self.append_segment,
+            import_public_history=lambda **k:None,attest_history=lambda **k:None,
+            finish_capture=lambda **k:self.finishes.append(k))
+
+    def snapshot(self,*,provider,wire_format):
+        return self.store.snapshot(self.cid,provider=provider,runtime=RUNTIME,wire_format=wire_format,through_turn=self.turn-1)
+
+    def append_segment(self,**fields):
+        return self.store.append_private_segment(self.cid,self.turn,runtime=RUNTIME,**fields)["seq"]
+
+    def native(self,text,model="model"):
+        return {"model":model,"system":[{"type":"text","text":"native machine context"}],
+                "tools":[],"metadata":{"user_id":"native-machine-metadata"},
+                "messages":[{"role":"user","content":text},{"role":"system","content":"native cwd"}],
+                "max_tokens":2048,"stream":True}
+
+    def response(self,content,reason):
+        return {"id":"response-"+uuid.uuid4().hex,"type":"message","role":"assistant","model":"model",
+                "content":content,"stop_reason":reason,"stop_sequence":None,"usage":{"input_tokens":1,"output_tokens":1}}
+
+    def complete_first_turn(self):
+        journal=NativeJournal(self.services,turn=1,policy="owned policy",context_update="UTC first")
+        first=journal.assemble(self.native("First /Users/example/user"))
+        output=[copy.deepcopy(OPAQUE),{"type":"tool_use","id":"host-1","name":"weather","input":CALL["arguments"]}]
+        journal.capture(self.response(output,"tool_use"))
+        self.store.append(self.cid,1,"tool_call",**{k:v for k,v in CALL.items() if k!="type"})
+        self.store.append(self.cid,1,"tool_result",**{k:v for k,v in RESULT.items() if k!="type"})
+        second=journal.assemble(self.native("First /Users/example/user"))
+        journal.capture(self.response([{"type":"text","text":"Done."}],"end_turn"))
+        journal.finish(complete=True)
+        saved=self.store.records(self.cid)
+        fields={"status":"completed","next_actor":"user","reply":"Done.\n\n",
+                "history":[CALL,RESULT,{"type":"assistant","text":"Done.\n\n"}]}
+        provisional={"seq":saved[-1]["seq"]+1,"turn":1,"type":"end",**fields}
+        fields["history_evidence"]=history_evidence([*saved,provisional],turn=1,source_id="fixture-complete",
+            complete=True,segment_sequences=journal.sequences)
+        self.store.append(self.cid,1,"end",**fields)
+        return first,second,journal
+
+    def next_turn(self,text="Second user"):
+        self.turn=2
+        self.store.append(self.cid,2,"user",text=text,next_actor="agent")
+        self.store.append(self.cid,2,"launch",runtime=RUNTIME,model="model",effort="high")
+
+    def test_restores_exact_opaque_prefix_after_restart_and_appends_context_once(self):
+        first,second,old=self.complete_first_turn()
+        self.next_turn()
+        resumed=NativeJournal(self.services,turn=2,policy="new policy must not replace old",context_update="UTC second")
+        body=resumed.assemble(self.native("Second user"))
+        self.assertEqual(body["system"],first["system"])
+        self.assertEqual(body["tools"],first["tools"])
+        self.assertEqual(body["messages"][:len(second["messages"])],second["messages"])
+        self.assertEqual(body["messages"][2]["content"][0],OPAQUE)
+        self.assertEqual(body["messages"][-2:],[{"role":"user","content":"Second user"},{"role":"system","content":"UTC second"}])
+        self.assertNotIn("metadata",body)
+        self.assertEqual([u["turn"] for u in resumed.updates],[1,2])
+        self.assertEqual([r["call_id"] for r in self.store.records(self.cid) if r["type"]=="tool_call"],["host-1"])
+
+    def test_current_call_result_is_inert_exact_and_not_duplicated(self):
+        first,second,journal=self.complete_first_turn()
+        self.assertEqual(second["messages"][2]["content"][1]["id"],"host-1")
+        result=second["messages"][3]["content"]
+        self.assertEqual(len(result),1)
+        self.assertEqual({k:v for k,v in result[0].items() if k!="content"},{"type":"tool_result","tool_use_id":"host-1","is_error":False})
+        self.assertEqual(json.loads(result[0]["content"]),RESULT["result"])
+        self.assertEqual(self.finishes[0]["segment_sequences"],tuple(journal.sequences))
+
+    def test_different_model_cannot_claim_opaque_compatibility(self):
+        self.complete_first_turn();self.next_turn()
+        journal=NativeJournal(self.services,turn=2,policy="policy",context_update="UTC second")
+        with self.assertRaises(NativeHistoryUnavailable):
+            journal.assemble(self.native("Second user",model="other-model"))
+
+    def test_current_input_mismatch_stops_before_capture(self):
+        journal=NativeJournal(self.services,turn=1,policy="policy",context_update="UTC first")
+        with self.assertRaises(NativeHistoryUnavailable):
+            journal.assemble(self.native("different current input"))
+        self.assertEqual(journal.sequences,[])
+
+    def test_unknown_native_catalog_outside_tools_is_not_forwarded(self):
+        journal=NativeJournal(self.services,turn=1,policy="policy",context_update="UTC first")
+        body=self.native("First /Users/example/user");body["additional_tools"]=[{"name":"exec"}]
+        with self.assertRaises(NativeHistoryUnavailable):
+            journal.assemble(body)
+
+    def test_user_text_equal_to_owned_update_keeps_explicit_positions(self):
+        self.complete_first_turn();self.next_turn("UTC second")
+        journal=NativeJournal(self.services,turn=2,policy="policy",context_update="UTC second")
+        body=journal.assemble(self.native("UTC second"))
+        self.assertEqual(body["messages"][-2:],[{"role":"user","content":"UTC second"},{"role":"system","content":"UTC second"}])
+        self.assertEqual(journal.bindings[-1]["update_message_index"],journal.bindings[-1]["user_message_index"]+1)
+
+    def test_missing_result_acknowledgment_prevents_next_model_request(self):
+        journal=NativeJournal(self.services,turn=1,policy="policy",context_update="UTC first")
+        journal.assemble(self.native("First /Users/example/user"))
+        journal.capture(self.response([{"type":"tool_use","id":"host-1","name":"weather","input":CALL["arguments"]}],"tool_use"))
+        self.store.append(self.cid,1,"tool_call",**{k:v for k,v in CALL.items() if k!="type"})
+        with self.assertRaises(NativeHistoryUnavailable):
+            journal.assemble(self.native("First /Users/example/user"))
+
+
+if __name__=="__main__":
+    unittest.main()
