@@ -52,7 +52,7 @@ from . import procs
 from .api.usage import summarize
 from .context import NativeHistoryUnavailable, build_context, can_continue_native_session, history_evidence, native_history, public_entry
 from .runtimes.base import (RUNTIME_ERROR_CODES, AssistantMessage, Cancellation, Continuation, Final,
-                            Launch, ManagedCallbacks, ManagedRequest, Native, Text, ToolCall,
+                            Launch, ManagedCallbacks, ManagedRequest, Native, NativeServices, Text, ToolCall,
                             ToolResult, TurnContext, Usage)
 from .store import Store, open_turn
 
@@ -101,6 +101,9 @@ class _Turn:
         self.invocation_server = None
         self.invocation_unregister = None
         self.launch_id = secrets.token_hex(16)
+        self.launch_close = None
+        self.native_service_key = None
+        self.native_capture_proof = None
         self.reply: list[str] = []      # text delivered so far; saved only if the turn completes
         self.done = threading.Event()
         self.settled = False            # the outcome is decided; a stop request no longer changes it
@@ -378,10 +381,6 @@ class Turns:
             # Driver exceptions may contain credentials or provider response bodies.
             print("Agent turn failed.", file=sys.stderr)
             turn.cancel.cancel()
-            for child in turn.children:
-                procs.terminate_owned(child)
-            if turn.proc is not None:
-                procs.terminate(turn.proc)
             code = "session_unavailable" if isinstance(error, NativeHistoryUnavailable) else "runtime_failed"
             status, error_code = turn.stop or "failed", None if turn.stop else code
         finally:
@@ -389,9 +388,32 @@ class Turns:
             # writable until the authority has drained and settlement begins.
             with turn.guard:
                 turn.driver_done = True
+            cleanup_failed = False
+            # Resource closers may drain callbacks, so never hold the turn guard.
+            closers = [turn.invocation_server.authority.cancel_all] if turn.invocation_server is not None else []
+            closers.extend(lambda child=child: procs.terminate_owned(child) for child in turn.children)
+            if turn.proc is not None:
+                proc = turn.proc
+                closers.append(lambda: procs.terminate(proc))
+                closers.extend(stream.close for stream in (proc.stdin, proc.stdout, proc.stderr))
             if turn.invocation_server is not None:
-                turn.invocation_server.close()
-                turn.invocation_unregister()
+                closers.extend((turn.invocation_server.close, turn.invocation_unregister))
+            if turn.launch_close is not None:
+                closers.append(turn.launch_close)
+                turn.launch_close = None
+            for close in closers:
+                try:
+                    close()
+                except Exception:
+                    cleanup_failed = True
+                    print("Agent turn cleanup failed.", file=sys.stderr)
+            with turn.guard:
+                turn.proc = None
+                turn.native_service_key = None
+            if cleanup_failed:
+                turn.native_capture_proof = None
+                if not turn.stop:
+                    status, error_code = "failed", "runtime_failed"
         if turn.token is not None:
             self.sink.drain(turn.token, lambda: turn.stop is not None)
         with turn.guard:  # decided once: an accepted stop is the outcome, never a completion
@@ -400,7 +422,12 @@ class Turns:
             turn.settled = True
         turn.settle_calls("lost" if status in ("completed", "failed") else "cancelled")
         for path in turn.files:
-            Path(path).unlink(missing_ok=True)
+            try:
+                Path(path).unlink(missing_ok=True)
+            except OSError:
+                print("Agent turn cleanup failed.", file=sys.stderr)
+                if not turn.stop:
+                    status, error_code = "failed", "runtime_failed"
         for call_id in sorted(turn.pending):
             records = self.store.records(turn.conversation_id)
             # An append can write its full record and then fail acknowledgment.
@@ -419,10 +446,15 @@ class Turns:
         if turn.invocation_server is not None:
             records = self.store.records(turn.conversation_id)
             provisional = {"seq": records[-1]["seq"] + 1, "turn": turn.number, "type": "end", **ending}
+            proof = turn.native_capture_proof
+            current_proof = proof is not None and proof["through_seq"] == records[-1]["seq"]
             ending["history_evidence"] = history_evidence(
-                [*records, provisional], turn=turn.number, source_id=turn.launch_id, complete=False,
-                segment_sequences=[r["seq"] for r in records if r["type"] == "private_segment"
-                                   and r.get("source_turn", r["turn"]) == turn.number])
+                [*records, provisional], turn=turn.number,
+                source_id=proof["source_id"] if current_proof else turn.launch_id,
+                complete=current_proof and proof["complete"],
+                segment_sequences=proof["segment_sequences"] if current_proof else
+                [r["seq"] for r in records if r["type"] == "private_segment"
+                 and r.get("source_turn", r["turn"]) == turn.number])
         end = self.store.append(turn.conversation_id, turn.number, "end", **ending)
         usage = summarize(self.store.records(turn.conversation_id))
         # The turn is over once its end record is saved: free the conversation before the client
@@ -459,18 +491,21 @@ class Turns:
             turn.conversation_id, turn.number, "native_tool_start", call_id=call_id)
         turn.token = self.sink.open(turn)
         invocation_env = self._open_invocations(turn)
+        services = self._native_services(turn, invocation_env)
         context = TurnContext(turn.conversation_id, turn.number, Path(self.cwd), self.store.root / "turns",
                               self.sink.address, turn.token, history=history,
                               history_through_turn=(state["through_turn"] or 0) if delegated else
                               max((r["turn"] for r in records if r["type"] == "end"), default=0),
-                              input_accepted_through_turn=state["input_accepted_through_turn"])
+                              input_accepted_through_turn=state["input_accepted_through_turn"],
+                              native_services=services)
         turn.native_context, turn.native = context, dict(state["data"])
         if hasattr(runtime, "launch"):
             launch_with = runtime.launch(meta["model"], meta["effort"], dict(state["data"]), context)
         else:
             launch_with = Launch(runtime.argv(meta["model"], meta["effort"], dict(state["data"])))
+        turn.launch_close = launch_with.close
         turn.files = launch_with.files
-        argv = [executable, *launch_with.argv]
+        argv = [*launch_with.command_prefix, executable, *launch_with.argv]
         env = procs.clean_env({**os.environ, **launch_with.env, **invocation_env, SINK_ENV: self.sink.address, TOKEN_ENV: turn.token})
         with turn.guard:
             if turn.stop:
@@ -528,10 +563,66 @@ class Turns:
         return {ADDRESS_ENV: server.address, INVOCATION_TOKEN_ENV: token,
                 SCOPE_ENV: json.dumps(scope, separators=(",", ":"))}
 
-    def _native_snapshot(self, turn: _Turn, *, provider: str, wire_format: str):
+    @staticmethod
+    def _check_native_service(turn: _Turn, key) -> None:
+        if turn.settled or (turn.driver_done if key is None else key is not turn.native_service_key):
+            raise NativeHistoryUnavailable()
+
+    def _native_services(self, turn: _Turn, invocation_env: dict[str, str]) -> NativeServices:
+        key = turn.native_service_key = object()
+        return NativeServices(
+            invocation_env=invocation_env,
+            refresh_snapshot=lambda **fields: self._native_snapshot(turn, _service_key=key, **fields),
+            append_segment=lambda **fields: self._append_native_segment(turn, _service_key=key, **fields),
+            import_public_history=lambda **fields: self._import_native_history(turn, key, **fields),
+            attest_history=lambda **fields: self._attest_native_history(turn, key, **fields),
+            finish_capture=lambda **fields: self._finish_native_capture(turn, key, **fields))
+
+    def _import_native_history(self, turn: _Turn, key, *, target_turn: int, source_id: str,
+                               entries: tuple, capture_sequences: tuple[int, ...], through_seq: int,
+                               refines: tuple[int, ...] = ()) -> int:
+        with turn.guard:
+            self._check_native_service(turn, key)
+            if type(target_turn) is not int or not 0 < target_turn < turn.number:
+                raise NativeHistoryUnavailable()
+            record = self.store.import_public_history(
+                turn.conversation_id, target_turn=target_turn, source_id=source_id, entries=entries,
+                capture_sequences=capture_sequences, through_seq=through_seq, refines=refines)
+            return record["seq"]
+
+    def _attest_native_history(self, turn: _Turn, key, *, target_turn: int, source_id: str,
+                               complete: bool, segment_sequences: tuple[int, ...],
+                               supersedes: int | None = None) -> int:
+        with turn.guard:
+            self._check_native_service(turn, key)
+            if type(target_turn) is not int or not 0 < target_turn < turn.number:
+                raise NativeHistoryUnavailable()
+            evidence = history_evidence(self.store.records(turn.conversation_id), turn=target_turn,
+                                        source_id=source_id, complete=complete, segment_sequences=segment_sequences)
+            return self.store.attest_history(turn.conversation_id, target_turn, evidence,
+                                             supersedes=supersedes)["seq"]
+
+    def _finish_native_capture(self, turn: _Turn, key, *, source_id: str, complete: bool,
+                               segment_sequences: tuple[int, ...], through_seq: int) -> None:
+        with turn.guard:
+            self._check_native_service(turn, key)
+            records = self.store.records(turn.conversation_id)
+            segments = {r["seq"] for r in records if r["type"] == "private_segment"
+                        and r.get("source_turn", r["turn"]) == turn.number}
+            sequences = tuple(segment_sequences)
+            if (not isinstance(source_id, str) or not source_id or type(complete) is not bool
+                    or type(through_seq) is not int or through_seq != records[-1]["seq"]
+                    or any(type(seq) is not int or seq not in segments for seq in sequences)
+                    or len(sequences) != len(set(sequences))):
+                raise NativeHistoryUnavailable()
+            turn.native_capture_proof = {"source_id": source_id, "complete": complete,
+                                         "through_seq": through_seq, "segment_sequences": sequences}
+
+    def _native_snapshot(self, turn: _Turn, *, provider: str, wire_format: str, _service_key=None):
         """Freeze finalized history separately from the active exchange; infer no ack."""
         with turn.guard:
-            if turn.driver_done or turn.settled:
+            self._check_native_service(turn, _service_key)
+            if turn.stop or turn.driver_done:
                 raise NativeHistoryUnavailable()
             records = self.store.records(turn.conversation_id)
             return self.store.snapshot(turn.conversation_id, provider=provider, runtime=turn.meta["runtime"],
@@ -540,15 +631,15 @@ class Turns:
 
     def _append_native_segment(self, turn: _Turn, *, provider: str, wire_format: str, source_id: str,
                                compatible_runtimes, required_runtimes, response: dict, complete: bool,
-                               source_turn: int | None = None) -> int:
+                               source_turn: int | None = None, capture=None, _service_key=None) -> int:
         """Persist a trusted native capture while its owning driver is still active."""
         with turn.guard:
-            if turn.driver_done or turn.settled:
-                raise NativeHistoryUnavailable()
+            self._check_native_service(turn, _service_key)
             record = self.store.append_private_segment(
                 turn.conversation_id, turn.number, runtime=turn.meta["runtime"], provider=provider,
                 wire_format=wire_format, source_id=source_id, compatible_runtimes=compatible_runtimes,
-                required_runtimes=required_runtimes, response=response, complete=complete, source_turn=source_turn)
+                required_runtimes=required_runtimes, response=response, complete=complete, source_turn=source_turn,
+                capture=capture)
             return record["seq"]
 
     def _managed(self, turn: _Turn, runtime) -> tuple[str, str | None]:
@@ -559,10 +650,16 @@ class Turns:
                 return turn.stop, None
             self.store.append(turn.conversation_id, turn.number, "launch",
                               **{key: meta[key] for key in ("runtime", "model", "effort")})
+        records = self.store.records(turn.conversation_id)
+        wire_format = getattr(runtime, "history_wire_format", None)
+        snapshot = self.store.snapshot(
+            turn.conversation_id, provider=runtime.provider, runtime=meta["runtime"],
+            wire_format=wire_format, through_seq=records[-1]["seq"], through_turn=turn.number - 1
+        ) if wire_format is not None else None
         request = ManagedRequest(turn.conversation_id, turn.number, meta["runtime"], meta["model"],
-                                 meta["effort"], build_context(self.store.records(turn.conversation_id)),
+                                 meta["effort"], build_context(records),
                                  self.store.continuation(turn.conversation_id, runtime.provider)
-                                 if hasattr(runtime, "provider") else None)
+                                 if hasattr(runtime, "provider") else None, snapshot=snapshot)
         callbacks = ManagedCallbacks(lambda event: self._event(turn, event), turn.tool_event,
                                      lambda child: self._on_child(turn, child))
         final = runtime.run(request, callbacks, turn.cancel)
