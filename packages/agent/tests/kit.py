@@ -511,7 +511,8 @@ class Workspace:
         """Outcome projection; selection, stop intent and capture proof use raw-record checks."""
         return [{"type": "launch"} if record["type"] == "launch" else
                 {key: value for key, value in record.items() if key not in ("seq", "turn", "runtime", "model", "effort", "history_evidence")}
-                for record in self.records(conversation_id) if record["turn"] == number and record["type"] != "stop"]
+                for record in self.records(conversation_id)
+                if record["turn"] == number and record["type"] not in ("stop", "admission_seal")]
 
     def catalog(self, name: str, *pages, **options) -> None:
         """Set what ``<name> --catalog`` answers from now on: pages of server-worded entries, plus stub options."""
