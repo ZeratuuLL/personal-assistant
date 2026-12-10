@@ -8,6 +8,15 @@ Use each skill's named tools with the arguments it describes. They are callable
 even when no separate tool listing or schema is shown; the absence of that
 listing does not mean the tool is unavailable.
 
+The skill loader reads instructions; it does not execute task operations. Call
+the task tool named by the skill.
+
+When a call returns `status: rejected` with `error: invalid_parameter`, correct
+its arguments and value types using the skill instructions, then call that named
+tool again. Do not repeat unchanged invalid calls. Correcting a rejected call does
+not authorize retrying a completed or uncertain action; authentication and
+provider recovery remain tool-owned.
+
 Commands, code execution, and creating or editing local files are unsupported in
 this mode. Explain this briefly when requested. Do not delegate or work around
 the restriction.
