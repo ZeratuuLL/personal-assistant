@@ -113,6 +113,21 @@ const stays = (onTerm: string) =>
   "hear()\nnote('ready')\n" +
   "while True: time.sleep(1)\n";
 
+/** Reads the request and writes one complete, valid reply; what follows decides whether it counts. */
+const SAY_FOUND = `hear()\nsay({'status': 'found', 'code': '${CODE}'})\n`;
+/**
+ * Replies and exits with status 0 at once, while a child of its own keeps the
+ * output pipe open for `seconds`, runs `last`, and ends.
+ */
+const holdsOutput = (seconds: number, last = "pass") =>
+  SAY_FOUND +
+  "holder = os.fork()\n" +
+  "if holder == 0:\n" +
+  `    time.sleep(${seconds})\n` +
+  `    ${last}\n` +
+  "    os._exit(0)\n" +
+  "note('holder', str(holder))\n";
+
 const soon = (signal: AbortSignal = new AbortController().signal): MailCodeOptions => ({ signal, deadline: Date.now() + 60_000 });
 
 function alive(pid: number): boolean {
@@ -125,6 +140,17 @@ function alive(pid: number): boolean {
 }
 
 const helperPid = (f: Fixture) => Number(f.noted("pid").at(-1));
+
+/** Ends the stand-in's own child now; left alone it ends by itself a few seconds later. */
+function endHolders(f: Fixture): void {
+  for (const pid of f.noted("holder")) {
+    try {
+      process.kill(Number(pid), "SIGKILL");
+    } catch {
+      // Already gone.
+    }
+  }
+}
 
 const failed = (expected: MailCodeErrorKind) => (error: unknown) => {
   assert.ok(error instanceof MailCodeError, `expected a MailCodeError, got ${inspect(error)}`);
@@ -373,4 +399,65 @@ test("a budget that ends in a forced stop is the terminal failure, not a timeout
   const mail = f.mail(stays("os._exit(0)"), { budgetMs: 400, cooperativeMs: 300 });
 
   await assert.rejects(mail.findCode(CONTACT, 1_000, soon()), failed("cleanup-unconfirmed"));
+});
+
+// A complete, valid reply is on the output in each of these. Only how the
+// helper and its output then end decides whether it is used.
+
+test("a reply from a helper that then exits with a failing status is not used", async (t) => {
+  const f = fixture(t);
+  const mail = f.mail(`${SAY_FOUND}sys.exit(7)\n`);
+
+  await assert.rejects(mail.findCode(CONTACT, 1_000, soon()), failed("cleanup-unconfirmed"));
+
+  assert.equal(alive(helperPid(f)), false);
+});
+
+test("a reply from a helper that then dies of a signal is not used", async (t) => {
+  const f = fixture(t);
+  // The stand-in signals itself; the wrapper has stopped nothing.
+  const mail = f.mail(`${SAY_FOUND}os.kill(os.getpid(), signal.SIGTERM)\n`);
+
+  await assert.rejects(mail.findCode(CONTACT, 1_000, soon()), failed("cleanup-unconfirmed"));
+
+  assert.equal(alive(helperPid(f)), false);
+});
+
+test("a reply is not used while the helper's output is still held open at the end of the budget", async (t) => {
+  const f = fixture(t);
+  // The helper itself exits with status 0 straight after replying.
+  const mail = f.mail(holdsOutput(5), { budgetMs: 400 });
+
+  try {
+    await assert.rejects(mail.findCode(CONTACT, 1_000, soon()), failed("cleanup-unconfirmed"));
+    assert.equal(alive(helperPid(f)), false);
+  } finally {
+    endHolders(f);
+  }
+});
+
+test("nothing may follow the reply line, however late it is written", async (t) => {
+  const f = fixture(t);
+  const late = f.mail(`${SAY_FOUND}time.sleep(0.3)\nsys.stdout.write('x')\nsys.stdout.flush()\n`);
+  // A second frame on the same pipe, well after the helper has exited with status 0.
+  const afterExit = f.mail(holdsOutput(1.3, "os.write(1, b'{\"status\":\"not-yet\"}\\n')"));
+
+  try {
+    await assert.rejects(late.findCode(CONTACT, 1_000, soon()), failed("helper-failed"));
+    await assert.rejects(afterExit.findCode(CONTACT, 1_000, soon()), failed("helper-failed"));
+  } finally {
+    endHolders(f);
+  }
+});
+
+test("a stop that the helper answers with a failing exit is the terminal failure, not a timeout", async (t) => {
+  const f = fixture(t);
+  // Ends by itself when its input closes, so it is never signalled.
+  const mail = f.mail(`signal.signal(signal.SIGTERM, lambda *_: note('term'))\n${WAIT_FOR_END}sys.exit(3)\n`, { budgetMs: 400 });
+
+  await assert.rejects(mail.findCode(CONTACT, 1_000, soon()), failed("cleanup-unconfirmed"));
+
+  assert.deepEqual(f.noted("ended"), ["x"]);
+  assert.deepEqual(f.noted("term"), []);
+  assert.equal(alive(helperPid(f)), false);
 });

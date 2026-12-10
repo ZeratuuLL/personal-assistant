@@ -11,15 +11,15 @@ import { projectRoot } from "../../flight-harness/src/config.js";
 // before the call settles.
 //
 // Protocol: one newline-terminated JSON request on the helper's input, one
-// newline-terminated JSON reply on its output, then the helper exits. The
-// input pipe stays open until then: end of input after the request is the
-// cancellation.
+// newline-terminated JSON reply on its output, then the helper exits with
+// status 0 and its output ends. The input pipe stays open until then: end of
+// input after the request is the cancellation.
 
 /** Largest request frame, including its newline. */
 const MAX_REQUEST = 4 * 1024;
 /** Largest reply line, including its newline. */
 const MAX_REPLY = 1024;
-/** After the helper's exit, how long the rest of its output is awaited. */
+/** Once a stopped helper is gone, how long its output is given to end before the pipe counts as still held. */
 const DRAIN_MS = 1_000;
 
 const MAX_CANDIDATES = 5;
@@ -40,8 +40,7 @@ const MESSAGES: Record<MailCodeErrorKind, string> = {
   timeout: "The Expedia verification email lookup did not finish in time.",
   "helper-failed": "The Expedia verification email helper could not be run or did not answer as specified.",
   "invalid-request": "The Expedia verification email request is invalid.",
-  "cleanup-unconfirmed":
-    "The Expedia verification email helper did not stop when asked and had to be terminated; its cleanup is unconfirmed.",
+  "cleanup-unconfirmed": "The Expedia verification email helper did not end cleanly; its cleanup is unconfirmed.",
 };
 
 /**
@@ -49,8 +48,10 @@ const MESSAGES: Record<MailCodeErrorKind, string> = {
  * reported. A fixed kind and message only; never a contact, code, reply body
  * or cause.
  *
- * `cleanup-unconfirmed` is terminal: the helper had to be signalled, so what
- * it left behind is unknown. It is never a "no email found" answer.
+ * `cleanup-unconfirmed` is terminal: the helper had to be signalled, ended
+ * with a failing status or a signal, or left its output open, so what it left
+ * behind is unknown. It is never a "no email found" answer, whatever the
+ * helper wrote first.
  */
 export class MailCodeError extends Error {
   readonly kind: MailCodeErrorKind;
@@ -244,8 +245,14 @@ type Stopped = "cancelled" | "timeout" | "helper-failed";
 
 /**
  * One helper run: the request frame in, the reply line out. The line counts
- * only if the helper then exits by itself with its input still open. Anything
+ * only once the helper has ended by itself, with its input still open, exit
+ * status 0 and no signal, and its output has been read to its end: one line
+ * and nothing after it. The budget runs until both have happened. Anything
  * else stops the helper, and the stop, not a late reply, is the outcome.
+ *
+ * A helper that started and did not end that cleanly leaves its cleanup
+ * unknown. That is `cleanup-unconfirmed`, whatever it wrote and whether or not
+ * it was being stopped.
  */
 async function run(runtime: MailRuntime, frame: string, waitMs: number, signal: AbortSignal): Promise<string> {
   const [executable, ...args] = runtime.command;
@@ -258,23 +265,39 @@ async function run(runtime: MailRuntime, frame: string, waitMs: number, signal: 
     detached: true,
     shell: false,
   });
+  // How the helper ended, once it is reaped. A helper that never started has no ending.
+  let ending: { code: number | null; signal: NodeJS.Signals | null } | undefined;
   let gone = false;
   const exited = new Promise<void>((resolve) => {
-    const reaped = () => {
+    child.once("exit", (code, killedBy) => {
+      ending = { code, signal: killedBy };
       gone = true;
       resolve();
-    };
-    child.once("exit", reaped);
+    });
     child.on("error", () => {
-      if (child.pid === undefined) reaped();
+      if (child.pid !== undefined) return;
+      gone = true;
+      resolve();
     });
   });
+  // The output has ended once it was read to its end: every process that held
+  // the pipe has let go of it. A pipe closed any other way has not ended.
+  let outputEnded = false;
+  let outputFailed = false;
   const drained = new Promise<void>((resolve) => {
+    child.stdout.once("end", () => {
+      outputEnded = true;
+      resolve();
+    });
     child.stdout.once("close", () => resolve());
   });
-  // A dead helper is seen through its exit, not through pipe errors.
+  // A write to a dead helper is seen through its exit; a failed read leaves the output unconfirmed.
   child.stdin.on("error", () => undefined);
-  child.stdout.on("error", () => undefined);
+  child.stdout.on("error", () => {
+    outputFailed = true;
+  });
+  const endedCleanly = (): boolean =>
+    ending !== undefined && ending.code === 0 && ending.signal === null && outputEnded && !outputFailed;
 
   let stop!: (reason: Stopped) => void;
   const stopped = new Promise<Stopped>((resolve) => {
@@ -299,7 +322,10 @@ async function run(runtime: MailRuntime, frame: string, waitMs: number, signal: 
   // Written without ending the pipe: end of input is the cancellation.
   child.stdin.write(frame);
 
-  const reason = await Promise.race([exited.then(() => undefined), stopped]);
+  // Finished is the helper reaped and, if it ever started, its output at its
+  // end. The budget and the abort stay armed until then, not just until the exit.
+  const finished = exited.then(() => (child.pid === undefined ? undefined : drained));
+  const reason = await Promise.race([finished.then(() => undefined), stopped]);
   clearTimeout(budget);
   signal.removeEventListener("abort", cancel);
   try {
@@ -323,10 +349,14 @@ async function run(runtime: MailRuntime, frame: string, waitMs: number, signal: 
           await within(exited, runtime.terminateMs);
         }
       }
-      throw new MailCodeError(signalled ? "cleanup-unconfirmed" : reason);
+      // A helper that never started has nothing to confirm. One that did must
+      // have ended cleanly without being signalled; its exit is seen before
+      // the end of its output, so the output is given a moment to end.
+      const confirmed = child.pid === undefined || (!signalled && (await within(drained, DRAIN_MS)) && endedCleanly());
+      throw new MailCodeError(confirmed ? reason : "cleanup-unconfirmed");
     }
     if (child.pid === undefined) throw new MailCodeError("helper-failed");
-    await within(drained, DRAIN_MS);
+    if (!endedCleanly()) throw new MailCodeError("cleanup-unconfirmed");
     const end = received.indexOf(0x0a);
     if (overflowed || end < 1 || end !== received.length - 1) throw new MailCodeError("helper-failed");
     return received.subarray(0, end).toString("utf8");
@@ -367,6 +397,8 @@ async function ask<T>(
   }
   const result = read(reply);
   if (result === undefined) throw new MailCodeError("helper-failed");
+  // The deadline is absolute: an answer that was complete only after it is not used.
+  if (Date.now() > deadline) throw new MailCodeError("timeout");
   return result;
 }
 
