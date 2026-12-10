@@ -9,15 +9,18 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
+import uuid
 
+from packages.google_workspace import profiles
 from packages.google_workspace._expedia_code import (
     EXPEDIA_SENDER, MAX_CANDIDATES, MAX_REPLY_BYTES, MAX_REQUEST_BYTES, WATCHER_NAME, run,
 )
@@ -82,13 +85,21 @@ class FakeMailbox:
 
 class HelperTest(unittest.TestCase):
     def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temporary.cleanup)
-        legacy = Path(self.temporary.name) / "legacy"
+        # An ordinary working folder under this checkout's ignored .dev/; it only ever holds fabricated state.
+        self.folder = Path(__file__).resolve().parents[2] / ".dev" / "test-expedia-code" / uuid.uuid4().hex
+        self.folder.mkdir(parents=True, mode=0o700)
+        self.addCleanup(shutil.rmtree, self.folder)
+        # Production refuses device state inside a checkout. Only this test's own folder is exempted here.
+        outside_checkout = profiles._outside_checkout
+        seam = patch.object(profiles, "_outside_checkout", side_effect=lambda path: (
+            Path(path) if Path(path).is_relative_to(self.folder) else outside_checkout(path)))
+        seam.start()
+        self.addCleanup(seam.stop)
+        legacy = self.folder / "legacy"
         legacy.mkdir(mode=0o700)
         self.backend = FakeBackend()
         self.credentials = CredentialStore(backend=self.backend)
-        self.store = ProfileStore(Path(self.temporary.name) / "device" / "google-workspace", legacy_root=legacy)
+        self.store = ProfileStore(self.folder / "device" / "google-workspace", legacy_root=legacy)
         self.write_fd = None
         self.raw = b""
 
