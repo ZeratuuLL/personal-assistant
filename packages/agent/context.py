@@ -340,7 +340,8 @@ def history_import_fields(records: list[dict], *, target_turn: int, source_id: s
         expected.extend(response_public)
     if not user_seen:
         raise ValueError("public import has no captured user source")
-    if expected != [e for e in clean if e["type"] in ("assistant", "tool_call")]:
+    if _snapshot_bytes(expected) != _snapshot_bytes(
+            [e for e in clean if e["type"] in ("assistant", "tool_call")]):
         raise ValueError("public import does not cover captured response order")
     calls, results = {}, {}
     for index, entry in enumerate(clean):
@@ -372,7 +373,7 @@ def history_import_fields(records: list[dict], *, target_turn: int, source_id: s
         positions.append(position)
         if record["type"] == "tool_result":
             known_results.add(record["call_id"])
-        if public_entry(record) != candidate:
+        if _snapshot_bytes(public_entry(record)) != _snapshot_bytes(candidate):
             if (record["type"] != "tool_result" or record["seq"] not in refinements
                     or record["outcome"] != "uncertain" or record["result"] is not None
                     or candidate["outcome"] == "uncertain" or not _captured_result(candidate, captures)):
@@ -408,7 +409,7 @@ def history_import_fields(records: list[dict], *, target_turn: int, source_id: s
         known = [public_entry(e) for e in end["history"]]
         cursor = 0
         for entry in known:
-            while cursor < len(clean) and clean[cursor] != entry:
+            while cursor < len(clean) and _snapshot_bytes(clean[cursor]) != _snapshot_bytes(entry):
                 cursor += 1
             if cursor == len(clean):
                 raise ValueError("public import changes saved exchange order")

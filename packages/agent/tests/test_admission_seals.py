@@ -285,6 +285,87 @@ class AdmissionSealTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.import_fields(changed)
 
+    def test_sealed_not_started_import_preserves_captured_argument_types(self):
+        variants = ((1, True), (0, False), (True, 1), (1, 1.0), (1, "1"),
+                    ({"nested": [1, False]}, {"nested": [True, 0]}))
+        for original, substituted in variants:
+            with self.subTest(original=original, substituted=substituted):
+                records = self.records()
+                arguments = {"latitude": original}
+                source = records[2]
+                source["segment"]["response"]["public"][0]["arguments"] = copy.deepcopy(arguments)
+                source["segment"]["response"]["output"][0]["input"] = copy.deepcopy(arguments)
+                source["capture"]["source_response"]["content"][0]["input"] = copy.deepcopy(arguments)
+                records[-1]["history_evidence"] = history_evidence(
+                    records, turn=1, source_id="typed-source", complete=False, segment_sequences=(3,))
+                before = history_digest(records)
+                valid = self.import_fields(records)
+                self.assertIn("admission_seal", valid)
+                entries = copy.deepcopy(valid["entries"])
+                entries[1]["arguments"]["latitude"] = substituted
+                with self.assertRaises(ValueError):
+                    history_import_fields(records, target_turn=1, source_id="typed-import", entries=entries,
+                                          capture_sequences=(3,), through_seq=records[-1]["seq"])
+                self.assertEqual(history_digest(records), before)
+
+    def test_import_preserves_durable_completed_result_types_without_refinement(self):
+        for original, substituted in ((1, True), (0, False), (False, 0), (1, 1.0),
+                                      ({"nested": [1]}, {"nested": [True]})):
+            with self.subTest(original=original, substituted=substituted):
+                records = self.records(admitted=True)
+                result = {"value": original}
+                records[4]["result"] = copy.deepcopy(result)
+                records[4]["invocation"]["result"] = copy.deepcopy(result)
+                records[-1]["history_evidence"] = history_evidence(
+                    records, turn=1, source_id="typed-ledger", complete=False, segment_sequences=(3,))
+                before = history_digest(records)
+                valid = self.import_fields(records, result=result, outcome="completed")
+                self.assertEqual(valid["refines"], [])
+                with self.assertRaises(ValueError):
+                    self.import_fields(records, result={"value": substituted}, outcome="completed")
+                self.assertEqual(history_digest(records), before)
+
+    def test_source_import_object_key_order_is_irrelevant_and_inputs_stay_unchanged(self):
+        records = self.records(admitted=True)
+        arguments = {"latitude": 1, "options": {"enabled": True, "limit": 2}}
+        source = records[2]
+        source["segment"]["response"]["public"][0]["arguments"] = copy.deepcopy(arguments)
+        source["segment"]["response"]["output"][0]["input"] = copy.deepcopy(arguments)
+        source["capture"]["source_response"]["content"][0]["input"] = copy.deepcopy(arguments)
+        records[3]["arguments"] = copy.deepcopy(arguments)
+        records[3]["invocation"]["arguments"] = copy.deepcopy(arguments)
+        records[4]["invocation"]["arguments"] = copy.deepcopy(arguments)
+        result = {"value": 1, "details": {"enabled": False, "count": 0}}
+        records[4]["result"] = copy.deepcopy(result)
+        records[4]["invocation"]["result"] = copy.deepcopy(result)
+        records[-1]["history_evidence"] = history_evidence(
+            records, turn=1, source_id="ordered-source", complete=False, segment_sequences=(3,))
+        valid = self.import_fields(records, result=result, outcome="completed")
+        entries = copy.deepcopy(valid["entries"])
+        entries[1]["arguments"] = {"options": {"limit": 2, "enabled": True}, "latitude": 1}
+        entries[2]["result"] = {"details": {"count": 0, "enabled": False}, "value": 1}
+        before = history_digest({"records": records, "entries": entries})
+        reordered = history_import_fields(
+            records, target_turn=1, source_id=valid["source_id"], entries=entries,
+            capture_sequences=(3,), through_seq=records[-1]["seq"])
+        self.assertEqual(reordered["reconciliation_digest"], valid["reconciliation_digest"])
+        self.assertEqual(history_digest({"records": records, "entries": entries}), before)
+
+    def test_saved_end_exchange_cannot_hide_a_type_changed_call(self):
+        records = self.records()
+        source = records[2]
+        source["segment"]["response"]["public"][0]["arguments"] = {"latitude": True}
+        source["segment"]["response"]["output"][0]["input"] = {"latitude": True}
+        source["capture"]["source_response"]["content"][0]["input"] = {"latitude": True}
+        fields = self.import_fields(records)
+        records[-1].update(status="completed", reply="", history=copy.deepcopy(fields["entries"][1:-1]))
+        records[-1]["history"][0]["arguments"] = {"latitude": 1}
+        entries = copy.deepcopy(fields["entries"])
+        entries[-1]["status"] = "completed"
+        with self.assertRaises(ValueError):
+            history_import_fields(records, target_turn=1, source_id="typed-end", entries=entries,
+                                  capture_sequences=(3,), through_seq=records[-1]["seq"])
+
     def test_captured_not_started_text_does_not_replace_a_seal(self):
         records = self.records()
         records.pop(-2)
