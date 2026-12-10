@@ -104,6 +104,9 @@ class _Turn:
         self.launch_close = None
         self.native_service_key = None
         self.native_capture_proof = None
+        self.managed_preflight = False
+        self.managed_callback_count = 0
+        self.user_record = None
         self.reply: list[str] = []      # text delivered so far; saved only if the turn completes
         self.done = threading.Event()
         self.settled = False            # the outcome is decided; a stop request no longer changes it
@@ -325,6 +328,7 @@ class Turns:
             turn.meta = self.store.meta(conversation_id)
             user = self.store.append(conversation_id, turn.number, "user", text=text, next_actor="agent",
                                      **{key: turn.meta[key] for key in ("runtime", "model", "effort")})
+            turn.user_record = dict(user)
             with self._guard:
                 self._running[conversation_id] = turn
         except BaseException:
@@ -425,6 +429,7 @@ class Turns:
             try:
                 Path(path).unlink(missing_ok=True)
             except OSError:
+                cleanup_failed = True
                 print("Agent turn cleanup failed.", file=sys.stderr)
                 if not turn.stop:
                     status, error_code = "failed", "runtime_failed"
@@ -455,7 +460,11 @@ class Turns:
                 segment_sequences=proof["segment_sequences"] if current_proof else
                 [r["seq"] for r in records if r["type"] == "private_segment"
                  and r.get("source_turn", r["turn"]) == turn.number])
-        end = self.store.append(turn.conversation_id, turn.number, "end", **ending)
+        with turn.guard:
+            preflight = self._preflight_evidence(turn, ending, cleanup_failed)
+            if preflight is not None:
+                ending["history_evidence"] = preflight
+            end = self.store.append(turn.conversation_id, turn.number, "end", **ending)
         usage = summarize(self.store.records(turn.conversation_id))
         # The turn is over once its end record is saved: free the conversation before the client
         # hears the outcome, so what it sends next (a turn, a settings change) is not refused as busy.
@@ -676,12 +685,51 @@ class Turns:
                                  meta["effort"], build_context(records),
                                  self.store.continuation(turn.conversation_id, runtime.provider)
                                  if hasattr(runtime, "provider") else None, snapshot=snapshot)
-        callbacks = ManagedCallbacks(lambda event: self._event(turn, event), turn.tool_event,
-                                     lambda child: self._on_child(turn, child))
+        callbacks = ManagedCallbacks(
+            lambda event: self._managed_callback(turn, lambda item: self._event(turn, item), event),
+            lambda event: self._managed_callback(turn, turn.tool_event, event),
+            lambda child: self._managed_callback(turn, lambda item: self._on_child(turn, item), child))
         final = runtime.run(request, callbacks, turn.cancel)
         if not isinstance(final, Final):
             raise ValueError("managed driver did not return Final")
+        # Import only at managed execution, preserving the optional agent import boundary.
+        from .api import OpenAIRuntime, AnthropicRuntime
+        canonical = {OpenAIRuntime: ("openai-api", "openai"), AnthropicRuntime: ("anthropic-api", "anthropic")}
+        selected = canonical.get(type(runtime))
+        turn.managed_preflight = (selected is not None and selected == (runtime.name, runtime.provider)
+                                  and meta["runtime"] == selected[0] and type(final) is Final
+                                  and final.ok is False and final.error_code == "api_key_required")
         return _outcome(turn.stop, [final], 0, lambda: "runtime_failed")
+
+    @staticmethod
+    def _managed_callback(turn: _Turn, callback, item):
+        # Count even ignored late/cancelled events and provider-private writes.
+        with turn.guard:
+            turn.managed_callback_count += 1
+        return callback(item)
+
+    def _preflight_evidence(self, turn: _Turn, ending: dict, cleanup_failed: bool):
+        """Attest only a maintained API's callback-free local missing-key failure."""
+        if (not turn.managed_preflight or turn.managed_callback_count != 0 or cleanup_failed or turn.stop
+                or ending != _ending("failed", "api_key_required") or turn.user_record is None
+                or turn.pending or turn.children or turn.history != [] or turn.reply
+                or turn.invocation_server is not None or turn.native_context is not None
+                or turn.native_capture_proof is not None):
+            return None
+        records = self.store.records(turn.conversation_id)
+        user = turn.user_record
+        selection = {key: turn.meta[key] for key in ("runtime", "model", "effort")}
+        if user != {"seq": user["seq"], "turn": turn.number, "type": "user", "text": user["text"],
+                    "next_actor": "agent", **selection}:
+            return None
+        launch = {"seq": user["seq"] + 1, "turn": turn.number, "type": "launch", **selection}
+        current = [record for record in records if record["turn"] == turn.number]
+        if current != [user, launch] or records[-2:] != [user, launch]:
+            return None
+        provisional = {"seq": launch["seq"] + 1, "turn": turn.number, "type": "end", **ending}
+        return history_evidence([*records, provisional], turn=turn.number,
+                                source_id="api-preflight:" + turn.launch_id,
+                                complete=True, segment_sequences=())
 
     def _event(self, turn: _Turn, item) -> None:
         """Consume public runtime events synchronously, before the driver proceeds."""
