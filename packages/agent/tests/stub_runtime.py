@@ -82,6 +82,11 @@ def bridge_json(value) -> str:
     return json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":"))
 
 
+def fixture_state_block(session: str, state: dict) -> dict:
+    return {"type": "thinking", "signature": FIXTURE_STATE_SIGNATURE,
+            "thinking": bridge_json({"session": session, "state": state})}
+
+
 def write_bridge_json(path: Path, value) -> None:
     pending = path.with_name(path.name + ".new")
     fd = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -166,9 +171,7 @@ class BridgeChild:
     def checkpoint(self, saved: Path, state: dict) -> None:
         write_bridge_json(saved, state)
         persisted = json.loads(saved.read_text())
-        block = {"type": "thinking", "signature": FIXTURE_STATE_SIGNATURE,
-                 "thinking": bridge_json({"session": self.session, "state": persisted})}
-        self.frame("state", [block])
+        self.frame("state", [fixture_state_block(self.session, persisted)])
 
     def text(self, text: str) -> None:
         self.frame("text", [{"type": "text", "text": text}])

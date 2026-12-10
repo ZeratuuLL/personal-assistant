@@ -587,11 +587,11 @@ class LegacyTests(WebCase):
     ]
 
     def test_a_pre_upgrade_conversation_reads_truthfully_and_takes_new_settings(self):
-        legacy = legacy_conversation(self.ws, "stub-one", "legacy-model", "high", self.TURNS)
+        legacy = legacy_conversation(self.ws, "stub-one", "legacy-model", "high", self.TURNS, observed_source=True)
         conversation, session = legacy["id"], legacy["native"]["session"]
         saved_before = self.ws.saved(conversation)
         self.assertEqual(set(self.ws.meta(conversation)), {"id", "runtime", "model", "effort", "created_at", "native"})
-        server = self.serve()
+        server = self.serve(runtimes="bridge-legacy")
         fresh = server.create("stub-two", "model-new", "low")
 
         self.assertEqual(self.ws.saved(conversation), saved_before)  # starting the server migrated nothing
@@ -627,6 +627,17 @@ class LegacyTests(WebCase):
         self.assertTrue(self.ws.saved(conversation)[1].startswith(saved_before[1]))
         self.assertEqual(self.turn_settings(server, conversation), [*old, (6, "upgraded-model", "low", False)])
         self.assertEqual(self.ws.session(session), {"turns": 5, "memory": ["quartz"]})
+
+        records = self.ws.records(conversation)
+        self.assertEqual([record["target_turn"] for record in records if record["type"] == "history_evidence"],
+                         [1, 2, 3, 4, 5])
+        self.assertFalse(any(record["type"] == "private_segment" and record["source_turn"] == 4 for record in records))
+        accepted = next(record for record in records if record["type"] == "private_segment"
+                        and record["source_turn"] == 6)
+        messages = accepted["capture"]["projected_prefix"]["messages"]
+        self.assertEqual([message["content"] for message in messages
+                          if message["role"] == "user" and isinstance(message["content"], str)],
+                         [turn["text"] for turn in self.TURNS] + ["recall count final"])
 
         # Its unfinished turns can be dismissed, and the terminal still shows them.
         self.assertEqual(server.dismiss(conversation, 2).status_code, 200)

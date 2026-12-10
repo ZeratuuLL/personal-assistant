@@ -41,11 +41,12 @@ REPO = Path(__file__).resolve().parents[3]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
+from packages.agent import procs  # noqa: E402
 from packages.agent.context import NativeHistoryUnavailable, history_digest, private_segment  # noqa: E402
 from packages.agent.runtimes.base import CatalogModel, Final, Launch, Native, NativeCapture, Text  # noqa: E402
 from packages.domain_api.invoke import loader_definition  # noqa: E402
 from stub_runtime import (BRIDGE_CONFIG, FIXTURE_STATE_SIGNATURE, bridge_json,  # noqa: E402
-                          bridge_message, bridge_request, write_bridge_json)
+                          bridge_message, bridge_request, fixture_state_block, write_bridge_json)
 
 WORK_ROOT = REPO / ".dev" / "agent-tests"
 STUB_SCRIPT = Path(__file__).with_name("stub_runtime.py")
@@ -328,6 +329,125 @@ class BridgeStubRuntime(FixedStubRuntime):
         return launch.receive(frame)
 
 
+LEGACY_FIXTURE_SOURCE = STUB_BRIDGE_SOURCE + "legacy:"
+
+
+def _legacy_source_dir(stub_dir, conversation_id):
+    return Path(stub_dir) / "legacy-source" / conversation_id
+
+
+def _legacy_observed_outcome(observation):
+    if observation["launch"] is None:
+        if observation["exec_error"] != "FileNotFoundError":
+            raise NativeHistoryUnavailable()
+        return {"status": "failed", "error_code": "runtime_not_installed"}
+    code = observation["exit_code"]
+    finals = [frame["final"] for frame in observation["frames"] if "final" in frame]
+    if code == 0 and finals == [True]:
+        return {"status": "completed"}
+    if code == 2 and not finals:
+        return {"status": "failed", "error_code": "runtime_failed"}
+    if code == -signal.SIGTERM and observation["held"] and not finals:
+        return {"status": "interrupted"}
+    raise NativeHistoryUnavailable()
+
+
+def _legacy_material(snapshot, runtime, turn, observed):
+    outcome = _legacy_observed_outcome(observed)
+    status = outcome["status"]
+    raw = observed.get("frames", [])
+    entries = [{"turn": turn, "type": "user", "text": observed["input"]}]
+    public = []
+    output = [{"type": "text", "text": frame["text"]} for frame in raw if "text" in frame]
+    if status == "completed":
+        public = [{"type": "assistant", "text": "".join(block["text"] for block in output)}]
+        entries.extend({"turn": turn, **item} for item in public)
+    entries.append({"turn": turn, "type": "turn_end", **outcome})
+    if bridge_json(entries) != bridge_json([entry for entry in snapshot.public_history if entry["turn"] == turn]):
+        raise NativeHistoryUnavailable()
+
+    source_id = LEGACY_FIXTURE_SOURCE + history_digest(observed)
+    launch = observed["launch"]
+    refs = [record for record in snapshot.source_records if record["type"] == "launch" and record["turn"] == turn]
+    if launch is None:
+        if refs:
+            raise NativeHistoryUnavailable()
+        return source_id, []
+    [ref] = refs
+    if ref["digest"] != history_digest({"seq": ref["seq"], "turn": turn, "type": "launch", **launch}):
+        raise NativeHistoryUnavailable()
+
+    anchor = 1 + sum(entry["type"] != "assistant" for entry in snapshot.public_history if entry["turn"] < turn)
+    prefix = bridge_request([], observed["input"], [])
+    observed_response = {"content": output, "fixture_stdout": raw, "fixture_exit_code": observed["exit_code"]}
+    checkpoint = fixture_state_block(observed["session"], observed["state"])
+    captures = []
+    for suffix, response, normalized, required in (
+        ("response", observed_response, public, ()),
+        ("state", {"content": [checkpoint]}, [], (runtime,)),
+    ):
+        segment = private_segment(
+            **STUB_BRIDGE_PAIR, runtime=runtime, source_id=f"{source_id}:{suffix}",
+            compatible_runtimes=(runtime,), required_runtimes=required, complete=True,
+            response={"anchor": anchor, "public": normalized, "output": response["content"]})
+        envelope = NativeCapture(model=launch["model"], projected_prefix=prefix, source_response=response)
+        captures.append((segment, envelope))
+    return source_id, captures
+
+
+class LegacySourceBridgeStubRuntime(BridgeStubRuntime):
+    """Resume an opt-in legacy fixture only from its independently observed session."""
+
+    def launch(self, model, effort, native, context):
+        services = context.native_services
+        if services is None:
+            raise NativeHistoryUnavailable()
+        snapshot = services.refresh_snapshot(**STUB_BRIDGE_PAIR)
+        if not snapshot.complete:
+            try:
+                source_path = _legacy_source_dir(os.environ["STUB_DIR"], context.conversation_id) / "observed.json"
+                source = json.loads(source_path.read_text())
+                if (source["conversation_id"] != context.conversation_id or source["runtime"] != self.name
+                        or not native.get("session") or native["session"] != source["session"]):
+                    raise NativeHistoryUnavailable()
+                turns = [turn for turn in range(1, context.turn)
+                         if f"turn:{turn}:capture_evidence_missing" in snapshot.issues]
+                if set(snapshot.issues) != {f"turn:{turn}:capture_evidence_missing" for turn in turns}:
+                    raise NativeHistoryUnavailable()
+
+                # Check the entire missing prefix before making any evidence writes.
+                plans = []
+                for turn in turns:
+                    observed = source["turns"][turn - 1]
+                    if observed["turn"] != turn or observed.get("session") != source["session"]:
+                        raise NativeHistoryUnavailable()
+                    source_id, captures = _legacy_material(snapshot, self.name, turn, observed)
+                    saved = [record for record in snapshot.source_private_segments if record["source_turn"] == turn]
+                    by_source = {record["segment"]["source_id"]: record for record in saved}
+                    if (len(by_source) != len(saved)
+                            or set(by_source) - {segment["source_id"] for segment, _ in captures}):
+                        raise NativeHistoryUnavailable()
+                    for segment, capture in captures:
+                        existing = by_source.get(segment["source_id"])
+                        if existing is not None and (bridge_json(existing["segment"]) != bridge_json(segment)
+                                or bridge_json(existing["capture"]) != bridge_json(capture.to_dict())):
+                            raise NativeHistoryUnavailable()
+                    plans.append((turn, source_id, captures, by_source))
+            except (IndexError, OSError, ValueError, KeyError, TypeError) as error:
+                raise NativeHistoryUnavailable() from error
+
+            for turn, source_id, captures, by_source in plans:
+                sequences = []
+                for segment, capture in captures:
+                    existing = by_source.get(segment["source_id"])
+                    fields = {key: value for key, value in segment.items() if key != "runtime"}
+                    sequences.append(existing["seq"] if existing is not None else
+                                     services.append_segment(source_turn=turn, capture=capture, **fields))
+                services.attest_history(target_turn=turn, source_id=source_id,
+                                        complete=True, segment_sequences=tuple(sequences))
+        return super().launch(model, effort, native, context)
+
+
 def _declared(entries) -> tuple[CatalogModel, ...]:
     """Server-worded entries as the runtime protocol's catalog models."""
     return tuple(CatalogModel(entry["id"], entry["label"], entry["resolved_id"],
@@ -546,8 +666,10 @@ CATALOG = (FixedStubRuntime("stub-one", "stub-one", SYNTHETIC, ("low", "medium",
 BRIDGE = (BridgeStubRuntime("stub-one", "stub-one"), BridgeStubRuntime("stub-two", "stub-two"), NEUTRAL[2])
 BRIDGE_MANAGED = (*(ManagedHistoryBridgeStubRuntime(name, name) for name in MANAGED_FIXTURE_COMPATIBLE),
                   NEUTRAL[2], ManagedSourceStubRuntime())
+BRIDGE_LEGACY = (LegacySourceBridgeStubRuntime("stub-one", "stub-one"), *BRIDGE[1:])
 SETS = {"neutral": NEUTRAL, "wide": WIDE, "catalog": CATALOG, "seed": SEED,
-        "managed": (*NEUTRAL, ManagedStubRuntime()), "bridge": BRIDGE, "bridge-managed": BRIDGE_MANAGED}
+        "managed": (*NEUTRAL, ManagedStubRuntime()), "bridge": BRIDGE, "bridge-managed": BRIDGE_MANAGED,
+        "bridge-legacy": BRIDGE_LEGACY}
 SET_SETTING = "PA_AGENT_KIT_SET"
 # JSON object of attributes to set on the server's catalog module before it serves, such as a shorter deadline.
 CATALOG_TUNING_SETTING = "PA_AGENT_KIT_CATALOG_TUNING"
@@ -831,8 +953,88 @@ class Stream(threading.Thread):
         return self
 
 
+def _run_legacy_fixture(argv, prompt, source_dir, *, hold=None):
+    env = {"STUB_DIR": str(source_dir), "PYTHONDONTWRITEBYTECODE": "1"}
+    with subprocess.Popen(argv, cwd=REPO, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, encoding="utf-8", process_group=0) as proc:
+        try:
+            child = wait_until(lambda: procs.identity(proc.pid), "legacy fixture identity", timeout=5)
+            if hold is None:
+                stdout, _ = proc.communicate(prompt, timeout=5)
+            else:
+                proc.stdin.write(prompt)
+                proc.stdin.close()
+                proc.stdin = None
+                marker = source_dir / f"hold-{hold}.pid"
+                wait_until(lambda: marker.exists() and marker.read_text() == str(proc.pid) and proc.poll() is None,
+                           "legacy fixture to reach its hold", timeout=5)
+                proc.terminate()
+                stdout, _ = proc.communicate(timeout=5)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+    return child, proc.returncode, [json.loads(line) for line in stdout.splitlines()]
+
+
+def _observe_legacy_fixture(workspace, conversation_id, runtime, model, effort, turns):
+    """Generate independent synthetic vendor source before seeding any old app records."""
+    folder = _legacy_source_dir(workspace.stub_dir, conversation_id)
+    folder.mkdir(parents=True, mode=0o700)
+    observed, session = [], None
+    env = {"STUB_DIR": str(folder), "PYTHONDONTWRITEBYTECODE": "1"}
+    executable = str(workspace.bin / runtime)
+    for number, turn in enumerate(turns, 1):
+        prompt = turn["text"]
+        if any(word.partition(":")[0] in ("event", "linger", "registry", "reply") for word in prompt.split()):
+            raise ValueError("legacy fixture cannot author tool or external response history")
+        argv = [executable, "--model", model, "--effort", effort]
+        if session is not None:
+            argv.extend(("--resume", session))
+        entry = {"turn": number, "input": prompt, "session": session}
+        if turn.get("launched", True):
+            hold = None
+            if turn["status"] == "interrupted":
+                [hold] = [part.removeprefix("hold:") for part in prompt.split() if part.startswith("hold:")]
+                if not hold or Path(hold).name != hold:
+                    raise ValueError("invalid legacy fixture hold")
+            child, exit_code, frames = _run_legacy_fixture(argv, prompt, folder, hold=hold)
+            invocations = [json.loads(line) for line in (folder / "invocations.jsonl").read_text().splitlines()]
+            last = invocations[-1]
+            if last["argv"] != argv[1:] or last["name"] != runtime or last["pid"] != child["pid"]:
+                raise ValueError("legacy fixture invocation did not match its owned child")
+            if session is not None and last["session"] != session:
+                raise ValueError("legacy fixture changed its resumed session")
+            session = last["session"]
+            state = json.loads((folder / "sessions" / f"{session}.json").read_text())
+            entry.update(input=last["prompt"], session=session, launch={
+                "argv": argv, "model": model, "effort": effort, "child": child},
+                exit_code=exit_code, held=hold is not None, frames=frames, state=state)
+        else:
+            argv[0] = str(workspace.bin / "stub-never-installed")
+            try:
+                subprocess.run(argv, input=prompt, capture_output=True, encoding="utf-8",
+                               cwd=REPO, env=env, check=True, timeout=5)
+            except FileNotFoundError as error:
+                if error.filename != argv[0]:
+                    raise
+                entry.update(launch=None, exec_error="FileNotFoundError")
+            else:
+                raise ValueError("the missing legacy fixture unexpectedly started")
+        if _legacy_observed_outcome(entry)["status"] != turn["status"]:
+            raise ValueError("legacy fixture source ended differently from the archived outcome")
+        observed.append(entry)
+
+    sessions = workspace.stub_dir / "sessions"
+    sessions.mkdir(exist_ok=True, mode=0o700)
+    write_bridge_json(sessions / f"{session}.json", json.loads((folder / "sessions" / f"{session}.json").read_text()))
+    write_bridge_json(folder / "observed.json", {"conversation_id": conversation_id, "runtime": runtime,
+                                               "session": session, "turns": observed})
+    return session, observed
+
+
 def legacy_conversation(workspace: Workspace, runtime: str, model: str, effort: str, turns: list[dict],
-                        created_at: str = "2026-10-05T14:30:07.482913+00:00") -> dict:
+                        created_at: str = "2026-10-05T14:30:07.482913+00:00", *, observed_source=False) -> dict:
     """Write a conversation as the server saved it before the web interface existed; return its metadata.
 
     Nothing here goes through the server, which must not be running on this storage: the files are the
@@ -846,6 +1048,9 @@ def legacy_conversation(workspace: Workspace, runtime: str, model: str, effort: 
     ``count`` in this conversation answers from that pre-upgrade context.
     """
     conversation_id, session = uuid.uuid4().hex, uuid.uuid4().hex
+    observed = None
+    if observed_source:
+        session, observed = _observe_legacy_fixture(workspace, conversation_id, runtime, model, effort, turns)
     executable = str(workspace.bin / runtime)
     records, memory, launches = [], [], 0
 
@@ -855,13 +1060,16 @@ def legacy_conversation(workspace: Workspace, runtime: str, model: str, effort: 
     for number, turn in enumerate(turns, 1):
         add(number, "user", text=turn["text"], next_actor="agent")
         if turn.get("launched", True):
-            resume = ["--resume", session] if launches else []
-            add(number, "launch", argv=[executable, "--model", model, "--effort", effort, *resume],
-                model=model, effort=effort,
-                child={"pid": 40000 + number, "pgid": 40000 + number, "start_sec": 1759674607 + 60 * number,
-                       "start_usec": 250000 + number})
+            if observed is None:
+                resume = ["--resume", session] if launches else []
+                add(number, "launch", argv=[executable, "--model", model, "--effort", effort, *resume],
+                    model=model, effort=effort,
+                    child={"pid": 40000 + number, "pgid": 40000 + number, "start_sec": 1759674607 + 60 * number,
+                           "start_usec": 250000 + number})
+                memory.extend(turn.get("remember", []))
+            else:
+                add(number, "launch", **observed[number - 1]["launch"])
             launches += 1
-            memory.extend(turn.get("remember", []))
         end = _outcome(turn["status"], turn.get("error_code"))
         if turn["status"] == "completed":
             end["reply"] = turn["reply"]
@@ -877,7 +1085,7 @@ def legacy_conversation(workspace: Workspace, runtime: str, model: str, effort: 
     for name, text in (("meta.json", json.dumps(meta)), ("turns.jsonl", log)):
         (folder / name).write_text(text, encoding="utf-8")
         (folder / name).chmod(0o600)
-    if launches:
+    if launches and observed is None:
         sessions = workspace.stub_dir / "sessions"
         sessions.mkdir(exist_ok=True)
         (sessions / f"{session}.json").write_text(json.dumps({"turns": launches, "memory": memory}))
