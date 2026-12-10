@@ -336,8 +336,10 @@ making its first connection after that marker is outside this guarantee.
 
 A cancellation accepted before the outcome is decided, including during that
 wait, ends the turn as `turn_cancelled`, never completed. Its open calls end as
-`cancelled`, without waiting for late events. Once the outcome is decided,
-cancellation is refused with `not_running`.
+`cancelled`. Stopping a turn may briefly wait for owned work to settle. Late
+results cannot revive it; recorded execution outcomes and uncertainty remain in
+its evidence. Once the outcome is decided, cancellation is refused with
+`not_running`.
 
 Private loopback listeners receive correlated task events and calls using per-turn
 credentials kept out of model parameters. The app's overall call backstop is
