@@ -49,13 +49,13 @@ class V4SourceTests(unittest.TestCase):
     def snapshot(self, records, state, **kwargs):
         return build_history_snapshot(records, **self.target, continuations={self.provider: state}, **kwargs)
 
-    def fresh(self, codec="named-json-v1"):
+    def fresh(self):
         records, old = self.legacy(text="answer")
         state = copy.deepcopy(old)
-        state.update(version=4, protocol_config={"format": {"type": "json_schema"}, "tool_choice": "none"},
+        state.update(version=4, protocol_config={"tool_choice": "auto"},
                      protocol_updates=[], generations=[
-                         {"id": "12345678-1234-4234-8234-123456789abc", "codec": codec, "turn": 1, "anchor": 1}])
-        state["responses"][0].update(codec=codec, generation_id=state["generations"][0]["id"])
+                         {"id": "12345678-1234-4234-8234-123456789abc", "codec": "provider-native-v1", "turn": 1, "anchor": 1}])
+        state["responses"][0].update(codec="provider-native-v1", generation_id=state["generations"][0]["id"])
         return records, state
 
     def test_v3_migration_retains_exact_source_bytes_ids_and_digests_without_decoding_json_text(self):
@@ -78,14 +78,22 @@ class V4SourceTests(unittest.TestCase):
         self.assertEqual(self.snapshot(records, json.loads(json.dumps(migrated))), snapshot)
 
     def test_declared_codec_never_forges_coverage_even_with_attested_canonical_facts(self):
-        for codec in ("named-json-v1", "provider-native-v1"):
-            records, state = self.fresh(codec)
-            snapshot = self.snapshot(records, state)
-            self.assertFalse(snapshot.complete)
-            self.assertIn("continuation:anthropic:codec_projection_unverified", snapshot.issues)
-            self.assertEqual(snapshot.source_continuations["anthropic"], state)
-            with self.assertRaises(NativeHistoryUnavailable):
-                _ = snapshot.continuation
+        records, state = self.fresh()
+        snapshot = self.snapshot(records, state)
+        self.assertFalse(snapshot.complete)
+        self.assertIn("continuation:anthropic:codec_projection_unverified", snapshot.issues)
+        self.assertEqual(snapshot.source_continuations["anthropic"], state)
+        with self.assertRaises(NativeHistoryUnavailable):
+            _ = snapshot.continuation
+
+    def test_removed_named_codec_is_rejected_without_dropping_private_source(self):
+        records, state = self.fresh()
+        state["generations"][0]["codec"] = "named-json-v1"
+        state["responses"][0]["codec"] = "named-json-v1"
+        snapshot = self.snapshot(records, state)
+        self.assertFalse(snapshot.complete)
+        self.assertIn("continuation:anthropic:invalid_v4_source", snapshot.issues)
+        self.assertEqual(snapshot.source_continuations["anthropic"], state)
 
     def test_unknown_or_missing_codecs_and_unallocated_generation_refuse(self):
         records, state = self.fresh()
@@ -135,7 +143,7 @@ class V4SourceTests(unittest.TestCase):
         output = original["responses"][0]["output"]
         prefix = [*original["input"], *output, {"role": "user", "content": "saved outcome"}]
         position = len(prefix)
-        config = {"type": "configuration_update", "text": {"format": {"type": "json_schema"}}}
+        config = {"type": "configuration_update", "tool_choice": "auto"}
         clock = {"role": "developer", "content": "UTC next"}
         instruction = {"role": "developer", "content": self.user}
         state["input"] = [*prefix, config, {"role": "user", "content": "next actual user"}, clock, instruction]
@@ -145,7 +153,7 @@ class V4SourceTests(unittest.TestCase):
             {"turn": 2, "anchor": 3, "kind": "configuration", "input_index": position, "item": config},
             {"turn": 2, "anchor": 3, "kind": "instruction", "input_index": position + 3, "item": instruction}]
         state["generations"] = [{"id": "abcdef01-2345-4678-9234-123456789abc",
-                                 "codec": "named-json-v1", "turn": 2, "anchor": 3}]
+                                 "codec": "provider-native-v1", "turn": 2, "anchor": 3}]
         return records, state
 
     def test_configuration_before_next_user_and_instruction_after_utc_remain_in_original_positions(self):
@@ -183,9 +191,9 @@ class V4SourceTests(unittest.TestCase):
         for disposition in ("incomplete", "protocol_error", "refused"):
             records, state = self.transition()
             output = [{"type": "message", "role": "assistant",
-                       "content": [{"type": "output_text", "text": '{"text":"partial","calls":['}]}]
+                       "content": [{"type": "output_text", "text": 'partial provider text'}]}]
             response = {"anchor": 3, "public": [], "input": copy.deepcopy(state["input"]), "output": output,
-                        "output_digest": digest(output), "codec": "named-json-v1",
+                        "output_digest": digest(output), "codec": "provider-native-v1",
                         "generation_id": state["generations"][0]["id"], "disposition": disposition}
             state["responses"].append(response)
             records.append({"seq": 5, "turn": 2, "type": "end", "status": "cancelled"})
@@ -219,23 +227,23 @@ class V4SourceTests(unittest.TestCase):
             state["protocol_updates"].append(
                 {"turn": turn, "anchor": anchor, "kind": "instruction",
                  "input_index": len(prefix) - 1, "item": instruction})
-            state["generations"].append({"id": identity, "codec": "named-json-v1", "turn": turn, "anchor": anchor})
+            state["generations"].append({"id": identity, "codec": "provider-native-v1", "turn": turn, "anchor": anchor})
             records.append({"seq": len(records) + 1, "turn": turn, "type": "user", "text": user["content"]})
             if turn == 2:
                 output = [] if empty_output else [
                     {"event": "response.created" if provider == "openai" else "message_start",
                      "data": {"id": "raw-partial-id"}},
                     {"event": "response.output_text.delta" if provider == "openai" else "content_block_delta",
-                     "data": {"delta": '{"text":"partial","calls":['}}]
+                     "data": {"delta": 'partial provider text'}}]
                 projected = []
             else:
-                raw = '{"text":"answer 3","calls":[]}'
+                raw = "answer 3"
                 output = ([{"type": "message", "role": "assistant",
                             "content": [{"type": "output_text", "text": raw}]}] if provider == "openai"
                           else [{"type": "text", "text": raw}])
                 projected = [{"type": "assistant", "text": "answer 3"}]
             response = {"anchor": anchor, "public": projected, "input": copy.deepcopy(prefix),
-                        "output": output, "output_digest": digest(output), "codec": "named-json-v1",
+                        "output": output, "output_digest": digest(output), "codec": "provider-native-v1",
                         "generation_id": identity, "disposition": disposition if turn == 2 else "complete"}
             state["responses"].append(response)
             responses.append(response)
@@ -299,7 +307,7 @@ class V4SourceTests(unittest.TestCase):
     def test_v3_does_not_accept_v4_fields_and_unknown_version_never_migrates(self):
         records, old = self.legacy()
         changed = copy.deepcopy(old)
-        changed["responses"][0]["codec"] = "named-json-v1"
+        changed["responses"][0]["codec"] = "provider-native-v1"
         self.assertIn("continuation:anthropic:invalid_v3_source", self.snapshot(records, changed).issues)
         with self.assertRaises(ValueError):
             migrate_continuation_v3(self.provider, changed, public_history(records))

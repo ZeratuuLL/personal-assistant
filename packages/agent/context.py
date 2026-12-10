@@ -288,7 +288,7 @@ def build_context(records: list[dict], *, current: Iterable[dict] = (), after_tu
 
     current contains the current in-memory exchange only if it is not already in
     records. The adapter supplies a count over its complete wire request (policy,
-    loader declaration, opaque protocol items and output reserve included in its
+    current visible normal tool definitions, opaque protocol items and output reserve included in its
     budget calculation). Without a reliable count, leave the limit unset and
     translate a provider context refusal explicitly. No guessed tokenizer.
     """
@@ -692,7 +692,7 @@ def _validate_v4_source(provider: str, state: dict, public: list[dict]) -> None:
             turns[entry["turn"]] = {"anchor": count, "text": entry["text"], "end": None}
         elif entry["type"] == "turn_end" and entry["turn"] in turns:
             turns[entry["turn"]]["end"] = count - 1
-    codecs = {"provider-native-v1", "named-json-v1"}
+    codecs = {"provider-native-v1"}
     generations, previous = {}, (0, 0)
     for generation in state["generations"]:
         if (not isinstance(generation, dict) or set(generation) != {"id", "codec", "turn", "anchor"}
