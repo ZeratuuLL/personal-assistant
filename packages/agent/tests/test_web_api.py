@@ -352,7 +352,7 @@ class SettingsTests(WebCase):
         self.assertEqual(self.ws.invocations()[-1]["argv"], ["--model", "model-w", "--effort", "medium"])
 
     def test_backend_switches_preserve_native_sessions_and_prior_turn_settings(self):
-        server = self.serve()
+        server = self.serve(runtimes="bridge")
         conversation = server.create("stub-one", "model-a", "low")
         server.turn(conversation, "say:first final")
         first_session = self.ws.meta(conversation)["native"]
