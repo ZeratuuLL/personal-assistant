@@ -352,7 +352,7 @@ scripts, and the worker are outside the freeze.
 <!-- accessor-source-freeze:begin -->
 ```json
 {
-  "sourceRevision": "3d211f319d5cc16ed2fc2a3a125340f12a633dbb",
+  "sourceRevision": "a42c7cca57b544156c3925b1b1b866dfee1a1314",
   "protocol": 4,
   "justification": "The user requested the canonical profile alias lifeng.wei on 2026-12-09. This reviewed profile-only syntax extension adds a separate isValidProfile predicate in Naming.swift and uses it for the profile component in CredentialNamespace.swift. It permits single internal dots within the existing 1-32-byte ASCII limit and rejects leading, trailing or consecutive dots and controls. Source-name syntax, command shapes, credential payloads, Keychain service and SOURCE/PROFILE account structure, recipient-signature checks, locks and sealed delivery remain unchanged. The compatibility change does not create or rename profiles, change account identities or rewrite saved credentials. A separately reviewed installer preflight probes the exact staged worker Node runtime with an empty environment and a bounded timeout before either signing path. It rejects copied runtimes that cannot start before accessor compilation or signing, preserving existing installed bundles and trust. The existing --node option can select the device's verified self-contained ARM runtime without changing the host environment or signing identity. This installer-only change leaves native commands, credential handling, recipient validation and runtime protocol unchanged.",
   "compatibility": "Backward-compatible profile syntax extension: existing aliases remain valid, runtime protocol 4 and worker range 4..4 are unchanged. An installed accessor that rejects dots requires a deliberate build-install.sh --install --upgrade-accessor upgrade before using dotted profiles; routine setup must not rebuild or re-sign it. Preserve the existing device signing identity. macOS may require normal reauthorization after an upgrade; use migrate and fresh-process status --verify-access for the affected source/profile. Profile renaming is a separate authorized maintenance action and must preserve the existing connection, credentials and bindings. Installer preflight rejects a staged Node executable that cannot start in a clean environment. Use the existing --node PATH option to select a self-contained runtime, including the verified runtime in the current worker installation. A rejected runtime leaves installed bundles and Keychain authorization unchanged; no host runtime replacement or protocol migration is required.",
@@ -377,7 +377,7 @@ scripts, and the worker are outside the freeze.
     {"path": "Sources/Core/Worker.swift", "sha256": "035a3815c05900d4dc75284fd03bb0e2381888bdc22b82801344a923f8930e43"},
     {"path": "Worker-Info.plist.template", "sha256": "10b2ddc0ea921a4044b0f8bfbda70f6b382bca3b0264fa66eb73002319ca3146"},
     {"path": "create-identity.mjs", "sha256": "00737c7beb55d7c40f3ad96f5851258f02bc6f40e4575c8aad6dfc976dac302a"},
-    {"path": "scripts/build-install.sh", "sha256": "39c83303507ca95e9d4bdc2e5721cd079c0bea7c3f647d11793aafde6e9b70c6"}
+    {"path": "scripts/build-install.sh", "sha256": "45b1ae550f6e789ff5776a343276ff853f96fca4f0a33b6ca85531413aeeba18"}
   ]
 }
 ```
@@ -443,6 +443,8 @@ Choose a self-contained runtime with `--node PATH`; a shared-library runtime
 that works in its original installation may fail after copying. The current
 worker's verified self-contained runtime can be reused without changing the
 host Node installation. A failed preflight leaves installed bundles untouched.
+The installer retains ownership of the probe and terminates and reaps it on
+cancellation before removing the staging directory.
 
 Lower-level development commands:
 
