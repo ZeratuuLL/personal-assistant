@@ -106,7 +106,11 @@ class CodexAppServer:
             raise NativeHistoryUnavailable()
         child_env = procs.clean_env(os.environ if env is None else env)
         child_env.update({MODEL_TOKEN_ENV:self.gateway._token,
-                          **self.auth_proxy.environment(self.gateway.address)})
+                          **self.auth_proxy.environment(self.gateway.address),
+                          # The native HTTP client matches a hostname here, not
+                          # host:port. OS confinement still admits only the two
+                          # owned listener ports; no other origin is bypassed.
+                          'NO_PROXY':'127.0.0.1', 'no_proxy':'127.0.0.1'})
         # No credential value is read, interpreted, copied out, or retained.
         try:
             process = subprocess.Popen(self.command(executable), cwd=self.context.checkout, env=child_env,

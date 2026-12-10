@@ -1,6 +1,8 @@
 """Owned subprocess/RPC lifecycle; scripted SDK tests are not vendor acceptance."""
 import json
 import os
+import re
+import socket
 from pathlib import Path
 from urllib.parse import urlsplit
 import sys
@@ -18,7 +20,8 @@ SDK = r'''
 import http.client,json,os,sys
 from urllib.parse import urlsplit
 assert os.environ['HTTPS_PROXY']==os.environ['FIXTURE_AUTH_PROXY']
-assert os.environ['NO_PROXY']==os.environ['FIXTURE_MODEL_URL'].removeprefix('http://')
+assert os.environ['NO_PROXY']=='127.0.0.1'
+assert os.environ['no_proxy']=='127.0.0.1'
 def send(m):print(json.dumps(m),flush=True)
 def receive():return json.loads(sys.stdin.readline())
 assert receive()['method']=='initialize'
@@ -163,7 +166,8 @@ class CodexControllerTests(unittest.TestCase):
         self.outputs=[[fixture.fixture.call()],[fixture.message('Done')]]
         self.program.write_text(SDK.replace("items.extend(complete['output'])",
             "items.extend({k:v for k,v in item.items() if k!='id'} if item['type']=='function_call' else item for item in complete['output'])"))
-        before={key:os.environ.get(key) for key in ('HTTPS_PROXY','HTTP_PROXY','ALL_PROXY','NO_PROXY')}
+        before={key:os.environ.get(key) for key in ('HTTPS_PROXY','HTTP_PROXY','ALL_PROXY','NO_PROXY',
+                                                  'https_proxy','http_proxy','all_proxy','no_proxy')}
         with patch.object(dispatch.execute,'start',side_effect=self.counter):result=self.run_driver([])
         self.assertEqual(result,Final(True))
         self.assertEqual(self.effects,['call-1'])
@@ -181,6 +185,19 @@ class CodexControllerTests(unittest.TestCase):
         self.assertIn('localhost:'+str(self.driver.gateway._server.server_port),command[2])
         self.assertIn('localhost:'+str(urlsplit(self.driver.auth_proxy.address).port),command[2])
         self.assertEqual(command[2].count('(allow network-outbound'),2)
+        self.assertIn('(deny network*)',command[2])
+        self.assertEqual(set(re.findall(r'\(remote ip "([^"]+)"\)',command[2])),{
+            'localhost:'+str(self.driver.gateway._server.server_port),
+            'localhost:'+str(urlsplit(self.driver.auth_proxy.address).port)})
+
+    def test_hostname_bypass_does_not_allow_model_origins_through_auth_proxy(self):
+        address=urlsplit(self.driver.auth_proxy.address)
+        with patch.object(self.driver.auth_proxy,'_connector') as connector:
+            for host in ('chatgpt.com','api.openai.com','example.com'):
+                with self.subTest(host=host),socket.create_connection((address.hostname,address.port),timeout=2) as client:
+                    client.sendall(('CONNECT '+host+':443 HTTP/1.1\r\n\r\n').encode())
+                    self.assertTrue(client.recv(100).startswith(b'HTTP/1.1 403 '))
+            connector.assert_not_called()
 
 
 if __name__=='__main__':unittest.main()
