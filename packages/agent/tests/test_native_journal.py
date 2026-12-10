@@ -14,6 +14,7 @@ from packages.agent.store import Store
 ROOT=Path(__file__).resolve().parents[3]/".dev"/"native-journal-tests"
 OPAQUE={"type":"thinking","thinking":"/Users/example/inert","signature":"synthetic-signature+/="}
 CALL={"type":"tool_call","call_id":"host-1","name":"weather","arguments":{"operation":"search","query":"Seattle","country":"US"}}
+BINDING="native-account-v1:sha256:"+"a"*64
 RESULT={"type":"tool_result","call_id":"host-1","result":{"status":"ok","literal":"cwd=literal"},"outcome":"completed"}
 
 
@@ -44,18 +45,23 @@ class NativeJournalTests(unittest.TestCase):
                 "messages":[{"role":"user","content":text},{"role":"system","content":"native cwd"}],
                 "max_tokens":2048,"stream":True}
 
+    def assemble(self,journal,body):
+        result=journal.assemble(body,account_binding=BINDING)
+        journal.admit_request(self.snapshot(provider=PROVIDER,wire_format=WIRE_FORMAT).digest)
+        return result
+
     def response(self,content,reason):
         return {"id":"response-"+uuid.uuid4().hex,"type":"message","role":"assistant","model":"model",
                 "content":content,"stop_reason":reason,"stop_sequence":None,"usage":{"input_tokens":1,"output_tokens":1}}
 
     def complete_first_turn(self):
         journal=NativeJournal(self.services,turn=1,policy="owned policy",context_update="UTC first")
-        first=journal.assemble(self.native("First /Users/example/user"))
+        first=self.assemble(journal,self.native("First /Users/example/user"))
         output=[copy.deepcopy(OPAQUE),{"type":"tool_use","id":"host-1","name":"weather","input":CALL["arguments"]}]
         journal.capture(self.response(output,"tool_use"))
         self.store.append(self.cid,1,"tool_call",**{k:v for k,v in CALL.items() if k!="type"})
         self.store.append(self.cid,1,"tool_result",**{k:v for k,v in RESULT.items() if k!="type"})
-        second=journal.assemble(self.native("First /Users/example/user"))
+        second=self.assemble(journal,self.native("First /Users/example/user"))
         journal.capture(self.response([{"type":"text","text":"Done."}],"end_turn"))
         journal.finish(complete=True)
         saved=self.store.records(self.cid)
@@ -76,7 +82,7 @@ class NativeJournalTests(unittest.TestCase):
         first,second,old=self.complete_first_turn()
         self.next_turn()
         resumed=NativeJournal(self.services,turn=2,policy="new policy must not replace old",context_update="UTC second")
-        body=resumed.assemble(self.native("Second user"))
+        body=self.assemble(resumed,self.native("Second user"))
         self.assertEqual(body["system"],first["system"])
         self.assertEqual(body["tools"],first["tools"])
         self.assertEqual(body["messages"][:len(second["messages"])],second["messages"])
@@ -95,38 +101,61 @@ class NativeJournalTests(unittest.TestCase):
         self.assertEqual(json.loads(result[0]["content"]),RESULT["result"])
         self.assertEqual(self.finishes[0]["segment_sequences"],tuple(journal.sequences))
 
-    def test_different_model_cannot_claim_opaque_compatibility(self):
+    def test_different_model_omits_optional_opaque_without_claiming_compatibility(self):
         self.complete_first_turn();self.next_turn()
         journal=NativeJournal(self.services,turn=2,policy="policy",context_update="UTC second")
-        with self.assertRaises(NativeHistoryUnavailable):
-            journal.assemble(self.native("Second user",model="other-model"))
+        body=self.assemble(journal,self.native("Second user",model="other-model"))
+        self.assertFalse(any(b.get("type")=="thinking" for m in body["messages"] if isinstance(m["content"],list) for b in m["content"]))
+        self.assertTrue(any(r.get("capture",{}).get("source_response",{}).get("content",[{}])[0].get("type")=="thinking" for r in self.store.records(self.cid)))
 
     def test_current_input_mismatch_stops_before_capture(self):
         journal=NativeJournal(self.services,turn=1,policy="policy",context_update="UTC first")
         with self.assertRaises(NativeHistoryUnavailable):
-            journal.assemble(self.native("different current input"))
+            self.assemble(journal,self.native("different current input"))
         self.assertEqual(journal.sequences,[])
 
     def test_unknown_native_catalog_outside_tools_is_not_forwarded(self):
         journal=NativeJournal(self.services,turn=1,policy="policy",context_update="UTC first")
         body=self.native("First /Users/example/user");body["additional_tools"]=[{"name":"exec"}]
         with self.assertRaises(NativeHistoryUnavailable):
-            journal.assemble(body)
+            self.assemble(journal,body)
 
     def test_user_text_equal_to_owned_update_keeps_explicit_positions(self):
         self.complete_first_turn();self.next_turn("UTC second")
         journal=NativeJournal(self.services,turn=2,policy="policy",context_update="UTC second")
-        body=journal.assemble(self.native("UTC second"))
+        body=self.assemble(journal,self.native("UTC second"))
         self.assertEqual(body["messages"][-2:],[{"role":"user","content":"UTC second"},{"role":"system","content":"UTC second"}])
         self.assertEqual(journal.bindings[-1]["update_message_index"],journal.bindings[-1]["user_message_index"]+1)
 
     def test_missing_result_acknowledgment_prevents_next_model_request(self):
         journal=NativeJournal(self.services,turn=1,policy="policy",context_update="UTC first")
-        journal.assemble(self.native("First /Users/example/user"))
+        self.assemble(journal,self.native("First /Users/example/user"))
         journal.capture(self.response([{"type":"tool_use","id":"host-1","name":"weather","input":CALL["arguments"]}],"tool_use"))
         self.store.append(self.cid,1,"tool_call",**{k:v for k,v in CALL.items() if k!="type"})
         with self.assertRaises(NativeHistoryUnavailable):
-            journal.assemble(self.native("First /Users/example/user"))
+            self.assemble(journal,self.native("First /Users/example/user"))
+
+    def test_admitted_response_capture_survives_stop_but_next_request_is_refused(self):
+        journal=NativeJournal(self.services,turn=1,policy="policy",context_update="UTC first")
+        self.assemble(journal,self.native("First /Users/example/user"))
+        from unittest.mock import patch
+        with patch.object(NativeJournal,"_snapshot",side_effect=NativeHistoryUnavailable):
+            journal.capture(self.response([{"type":"text","text":"Admitted before Stop."}],"end_turn"))
+            with self.assertRaises(NativeHistoryUnavailable):
+                journal.admit_request("previous receipt")
+        saved=[r for r in self.store.records(self.cid) if r.get("capture")]
+        self.assertEqual(len(saved),1)
+        self.assertEqual(saved[0]["capture"]["source_response"]["content"],
+                         [{"type":"text","text":"Admitted before Stop."}])
+
+    def test_unknown_cross_launch_account_omits_optional_source_but_retains_public(self):
+        self.complete_first_turn();self.next_turn()
+        journal=NativeJournal(self.services,turn=2,policy="policy",context_update="UTC second")
+        body=journal.assemble(self.native("Second user"))
+        blocks=[b for m in body["messages"] if isinstance(m["content"],list) for b in m["content"]]
+        self.assertFalse(any(b.get("type")=="thinking" for b in blocks))
+        self.assertEqual([b["id"] for b in blocks if b.get("type")=="tool_use"],["host-1"])
+        self.assertEqual([b["tool_use_id"] for b in blocks if b.get("type")=="tool_result"],["host-1"])
 
 
 if __name__=="__main__":

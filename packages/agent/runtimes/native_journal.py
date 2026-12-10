@@ -52,6 +52,8 @@ class NativeJournal:
         self.bindings = []
         self.updates = []
         self.model = None
+        self.account_binding = None
+        self.admission = None
         self.source_id = "native-launch-" + uuid.uuid4().hex
         self.snapshot = self._snapshot()
         self.historical = self.snapshot.public_history
@@ -89,6 +91,19 @@ class NativeJournal:
         bootstrap = wire.bootstrap(PROVIDER, self.policy)
         state = None
         updates = list(self.snapshot.owned_context_updates)
+        captures = self.captures
+        latest = {segment["source_turn"]: capture for segment, capture in captures}
+        incompatible = any(_opaque(capture.source_response["content"]) and (
+            capture.model != model or self.account_binding is None
+            or capture.account_binding != self.account_binding) for _, capture in captures)
+        if incompatible:
+            # Required phase comes from retained responses, never from native
+            # omission or an unknown account marker. Optional source stays saved.
+            if any(_opaque(capture.source_response["content"]) and
+                   latest[segment["source_turn"]].source_response.get("stop_reason") == "tool_use"
+                   for segment, capture in captures):
+                raise NativeHistoryUnavailable()
+            captures = []
         if self.captures:
             first = self.captures[0][1].projected_prefix
             bootstrap = {"system": first["system"], "tools": first["tools"]}
@@ -97,7 +112,7 @@ class NativeJournal:
                 raise NativeHistoryUnavailable()
             state = {"version":3, "provider":PROVIDER, "target":{"runtime":RUNTIME,"model":model},
                      "bootstrap":copy.deepcopy(bootstrap), "updates":[], "responses":[], "input":[]}
-            for segment, capture in self.captures:
+            for segment, capture in captures:
                 if capture.model != model and _opaque(capture.source_response["content"]):
                     raise NativeHistoryUnavailable()
                 prefix = capture.projected_prefix
@@ -142,7 +157,7 @@ class NativeJournal:
         self.public = public
         return bootstrap,messages
 
-    def assemble(self, native_body):
+    def assemble(self, native_body, *, account_binding=None):
         if not isinstance(native_body,dict) or not isinstance(native_body.get("model"),str):
             raise NativeProtocolError()
         # Source hooks remove harness attachments. Verify the actual current CLI
@@ -159,10 +174,13 @@ class NativeJournal:
         if snapshot.public_history != self.historical:
             raise NativeHistoryUnavailable()
         if self.model is None:
+            self.account_binding = account_binding
             self.model = native_body["model"]
             bootstrap,messages = self._initial(self.model)
         else:
-            if native_body["model"] != self.model or self.response is None:
+            if (native_body["model"] != self.model or self.response is None
+                    or self.account_binding is not None and account_binding is not None
+                    and self.account_binding != account_binding and _opaque(self.response["content"])):
                 raise NativeHistoryUnavailable()
             bootstrap = {key:copy.deepcopy(self.body[key]) for key in ("system","tools")}
             messages = copy.deepcopy(self.body["messages"])
@@ -198,20 +216,29 @@ class NativeJournal:
         if self.body is not None and (body["system"]!=self.body["system"] or body["tools"]!=self.body["tools"]
                 or body["messages"][:len(self.body["messages"])]!=self.body["messages"]):
             raise NativeHistoryUnavailable()
+        self.account_binding = account_binding
         self.body,self.response,self.pending = body,None,[]
+        self.admission = None
         return copy.deepcopy(body)
+
+    def admit_request(self, expected_digest):
+        snapshot = self._snapshot()
+        if snapshot.digest != expected_digest or snapshot.public_history != self.historical:
+            raise NativeHistoryUnavailable()
+        self.admission = snapshot
 
     def capture(self,response):
         if self.body is None or self.response is not None or response.get("model")!=self.model:
             raise NativeHistoryUnavailable()
-        snapshot=self._snapshot()
-        if snapshot.public_history!=self.historical:
+        snapshot=self.admission
+        if snapshot is None or snapshot.public_history!=self.historical:
             raise NativeHistoryUnavailable()
         current=snapshot.current_exchange
         anchor=sum(e["type"]!="assistant" for e in self.historical+current)
         public=normalized_response(response,self.names)
         capture=NativeCapture(model=self.model,projected_prefix={k:copy.deepcopy(self.body[k]) for k in ("system","tools","messages")},
-            source_response=response,context_updates=tuple(self.updates),context_bindings=tuple(self.bindings))
+            source_response=response,context_updates=tuple(self.updates),context_bindings=tuple(self.bindings),
+            account_binding=self.account_binding)
         sequence=self.services.append_segment(provider=PROVIDER,wire_format=WIRE_FORMAT,
             source_id="native-response-"+uuid.uuid4().hex,compatible_runtimes=(RUNTIME,),required_runtimes=(RUNTIME,),
             response={"anchor":anchor,"public":public,"output":response["content"]},complete=True,capture=capture)

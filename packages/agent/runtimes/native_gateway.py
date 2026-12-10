@@ -23,6 +23,7 @@ from ...domain_api import invocation_channel, invoke
 from ..api.wire import result_text
 from ..context import NativeHistoryUnavailable
 from .native_journal import NativeJournal
+from .native_identity import account_binding
 from .native_plugin import create_plugin
 from .native_protocol import NativeNames, NativeProtocolError, ResponseStream
 
@@ -108,9 +109,9 @@ class NativeGateway:
                         raise NativeProtocolError()
                     with parent._lock:
                         receipt = parent._receipts.pop(hashlib.sha256(raw).hexdigest(), None)
-                    if (receipt is None or json.loads(raw) != receipt["body"]
-                            or parent.journal._snapshot().digest != receipt["snapshot_digest"]):
+                    if receipt is None or json.loads(raw) != receipt["body"]:
                         raise NativeProtocolError()
+                    parent.journal.admit_request(receipt["snapshot_digest"])
                     parent._forward(self, raw)
                 except Exception:
                     # Callback/transport failures are private. No operator detail
@@ -141,7 +142,8 @@ class NativeGateway:
         with self._lock:
             if self._closing:
                 raise NativeProtocolError()
-            body = self.journal.assemble(request["raw"])
+            body = self.journal.assemble(request["raw"],
+                account_binding=account_binding(request["raw"], self.endpoint.geturl()))
             raw = _encoded(body)
             self._receipts[hashlib.sha256(raw).hexdigest()] = {
                 "body": copy.deepcopy(body), "snapshot_digest": self.journal._snapshot().digest}
