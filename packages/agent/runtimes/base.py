@@ -289,9 +289,9 @@ class NativeCapture:
 def native_item_matches(original: dict, observed: dict) -> bool:
     """Native-only equivalences; forward the stored original, never this view.
 
-    A client may add content:null to an originally content-less reasoning item,
-    or omit a function call's output id while retaining its call_id. All other
-    fields remain exact, including argument bytes and status when present.
+    A client may omit a reasoning item's id when its encrypted content remains
+    exact, add content:null to content-less reasoning, or omit a function call's
+    output id while retaining its call_id. Every other field stays exact.
     This helper is deliberately not used by API or v3 source-prefix validation.
     """
     if not isinstance(original, dict) or not isinstance(observed, dict):
@@ -307,6 +307,17 @@ def native_item_matches(original: dict, observed: dict) -> bool:
                 and isinstance(original.get("arguments"), str)
                 and set(observed) == set(original) - {"id"}):
             return exact({key: value for key, value in original.items() if key != "id"}) == exact(observed)
+        if (original.get("type") == "reasoning"
+                and all(isinstance(original.get(key), str) and original[key]
+                        for key in ("id", "encrypted_content"))
+                and "summary" in original):
+            remaining = {key: value for key, value in original.items() if key != "id"}
+            if set(observed) == set(remaining):
+                return exact(remaining) == exact(observed)
+            if ("content" not in original and set(observed) == set(remaining) | {"content"}
+                    and observed["content"] is None):
+                return exact(remaining) == exact(
+                    {key: value for key, value in observed.items() if key != "content"})
         if (original.get("type") != "reasoning" or "content" in original
                 or not {"id", "summary", "encrypted_content"} <= set(original)
                 or set(observed) != set(original) | {"content"} or observed["content"] is not None):

@@ -200,6 +200,59 @@ class OpenAICaptureTests(unittest.TestCase):
         self.assertEqual(original, before)
         self.assertNotIn("content", original)
 
+    def test_reasoning_id_omission_with_optional_null_content_is_pure(self):
+        original = {**self.capture().source_response["output"][0], "status": "completed"}
+        for additions in ({}, {"content": None}):
+            observed = {key: value for key, value in original.items() if key != "id"} | additions
+            before = copy.deepcopy((original, observed))
+            self.assertTrue(native_item_matches(original, observed))
+            self.assertEqual((original, observed), before)
+            self.assertEqual(original["id"], "reasoning-original")
+            self.assertFalse(native_item_matches(observed, original))
+
+    def test_reasoning_id_omission_preserves_preexisting_content_exactly(self):
+        for content in (None, [], [{"type": "reasoning_text", "text": "Synthetic reasoning"}]):
+            original = {**self.capture().source_response["output"][0], "content": content}
+            observed = {key: value for key, value in original.items() if key != "id"}
+            self.assertTrue(native_item_matches(original, observed))
+            self.assertFalse(native_item_matches(
+                original, {key: value for key, value in observed.items() if key != "content"}))
+            self.assertFalse(native_item_matches(original, {**observed, "content": "changed"}))
+
+    def test_reasoning_id_omission_requires_nonempty_identity_encryption_and_summary(self):
+        valid = self.capture().source_response["output"][0]
+        for key in ("id", "encrypted_content"):
+            for value in ("", None, 0, False, [], {}):
+                original = {**valid, key: value}
+                for additions in ({}, {"content": None}):
+                    observed = {k: v for k, v in original.items() if k != "id"} | additions
+                    with self.subTest(key=key, value=value, additions=additions):
+                        self.assertFalse(native_item_matches(original, observed))
+        for key in ("encrypted_content", "summary"):
+            original = {k: v for k, v in valid.items() if k != key}
+            for additions in ({}, {"content": None}):
+                observed = {k: v for k, v in original.items() if k != "id"} | additions
+                self.assertFalse(native_item_matches(original, observed))
+        no_id = {k: v for k, v in valid.items() if k != "id"}
+        self.assertFalse(native_item_matches(no_id, {**no_id, "content": None}))
+
+    def test_reasoning_id_omission_cannot_drop_add_or_change_other_fields(self):
+        original = {**self.capture().source_response["output"][0], "status": "completed", "extra": 0}
+        without_id = {key: value for key, value in original.items() if key != "id"}
+        for additions in ({}, {"content": None}):
+            observed = without_id | additions
+            for key in without_id:
+                with self.subTest(omitted=key, additions=additions):
+                    self.assertFalse(native_item_matches(
+                        original, {k: v for k, v in observed.items() if k != key}))
+            for changes in ({"id": "other-id"}, {"summary": [{"text": "changed"}]},
+                            {"encrypted_content": "changed"}, {"status": "incomplete"},
+                            {"new_field": None}, {"extra": False}, {"type": "message"},
+                            {"content": []}):
+                with self.subTest(changes=changes, additions=additions):
+                    self.assertFalse(native_item_matches(original, observed | changes))
+        self.assertFalse(native_item_matches(original, {**original, "id": "other-id"}))
+
     def function_call(self):
         return {"type": "function_call", "id": "output-id", "call_id": "call-id",
                 "name": "weather", "arguments": '{"location":"Synthetic place","units":"metric"}',
