@@ -4,11 +4,12 @@
 // creates a profile, and only `enrollContact` (device-owner setup) sets a contact.
 import { checkAccess, enrollContact, failureKind, searchFlights, verificationReadyLine, type AccessFailureKind } from '../../../expedia/src/index.js';
 import { startRecord } from '../../../expedia/src/evidence.js';
+import { diagnosticStep } from '../diagnostics.js';
 import { FlightError, type ErrorCode } from '../errors.js';
 import { applyFilters, type Filters, type SearchOptions } from '../filters.js';
 import { sourceCatalog } from '../sources.js';
 import type { FlightSearch, SearchResult } from '../types.js';
-import { toRequest, toResult, unsupported } from './expedia-map.js';
+import { ExpediaFlightMappingError, toRequest, toResult, unsupported, type ExpediaMapped } from './expedia-map.js';
 
 /** The flight code of every shared access failure kind. 403 and 429 keep their own codes; neither is expired access. */
 const failureCodes: Record<AccessFailureKind, ErrorCode> = {
@@ -94,7 +95,16 @@ export function createExpediaSource(access: ExpediaAccess = { checkAccess, enrol
           // The readiness line of a search waiting for its code; this same pending request resumes.
           onVerificationReady: () => console.log(verificationReadyLine(query.profile)),
         }));
-        const result = applyFilters({ query, ...toResult(raw, request) }, filters);
+        // Private and value-free: which response check refused the mapping, or that it passed.
+        // Only the mapper's own closed reason is recorded; the error is rethrown unchanged.
+        let mapped: ExpediaMapped;
+        try { mapped = toResult(raw, request); }
+        catch (error) {
+          if (error instanceof ExpediaFlightMappingError) diagnosticStep(`expedia-response-${error.reason}`);
+          throw error;
+        }
+        diagnosticStep('expedia-response-mapped');
+        const result = applyFilters({ query, ...mapped }, filters);
         record.flights(raw, result.outbound.slice(0, result.displayLimit));
         return result;
       } finally { record.finish(); }
