@@ -615,24 +615,35 @@ class SessionTests(ClaudeCase):
         shutil.rmtree(self.ws.stub_dir / "sessions")  # Claude Code's own record of the session is gone
         server = self.serve()
         self.assertEqual(server.read(conversation), read_before)
-        for turn in (3, 4):  # the first failure does not turn the next send into a fresh session either
-            lost = server.turn(conversation, "say:fabricated final")
+        invocation_count = len(self.ws.invocations())
+        launch_count = len(self.launches(conversation))
+        request_count = len(self.consumer_requests)
+        prompt = "say:fabricated final"
+        # The resumed client detects the loss on turn 3. Incomplete history blocks turn 4 before launch.
+        for _ in range(2):
+            lost = server.turn(conversation, prompt)
             self.assertEqual(lost.names(), ["turn_started", "turn_failed"])
             failure = lost.events[-1][1]
             self.assertEqual((failure["error_code"], failure["reason"], failure["next_actor"]),
                              ("session_unavailable", "runtime session unavailable", "agent"))
-            self.assert_launch(self.ws.invocations()[-1], conversation, turn, "model-x", "high", session)
+            self.assertEqual(len(self.ws.invocations()), invocation_count + 1)
+            self.assertEqual(len(self.launches(conversation)), launch_count + 1)
+            self.assertEqual(len(self.consumer_requests), request_count)
+        launch, invocation = self.launches(conversation)[-1], self.ws.invocations()[-1]
+        self.assertEqual(launch["turn"], 3)
+        self.assertEqual(invocation["prompt"], prompt)
+        self.assert_launch(invocation, conversation, 3, "model-x", "high", session, launch)
         self.assertEqual(self.sessions(), [])
         self.assertEqual(self.native(conversation), {"session_id": session})
         read = server.read(conversation)  # the earlier messages, then two unanswered ones and no reply
         self.assertEqual(read["messages"], [*read_before["messages"],
-                                            asked(3, "say:fabricated final", "failed", "session_unavailable"),
-                                            asked(4, "say:fabricated final", "failed", "session_unavailable")])
+                                            asked(3, prompt, "failed", "session_unavailable"),
+                                            asked(4, prompt, "failed", "session_unavailable")])
         self.assertEqual(read["next_actor"], "agent")
 
         self.claude.unlink()  # and now the CLI itself
         launched = len(self.ws.invocations())
-        gone = server.turn(conversation, "say:fabricated final")
+        gone = server.turn(conversation, prompt)
         self.assertEqual((gone.names(), gone.events[-1][1]["error_code"]),
                          (["turn_started", "turn_failed"], "runtime_not_installed"))
         self.assertEqual(len(self.ws.invocations()), launched)
