@@ -705,7 +705,7 @@ class DismissTests(WebCase):
         self.assertEqual((meta["model"], meta["effort"], meta["native"]), ("model-b", "high", native))
 
     def test_a_dismissal_survives_the_session_being_created_later(self):
-        server = self.serve()
+        server = self.serve(runtimes="bridge")
         conversation = server.create("stub-one", "model-a", "low")
         (self.ws.bin / "stub-one").unlink()
         self.assertEqual(server.turn(conversation, "say:never final").names(), ["turn_started", "turn_failed"])

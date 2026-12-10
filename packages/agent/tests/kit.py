@@ -41,7 +41,11 @@ REPO = Path(__file__).resolve().parents[3]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-from packages.agent.runtimes.base import CatalogModel, Final, Native, Text  # noqa: E402
+from packages.agent.context import NativeHistoryUnavailable  # noqa: E402
+from packages.agent.runtimes.base import CatalogModel, Final, Launch, Native, NativeCapture, Text  # noqa: E402
+from packages.domain_api.invoke import loader_definition  # noqa: E402
+from stub_runtime import (BRIDGE_CONFIG, FIXTURE_STATE_SIGNATURE, bridge_json,  # noqa: E402
+                          bridge_message, bridge_request, write_bridge_json)
 
 WORK_ROOT = REPO / ".dev" / "agent-tests"
 STUB_SCRIPT = Path(__file__).with_name("stub_runtime.py")
@@ -143,6 +147,185 @@ class FixedStubRuntime(StubRuntime):
         self.models = [dict(entry) for entry in models] if models is not None else [
             model(id_, efforts=self.efforts, default_effort=self.efforts[0]) for id_ in KIT_MODEL_IDS]
         self.catalog = _declared(self.models)  # the name the server's catalog driver looks for
+
+
+STUB_BRIDGE_PAIR = {"provider": "anthropic", "wire_format": "anthropic-native-v1"}
+STUB_BRIDGE_SOURCE = "stub-fixture:"
+
+
+class _BridgeLaunch:
+    """Verify child frames against this launch before recording evidence or acknowledging a call."""
+
+    def __init__(self, runtime, model, services, snapshot, config):
+        self.runtime, self.model, self.services, self.snapshot = runtime, model, services, snapshot
+        self.config = config
+        self.prefix = bridge_request(config["history"], config["user"], config["tools"])
+        self.session = self.state = self.pending = None
+        self.sequences, self.index, self.finals = [], 0, 0
+        self.valid = True
+
+    def inspect(self):
+        return self.services.inspect_snapshot(**STUB_BRIDGE_PAIR)
+
+    def capture(self, frame, current, public, *, keep_state=False):
+        response = {"content": frame["output"]}
+        if frame["kind"] == "final":
+            response.update(fixture_final=frame["final"], fixture_error=frame["error"])
+        anchor = sum(entry["type"] != "assistant" for entry in self.config["history"] + current.current_exchange)
+        sequence = self.services.append_segment(
+            **STUB_BRIDGE_PAIR, source_id=f"{STUB_BRIDGE_SOURCE}{self.config['nonce']}:{frame['index']}",
+            compatible_runtimes=(self.runtime,), required_runtimes=(self.runtime,) if keep_state else (),
+            response={"anchor": anchor, "public": public, "output": frame["output"]}, complete=True,
+            capture=NativeCapture(model=self.model, projected_prefix=frame["prefix"], source_response=response))
+        self.sequences.append(sequence)
+
+    def receive(self, frame):
+        # An exception leaves the capture incomplete even if the fixture had previously emitted Final.
+        was_valid, self.valid = self.valid, False
+        if not was_valid or frame["index"] != self.index + 1:
+            raise NativeHistoryUnavailable()
+        kind, output = frame["kind"], frame["output"]
+        session = frame["session"]
+        if uuid.UUID(hex=session).hex != session:
+            raise NativeHistoryUnavailable()
+
+        if kind == "result":
+            result = frame["terminal"]
+            if self.pending != result["call_id"]:
+                raise NativeHistoryUnavailable()
+            self.prefix["messages"].append(bridge_message(result))
+        if bridge_json(frame["prefix"]) != bridge_json(self.prefix):
+            raise NativeHistoryUnavailable()
+
+        current = self.inspect()
+        public, events, ack = [], [], False
+        if kind == "accepted":
+            if (self.index != 0 or output or self.config["session"] not in (None, session)
+                    or bridge_json(frame["accepted_state"]) != bridge_json(self.config["state"])):
+                raise NativeHistoryUnavailable()
+            self.session = session
+            events = [Native({"session": session}, input_accepted=True,
+                             history_covered_through_turn=self.snapshot.history_through_turn)]
+            ack = True
+        elif session != self.session:
+            raise NativeHistoryUnavailable()
+        elif kind == "state":
+            [block] = output
+            checkpoint = json.loads(block["thinking"])
+            if (block["type"] != "thinking" or block["signature"] != FIXTURE_STATE_SIGNATURE
+                    or checkpoint["session"] != session):
+                raise NativeHistoryUnavailable()
+            self.state = checkpoint["state"]
+        elif kind == "text":
+            [block] = output
+            if block["type"] != "text" or not isinstance(block["text"], str):
+                raise NativeHistoryUnavailable()
+            entry = {"type": "assistant", "text": block["text"]}
+            public, events = [entry], [Text(entry["text"])]
+        elif kind == "call":
+            [block] = output
+            if (self.pending is not None or block["type"] != "tool_use" or block["name"] != "expand_skill_details"
+                    or block["input"] != {"name": "weather"} or block["id"] != f"{self.config['nonce']}-{frame['index']}"):
+                raise NativeHistoryUnavailable()
+            public = [{"type": "tool_call", "call_id": block["id"], "name": block["name"], "arguments": block["input"]}]
+            self.pending, ack = block["id"], True
+        elif kind == "result":
+            if (output or not any(bridge_json(entry) == bridge_json({"turn": self.config["turn"], **result})
+                                  for entry in current.current_exchange)):
+                raise NativeHistoryUnavailable()
+            self.pending = None
+        elif kind == "final":
+            if output or type(frame["final"]) is not bool:
+                raise NativeHistoryUnavailable()
+            self.finals += 1
+            events = [Final(frame["final"], frame["error"])]
+        else:
+            raise NativeHistoryUnavailable()
+
+        self.capture(frame, current, public, keep_state=kind == "state")
+        if public:
+            self.prefix["messages"].append(bridge_message(public[0]))
+        if ack:
+            write_bridge_json(Path(self.config["ack"]), [self.config["nonce"], frame["index"]])
+        self.index, self.valid = frame["index"], True
+        return events
+
+    def finish(self):
+        current = self.inspect()
+        file_state = None
+        if self.session is not None:
+            saved = Path(os.environ["STUB_DIR"]) / "sessions" / f"{self.session}.json"
+            if saved.exists():
+                file_state = json.loads(saved.read_text())
+        # A stopped child without a terminal frame leaves source evidence for later
+        # reconciliation, but this fixture cannot attest the entire turn yet.
+        complete = (self.valid and self.finals == 1 and self.pending is None and self.state is not None
+                    and bridge_json(file_state) == bridge_json(self.state))
+        self.services.finish_capture(source_id=STUB_BRIDGE_SOURCE + self.config["nonce"], complete=complete,
+                                     segment_sequences=tuple(self.sequences), through_seq=current.sequence)
+
+
+class BridgeStubRuntime(FixedStubRuntime):
+    """Opt-in bridge fixture; the existing neutral and legacy paths still use StubRuntime."""
+    provider = STUB_BRIDGE_PAIR["provider"]
+    history_wire_format = STUB_BRIDGE_PAIR["wire_format"]
+
+    def __init__(self, name, executable):
+        super().__init__(name, executable)
+        self._bridge_launches = {}
+        self._bridge_guard = threading.Lock()
+
+    def launch(self, model, effort, native, context):
+        services = context.native_services
+        if services is None or services.inspect_snapshot is None:
+            raise NativeHistoryUnavailable()
+        snapshot = services.refresh_snapshot(**STUB_BRIDGE_PAIR)
+        if not snapshot.complete:
+            raise NativeHistoryUnavailable()
+        [current] = snapshot.current_exchange
+        session = native.get("session")
+        state = {"turns": 0, "memory": []}
+        if session is not None:
+            state = None
+            for segment in reversed(snapshot.private_segments):
+                if segment["runtime"] != self.name or not segment["source_id"].startswith(STUB_BRIDGE_SOURCE):
+                    continue
+                [block] = segment["response"]["output"]
+                checkpoint = json.loads(block["thinking"])
+                if block["signature"] == FIXTURE_STATE_SIGNATURE and checkpoint["session"] == session:
+                    state = checkpoint["state"]
+                    break
+            if state is None:
+                raise NativeHistoryUnavailable()
+
+        nonce = uuid.uuid4().hex
+        folder = context.private_dir / "stub-bridge"
+        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        request, ack = folder / f"{nonce}.json", folder / f"{nonce}.ack"
+        config = {"nonce": nonce, "ack": str(ack), "turn": context.turn, "history": snapshot.public_history,
+                  "user": current["text"], "session": session, "state": state, "tools": [loader_definition()]}
+        launch = _BridgeLaunch(self.name, model, services, snapshot, config)
+        write_bridge_json(request, config)
+        with self._bridge_guard:
+            self._bridge_launches[nonce] = launch
+
+        def close():
+            try:
+                launch.finish()
+            finally:
+                with self._bridge_guard:
+                    self._bridge_launches.pop(nonce, None)
+
+        return Launch(self.argv(model, effort, native), env={BRIDGE_CONFIG: str(request)},
+                      files=(request, ack, ack.with_name(ack.name + ".new")), close=close)
+
+    def parse(self, line):
+        frame = json.loads(line)["bridge"]
+        with self._bridge_guard:
+            launch = self._bridge_launches.get(frame["nonce"])
+        if launch is None:
+            raise NativeHistoryUnavailable()
+        return launch.receive(frame)
 
 
 def _declared(entries) -> tuple[CatalogModel, ...]:
@@ -252,7 +435,9 @@ SEED = (FixedStubRuntime("stub-one", "stub-one", SEED_MODELS, ("low", "medium", 
 CATALOG = (FixedStubRuntime("stub-one", "stub-one", SYNTHETIC, ("low", "medium", "high", "max")),
            ProbedStubRuntime("stub-probe", "stub-probe"), ProbedStubRuntime("stub-probe-two", "stub-probe-two"),
            ProbedStubRuntime("stub-missing", "stub-never-installed"), StubRuntime("stub-bare", "stub-bare"))
-SETS = {"neutral": NEUTRAL, "wide": WIDE, "catalog": CATALOG, "seed": SEED, "managed": (*NEUTRAL, ManagedStubRuntime())}
+BRIDGE = (BridgeStubRuntime("stub-one", "stub-one"), BridgeStubRuntime("stub-two", "stub-two"), NEUTRAL[2])
+SETS = {"neutral": NEUTRAL, "wide": WIDE, "catalog": CATALOG, "seed": SEED,
+        "managed": (*NEUTRAL, ManagedStubRuntime()), "bridge": BRIDGE}
 SET_SETTING = "PA_AGENT_KIT_SET"
 # JSON object of attributes to set on the server's catalog module before it serves, such as a shorter deadline.
 CATALOG_TUNING_SETTING = "PA_AGENT_KIT_CATALOG_TUNING"
