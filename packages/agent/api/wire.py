@@ -54,7 +54,7 @@ def _unavailable():
     raise ProviderError("session_unavailable")
 
 
-def _source(provider, history, state):
+def _source(provider, history, state, *, protocol):
     """Validate source declarations without changing their JSON field order."""
     if (not isinstance(state, dict) or state.get("version") != 3 or state.get("provider") != provider
             or provider not in ("openai", "anthropic") or not isinstance(state["target"], dict)
@@ -62,7 +62,7 @@ def _source(provider, history, state):
                    for k in ("model", "protocol"))
             or any(not isinstance(state[k], list) for k in ("updates", "responses", "input"))):
         _unavailable()
-    if state["target"]["protocol"] != PROTOCOLS[provider]:
+    if state["target"]["protocol"] != protocol:
         _unavailable()
     bootstrap = state["bootstrap"]
     keys = {"prefix", "tools"} if provider == "openai" else {"system", "tools"}
@@ -116,7 +116,7 @@ def validate_source(provider, history, state):
     output digests retain their original insertion-order-sensitive format.
     """
     try:
-        declarations = _source(provider, history, state)
+        declarations = _source(provider, history, state, protocol=PROTOCOLS[provider])
         _, native, _, covered = _restore(provider, history, state)
         return {"input": copy.deepcopy(native), "context_updates": copy.deepcopy(declarations),
                 "covered_turns": covered}
@@ -153,13 +153,45 @@ def initial(provider, history, continuation, *, target, bootstrap, turn, context
             owned_context_updates=()):
     """Restore exact prefixes, projecting explicit foreign clocks once per turn."""
     try:
+        if target["protocol"] != PROTOCOLS[provider]:
+            _unavailable()
         return _initial(provider, history, continuation, target=target, bootstrap=bootstrap,
-                        turn=turn, context_update=context_update, owned_context_updates=owned_context_updates)
+                        turn=turn, context_update=context_update, owned_context_updates=owned_context_updates,
+                        validate=validate_source)
     except (KeyError, TypeError, ValueError, AttributeError):
         _unavailable()
 
 
-def _initial(provider, history, continuation, *, target, bootstrap, turn, context_update, owned_context_updates):
+def initial_native_anthropic(history, continuation, *, target, bootstrap, turn, context_update: str,
+                             owned_context_updates=(), project_response):
+    """Pure Claude native reconstruction after the native owner's guards.
+
+    ``project_response(output_blocks)`` returns exact public assistant/tool-call
+    entries using the native owner's paragraph/name normalization. This proves
+    consistency only; the caller owns capture/account/model/required-state checks.
+    API entry points never select this protocol or this projector.
+    """
+    def validate(provider, history, state):
+        if (state["target"].get("runtime") != "claude-code-local" or not state["responses"]
+                or state["target"].get("provider", "anthropic") != "anthropic"):
+            _unavailable()
+        _source(provider, history, state, protocol="anthropic-native-v1")
+        _restore(provider, history, state, project_response=project_response)
+
+    try:
+        if (target.get("runtime") != "claude-code-local" or target.get("protocol") != "anthropic-native-v1"
+                or target.get("provider", "anthropic") != "anthropic"
+                or not isinstance(context_update, str) or not callable(project_response)):
+            _unavailable()
+        return _initial("anthropic", history, continuation, target=target, bootstrap=bootstrap, turn=turn,
+                        context_update=lambda: context_update, owned_context_updates=owned_context_updates,
+                        validate=validate, project_response=project_response)
+    except (KeyError, TypeError, ValueError, AttributeError, ProviderError):
+        _unavailable()
+
+
+def _initial(provider, history, continuation, *, target, bootstrap, turn, context_update, owned_context_updates,
+             validate, project_response=None):
     if not history or history[-1]["type"] != "user":
         _unavailable()
     if continuation is None:
@@ -167,7 +199,7 @@ def _initial(provider, history, continuation, *, target, bootstrap, turn, contex
                  "bootstrap": copy.deepcopy(bootstrap), "updates": [], "context_updates": [],
                  "responses": [], "input": []}
     else:
-        validate_source(provider, history, continuation)
+        validate(provider, history, continuation)
         state = copy.deepcopy(continuation)
         if state["bootstrap"] != bootstrap:
             _unavailable()
@@ -200,7 +232,7 @@ def _initial(provider, history, continuation, *, target, bootstrap, turn, contex
     state["updates"] = sorted(updates.values(), key=lambda u: u["anchor"])
     # Existing response inputs and final captured input still constrain the
     # merged source. A new declaration cannot rewrite an old signed prefix.
-    public, native, anchor, _ = _restore(provider, history, state)
+    public, native, anchor, _ = _restore(provider, history, state, project_response=project_response)
     previous = updates.get(turn)
     if previous is not None:
         if previous["anchor"] != anchor:
@@ -216,7 +248,7 @@ def _initial(provider, history, continuation, *, target, bootstrap, turn, contex
     return public, native, state
 
 
-def _restore(provider, history, state):
+def _restore(provider, history, state, *, project_response=None):
     public = [public_entry(entry) for entry in history]
     native, cursor, anchor = copy.deepcopy(state["bootstrap"].get("prefix", [])), 0, 0
     updates = {}
@@ -245,9 +277,19 @@ def _restore(provider, history, state):
             applied.add(anchor)
 
     for response in state["responses"]:
-        events = openai_events(response["output"]) if provider == "openai" else anthropic_events(response["output"])
-        ids = [event.call_id for event in events if isinstance(event, ToolCall)]
-        if ([public_event(event) for event in events] != response["public"]
+        if project_response is None:
+            events = openai_events(response["output"]) if provider == "openai" else anthropic_events(response["output"])
+            projected = [public_event(event) for event in events]
+        else:
+            projected = project_response(copy.deepcopy(response["output"]))
+        if (not isinstance(projected, list) or any(entry.get("type") not in ("assistant", "tool_call")
+                or public_entry(entry) != entry for entry in projected)):
+            _unavailable()
+        ids = [entry["call_id"] for entry in projected if entry["type"] == "tool_call"]
+        if project_response is not None and ids != [block["id"] for block in response["output"]
+                                                    if block.get("type") == "tool_use"]:
+            _unavailable()
+        if (projected != response["public"]
                 or digest(response["output"]) != response.get("output_digest")
                 or len(ids) != len(set(ids)) or seen_calls.intersection(ids)):
             _unavailable()

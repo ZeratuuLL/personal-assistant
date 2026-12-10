@@ -493,6 +493,44 @@ class DomainLoopTests(DispatchCase):
                              ["unsupported_operation", "invalid_parameter"])
             self.assertEqual(self.launches(), [])
 
+    def test_native_wrong_type_rejection_is_returned_exactly_then_corrected_named_call_executes_once(self):
+        rejection = {"status": "rejected", "error": "invalid_parameter", "parameter": "exit_code",
+                     "message": "Invalid parameter: exit_code."}
+        for cls in RUNTIMES:
+            wrong = {"operation": "read", "exit_code": "0", "stdout_text": '{"facts":[1]}'}
+            corrected = {**wrong, "exit_code": 0}
+            registry = invoke.Registry(definitions=self.definitions, root=self.root)
+            runtime = runtime_for(cls, reply(cls.provider, [("wrong-type-id", "probe", wrong)]),
+                                  reply(cls.provider, [("corrected-id", "probe", corrected)]),
+                                  reply(cls.provider, ["done"]), registry=registry)
+            before = len(self.launches())
+            end, events = run(runtime)
+            self.assertTrue(end.ok)
+            self.assertEqual(len(self.launches()) - before, 1)
+            calls = [e for e in events if isinstance(e, ToolCall)]
+            self.assertEqual([(e.call_id, e.name, e.arguments) for e in calls],
+                             [("wrong-type-id", "probe", wrong), ("corrected-id", "probe", corrected)])
+            results = [e for e in events if isinstance(e, ToolResult)]
+            self.assertEqual(results[0], ToolResult("wrong-type-id", rejection, "failed"))
+            self.assertEqual(results[1], ToolResult("corrected-id", {"status": "ok", "data": {"facts": [1]}}, "completed"))
+            next_request = runtime.transport.requests[1]
+            if cls.provider == "openai":
+                outputs = [e for e in next_request["input"] if e.get("type") == "function_call_output"]
+                self.assertEqual(outputs[0]["call_id"], "wrong-type-id")
+                returned = outputs[0]["output"]
+            else:
+                outputs = [b for m in next_request["messages"] if isinstance(m["content"], list)
+                           for b in m["content"] if b["type"] == "tool_result"]
+                self.assertEqual(outputs[0]["tool_use_id"], "wrong-type-id")
+                self.assertTrue(outputs[0]["is_error"])
+                returned = outputs[0]["content"]
+            self.assertEqual(json.loads(returned), {"result": rejection, "outcome": "failed"})
+            for payload in runtime.transport.requests:
+                self.assertEqual([tool["name"] for tool in payload["tools"]], ["expand_skill_details"])
+                self.assertFalse(payload["tools"][0]["strict"])
+            self.assertEqual(wrong["exit_code"], "0")
+            self.assertIs(type(corrected["exit_code"]), int)
+
     def test_cancel_active_domain_call_stops_child_and_never_runs_second_call(self):
         cancel, started = Cancellation(), threading.Event()
         registry = invoke.Registry(definitions=self.definitions, root=self.root)
