@@ -10,7 +10,7 @@ import time
 
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from packages.device_state import files
-from .common import Deadline, MAX_SECRET, NotionError, email, login_required, parse_json, profile_name, uuid, workspace_alias
+from .common import Deadline, MAX_SECRET, PROFILE_RE, NotionError, email, login_required, parse_json, profile_name, uuid, workspace_alias
 
 
 def reject_ambient():
@@ -119,7 +119,7 @@ class Profiles:
         if not directory.exists():
             return []
         return [name for entry in sorted(directory.iterdir())
-                if re.fullmatch(r'[a-z0-9_-]{1,32}', name := entry.name) and self.read(name) is not None]
+                if PROFILE_RE.fullmatch(name := entry.name) and self.read(name) is not None]
 
     def workspaces(self, profile):
         value = self.read(profile)

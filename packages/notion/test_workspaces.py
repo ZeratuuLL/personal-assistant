@@ -233,7 +233,7 @@ class WorkspaceTests(Fixture):
         self.assertEqual(self.request()['workspace'], 'default')
 
     def test_workspace_alias_is_validated_before_network(self):
-        for alias in ['../work', WORK['workspace_id'], '', 'Work']:
+        for alias in ['../work', WORK['workspace_id'], '', 'Work', 'work.home']:
             with self.subTest(alias=alias), self.assertRaises(NotionError) as caught:
                 self.request(workspace=alias)
             self.assertEqual(caught.exception.code, 'INVALID_WORKSPACE')

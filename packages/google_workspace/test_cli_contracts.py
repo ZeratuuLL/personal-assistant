@@ -48,6 +48,19 @@ class CliContractTests(unittest.TestCase):
                     if code == 'PROFILE_NOT_FOUND':
                         self.assertIn('primary Google email', output.getvalue())
 
+    def test_dotted_profile_reaches_recovery_and_unsafe_dots_fail_before_authentication(self):
+        with patch('packages.google_workspace.session.with_session', side_effect=GoogleError('LOGIN_REQUIRED', 'Login needed.')):
+            with redirect_stderr(io.StringIO()) as output:
+                self.assertEqual(main(['gmail', 'labels', '--source', 'google', '--profile', 'lifeng.wei']), 1)
+        self.assertIn('./bin/google auth login --source google --profile lifeng.wei', output.getvalue())
+        for profile in ('..', 'a..b', '.a', 'a.'):
+            with self.subTest(profile=profile):
+                with patch('packages.google_workspace.session.with_session') as auth, redirect_stderr(io.StringIO()) as output:
+                    self.assertEqual(main(['gmail', 'labels', '--source', 'google', '--profile', profile]), 2)
+                auth.assert_not_called()
+                self.assertIn('INVALID_PROFILE', output.getvalue())
+                self.assertNotIn('./bin/google', output.getvalue())
+
     def test_bad_dates_fail_before_authentication(self):
         with patch('packages.google_workspace.session.with_session') as auth, redirect_stderr(io.StringIO()) as output:
             code = main(['gmail', 'search', '--source', 'google', '--profile', 'sample',

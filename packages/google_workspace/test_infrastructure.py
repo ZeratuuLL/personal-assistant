@@ -153,6 +153,21 @@ class InfrastructureTest(unittest.TestCase):
             self.store.read("alpha_1")
         self.assertEqual(caught.exception.code, "STATE_ERROR")
 
+    def test_dotted_profiles_are_isolated_aliases_and_unsafe_dots_are_rejected(self):
+        dotted = self.establish("lifeng.wei", "alpha@example.com")
+        underscored = self.establish("lifeng_wei", "bravo@example.com")
+        self.assertEqual([binding.profile for binding in self.store.list_bindings()], ["lifeng.wei", "lifeng_wei"])
+        self.assertEqual((self.store.require("lifeng.wei"), self.store.require("lifeng_wei")), (dotted, underscored))
+        self.assertIn(("personal-assistant.google.lifeng.wei", dotted.generation), self.backend.values)
+        self.assertIn(("personal-assistant.google.lifeng_wei", underscored.generation), self.backend.values)
+        for name in [".a", "a.", "a..b", ".", "..", "a/b", "A.b", "", "a" * 33, "a.b\n"]:
+            with self.subTest(name=name):
+                with self.assertRaises(GoogleError) as caught:
+                    self.store.reserve(name, "carol@example.com")
+                self.assertEqual(caught.exception.code, "INVALID_PROFILE")
+        self.assertEqual(sorted(entry.name for entry in (self.root / "profiles" / "google").iterdir()),
+                         ["lifeng.wei", "lifeng_wei"])
+
     def test_profile_symlink_and_malformed_types_are_rejected(self):
         self.store.reserve("alpha", "alpha@example.com")
         original = json.loads(self.manifest().read_text())

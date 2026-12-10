@@ -18,7 +18,8 @@ from .errors import GoogleError
 
 
 SOURCE = "google"
-PROFILE_RE = re.compile(r"^[a-z0-9_-]{1,32}$")
+# Use with fullmatch: 1–32 characters in nonempty [a-z0-9_-] parts joined by single dots.
+PROFILE_RE = re.compile(r"(?=[a-z0-9_.-]{1,32}\Z)[a-z0-9_-]+(?:\.[a-z0-9_-]+)*")
 MANIFEST_VERSION = 2
 CLIENT_FILE = "client_secret.json"
 MAX_CLIENT_BYTES = 128 * 1024
@@ -34,7 +35,7 @@ def validate_profile(profile: str) -> str:
     if not isinstance(profile, str) or not PROFILE_RE.fullmatch(profile):
         raise GoogleError(
             "INVALID_PROFILE",
-            "Profile must contain 1–32 lowercase letters, digits, underscores, or hyphens.",
+            "Profile must contain 1–32 lowercase letters, digits, underscores, hyphens, or single dots between parts.",
         )
     return profile
 
