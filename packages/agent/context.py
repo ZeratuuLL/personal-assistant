@@ -107,6 +107,20 @@ def public_history(records: list[dict], *, after_turn: int = 0) -> list[dict]:
                           if turn in imports else grouped[turn])]
 
 
+def _capture_from_record(record: dict):
+    """Read a capture and bind explicit persisted variant tags to its segment."""
+    from .runtimes.base import NativeCapture
+    capture = NativeCapture.from_dict(record.get("capture"))
+    segment = record["segment"]
+    outer_pair = segment.get("provider"), segment.get("wire_format")
+    if capture.declared_pair is not None:
+        if capture.declared_pair != outer_pair:
+            raise ValueError("native capture and segment provider pair differ")
+    elif outer_pair == ("openai", "openai-native-v1"):
+        raise ValueError("OpenAI native history requires a tagged capture")
+    return capture
+
+
 def _captured_result(entry: dict, captures: list[dict]) -> bool:
     """Check terminal tool fields only; literal content is never classified."""
     import json
@@ -115,8 +129,9 @@ def _captured_result(entry: dict, captures: list[dict]) -> bool:
     text = value if isinstance(value, str) else json.dumps(
         value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
     for record in captures:
+        capture = _capture_from_record(record)
         provider = record["segment"]["provider"]
-        for message in record["capture"]["projected_prefix"]["messages"]:
+        for message in capture.items:
             if not isinstance(message, dict):
                 continue
             if (provider == "openai" and message.get("type") == "function_call_output"
@@ -139,7 +154,6 @@ def history_import_fields(records: list[dict], *, target_turn: int, source_id: s
     additions. Known facts are an ordered subsequence, never replaced by argument
     equality. Unmatched activity and contradictory partial results remain unknown.
     """
-    from .runtimes.base import NativeCapture
     if (type(target_turn) is not int or target_turn < 1 or not isinstance(source_id, str)
             or not source_id or type(through_seq) is not int
             or not records or through_seq != records[-1]["seq"]):
@@ -188,10 +202,9 @@ def history_import_fields(records: list[dict], *, target_turn: int, source_id: s
     identities = set()
     previous_anchor = -1
     for record in captures:
-        capture = NativeCapture.from_dict(record.get("capture"))
-        user_seen = user_seen or any(
-            isinstance(message, dict) and message.get("role") == "user"
-            and message.get("content") == users[0]["text"] for message in capture.projected_prefix["messages"])
+        capture = _capture_from_record(record)
+        user_seen = user_seen or any(capture.user_text(index) == users[0]["text"]
+                                    for index in range(len(capture.items)))
         segment = private_segment(**record["segment"])
         identity = (segment["provider"], segment["runtime"], segment["source_id"])
         if identity in identities:
@@ -488,7 +501,6 @@ def history_evidence(records: list[dict], *, turn: int, source_id: str, complete
 
 def _owned_context(records: list[dict], continuations: dict, public: list[dict]) -> tuple[list[dict], list[str]]:
     """Collect explicit app declarations, never classify arbitrary user text."""
-    from .runtimes.base import NativeCapture
     users = {entry["turn"]: entry["text"] for entry in public if entry["type"] == "user"}
     updates, issues = {}, []
 
@@ -505,18 +517,14 @@ def _owned_context(records: list[dict], continuations: dict, public: list[dict])
         if record["type"] != "private_segment" or "capture" not in record:
             continue
         try:
-            capture = NativeCapture.from_dict(record["capture"])
-            messages = capture.projected_prefix["messages"]
+            capture = _capture_from_record(record)
             for update, binding in zip(capture.context_updates, capture.context_bindings):
                 turn = update["turn"]
                 user_index, update_index = binding["user_message_index"], binding["update_message_index"]
-                user, context = messages[user_index], messages[update_index]
                 if (turn > record.get("source_turn", record["turn"]) or turn not in users
-                        or update_index != user_index + 1 or not isinstance(user, dict)
-                        or user.get("role") != "user" or user.get("content") != users[turn]
-                        or not isinstance(context, dict)
-                        or context.get("role") not in ("system", "developer", "user")
-                        or context.get("content") != update["text"]):
+                        or update_index != user_index + 1
+                        or capture.user_text(user_index) != users[turn]
+                        or capture.update_text(update_index) != update["text"]):
                     raise ValueError("native owned context is not source-bound")
                 add(update)
         except (KeyError, TypeError, ValueError, IndexError):

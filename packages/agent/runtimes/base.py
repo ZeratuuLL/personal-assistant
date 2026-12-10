@@ -148,17 +148,28 @@ class NativeCapture:
     def __init__(self, *, model: str, projected_prefix: dict, source_response: dict,
                  context_updates: tuple[OwnedContextUpdate, ...] = (),
                  context_bindings: tuple[NativeContextBinding, ...] = (),
-                 account_binding: str | None = None):
+                 account_binding: str | None = None,
+                 provider: str | None = None, wire_format: str | None = None):
+        pair = provider, wire_format
+        if pair == (None, None):
+            version, policy_key, items_key = 1, "system", "messages"
+            policy_types = (str, list)
+        elif pair == ("openai", "openai-native-v1"):
+            version, policy_key, items_key = 2, "instructions", "input"
+            policy_types = (str,)
+        else:
+            raise ValueError("invalid native capture provider pair")
         if account_binding is not None and (
                 not isinstance(account_binding, str)
                 or re.fullmatch(r"native-account-v1:sha256:[0-9a-f]{64}", account_binding) is None):
             raise ValueError("invalid native account binding")
         if (not isinstance(model, str) or not model or not isinstance(projected_prefix, dict)
-                or set(projected_prefix) != {"system", "tools", "messages"}
-                or not isinstance(projected_prefix["system"], (str, list))
+                or set(projected_prefix) != {policy_key, "tools", items_key}
+                or not isinstance(projected_prefix[policy_key], policy_types)
                 or not isinstance(projected_prefix["tools"], list)
-                or not isinstance(projected_prefix["messages"], list)
-                or not isinstance(source_response, dict)):
+                or not isinstance(projected_prefix[items_key], list)
+                or not isinstance(source_response, dict)
+                or (version == 2 and not isinstance(source_response.get("output"), list))):
             raise ValueError("invalid native capture envelope")
         updates, bindings = list(context_updates), list(context_bindings)
         turns = []
@@ -178,12 +189,14 @@ class NativeCapture:
                     or type(binding["user_message_index"]) is not int
                     or type(binding["update_message_index"]) is not int
                     or not previous_update_index < binding["user_message_index"] < binding["update_message_index"]
-                       < len(projected_prefix["messages"])):
+                       < len(projected_prefix[items_key])):
                 raise ValueError("invalid native context binding")
             previous_update_index = binding["update_message_index"]
-        document = {"version": 1, "model": model, "projected_prefix": projected_prefix,
+        document = {"version": version, "model": model, "projected_prefix": projected_prefix,
                     "source_response": source_response, "context_updates": updates,
                     "context_bindings": bindings}
+        if version == 2:
+            document.update(provider=provider, wire_format=wire_format)
         if account_binding is not None:
             document["account_binding"] = account_binding
         object.__setattr__(self, "payload", json.dumps(
@@ -194,8 +207,14 @@ class NativeCapture:
     def from_dict(cls, data: dict) -> "NativeCapture":
         required = {"version", "model", "projected_prefix", "source_response",
                     "context_updates", "context_bindings"}
-        if (not isinstance(data, dict) or set(data) not in (required, required | {"account_binding"})
-                or type(data["version"]) is not int or data["version"] != 1):
+        if (not isinstance(data, dict) or type(data.get("version")) is not int
+                or data["version"] not in (1, 2)):
+            raise ValueError("invalid native capture version")
+        if data["version"] == 2:
+            required |= {"provider", "wire_format"}
+            if (data.get("provider"), data.get("wire_format")) != ("openai", "openai-native-v1"):
+                raise ValueError("invalid native capture provider pair")
+        if set(data) not in (required, required | {"account_binding"}):
             raise ValueError("invalid native capture version")
         if "account_binding" in data and data["account_binding"] is None:
             raise ValueError("unknown native account binding must be omitted")
@@ -203,6 +222,43 @@ class NativeCapture:
 
     def to_dict(self) -> dict:
         return json.loads(self.payload)
+
+    @property
+    def declared_pair(self) -> tuple[str, str] | None:
+        """Persisted provenance only; untagged v1 inherits no invented pair."""
+        document = self.to_dict()
+        return None if document["version"] == 1 else (document["provider"], document["wire_format"])
+
+    @property
+    def items(self) -> list[dict]:
+        document = self.to_dict()
+        return document["projected_prefix"]["messages" if document["version"] == 1 else "input"]
+
+    def user_text(self, index: int) -> str | None:
+        """Recognize the variant's app-owned user item without normalization."""
+        return self._item_text(index, user=True)
+
+    def update_text(self, index: int) -> str | None:
+        """Recognize explicitly bound app context, never discover it from text."""
+        return self._item_text(index, user=False)
+
+    def _item_text(self, index: int, *, user: bool) -> str | None:
+        document = self.to_dict()
+        items = document["projected_prefix"]["messages" if document["version"] == 1 else "input"]
+        if type(index) is not int or not 0 <= index < len(items):
+            return None
+        item = items[index]
+        if not isinstance(item, dict) or not isinstance(item.get("content"), str):
+            return None
+        if document["version"] == 2:
+            # D2's projected user shape and the app-owned developer clock shape.
+            # Raw vendor text blocks are not interchangeable with these items.
+            role = "user" if user else "developer"
+            return item["content"] if set(item) == {"role", "content"} and item["role"] == role else None
+        # Preserve legacy v1 recognition and serialized bytes, including its
+        # existing supported roles for an explicitly indexed context update.
+        roles = ("user",) if user else ("system", "developer", "user")
+        return item["content"] if item.get("role") in roles else None
 
     @property
     def account_binding(self) -> str | None:
@@ -228,6 +284,30 @@ class NativeCapture:
     @property
     def context_bindings(self) -> list[NativeContextBinding]:
         return self.to_dict()["context_bindings"]
+
+
+def native_item_matches(original: dict, observed: dict) -> bool:
+    """One native-only equivalence; forward the stored original, never this view.
+
+    A client may add content:null to an originally content-less reasoning item.
+    Its identity, summary, encrypted content and every other field stay exact.
+    This helper is deliberately not used by API or v3 source-prefix validation.
+    """
+    if not isinstance(original, dict) or not isinstance(observed, dict):
+        return False
+    def exact(value):
+        return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    try:
+        if exact(original) == exact(observed):
+            return True
+        if (original.get("type") != "reasoning" or "content" in original
+                or not {"id", "summary", "encrypted_content"} <= set(original)
+                or set(observed) != set(original) | {"content"} or observed["content"] is not None):
+            return False
+        return exact(original) == exact(
+            {key: value for key, value in observed.items() if key != "content"})
+    except (TypeError, ValueError):
+        return False
 
 
 class RefreshSnapshot(Protocol):
