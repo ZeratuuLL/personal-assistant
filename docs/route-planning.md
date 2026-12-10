@@ -1,8 +1,9 @@
 # Ground travel planning
 
 Personal assistants use the registered map task tool; these
-commands describe the underlying operator interface. Key enrollment remains an
-operator setup step, with secrets entered only in its hidden prompt.
+commands describe the underlying operator interface. Key enrollment and device
+authorization are operator setup steps. Secrets are entered only in the hidden
+enrollment prompt.
 
 `bin/route-plan` uses Google APIs to compare driving and transit, estimate arrival
 from a departure, or recommend a checked driving departure for an arrival deadline.
@@ -39,10 +40,37 @@ The first command requires an interactive terminal and a hidden prompt. Never pu
 the key in chat, source, environment variables, shell arguments, or request files.
 It is stored directly in macOS Keychain under service
 `personal-assistant.routes.google`, account `default`. Running enrollment again
-updates that item without deleting it first. Normal lookups do not open OS prompts;
-a locked or denied Keychain is reported separately from a missing key. Enrollment
-and status confirm only local storage/readability. A route request verifies API
-access. On other operating systems, credential setup is currently unsupported.
+updates that item without deleting it first.
+
+To authorize an existing key on this Mac, including after replacing Python or
+migrating to another device, run:
+
+```bash
+npm run setup -- --maps
+```
+
+This installs the locked dependencies and checks the existing Maps connection. If
+the key needs authorization, it runs that step, then checks access from a fresh
+process with prompts disabled. It does not require the separate `--credentials`
+setup for the signed flight/hotel helpers. With dependencies already installed,
+the same authorization and verification can be run directly:
+
+```bash
+bin/route-plan auth authorize
+bin/route-plan auth status
+```
+
+Authorization reads only the existing Maps item and allows the normal macOS consent
+dialog. Choose **Always Allow** when offered. The key is not printed, replaced or
+reenrolled. Device-specific application authorization stays in Keychain; no Python
+path or signing fingerprint belongs in the repository. A missing key still requires
+enrollment first; `--maps` reports incomplete setup with that instruction. Declined
+consent or a failed check also leaves Maps setup incomplete.
+
+Normal route/place lookups and `auth status` do not open OS prompts. A locked or
+denied Keychain is reported separately from a missing key. Setup authorization and
+status confirm only local readability; a route request verifies Google API access.
+On other operating systems, credential setup is currently unsupported.
 
 ## Ordinary requests
 
@@ -162,8 +190,12 @@ retries overall. Requesting several modes or searching departures uses more than
 one API call. Check the current [Google pricing](https://developers.google.com/maps/billing-and-pricing/pricing)
 and your project's quota/billing metrics for actual usage.
 
-`setup_required` means local enrollment is missing. `keychain_interaction_required` or
-`keychain_access_denied` requires normal macOS access, not a new API key.
+`setup_required` means local enrollment is missing. For
+`keychain_interaction_required` or `keychain_access_denied`, run
+`npm run setup -- --maps` to authorize the existing key and verify prompt-free
+access. If that check still reports an authorization error, complete the macOS
+consent step. A local access failure does not establish that the Google API key is
+invalid.
 Provider key/configuration, quota, network and malformed-response errors are
 reported separately when evidence permits. No raw error body or secret is printed.
 `no_route` is the provider's result for that query; it is not physical impossibility.

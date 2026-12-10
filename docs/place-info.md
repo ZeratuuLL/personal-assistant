@@ -11,9 +11,10 @@ rank places, cache provider content, or change Google data.
 
 ## Setup and ordinary use
 
-The command reuses the API key enrolled by `bin/route-plan auth enroll`. The Google
-Cloud project and key must allow **Places API (New)** with billing enabled. No
-separate credential or review API is required.
+The command shares the API key and device authorization described in
+[Maps setup](route-planning.md#setup). The Google Cloud project and key must allow
+**Places API (New)** with billing enabled. No separate credential or review API is
+required.
 
 ```bash
 bin/place-info get --query 'Space Needle, Seattle, WA' --include hours --include rating
