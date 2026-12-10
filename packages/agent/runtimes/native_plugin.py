@@ -1,6 +1,7 @@
 """Generate a private Claude mod from maintained definitions; never model context."""
 import json
 import os
+import re
 from pathlib import Path
 from ...domain_api import generate, invoke
 
@@ -21,8 +22,13 @@ def create_plugin(root, *, address, token, registry, input_binding):
     _write(root / ".claude-plugin/plugin.json", json.dumps({"name": PLUGIN, "version": "1.0.0"}))
     _write(root / "hooks/hooks.json", '{"modules":["./register.ts"]}')
     module = Path(__file__).with_suffix(".ts").read_text()
-    module = module.replace("ADDRESS", json.dumps(address)).replace("TOKEN", json.dumps(token))
-    module = module.replace("INPUT_BINDING", json.dumps(input_binding))
-    module = module.replace("DEFINITIONS", json.dumps(definitions, ensure_ascii=False))
+    values = {'/* ADDRESS */ ""': address, '/* TOKEN */ ""': token,
+              '/* INPUT_BINDING */ {}': input_binding, '/* DEFINITIONS */ []': definitions}
+    # Match only the typed initializer placeholders in the original template.
+    # Values may themselves contain another placeholder's spelling.
+    pattern = re.compile("|".join(re.escape(marker) for marker in values))
+    if any(module.count(marker) != 1 for marker in values):
+        raise ValueError("invalid native plugin template")
+    module = pattern.sub(lambda match: json.dumps(values[match.group()], ensure_ascii=False), module)
     _write(root / "hooks/register.ts", module)
     return root
