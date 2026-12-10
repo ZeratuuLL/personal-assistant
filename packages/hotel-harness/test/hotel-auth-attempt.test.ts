@@ -84,5 +84,11 @@ test('reservation is exact and durable; old, recent and future timestamps never 
     assert.equal(record(f.ihg).attemptId, second);
     assert.throws(() => state.reserveAuthAttempt(f.marriott, 'marriott', 'personal', undefined, 'not-a-ticket'), /INVALID_INPUT/);
     assert.throws(() => state.readAuthAttempt(f.marriott, 'unknown' as never, 'personal'), /INVALID_INPUT/);
+    // A dotted profile name is an ordinary target; malformed dots are refused before any file is read.
+    const dotted = f.sessions.ensure('marriott', 'lifeng.wei');
+    assert.equal(state.reserveAuthAttempt(dotted, 'marriott', 'lifeng.wei', undefined, third, { now: t0 }).attempt?.profile, 'lifeng.wei');
+    assert.deepEqual(state.readAuthAttempt(dotted, 'marriott', 'lifeng.wei'), record(dotted));
+    for (const profile of ['.wei', 'lifeng.', 'lifeng..wei', 'lifeng.wei\n'])
+        assert.throws(() => state.readAuthAttempt(f.marriott, 'marriott', profile), /INVALID_INPUT/, JSON.stringify(profile));
     assert.equal(exists(f.marriott), false);
 });

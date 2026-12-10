@@ -1,6 +1,7 @@
 import Foundation
 
-/// Source and profile aliases: 1–32 lowercase letters, digits, underscores, or hyphens.
+/// Source names: 1–32 lowercase letters, digits, underscores, or hyphens. A profile
+/// alias is one or more such segments joined by single dots, 1–32 bytes in all.
 /// The native accessor is source-agnostic: the signed worker declares which sources
 /// it supports, so adding a source never requires a native rebuild.
 public enum Naming {
@@ -9,6 +10,16 @@ public enum Naming {
         guard !bytes.isEmpty, bytes.count <= 32 else { return false }
         return bytes.allSatisfy { byte in
             (byte >= 0x61 && byte <= 0x7a) || (byte >= 0x30 && byte <= 0x39) || byte == 0x5f || byte == 0x2d
+        }
+    }
+
+    /// Profile aliases only; source names take no dots. Splitting on the dot byte
+    /// leaves an empty segment for a leading, trailing, or doubled dot.
+    public static func isValidProfile(_ profile: String) -> Bool {
+        let bytes = Array(profile.utf8)
+        guard !bytes.isEmpty, bytes.count <= 32 else { return false }
+        return bytes.split(separator: 0x2e, omittingEmptySubsequences: false).allSatisfy { segment in
+            isValidName(String(decoding: segment, as: UTF8.self))
         }
     }
 
@@ -32,7 +43,7 @@ public enum Naming {
     }
 
     public static func validateProfile(_ profile: String) throws -> String {
-        guard isValidName(profile) else { throw AccessorFailure(.invalidInput) }
+        guard isValidProfile(profile) else { throw AccessorFailure(.invalidInput) }
         return profile
     }
 }

@@ -28,6 +28,15 @@ test('unknown exceptions, causes and invalid context cannot leak into logs',()=>
   const failed=reportFailure(error,{},path.join(dir,'missing','nested'));assert.equal(failed.logPath,undefined);assert.match(failed.text,/could not be saved/);assert.equal(failed.exitCode,12);
  }finally{fs.rmSync(dir,{recursive:true,force:true});}
 });
+test('a dotted profile alias is kept in the context; dots stay out of the source and operation, and unsafe dots out of the profile',()=>{
+ const dir=scratch('flight-log-test-');
+ try{
+  const context=(given:{source:string;profile:string;operation:string})=>{const log=JSON.parse(fs.readFileSync(reportFailure(new FlightError('NETWORK_ERROR'),given,dir).logPath!,'utf8'));return [log.source,log.profile,log.operation];};
+  assert.deepEqual(context({source:'alaska',profile:'lifeng.wei',operation:'search'}),['alaska','lifeng.wei','search']);
+  assert.deepEqual(context({source:'ala.ska',profile:'lifeng.wei',operation:'se.arch'}),[undefined,'lifeng.wei',undefined]);
+  for(const profile of ['.lifeng','lifeng.','lifeng..wei','lifeng.wei\n','a'.repeat(16)+'.'+'b'.repeat(16)])assert.deepEqual(context({source:'alaska',profile,operation:'search'}),['alaska',undefined,'search']);
+ }finally{fs.rmSync(dir,{recursive:true,force:true});}
+});
 test('concurrent operation traces stay isolated',async()=>{
  const dir=scratch('flight-log-test-');
  try{const outputs=await Promise.all(['cache-hit','session-check'].map(step=>withDiagnostics(async()=>{

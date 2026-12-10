@@ -17,8 +17,9 @@ usage: build-install.sh --worker DIR [--identity NAME] [--node PATH] [--output D
   --worker DIR      parent-built worker directory containing entry.js (required);
                     optional manifest.json: {"sources":["alaska"],"accessorProtocol":{"minimum":4,"maximum":4}}
   --identity NAME   code-signing identity name or SHA-1 (required unless --dev)
-  --node PATH       Node executable to copy into the worker bundle; default is the
-                    first existing of /opt/homebrew/bin/node, /usr/local/bin/node
+  --node PATH       Node executable to copy into the worker bundle; it must run when
+                    copied alone (self-contained). Default is the first existing of
+                    /opt/homebrew/bin/node, /usr/local/bin/node
   --output DIR      where to leave built bundles when not installing
   --install         initial install of both bundles, or routine worker-only update
   --upgrade-accessor  with --install: rebuild and replace the native accessor too
@@ -165,7 +166,24 @@ else
   STAGE="$(mktemp -d "${TMPDIR:-/tmp}/pa-accessor-build.XXXXXX")"
 fi
 chmod 700 "$STAGE"
-trap 'rm -rf "$STAGE"' EXIT
+# This shell owns the runtime probe (stage_node). Every exit kills and reaps it
+# before its staged files are removed. HUP, INT and TERM end the run: nothing
+# after the interrupted step is started. While the probe's process ID is being
+# recorded, a signal is only noted and takes effect once the ID is recorded.
+PROBE_PID=""; PROBE_ARMING=0; CANCELLED=""
+cleanup() {
+  if [ -n "$PROBE_PID" ]; then
+    kill -KILL "$PROBE_PID" 2>/dev/null || true
+    wait "$PROBE_PID" 2>/dev/null || true
+    PROBE_PID=""
+  fi
+  rm -rf "$STAGE"
+}
+cancel() { CANCELLED="$1"; [ "$PROBE_ARMING" = 1 ] || exit "$1"; }
+trap cleanup EXIT
+trap 'cancel 129' HUP
+trap 'cancel 130' INT
+trap 'cancel 143' TERM
 say "mode: $MODE"
 
 INSTALLED_LEAF=""; INSTALLED_PROTOCOL=""
@@ -197,12 +215,41 @@ build_accessor() {
   say "accessor $ACCESSOR_REQ"
 }
 
+# The worker bundle carries only the Node executable. Copy it to its place in the
+# staged bundle and run it there with an empty environment, before anything is
+# signed or installed: a Node that needs libraries beside its original location
+# cannot start from the bundle. The probe is killed after 10 seconds. It is a
+# child of this shell (see cleanup above). Standard error is discarded for the
+# whole step, so neither the loader's message nor the shell's notice about the
+# dead probe reaches the caller. build_worker packages these same staged bytes.
+stage_node() {
+  local node="$STAGE/$WORKER_APP/Contents/MacOS/node" waited=0 status=0
+  mkdir -p "$STAGE/$WORKER_APP/Contents/MacOS"
+  cp "$NODE_EXEC" "$node"
+  chmod 755 "$node"
+  {
+    PROBE_ARMING=1
+    /usr/bin/env -i "$node" -e 'process.exit(0)' </dev/null >/dev/null &
+    PROBE_PID=$!
+    PROBE_ARMING=0
+    [ -z "$CANCELLED" ] || exit "$CANCELLED"
+    while kill -0 "$PROBE_PID"; do
+      if [ "$waited" -ge 50 ]; then kill -KILL "$PROBE_PID" || true; break; fi
+      sleep 0.2
+      waited=$((waited + 1))
+    done
+    wait "$PROBE_PID" || status=$?
+    PROBE_PID=""
+  } 2>/dev/null
+  [ "$status" = 0 ] \
+    || fail "the Node copied from $NODE_EXEC does not run on its own inside the worker bundle; pass --node PATH to a self-contained Node executable. Nothing was signed or installed."
+}
+
 build_worker() {
   local app="$STAGE/$WORKER_APP"
   mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/worker"
   say "packaging worker (node: $NODE_EXEC; sources: $SOURCES; accessor protocol $PROTO_MIN..$PROTO_MAX)"
-  cp "$NODE_EXEC" "$app/Contents/MacOS/node"
-  chmod 755 "$app/Contents/MacOS/node"
+  [ -f "$app/Contents/MacOS/node" ] && [ ! -L "$app/Contents/MacOS/node" ] || fail "staged worker Node is missing"
   cp "$PACKAGE_DIR/Worker-Info.plist.template" "$app/Contents/Info.plist"
   plutil -replace PAWorkerAccessorProtocolMinimum -integer "$PROTO_MIN" "$app/Contents/Info.plist"
   plutil -replace PAWorkerAccessorProtocolMaximum -integer "$PROTO_MAX" "$app/Contents/Info.plist"
@@ -225,6 +272,8 @@ build_worker() {
   WORKER_REQ="$(verify_signed "$app" "$WORKER_ID" "$REQUIRE_CERT")"
   say "worker $WORKER_REQ"
 }
+
+stage_node
 
 ACCESSOR_REQ=""; WORKER_REQ=""
 case "$MODE" in

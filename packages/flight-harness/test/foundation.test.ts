@@ -16,6 +16,10 @@ test("profile aliases reject traversal and shell syntax", () => {
   for (const name of ["../x", "..", "/tmp/x", "a/b", "a\\b", "$(id)", "UPPER", "a".repeat(33), ""]) invalid(() => validateProfileName(name));
   for (const name of ["personal", "family_2", "-", "_"]) assert.equal(validateProfileName(name), name);
 });
+test("profile aliases join segments with single dots only, within the same 32 characters", () => {
+  for (const name of ["lifeng.wei", "a.b-c_d.9", "a".repeat(15) + "." + "b".repeat(16)]) assert.equal(validateProfileName(name), name);
+  for (const name of [".", ".x", "x.", "a..b", "a./b", "lifeng.wei\n", "lifeng\n.wei", "a.b\u0000", "a".repeat(16) + "." + "b".repeat(16)]) invalid(() => validateProfileName(name));
+});
 test("CLI rejects unknown, duplicate, missing and irrelevant options", () => {
   for (const args of [["wat"], ["profiles", "--points"], ["profile", "add", "--profile"], ["profiles", "--provider", "alaska", "--provider", "alaska"], ["profile", "delete", "--profile", "personal"], ["profiles", "--provider", "delta"]]) invalid(() => parseArgs(args));
 });
@@ -34,8 +38,9 @@ test("profiles are isolated, require explicit creation, reject symlinks, and loc
   const store = new ProfileStore(root);
   try {
     assert.throws(()=>store.require("alaska","absent"), {code:"PROFILE_NOT_FOUND"});
-    store.create("alaska","personal"); store.create("alaska","family");
-    assert.deepEqual(store.list("alaska"),["family","personal"]);
+    store.create("alaska","personal"); store.create("alaska","family"); store.create("alaska","lifeng.wei");
+    assert.deepEqual(store.list("alaska"),["family","lifeng.wei","personal"]);
+    assert.equal(store.require("alaska","lifeng.wei"),path.join(root,"alaska","lifeng.wei"));
     assert.equal(fs.statSync(store.directory("alaska","personal")).mode & 0o777,0o700);
     fs.symlinkSync(store.directory("alaska","family"),path.join(root,"alaska","alias"));
     invalid(()=>store.require("alaska","alias"));
@@ -48,7 +53,7 @@ test("profiles are isolated, require explicit creation, reject symlinks, and loc
     await store.withLock("alaska","personal",async()=>{});
     await assert.rejects(store.remove("alaska","personal",false),{code:"INVALID_INPUT"});
     await store.remove("alaska","personal",true);
-    assert.deepEqual(store.list("alaska"),["family"]);
+    assert.deepEqual(store.list("alaska"),["family","lifeng.wei"]);
   } finally {fs.rmSync(root,{recursive:true,force:true});}
 });
 test("error rendering never echoes unknown exception content", () => {

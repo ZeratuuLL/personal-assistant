@@ -13,7 +13,8 @@ import { writePrivate, stateError, type StateErrorFactory } from './private-file
 export const hotelBridgeNamespace = 'hotels';
 const bridgeName = '.hotel-browser-bridge';
 const settingsName = 'hotel.json';
-const profilePattern = /^[a-z0-9_-]{1,32}$/;
+// 1-32 characters: segments of a-z, 0-9, _ or -, joined by single dots (never leading, trailing or doubled).
+const profilePattern = /^(?=.{1,32}$)[a-z0-9_-]+(?:\.[a-z0-9_-]+)*$/;
 export type HotelBridgeSettings = { version: 2; source: typeof hotelBridgeNamespace; profile: string };
 export const hotelBridgeDirectory = (profilesRoot: string, profile: string) => path.join(profilesRoot, hotelBridgeNamespace, profile);
 export const hotelBridgeRoot = (profilesRoot: string, profile: string) => path.join(hotelBridgeDirectory(profilesRoot, profile), bridgeName);

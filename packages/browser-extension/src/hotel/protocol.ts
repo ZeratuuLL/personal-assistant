@@ -1,4 +1,4 @@
-import {exactKeys} from '../protocol.js';
+import {exactKeys,validProfile} from '../protocol.js';
 import {validProof,type AccountProof} from '../account-protocol.js';
 import {hotelProtocolVersion} from './compatibility.mjs';
 export type {AccountProof};
@@ -56,7 +56,7 @@ export const hex64=(value:unknown):value is string=>typeof value==='string'&&/^[
 export function validHotelRequest(value:unknown):value is HotelAccountRequest {
  if(!value||typeof value!=='object'||Array.isArray(value))return false;
  const v=value as Record<string,unknown>;
- if((v.source!=='hilton'&&v.source!=='ihg')||typeof v.profile!=='string'||!/^[a-z0-9_-]{1,32}$/.test(v.profile))return false;
+ if((v.source!=='hilton'&&v.source!=='ihg')||!validProfile(v.profile))return false;
  if(v.action==='attach')return exactKeys(v,['source','profile','action','salt','nonce'])&&hex64(v.salt)&&hex64(v.nonce);
  return (v.action==='check'||v.action==='manual')&&exactKeys(v,['source','profile','action','expected'])&&validProof(v.expected);
 }

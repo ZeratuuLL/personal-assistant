@@ -75,6 +75,17 @@ class HotelDefinition(unittest.TestCase):
             self.assertEqual(self.check(request), results.invalid_parameter("accounts"), request["view"])
         self.assertEqual(self.check({"view": "points", "accounts": THREE + THREE[:1]}), results.invalid_parameter("accounts"))
 
+    def test_a_profile_name_may_join_its_segments_with_single_dots(self):
+        def points(profile):
+            return {"view": "points", "accounts": [{"source": "ihg", "profile": profile}]}
+        self.assertEqual(self.words(points("lifeng.wei")),
+                         ["npm", "run", "hotel", "--", "points", "--source", "ihg", "--profile", "lifeng.wei", "--json"])
+        self.assertIsInstance(self.check(points("a" * 15 + "." + "b" * 16)), Request)
+        # Still at most 32 characters, and matched to its very end.
+        for profile in (".", "..", ".wei", "lifeng.", "lifeng..wei", "lifeng.wei\n", "personal\n", "lifeng/wei",
+                        "a" * 16 + "." + "b" * 16):
+            self.assertEqual(self.check(points(profile)), results.invalid_parameter("accounts.profile"), repr(profile))
+
     def test_a_timed_out_stay_keeps_its_known_category_and_the_partial_data(self):
         # The observed shape: every chain's only stay timed out, so the utility exits 1 with no part read.
         stay = {"destination": "Downtown Miami, FL, USA", "checkIn": "2027-03-16", "checkOut": "2027-03-19"}

@@ -58,6 +58,15 @@ class FlightTest(unittest.TestCase):
         self.assertEqual(self.check({**SEARCH, "command": "auth login"})["parameter"], "command")
         self.assertEqual(self.check({"operation": "login", "source": "alaska", "profile": "home"}), results.unsupported_operation())
 
+    def test_a_profile_alias_may_join_its_segments_with_single_dots(self):
+        words = self.words({"operation": "connection_status", "source": "alaska", "profile": "lifeng.wei"})
+        self.assertEqual(words[-2:], ["--profile", "lifeng.wei"])
+        self.assertIsInstance(self.check({**SEARCH, "profile": "a" * 15 + "." + "b" * 16}), Request)
+        # Still at most 32 characters, starting with a letter or digit, and matched to its very end.
+        for profile in (".", "..", ".wei", "lifeng.", "lifeng..wei", "lifeng.wei\n", "home\n", "lifeng/wei", "_lifeng.wei",
+                        "a" * 16 + "." + "b" * 16):
+            self.assertEqual(self.check({**SEARCH, "profile": profile})["parameter"], "profile", repr(profile))
+
     def test_the_error_table_agrees_with_the_harness(self):
         source = (HARNESS / "errors.ts").read_text(encoding="utf-8")
         block = source[source.index("export const exitCodes = {"):source.index("} as const;")]

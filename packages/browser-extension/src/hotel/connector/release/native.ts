@@ -10,6 +10,7 @@
  * The native paths never inspect the extension directory. */
 import fs from 'node:fs';
 import path from 'node:path';
+import {validProfile} from '../../../protocol.js';
 
 export type NativeCheck = {ok: true} | {ok: false; failure: 'root' | 'connection' | 'settings'};
 const v2Keys = ['version', 'token', 'port', 'publicKey', 'extensionId', 'extensionDirectory'];
@@ -45,7 +46,7 @@ export function nativeConnectionCheck(root: string, profile?: string): NativeChe
         if (!privateOwnedRegular(settingsFile)) return {ok: false, failure: 'settings'};
         const value = jsonObject(settingsFile, 4096);
         if (!value || !sameKeys(value, ['version', 'source', 'profile']) || !isTwo(value.version) || value.source !== 'hotels' ||
-            typeof value.profile !== 'string' || !/^[a-z0-9_-]{1,32}$/.test(value.profile) || (profile !== undefined && value.profile !== profile)) return {ok: false, failure: 'settings'};
+            !validProfile(value.profile) || (profile !== undefined && value.profile !== profile)) return {ok: false, failure: 'settings'};
     }
     return {ok: true};
 }

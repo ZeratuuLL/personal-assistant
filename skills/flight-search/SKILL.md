@@ -34,7 +34,7 @@ Use the requested route and dates. Omit `return` for one way. An example shape
 with near-term dates is:
 
 ```json
-{"operation":"search","source":"alaska","profile":"personal","origin":"SEA","destination":"SFO","depart":"2026-12-20","return":"2026-12-23","cabin":"main","max_stops":0,"limit":10,"fresh":true}
+{"operation":"search","source":"alaska","profile":"lifeng.wei","origin":"SEA","destination":"SFO","depart":"2026-12-20","return":"2026-12-23","cabin":"main","max_stops":0,"limit":10,"fresh":true}
 ```
 
 Replace the profile and dates with the user's actual inputs. Defaults are one

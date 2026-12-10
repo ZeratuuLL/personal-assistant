@@ -2,12 +2,11 @@
 import argparse
 from datetime import datetime, timezone
 import json
-import re
 import sys
 
 from . import calendar_events as calendar
 from . import gmail, invitations, operations, schema
-from .profiles import validate_profile, validate_source
+from .profiles import PROFILE_RE, validate_profile, validate_source
 from .common import clean, limit_value, text_input
 from .errors import GoogleError
 
@@ -337,7 +336,7 @@ def _error_result(error, selected):
     selected = selected or {}
     profile = selected.get('profile')
     # Invalid selectors must never reach terminal output or executable hints.
-    profile = profile if isinstance(profile, str) and re.fullmatch(r'[a-z0-9_-]{1,32}', profile) else None
+    profile = profile if isinstance(profile, str) and PROFILE_RE.fullmatch(profile) else None
     details = dict(error.details or {})
     if profile and error.code == 'PROFILE_NOT_FOUND':
         details['nextStep'] = f'./bin/google profile setup --source google --profile {profile} --account PRIMARY_EMAIL'

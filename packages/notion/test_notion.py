@@ -94,6 +94,29 @@ class StorageTests(Fixture):
         self.profiles.read(self.profile)
         self.assertEqual(self.memory.calls, [])
 
+    def test_dotted_profile_is_a_separate_alias_and_unsafe_dots_are_rejected(self):
+        with self.profiles.locked('lifeng.wei', create=True):
+            store = storage.TokenStore(self.profiles, self.credentials, 'lifeng.wei', None, Deadline(), login=True)
+            store.value = material()
+            store.promote(IDENTITY)
+        self.assertEqual(self.profiles.list(), ['lifeng.wei', self.profile])
+        self.assertEqual(self.profiles.read(self.profile), self.binding)
+        self.assertEqual({profile for profile, _ in self.memory.values}, {'lifeng.wei', self.profile})
+
+        class Store:
+            def set_password(self, service, generation, value): self.key = (service, generation)
+        secure = Store()
+        request = {'version': 1, 'operation': 'write', 'profile': 'lifeng.wei', 'generation': 'a' * 32, 'material': material()}
+        self.assertEqual(_keychain_helper.perform(request, store=secure)['status'], 'written')
+        self.assertEqual(secure.key, ('personal-assistant.notion.lifeng.wei', 'a' * 32))
+        self.assertEqual(_keychain_helper.perform({**request, 'profile': '..'}, store=secure)['status'], 'error')
+        for name in ['.a', 'a.', 'a..b', '.', '..', 'a/b', 'A.b', '', 'a' * 33, 'a.b\n']:
+            with self.subTest(name=name):
+                with self.assertRaises(NotionError) as caught:
+                    self.profiles.read(name)
+                self.assertEqual(caught.exception.code, 'INVALID_PROFILE')
+        self.assertEqual(sorted(entry.name for entry in (self.profiles.root / 'profiles').iterdir()), ['lifeng.wei', self.profile])
+
     def test_missing_profile_is_login_required_without_mkdir(self):
         with self.assertRaisesRegex(NotionError, 'sign-in'):
             with self.profiles.locked('missing'):

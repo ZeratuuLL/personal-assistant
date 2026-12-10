@@ -4,7 +4,7 @@ public enum CredentialNamespace {
     public static let service = "personal-assistant.credential"
 
     public static func account(source: String, profile: String) -> String {
-        precondition(Naming.isValidName(source) && Naming.isValidName(profile))
+        precondition(Naming.isValidName(source) && Naming.isValidProfile(profile))
         return source + "/" + profile
     }
 

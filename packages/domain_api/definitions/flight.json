@@ -7,7 +7,7 @@
   "max_invocation_seconds": 1500,
   "fields": {
     "source": {"type": "string", "description": "The airline to use. There is no default; ask when the request does not name one.", "enum": ["alaska", "delta", "united"]},
-    "profile": {"type": "string", "description": "The saved account alias for that airline, as list_profiles shows it.", "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$"},
+    "profile": {"type": "string", "description": "The saved account alias for that airline, as list_profiles shows it.", "pattern": "^(?![\\s\\S]{33})[a-z0-9][a-z0-9_-]*(\\.[a-z0-9_-]+)*(?![\\s\\S])"},
     "origin": {"type": "string", "description": "Departure airport, as its three-letter code.", "pattern": "^[A-Z]{3}$"},
     "destination": {"type": "string", "description": "Arrival airport, as its three-letter code. It differs from the origin.", "pattern": "^[A-Z]{3}$"},
     "depart": {"type": "string", "description": "Departure date. Not in the past.", "format": "date"},

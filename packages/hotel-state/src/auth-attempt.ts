@@ -21,7 +21,8 @@ type AuthReservation =
     | { status: 'changed'; attempt: AuthAttempt | undefined };
 const sources: readonly AuthAttemptSource[] = ['hilton', 'ihg', 'marriott'];
 const attemptIdPattern = /^[a-f0-9]{32}$/;
-const profilePattern = /^[a-z0-9_-]{1,32}$/;
+// Same profile names as bridge.ts: segments of a-z, 0-9, _ or -, joined by single dots, 1-32 characters.
+const profilePattern = /^(?=.{1,32}$)[a-z0-9_-]+(?:\.[a-z0-9_-]+)*$/;
 const timestamp = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) > 0;
 const sameAttempt = (a: AuthAttempt | undefined, b: AuthAttempt | undefined) => a === b || !!a && !!b &&
     a.version === b.version && a.source === b.source && a.profile === b.profile && a.attemptId === b.attemptId && a.attemptedAt === b.attemptedAt;

@@ -19,7 +19,7 @@ substitute another account.
 For the latest inbox message, a bounded search can use:
 
 ```json
-{"operation":"search","profile":"personal","labels":["INBOX"],"limit":1}
+{"operation":"search","profile":"lifeng.wei","labels":["INBOX"],"limit":1}
 ```
 
 Use the actual selected profile. Structured filters combine with AND; `keyword`

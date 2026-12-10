@@ -1,4 +1,4 @@
-import {exactKeys} from './protocol.js';
+import {exactKeys,validProfile} from './protocol.js';
 export type AccountSource='delta'|'united'|'alaska';
 export interface ReadinessDiagnostic {status:'unobserved'|'loading'|'complete'|'unloaded'|'other';frozen:boolean|null;discarded:boolean|null;autoDiscardable:boolean|null;attempts:number;probeTimeouts:number;loadingResults:number;readyResults:number;elapsedMs:number}
 export function validReadinessDiagnostic(v:unknown):v is ReadinessDiagnostic {return exactKeys(v,['status','frozen','discarded','autoDiscardable','attempts','probeTimeouts','loadingResults','readyResults','elapsedMs'])&&['unobserved','loading','complete','unloaded','other'].includes(String(v.status))&&['frozen','discarded','autoDiscardable'].every(k=>v[k]===null||typeof v[k]==='boolean')&&['attempts','probeTimeouts','loadingResults','readyResults'].every(k=>Number.isSafeInteger(v[k])&&Number(v[k])>=0)&&Number.isSafeInteger(v.elapsedMs)&&Number(v.elapsedMs)>=0;}
@@ -44,7 +44,7 @@ export type AccountRequest=AccountScope & ({action:'recover';credential:LoginCre
 const stages=['browser','session','sign-out','identifier','password','identity'];
 const bounded=(v:unknown,max:number):v is string=>typeof v==='string' && v.trim().length>0 && v.length<=max && !/[\u0000-\u001f\u007f]/.test(v);
 export function validScope(v:Record<string,unknown>):boolean {
- return (v.source==='delta'||v.source==='united'||v.source==='alaska') && typeof v.profile==='string' && /^[a-z0-9_-]{1,32}$/.test(v.profile);
+ return (v.source==='delta'||v.source==='united'||v.source==='alaska') && validProfile(v.profile);
 }
 export function validProof(v:unknown):v is AccountProof {
  return exactKeys(v,['salt','identityDigest']) && typeof v.salt==='string' && /^[a-f0-9]{64}$/.test(v.salt) && typeof v.identityDigest==='string' && /^[a-f0-9]{64}$/.test(v.identityDigest);

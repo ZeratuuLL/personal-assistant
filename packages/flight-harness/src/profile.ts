@@ -6,7 +6,8 @@ import { withProfileLock } from './profile-lock.js';
 import { FlightError } from "./errors.js";
 import type { ProviderName } from "./types.js";
 
-const PROFILE_PATTERN = /^[a-z0-9_-]{1,32}$/;
+// 1-32 characters: segments of a-z, 0-9, _ or -, joined by single dots (never leading, trailing or doubled).
+const PROFILE_PATTERN = /^(?=.{1,32}$)[a-z0-9_-]+(?:\.[a-z0-9_-]+)*$/;
 export function validateProfileName(name: string): string {
   if (!PROFILE_PATTERN.test(name)) throw new FlightError("INVALID_INPUT");
   return name;

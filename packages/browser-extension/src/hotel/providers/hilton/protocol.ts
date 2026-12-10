@@ -1,5 +1,5 @@
 import { hotelAccountStages, type HotelAccountStage } from '../../protocol.js';
-import { exactKeys } from '../../../protocol.js';
+import { exactKeys, validProfile } from '../../../protocol.js';
 import { hiltonCatalogFailureReasons, hiltonCatalogContinuityReasons, hiltonCatalogLandings, type HiltonCatalogLanding, type HiltonCatalogFailureReason, type HiltonCatalogHotel, type HiltonCatalogProgress } from './search-page.js';
 import { distanceScanPolicies, validDistanceScanFacts, type DistanceScanFacts } from '../../distance-scan.js';
 export type HiltonPriceQuery = Omit<HiltonNativePriceInput, 'ctyhocn' | 'timeoutMs'> & {
@@ -60,7 +60,7 @@ const priceText = (v: unknown, n: number): v is string => typeof v === 'string' 
 // final guarantee rejects a candidate of unknown refundability.
 export function nativeRequestBound(q: HiltonPriceQuery): number { const one = q.occupancy.length === 1, cash = q.payments.includes('cash') ? 2 : 0, strategies = cash + (q.payments.some(p => p === 'points' || p === 'cash_points') ? 1 : 0); return strategies * (2 * q.occupancy.length + 1 + (one ? 2 : 0)) + (one ? cash * 2 : 0) + (q.payments.includes('cash_points') ? 1 : 0) + (q.payments.includes('points') ? 1 : 0); }
 export function validHiltonProfilePriceRequest(v: unknown): v is HiltonProfilePriceRequest {
-    if (!exactKeys(v, ['source', 'profile', 'action', 'query', 'maxDistanceKm', 'name', 'brand']) || v.source !== 'hilton' || v.action !== 'search-prices-v2' || typeof v.profile !== 'string' || !/^[a-z0-9_-]{1,32}$/.test(v.profile) || typeof v.maxDistanceKm !== 'number' || !Number.isFinite(v.maxDistanceKm) || v.maxDistanceKm <= 0 || v.maxDistanceKm > hiltonMaxDistanceKm || v.name !== null && !priceText(v.name, 128) || v.brand !== null && !priceText(v.brand, 128))
+    if (!exactKeys(v, ['source', 'profile', 'action', 'query', 'maxDistanceKm', 'name', 'brand']) || v.source !== 'hilton' || v.action !== 'search-prices-v2' || !validProfile(v.profile) || typeof v.maxDistanceKm !== 'number' || !Number.isFinite(v.maxDistanceKm) || v.maxDistanceKm <= 0 || v.maxDistanceKm > hiltonMaxDistanceKm || v.name !== null && !priceText(v.name, 128) || v.brand !== null && !priceText(v.brand, 128))
         return false;
     const q = v.query;
     if (!exactKeys(q, ['destination', 'checkIn', 'checkOut', 'occupancy', 'currency', 'payments']) || !priceText(q.destination, 75))

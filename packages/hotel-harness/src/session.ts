@@ -4,7 +4,7 @@ import {profilesDir} from '../../flight-harness/src/config.js';
 import {withProfileLock} from '../../flight-harness/src/profile-lock.js';
 import {FlightError} from '../../flight-harness/src/errors.js';
 import {hotelBridgeNamespace,hotelBridgeRoot} from '../../hotel-state/src/bridge.js';
-import {isHotelSource,validateHotelProfile as validate} from './sources.js';
+import {hotelProfilePattern,isHotelSource,validateHotelProfile as validate} from './sources.js';
 export const profilesRoot=profilesDir;
 export {HotelError} from './errors.js';
 import {HotelError} from './errors.js';
@@ -13,7 +13,7 @@ export { validateHotelProfile as validate } from './sources.js';
  * connection every provider profile of the same name uses. */
 function validateNamespace(source:string,profile:string):void{
   if(source!==hotelBridgeNamespace)return validate(source,profile);
-  if(!/^[a-z0-9_-]{1,32}$/.test(profile))throw new HotelError('INVALID_INPUT');
+  if(!hotelProfilePattern.test(profile))throw new HotelError('INVALID_INPUT');
 }
 export class Sessions {
   constructor(readonly root = profilesRoot) {}
@@ -54,7 +54,7 @@ export class Sessions {
     this.safe(directory);
     if (!fs.existsSync(directory)) return [];
     return fs.readdirSync(directory, {withFileTypes: true})
-      .filter(entry => entry.isDirectory() && /^[a-z0-9_-]{1,32}$/.test(entry.name)).map(entry => entry.name).sort();
+      .filter(entry => entry.isDirectory() && hotelProfilePattern.test(entry.name)).map(entry => entry.name).sort();
   }
   async locked<T>(source: string, profile: string, work: (directory: string) => Promise<T>): Promise<T> {
     const directory = this.ensure(source, profile);

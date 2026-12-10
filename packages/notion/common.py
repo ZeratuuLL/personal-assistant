@@ -71,9 +71,13 @@ def parse_json(raw):
                       parse_constant=lambda _: (_ for _ in ()).throw(ValueError('nonfinite')))
 
 
+# Use with fullmatch: 1–32 characters in nonempty [a-z0-9_-] parts joined by single dots.
+PROFILE_RE = re.compile(r'(?=[a-z0-9_.-]{1,32}\Z)[a-z0-9_-]+(?:\.[a-z0-9_-]+)*')
+
+
 def profile_name(value):
-    if not isinstance(value, str) or not re.fullmatch(r'[a-z0-9_-]{1,32}', value):
-        raise NotionError('INVALID_PROFILE', 'Use 1–32 lowercase letters, digits, underscores or hyphens for --profile.')
+    if not isinstance(value, str) or not PROFILE_RE.fullmatch(value):
+        raise NotionError('INVALID_PROFILE', 'Use 1–32 lowercase letters, digits, underscores, hyphens or single dots between parts for --profile.')
     return value
 
 

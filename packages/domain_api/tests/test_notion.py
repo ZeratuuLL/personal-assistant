@@ -33,6 +33,17 @@ class NotionDefinitionTest(unittest.TestCase):
         self.assertEqual(("bin/notion", "auth", "check", "--no-login"), command.words[:4])
         self.assertIsNone(command.payload)
 
+    def test_a_profile_name_may_join_its_segments_with_single_dots_and_a_workspace_alias_may_not(self):
+        status = {"operation": "status", "profile": "lifeng.wei", "workspace": "default"}
+        _, command = self.build(status)
+        self.assertEqual(("--profile", "lifeng.wei", "--workspace", "default"), command.words[6:10])
+        for profile in (".", "..", ".wei", "lifeng.", "lifeng..wei", "lifeng.wei\n", "home\n", "lifeng/wei", "a" * 16 + "." + "b" * 16):
+            with self.subTest(profile=profile):
+                self.assertEqual(results.invalid_parameter("profile"),
+                                 validate("notion", {**status, "profile": profile}, {"notion": self.definition}))
+        self.assertEqual(results.invalid_parameter("workspace"),
+                         validate("notion", {**status, "workspace": "work.space"}, {"notion": self.definition}))
+
     def test_every_call_uses_an_approved_tool_with_its_effect_as_intent(self):
         for operation in self.definition.operations.values():
             words = operation.command["args"]

@@ -8,7 +8,7 @@
               {"option": "--profile", "field": "profile"}, {"option": "--workspace", "field": "workspace"}, "--arguments-file", "-", "--json"],
   "max_invocation_seconds": 1300,
   "fields": {
-    "profile": {"type": "string", "pattern": "^[a-z0-9_-]{1,32}$", "description": "Saved Notion profile name."},
+    "profile": {"type": "string", "pattern": "^(?![\\s\\S]{33})[a-z0-9_-]+(\\.[a-z0-9_-]+)*(?![\\s\\S])", "description": "Saved Notion profile name."},
     "workspace": {"type": "string", "description": "Saved workspace alias of the profile; needed when it has several connections.",
       "pattern": "^[a-z0-9_-]{1,32}$"},
     "query": {"type": "string", "maxLength": 1000, "description": "Short, specific search words."},

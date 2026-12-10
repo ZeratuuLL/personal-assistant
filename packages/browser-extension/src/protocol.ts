@@ -19,8 +19,13 @@ export interface ResourceResult {
   durationMs: number; content: ContentOutcome; formMarkers: boolean | null; keyCount: number | null;
 }
 export interface ResourceSummary { authentication: 'unverified'; resources: ResourceResult[] }
+// A profile alias: [a-z0-9_-] segments joined by single dots, 32 characters at most.
+// Source names take no dots.
+export function validProfile(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 32 && /^[a-z0-9_-]+(?:\.[a-z0-9_-]+)*$/.test(value);
+}
 export function requestContext(source: unknown, profile: unknown): RequestContext {
-  if (source !== 'delta' || typeof profile !== 'string' || !/^[a-z0-9_-]{1,32}$/.test(profile)) throw new BridgeError('INVALID_INPUT');
+  if (source !== 'delta' || !validProfile(profile)) throw new BridgeError('INVALID_INPUT');
   return {source, profile};
 }
 export function exactKeys(value: unknown, keys: string[]): value is Record<string, unknown> {

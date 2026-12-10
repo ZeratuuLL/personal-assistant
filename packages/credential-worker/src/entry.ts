@@ -13,7 +13,7 @@ import {parseRecoveryRoute,type RecoveryRoute} from './recovery-route.js';
 // stdout contains exactly one allowlisted result; exceptions never leave here.
 async function run(): Promise<RecoveryResult> {
   const [source, profile, ...extra] = process.argv.slice(2);
-  if ((source!=='alaska' && source!=='delta' && source!=='united' && source!=='ihg' && source!=='hilton' && source!=='marriott') || !profile || !/^[a-z0-9_-]{1,32}$/.test(profile)) return 'failed';
+  if ((source!=='alaska' && source!=='delta' && source!=='united' && source!=='ihg' && source!=='hilton' && source!=='marriott') || !profile || profile.length>32 || !/^[a-z0-9_-]+(?:\.[a-z0-9_-]+)*$/.test(profile)) return 'failed';
   let route:RecoveryRoute|undefined;
   try{route=parseRecoveryRoute(source,extra);}catch{return 'failed';}
   const directory=path.join(os.homedir(),'Library','Application Support','Personal Assistant','browser-profiles',source,profile);

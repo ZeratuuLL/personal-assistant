@@ -1,4 +1,4 @@
-import {exactKeys} from './protocol.js';
+import {exactKeys,validProfile} from './protocol.js';
 import {validProof,validAccountCheck,type AccountProof,type AccountCheck} from './account-protocol.js';
 
 // The Alaska search operation between the flight harness (or the worker's host)
@@ -40,7 +40,7 @@ export function validAlaskaSearchQuery(v:unknown):v is AlaskaSearchQuery {
 export function validAlaskaSearchRequest(v:unknown):v is AlaskaSearchRequest {
  const secondary=!!v&&typeof v==='object'&&Object.hasOwn(v,'secondaryExpected');
  return exactKeys(v,['action','source','profile','expected','query',...(secondary?['secondaryExpected']:[])])&&
-  v.action==='alaska-search'&&v.source==='alaska'&&typeof v.profile==='string'&&/^[a-z0-9_-]{1,32}$/.test(v.profile)&&
+  v.action==='alaska-search'&&v.source==='alaska'&&validProfile(v.profile)&&
   validProof(v.expected)&&(!secondary||validProof(v.secondaryExpected))&&validAlaskaSearchQuery(v.query);
 }
 export function alaskaCaptureFits(results:string,returns:string|null):boolean {
