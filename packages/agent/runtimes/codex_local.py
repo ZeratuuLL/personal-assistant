@@ -100,8 +100,9 @@ class CodexLocal:
         server = f"mcp_servers.{assistant_mode.SERVER_NAME}"
         settings = {
             f"{server}.command": assistant_mode.server_command(context.checkout),
-            f"{server}.args": [],
-            f"{server}.env_vars": [assistant_mode.SINK_ENV, assistant_mode.TOKEN_ENV],
+            f"{server}.args": assistant_mode.server_arguments(),
+            f"{server}.env_vars": [assistant_mode.SINK_ENV, assistant_mode.TOKEN_ENV,
+                                    "PA_INVOCATION_ADDRESS", "PA_INVOCATION_TOKEN", "PA_INVOCATION_SCOPE"],
             f"{server}.enabled_tools": assistant_mode.bindings(),
             f"{server}.tool_timeout_sec": assistant_mode.CALL_LIMIT_SECONDS,
             f"{server}.startup_timeout_sec": SERVER_START_SECONDS,
@@ -119,7 +120,7 @@ class CodexLocal:
                 "-c", f"developer_instructions={json.dumps(assistant_mode.text_with_skills())}",
                 *(word for feature in DISABLED_FEATURES for word in ("--disable", feature)),
                 "-C", str(context.checkout), *session, "-"]
-        return Launch(argv)
+        return Launch(argv, context.native_services.invocation_env if context.native_services is not None else {})
 
     def parse(self, line: str) -> list[Text | Native | Final]:
         event = json.loads(line)

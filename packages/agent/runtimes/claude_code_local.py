@@ -1,64 +1,22 @@
-"""The installed Claude Code CLI, described for the shared turn driver.
+"""Claude Code native loop with an authoritative, receipt-gated model bridge.
 
-Claude Code stays the agent: it finds and reads the repository's skills itself.
-This module says how to start it in personal-assistant mode (``assistant_mode``),
-what its output lines mean and how a failure is named.
-
-Launch (the driver prepends the resolved ``claude`` and runs it in the skill
-checkout; the prompt arrives on stdin)::
-
-    -p --model M --effort E --permission-mode dontAsk --permission-prompts none
-       --mcp-config TURN_FILE --strict-mcp-config
-       --tools Skill,Read
-       --allowedTools Skill Read(//CHECKOUT/skills/**) ... mcp__pa__weather ...
-       --disallowedTools mcp__claude_ai_* Bash Edit Write NotebookEdit
-       --append-system-prompt TEXT --output-format stream-json --verbose
-
-A later turn adds ``--resume SESSION`` after ``-p`` and never starts a fresh
-session. ``TURN_FILE`` is written for the turn, readable by this user only, and
-removed when the turn ends; with ``--strict-mcp-config`` it makes this project's
-``bin/pa-tools`` the only tool server. ``--tools`` leaves ``Skill`` and ``Read``:
-no shell and no tool that writes files. ``dontAsk`` denies whatever is not on the
-exact allow list: those two, ``Read`` only for the skills and the parameter
-reference, and each binding by name. The account's own connectors are switched
-off in the environment and denied. A turn Claude Code denies or fails is reported
-as it ended.
-
-Output is one JSON event per stdout line (shapes observed with Claude Code 2.1.325):
-
-- ``system``/``init`` carries the session id, saved as ``native["session_id"]``;
-- the ``text`` blocks of an ``assistant`` event are reply text, a whole message at
-  a time. Claude Code's notice of a failed request arrives the same way and is
-  passed on as given; the event's ``error`` then names the failure (``FAILURES``);
-- ``result`` completes a turn only as ``subtype: success`` with ``is_error: false``
-  and ``terminal_reason: completed``.
-
-``subtype: success`` alone means nothing: a failed request carries it too, and so
-does the empty ``result`` that can come before the real one when the resumed
-session had a stopped background task. A ``result`` that is not a completion
-decides nothing here, so that turn fails by its named failure or else by how the
-process ended (``exit_error``). ``result.result`` repeats the last message and is
-never read. Everything else is progress and decides nothing: thinking, tool calls
-and their results, denied tools, skill text and task notices.
+The native client keeps its own session and authentication. The app reconstructs
+model history from acknowledged captures and releases registered calls only after
+the complete response is durably captured. Partial reply text keeps the existing
+paragraph separators while the private journal retains the provider text.
 """
 import json
+import os
+import threading
 
 from .. import assistant_mode
 from ..context import NativeHistoryUnavailable
+from .native_confinement import command_prefix
+from .native_gateway import NativeGateway
 from .base import CatalogFailed, CatalogModel, Final, Launch, Native, Text, TurnContext
 
-BUILT_IN_TOOLS = ("Skill", "Read")
-# The account's own connectors, and the tools this mode never offers.
-DENIED_TOOLS = ("mcp__claude_ai_*", "Bash", "Edit", "Write", "NotebookEdit")
-# What the skills read: their folder (also reached through ``.claude/skills``) and the parameter reference.
-READABLE = ("skills/**", ".claude/skills/**", "packages/domain_api/generated/parameters.md")
-DESCRIPTION_LIMIT = 20_000  # longer than any tool description, so each arrives whole
-
-
-def allowed_tools(checkout) -> list[str]:
-    """The exact allow list; ``//`` starts an absolute path in a permission rule."""
-    return ["Skill", *(f"Read(/{checkout}/{pattern})" for pattern in READABLE),
-            *(f"mcp__{assistant_mode.SERVER_NAME}__{name}" for name in assistant_mode.bindings())]
+DENIED_TOOLS = ("mcp__claude_ai_*", "Bash", "Read", "Edit", "Write", "NotebookEdit")
+DESCRIPTION_LIMIT = 20_000
 
 
 # A turn may hold several whole messages, such as a note before a tool call and the
@@ -73,44 +31,83 @@ SESSION_LOST = "No conversation found with session ID:"
 class ClaudeCodeLocal:
     name = "claude-code-local"
     executable = "claude"
+    provider = "anthropic"
+    history_wire_format = "anthropic-native-v1"
     # Every documented value. A selection is checked against the chosen model's own list
     # (``catalog_probe``), because Claude Code would not refuse another value: it warns on
     # stderr, runs the turn at its default effort and reports success.
     efforts = ("low", "medium", "high", "xhigh", "max")
 
     def launch(self, model: str, effort: str, native: dict, context: TurnContext) -> Launch:
-        if context.history:
+        if context.native_services is None:
             raise NativeHistoryUnavailable()
-        limit_ms = assistant_mode.CALL_LIMIT_SECONDS * 1000
-        config = assistant_mode.write_config(
-            context.private_dir / f"{context.conversation_id}-{context.turn}.mcp.json",
-            {"mcpServers": {assistant_mode.SERVER_NAME: {
-                "command": assistant_mode.server_command(context.checkout), "args": [],
-                "env": {assistant_mode.SINK_ENV: context.sink_address, assistant_mode.TOKEN_ENV: context.sink_token},
-                "timeout": limit_ms}}})
-        session = ["--resume", native["session_id"]] if native else []
-        argv = ["-p", *session, "--model", model, "--effort", effort,
-                "--permission-mode", "dontAsk", "--permission-prompts", "none",
-                "--mcp-config", str(config), "--strict-mcp-config",
-                "--tools", ",".join(BUILT_IN_TOOLS),
-                "--allowedTools", *allowed_tools(context.checkout),
-                "--disallowedTools", *DENIED_TOOLS,
-                "--append-system-prompt", assistant_mode.text(),
-                "--output-format", "stream-json", "--verbose"]
-        # The limit three ways: the server's own (in its configuration), the global one and the idle one.
-        env = {"ENABLE_CLAUDEAI_MCP_SERVERS": "false", "MCP_TOOL_TIMEOUT": str(limit_ms),
-               "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT": str(limit_ms),
-               "CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH": str(DESCRIPTION_LIMIT)}
-        return Launch(argv, env, (config,))
+        prefix = command_prefix()
+        gateway = NativeGateway(context, upstream=os.environ.get("ANTHROPIC_BASE_URL", "https://api.anthropic.com"),
+                                policy=assistant_mode.text_with_skills(), context_update=assistant_mode.context_update())
+        try:
+            limit_ms = assistant_mode.CALL_LIMIT_SECONDS * 1000
+            config = assistant_mode.write_config(
+                context.private_dir / f"{context.conversation_id}-{context.turn}.mcp.json",
+                {"mcpServers": {assistant_mode.SERVER_NAME: {
+                    "command": assistant_mode.server_command(context.checkout),
+                    "args": assistant_mode.server_arguments(),
+                    "env": {assistant_mode.SINK_ENV: context.sink_address, assistant_mode.TOKEN_ENV: context.sink_token,
+                            **context.native_services.invocation_env},
+                    "timeout": limit_ms}}})
+            registered = [gateway.names.wire(name) for name in sorted(gateway.names.names)]
+            session = ["--resume", native["session_id"]] if native else []
+            argv = ["-p", *session, "--model", model, "--effort", effort,
+                    "--permission-mode", "dontAsk", "--permission-prompts", "none",
+                    "--setting-sources", "", "--plugin-dir", str(gateway.plugin),
+                    "--mcp-config", str(config), "--strict-mcp-config",
+                    "--tools", ",".join(registered), "--allowedTools", *registered,
+                    "--disallowedTools", *DENIED_TOOLS,
+                    "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
+            env = {"ENABLE_CLAUDEAI_MCP_SERVERS": "false", "MCP_TOOL_TIMEOUT": str(limit_ms),
+                   "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT": str(limit_ms),
+                   "CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH": str(DESCRIPTION_LIMIT),
+                   "ANTHROPIC_BASE_URL": gateway.address, "NO_PROXY": "127.0.0.1,localhost",
+                   "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
+            return Launch(argv, env, (config,), command_prefix=prefix, close=gateway.close)
+        except BaseException:
+            gateway.close()
+            raise
+
+    def __init__(self):
+        # Runtime objects are shared; each stdout reader owns its stream state.
+        self._reader = threading.local()
 
     def parse(self, line: str) -> list[Text | Native | Final]:
         event = json.loads(line)
         kind = event.get("type")
         if kind == "system" and event.get("subtype") == "init":
+            self._reader.message = None
+            self._reader.text_blocks = set()
+            self._reader.streamed = set()
             return [Native({"session_id": event["session_id"]})]
+        if kind == "stream_event":
+            item = event.get("event", {})
+            item_type = item.get("type")
+            if item_type == "message_start":
+                self._reader.message = item["message"]["id"]
+                self._reader.text_blocks = set()
+            elif item_type == "content_block_start" and item.get("content_block", {}).get("type") == "text":
+                self._reader.text_blocks.add(item["index"])
+                self._reader.streamed.add(self._reader.message)
+                text = item["content_block"].get("text", "")
+                return [Text(text)] if text else []
+            elif item_type == "content_block_delta" and item.get("delta", {}).get("type") == "text_delta":
+                return [Text(item["delta"]["text"])]
+            elif item_type == "content_block_stop" and item["index"] in self._reader.text_blocks:
+                self._reader.text_blocks.remove(item["index"])
+                return [Text(MESSAGE_END)]
+            return []
         if kind == "assistant":
-            said = [Text(block["text"] + MESSAGE_END) for block in event["message"]["content"]
-                    if block["type"] == "text"]
+            message = event["message"]
+            streamed = getattr(self._reader, "streamed", set())
+            said = [] if message.get("id") in streamed else [
+                Text(block["text"] + MESSAGE_END) for block in message["content"] if block["type"] == "text"]
+            streamed.discard(message.get("id"))
             failure = FAILURES.get(event.get("error"))
             return [*said, Final(False, failure)] if failure else said
         if kind == "result":

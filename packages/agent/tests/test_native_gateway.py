@@ -151,6 +151,17 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(self.request("/v1/messages",body)[0],403)
         self.assertEqual(len(self.seen),1)
 
+    def test_second_assembly_cannot_replace_an_outstanding_admission(self):
+        original=self.assembled()
+        status,_=self.request("/assemble",{"source":{"compose":True,"context":True},
+            "raw":self.native("First /Users/example/user",model="other-model")},authorized=True)
+        self.assertEqual(status,403)
+        self.assertEqual(self.seen,[])
+        self.assertEqual(self.request("/v1/messages",original)[0],200)
+        self.assertEqual(self.seen[0][1]["model"],"model")
+        record=[r for r in self.store.records(self.cid) if r.get("capture")][0]
+        self.assertEqual(record["capture"]["model"],"model")
+
     def test_unacknowledged_or_changed_call_identity_never_executes(self):
         call={"call_id":"invented","name":"weather","arguments":{"operation":"search"}}
         self.assertEqual(self.request("/invoke",call,authorized=True)[0],403)

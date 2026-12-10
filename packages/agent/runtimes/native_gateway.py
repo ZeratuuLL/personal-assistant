@@ -57,6 +57,7 @@ class NativeGateway:
         self._receipts, self._pending = {}, {}
         self._calls, self._connections, self._streams = set(), set(), set()
         self._closing, self.failed = False, False
+        self._inflight = False
         self._captured_response_count = 0
         self._root = context.private_dir / ("native-" + context.conversation_id + "-" + str(context.turn) + "-" + uuid.uuid4().hex)
         self._root.mkdir(parents=True, mode=0o700)
@@ -109,10 +110,17 @@ class NativeGateway:
                         raise NativeProtocolError()
                     with parent._lock:
                         receipt = parent._receipts.pop(hashlib.sha256(raw).hexdigest(), None)
-                    if receipt is None or json.loads(raw) != receipt["body"]:
-                        raise NativeProtocolError()
-                    parent.journal.admit_request(receipt["snapshot_digest"])
-                    parent._forward(self, raw)
+                        if (parent._inflight or receipt is None
+                                or json.loads(raw) != receipt["body"]
+                                or receipt["body"] != parent.journal.body):
+                            raise NativeProtocolError()
+                        parent._inflight = True
+                    try:
+                        parent.journal.admit_request(receipt["snapshot_digest"])
+                        parent._forward(self, raw)
+                    finally:
+                        with parent._lock:
+                            parent._inflight = False
                 except Exception:
                     # Callback/transport failures are private. No operator detail
                     # or executable frame may escape a failed acknowledgment.
@@ -140,7 +148,7 @@ class NativeGateway:
         if set(request) != {"source", "raw"} or request["source"] != {"compose": True, "context": True}:
             raise NativeProtocolError()
         with self._lock:
-            if self._closing:
+            if self._closing or self._inflight or self._receipts:
                 raise NativeProtocolError()
             body = self.journal.assemble(request["raw"],
                 account_binding=account_binding(request["raw"], self.endpoint.geturl()))
