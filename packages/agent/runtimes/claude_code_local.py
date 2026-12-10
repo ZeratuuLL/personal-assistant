@@ -113,10 +113,10 @@ class ClaudeCodeLocal:
     def catalog_refresh_begin(self):
         with self._catalog_lock:
             self._catalog_binding = None  # invalidate before any fallible preparation
+            self._catalog_generation += 1  # fence older completions even if preparation raises
             if self._catalog_attempt is not None:
                 self._catalog_attempt.done.set()
             attempt = _CatalogAttempt()
-            self._catalog_generation += 1
             self._catalog_attempt = attempt
             flight = self._launch_refresh
             if flight is not None and flight.owner == threading.get_ident():

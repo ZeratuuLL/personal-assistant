@@ -225,6 +225,25 @@ class RuntimeBindingTests(unittest.TestCase):
                 self.runtime.catalog_refresh_begin()
         self.assertIsNone(self.runtime._catalog_binding)
 
+    def test_failed_new_begin_fences_late_older_success_without_completion_or_launch(self):
+        older = self.runtime.catalog_refresh_begin()
+        driver = catalogs.Catalogs(lambda name: self.runtime, str(REPO))
+        self.addCleanup(driver.shutdown)
+        self.runtime._fallback_catalogs = driver
+        with (patch.object(catalogs.shutil, 'which', return_value=None),
+              patch.object(catalogs.procs, 'spawn') as spawn):
+            with (patch('packages.agent.runtimes.claude_code_local._CatalogAttempt', side_effect=ValueError),
+                  patch.object(self.runtime, 'catalog_refresh_end', wraps=self.runtime.catalog_refresh_end) as end):
+                answer = driver.get(self.runtime.name)
+                self.assertEqual(answer['reason'], 'runtime_not_installed')
+                end.assert_not_called()  # begin raised: there is no returned generation to complete
+            self.runtime.catalog_refresh_end(older, MODELS)
+            self.assertIsNone(self.runtime._catalog_binding)
+            with self.assertRaises(NativeHistoryUnavailable):
+                self.resolve()
+            self.assertIsNone(self.runtime._catalog_binding)
+            spawn.assert_not_called()
+
     def concurrent(self, success, late):
         began, release, entered = threading.Event(), threading.Event(), threading.Event()
         self.addCleanup(release.set)
