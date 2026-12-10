@@ -95,7 +95,7 @@ def public_history(records: list[dict], *, after_turn: int = 0) -> list[dict]:
         if turn in imports:
             raise ValueError("ambiguous public imports")
         if any(r["turn"] == turn and r["type"] in
-               ("user", "launch", "tool_call", "tool_result", "native_tool_start", "end")
+               ("user", "launch", "tool_call", "tool_result", "native_tool_start", "admission_seal", "end")
                for r in records[position + 1:]):
             raise ValueError("public facts changed after import")
         imports[turn] = fields["entries"]
@@ -144,6 +144,113 @@ def _captured_result(entry: dict, captures: list[dict]) -> bool:
                             and block.get("is_error", False) == (entry["outcome"] != "completed")):
                         return True
     return False
+
+
+def admission_seal_for(records: list[dict], turn: int) -> dict | None:
+    """Return a validated private seal for a finalized turn, never infer absence.
+
+    Settlement callers must supply the exact provisional end with its assigned
+    sequence. Import callers supply persisted records. The Store additionally
+    binds scope.conversation_id to the destination conversation under its lock.
+    """
+    from ..domain_api.invocation_channel import ChannelError, binding_for, checked_scope, execution_id
+    try:
+        if type(turn) is not int or turn < 1:
+            return None
+        sequences = [record["seq"] for record in records]
+        if any(type(seq) is not int or seq < 1 for seq in sequences) or sequences != sorted(set(sequences)):
+            return None
+        saved = [record for record in records if record["turn"] == turn]
+        if any(type(record["turn"]) is not int for record in saved):
+            return None
+        launches = [record for record in saved if record["type"] == "launch"]
+        seals = [record for record in saved if record["type"] == "admission_seal"]
+        ends = [record for record in saved if record["type"] == "end"]
+        if len(launches) != 1 or len(seals) != 1 or len(ends) != 1:
+            return None
+        launch, record, end = launches[0], seals[0], ends[0]
+        pair = launch.get("native_pair")
+        if pair not in ({"provider": "anthropic", "wire_format": "anthropic-native-v1"},
+                        {"provider": "openai", "wire_format": "openai-native-v1"}):
+            return None
+        scope = checked_scope(launch.get("invocation_scope"))
+        if scope["turn"] != turn or scope["launch_id"] != launch.get("launch_id"):
+            return None
+        seal = record["seal"]
+        if (not isinstance(seal, dict)
+                or set(seal) != {"version", "scope", "drained", "admitted", "through_seq"}
+                or type(seal["version"]) is not int or seal["version"] != 1
+                or seal["drained"] is not True or checked_scope(seal["scope"]) != scope
+                or record.get("launch_id") != scope["launch_id"]
+                or type(seal["through_seq"]) is not int
+                or not isinstance(seal["admitted"], list)
+                or any(not isinstance(value, str) or not value for value in seal["admitted"])
+                or seal["admitted"] != sorted(set(seal["admitted"]))):
+            return None
+        index = records.index(record)
+        if (index < 1 or index + 1 >= len(records) or records[index + 1] != end
+                or seal["through_seq"] != records[index - 1]["seq"]
+                or record["seq"] != seal["through_seq"] + 1 or end["seq"] != record["seq"] + 1
+                or launch["seq"] >= record["seq"]
+                or end.get("status") not in ("completed", "failed", "cancelled", "interrupted")):
+            return None
+        captured = {}
+        for source in _turn_sources(records, turn):
+            if source["type"] != "private_segment":
+                continue
+            segment = private_segment(**source["segment"])
+            if not segment["complete"]:
+                continue
+            capture = _capture_from_record(source)
+            if (segment["provider"] != pair["provider"] or segment["wire_format"] != pair["wire_format"]
+                    or _snapshot_bytes(capture.source_response.get(
+                        "output" if capture.declared_pair else "content")) != _snapshot_bytes(segment["response"]["output"])):
+                return None
+            for call in segment["response"]["public"]:
+                if call["type"] != "tool_call":
+                    continue
+                host_id = call["call_id"]
+                if (not isinstance(host_id, str) or not host_id or host_id in captured
+                        or not isinstance(call["name"], str) or not call["name"]
+                        or not isinstance(call["arguments"], dict)):
+                    return None
+                captured[host_id] = call
+        calls, results = {}, {}
+        for fact in saved:
+            if fact["type"] not in ("tool_call", "tool_result"):
+                continue
+            if not launch["seq"] < fact["seq"] < record["seq"]:
+                return None
+            host_id = fact["call_id"]
+            binding = binding_for(scope, host_id)
+            identity = execution_id(binding)
+            invocation = fact.get("invocation")
+            if fact["type"] == "tool_call":
+                if (host_id in calls or host_id not in captured or not isinstance(invocation, dict)
+                        or invocation.get("version") != 1 or type(invocation.get("version")) is not int
+                        or invocation.get("phase") != "begin"
+                        or _snapshot_bytes(invocation.get("binding")) != _snapshot_bytes(binding)
+                        or invocation.get("execution_id") != identity
+                        or _snapshot_bytes(public_entry(fact)) != _snapshot_bytes(captured[host_id])
+                        or _snapshot_bytes(invocation.get("name")) != _snapshot_bytes(fact["name"])
+                        or _snapshot_bytes(invocation.get("arguments")) != _snapshot_bytes(fact["arguments"])):
+                    return None
+                calls[host_id] = (identity, invocation)
+            else:
+                if (host_id not in calls or host_id in results or "result" not in fact
+                        or fact.get("outcome") not in ("completed", "failed", "cancelled", "uncertain")):
+                    return None
+                if invocation is not None:
+                    expected = {**calls[host_id][1], "phase": "result",
+                                "result": fact["result"], "outcome": fact["outcome"]}
+                    if _snapshot_bytes(invocation) != _snapshot_bytes(expected):
+                        return None
+                results[host_id] = fact
+        if calls.keys() != results.keys() or sorted(identity for identity, _ in calls.values()) != seal["admitted"]:
+            return None
+        return copy.deepcopy(seal)
+    except (ChannelError, KeyError, TypeError, ValueError, IndexError):
+        return None
 
 
 def history_import_fields(records: list[dict], *, target_turn: int, source_id: str,
@@ -249,6 +356,7 @@ def history_import_fields(records: list[dict], *, target_turn: int, source_id: s
 
     original_tools = [r for r in sources if r["type"] in ("tool_call", "tool_result")]
     positions, used_refinements, known_results = [], set(), set()
+    exclusion_seal = None
     for record in original_tools:
         lookup = calls if record["type"] == "tool_call" else results
         if record["call_id"] not in lookup:
@@ -269,6 +377,16 @@ def history_import_fields(records: list[dict], *, target_turn: int, source_id: s
         original_call = next((r for r in sources if r["type"] == "tool_call"
                               and r["call_id"] == call_id), None)
         uncertain = result["outcome"] == "uncertain" and result["result"] is None
+        if isinstance(result["result"], dict) and result["result"].get("error") == "not_started":
+            from ..domain_api.errors import not_started_summary
+            from ..domain_api.invocation_channel import binding_for, execution_id
+            seal = admission_seal_for(records, target_turn)
+            if (original_call is not None or seal is None or result["outcome"] != "cancelled"
+                    or _snapshot_bytes(result["result"]) != _snapshot_bytes(not_started_summary())
+                    or execution_id(binding_for(seal["scope"], call_id)) in seal["admitted"]):
+                raise ValueError("not-started result lacks closed admission evidence")
+            exclusion_seal = next(r for r in sources if r["type"] == "admission_seal")
+            continue
         if not (original_call is not None and uncertain) and not _captured_result(result, captures):
             raise ValueError("imported result has no captured terminal source")
         if original_call is not None and not uncertain:
@@ -291,6 +409,8 @@ def history_import_fields(records: list[dict], *, target_turn: int, source_id: s
     fields = {"version": 1, "target_turn": target_turn, "source_id": source_id,
               "entries": clean, "capture_sequences": sequences, "through_seq": through_seq,
               "refines": refinements, "source_records": [_source_ref(r) for r in sources]}
+    if exclusion_seal is not None:
+        fields["admission_seal"] = _source_ref(exclusion_seal)
     return {**fields, "reconciliation_digest": history_digest(fields)}
 
 
@@ -456,7 +576,7 @@ def private_segment(*, provider: str, runtime: str, wire_format: str, source_id:
 
 
 def _turn_sources(records: list[dict], turn: int) -> list[dict]:
-    kinds = {"user", "launch", "tool_call", "tool_result", "native_tool_start", "end"}
+    kinds = {"user", "launch", "tool_call", "tool_result", "native_tool_start", "admission_seal", "end"}
     return [record for record in records
             if (record["type"] in kinds and record["turn"] == turn)
             or (record["type"] == "private_segment" and record.get("source_turn", record["turn"]) == turn)

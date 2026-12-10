@@ -215,10 +215,13 @@ class Store:
         The import is evidence, not an attestation of completeness. A subsequent
         attestation must bind the effective projection and this source record.
         """
-        from .context import history_import_fields, public_entry
+        from .context import admission_seal_for, history_import_fields, public_entry, public_history
         entries = list(entries)
         sequences, refinements = list(capture_sequences), list(refines)
         with self._log(conversation_id) as (log, saved):
+            seal = admission_seal_for(saved, target_turn)
+            if seal is not None and seal["scope"]["conversation_id"] != conversation_id:
+                raise ValueError("admission seal belongs to another conversation")
             for record in saved:
                 if record["type"] != "history_import" or record["target_turn"] != target_turn:
                     continue
@@ -226,6 +229,7 @@ class Store:
                 if (record["source_id"] == source_id and record["entries"] == normalized
                         and record["capture_sequences"] == sequences and record["refines"] == refinements
                         and all(entry.get("turn", target_turn) == target_turn for entry in entries)):
+                    public_history(saved)
                     return record
                 raise ValueError("conflicting public history import")
             fields = history_import_fields(saved, target_turn=target_turn, source_id=source_id,
