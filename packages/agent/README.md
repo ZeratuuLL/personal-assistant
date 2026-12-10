@@ -79,9 +79,9 @@ An API turn without an enrolled key ends with `API key required` before sending
 anything to the provider. An API authentication refusal ends with
 `API key rejected`; other provider errors retain their own failure meaning.
 Enroll or replace the key, then send a new message in the same chat; the server
-does not need a restart. API catalogs remain available without a key. OpenAI
-and Anthropic live behavior remains unverified pending enrollment and actual
-provider tests; catalog entries and local tests are not live verification.
+does not need a restart. API catalogs remain available without a key. Saved
+status, catalog entries and local tests do not establish that a provider accepts
+the key or that a task works end to end; verify these with a live request.
 
 ## 1. Start the server (shell A)
 
