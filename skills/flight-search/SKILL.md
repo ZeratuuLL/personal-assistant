@@ -30,6 +30,10 @@ and the airlines' chosen-outbound/return-selection flow are unsupported. Its
 round-trip options are complete paired offers; keep each offer's segments and
 price scope together in the existing itinerary/fare presentation.
 
+Preserve booking links unchanged and treat them as opaque. Do not decode or
+interpret their contents to infer fare types or conditions; report those only
+when returned explicitly by the tool.
+
 ## Search choices and filters
 
 Default to standard economy, including cheap-flight requests: set
@@ -144,13 +148,18 @@ their backend's supported account-switching path; Alaska refuses an account
 mismatch. The assistant does not change accounts or bindings itself. Respect
 Remember me preferences; do not change browser/profile settings to repair a task.
 
+Expedia can retrieve verification codes privately from an existing matching
+Gmail connection. Code retrieval and submission remain backend-owned.
+
 Relay actual pushed readiness promptly. The same request verifies the account
 and resumes after human completion; there is no extra finished acknowledgement
 or model-created login loop. Passwords and verification codes stay in the
 backend-owned login interface; never request them in chat.
 A closed challenge cannot be resumed.
 
-Human login lasts 10 minutes from its first prompt. Relay `LOGIN_TIMEOUT` and
+For airline sources, human login lasts 10 minutes from its first prompt.
+Expedia uses one ten-minute verification window, including automatic mail
+retrieval. Relay `LOGIN_TIMEOUT` and
 wait for renewed human availability before another attempt. Never retry
 automatically, submit alternate credentials or open enrollment.
 

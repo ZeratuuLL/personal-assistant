@@ -34,6 +34,8 @@ Adapted files and changes:
     - Added the documented price.amount_total_inclusive for stays.
     - Price, currency, tax, fee and deeplink_url fields of stay and flight
       results are optional and nullable.
+    - Flight offer_id and segment carrier are optional because observed
+      responses omit them.
 
   src/errors.ts (from src/errors.ts)
     - Replaced the provider-message error and model-facing text with an

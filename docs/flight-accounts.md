@@ -119,8 +119,20 @@ it makes no Expedia request. Re-enrolling the same contact preserves saved
 access. Hotel and flight searches share this profile.
 
 The normal search owns provider verification. If recovery is needed, it sends
-one verification email per invocation, presents the private code dialog through
-the existing request's readiness event, verifies the returned tenant identity,
-and resumes that search. The request has one absolute ten-minute human window;
-the provider's code-expiry rules still apply within it. Cancellation or timeout
-ends that attempt, and another invocation requires renewed human availability.
+one verification email per invocation. It first tries to retrieve the code
+privately through an existing [Google connection](google-workspace.md) whose
+verified Gmail mailbox matches the configured contact. This does not create a
+Google connection or select an account by a similarly named profile. Codes stay
+inside the backend.
+
+Automatic retrieval polls for up to 45 seconds within the same ten-minute
+verification window, which starts when Expedia accepts the code request. If the mailbox or
+message is unavailable, unreadable or ambiguous, the search requests the private
+code dialog through its readiness event, using the remaining window. Successful
+verification checks the returned tenant identity, saves access and resumes that
+search. Valid saved access does not read email or request another code.
+
+The provider's code-expiry rules still apply. Cancellation or timeout ends the
+attempt; a later attempt needing human verification requires renewed human
+availability. A failed or uncertain helper shutdown ends the attempt rather
+than continuing verification.

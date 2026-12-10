@@ -55,8 +55,8 @@ the transaction, including access verification and recovery. If that helper
 exits unexpectedly, the transaction fails; a surviving client cannot save a late result.
 Credential updates recheck the contact and generation before saving.
 Saved bearer access must pass provider identity verification before use. Eligible
-recovery belongs to the pending search; necessary human verification completes
-there before the original search resumes. Cancellation or failed identity proof
+recovery belongs to the pending search; automatic or necessary human verification
+completes there before the original search resumes. Cancellation or failed identity proof
 must prevent later verification, persistence or content dispatch.
 
 Never put contacts, codes or tokens in command arguments, ordinary results,
@@ -79,6 +79,41 @@ deadline; further prompts consume the remaining window. Entered values use a
 private pipe. Cancellation or timeout kills and reaps the owned dialog process
 group and ignores late answers. The access coordinator owns readiness events.
 
+### Automatic email verification
+
+Valid verified access does not read a mailbox. Recovery captures the message
+freshness boundary before its single signup request. Once Expedia accepts that
+request, one absolute 600-second verification window covers automatic retrieval
+and any native fallback. Automatic polling has a 45-second budget within that
+window, with five-second abortable pauses only while mail is not yet available.
+Neither polling nor fallback resets the deadline.
+
+`src/mail-code.ts` provides `proveMailbox`, `describeCodeMail` and `findCode`
+through a private Python helper. The configured contact must select exactly one
+existing Google binding, and the existing Google session callback proves the
+mailbox identity before reading mail. The helper uses the existing read-only
+Gmail grant. It accepts only complete, unambiguous messages from
+`expedia@eg.expedia.com` with the matching recipient and request freshness,
+and extracts the observed unique six-digit code from the decoded body.
+`findCode` performs one lookup; the recovery coordinator owns bounded polling.
+`describeCodeMail` reports structural facts for maintenance without returning
+message content or codes.
+
+Each helper call is bounded by 20 seconds and the remaining caller deadline.
+Input and replies use private pipes; contact, code, body and token never enter
+model-facing tool results, diagnostics or command arguments. Cooperative shutdown
+has a five-second grace period, then TERM has another five seconds before
+KILL and reaping. Escalation or unconfirmed cleanup is terminal.
+
+Unavailable, unmatched, login-required, ambiguous or unreadable mail falls back
+to `askCode` within the same remaining window. A confirmed local lookup timeout
+can also fall back; request cancellation cannot. An automatically found code is
+submitted once. Only the existing eligible verification-rejected response with
+attempts remaining permits native fallback; it never causes another signup or
+mail polling loop. A successful automatic verification needs no native dialog
+or human-readiness event. Provider expiry, locking, refusal, quotas, network
+failure and uncertain cleanup remain terminal.
+
 ## Source boundaries
 
 Preserve the service's currencies, price basis, fee coverage, missing fields and
@@ -100,6 +135,8 @@ node --import tsx --test packages/expedia/test/client.test.ts
 node --import tsx --test packages/expedia/test/credential-store.test.ts
 uv run python -m unittest packages.expedia.test_keychain_helper
 node --import tsx --test packages/expedia/test/prompt.test.ts
+node --import tsx --test --test-timeout=30000 packages/expedia/test/mail-code.test.ts
+uv run --frozen python -m unittest packages.google_workspace.test_expedia_code
 ```
 
 The protocol checks do not contact Expedia or establish working access. Real

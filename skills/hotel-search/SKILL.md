@@ -69,6 +69,10 @@ verification. Relay pushed readiness. It verifies and resumes the existing reque
 without an extra finished acknowledgement. Do not start separate authentication,
 installation or diagnostic operations.
 
+Expedia can retrieve verification codes privately from an existing matching
+Gmail connection. Code retrieval and submission remain backend-owned and use
+the same ten-minute verification window.
+
 After `LOGIN_TIMEOUT`, relay that human login is still needed and the attempt
 timed out after 10 minutes. Do not retry automatically; wait for renewed human
 availability. Keep identity, connection failures and page timeouts distinct.
