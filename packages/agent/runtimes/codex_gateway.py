@@ -1,0 +1,462 @@
+"""Unregistered Codex model transport: one native request, one pinned origin.
+
+Headers exist only during forwarding. Captures contain provider bodies and owned
+context, never authentication. Executable frames wait for durable source capture.
+"""
+import copy
+import gzip
+import hmac
+import http.client
+import http.server
+import json
+import os
+import re
+import secrets
+import shutil
+import socket
+import threading
+import time
+import uuid
+import zlib
+from urllib.parse import urlsplit
+
+from ...domain_api import invocation_channel, invoke
+from ..api import wire
+from ..context import NativeHistoryUnavailable, history_digest
+from .codex_journal import CodexJournal
+from .native_gateway import NativeGateway, WRITE_TIMEOUT_SECONDS
+from .native_protocol import NativeProtocolError
+
+MODEL_TOKEN_ENV = "PA_CODEX_MODEL_TOKEN"
+MODEL_HEADER = "x-pa-native"
+
+
+def call_item(item, names, *, complete):
+    if (not isinstance(item, dict) or item.get("type") != "function_call"
+            or set(item)-{"type", "id", "status", "call_id", "name", "arguments", "namespace"}
+            or item.get("name") not in names or item.get("namespace") is not None
+            or not isinstance(item.get("id"), str) or not item["id"]
+            or not isinstance(item.get("call_id"), str) or not item["call_id"]
+            or not isinstance(item.get("arguments"), str)):
+        raise NativeProtocolError()
+    if complete:
+        try:
+            arguments = wire.decode_json(item["arguments"])
+        except (ValueError, wire.ProviderError) as error:
+            raise NativeProtocolError() from error
+        if item.get("status") != "completed" or not isinstance(arguments, dict):
+            raise NativeProtocolError()
+        return {"call_id": item["call_id"], "name": item["name"], "arguments": arguments}
+
+
+def checked_output(output, names):
+    if not isinstance(output, list):
+        raise NativeProtocolError()
+    calls, ids = [], set()
+    for item in output:
+        if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item['id'] or item["id"] in ids:
+            raise NativeProtocolError()
+        ids.add(item["id"])
+        kind = item.get("type")
+        if kind == "function_call":
+            calls.append(call_item(item, names, complete=True))
+        elif kind == "message":
+            if (set(item)-{"type", "id", "status", "role", "content", "phase"}
+                    or item.get("role") != "assistant" or item.get("status") != "completed"
+                    or not isinstance(item.get("content"), list)):
+                raise NativeProtocolError()
+            for block in item["content"]:
+                field = "text" if block.get("type") == "output_text" else "refusal"
+                if (block.get("type") not in ("output_text", "refusal")
+                        or set(block)-{"type", field, "annotations", "logprobs"}
+                        or not isinstance(block.get(field), str)):
+                    raise NativeProtocolError()
+        elif kind == "reasoning":
+            if (set(item)-{"type", "id", "summary", "content", "encrypted_content", "status"}
+                    or not isinstance(item.get("summary"), list)
+                    or "encrypted_content" in item and not isinstance(item["encrypted_content"], str)):
+                raise NativeProtocolError()
+        else:
+            raise NativeProtocolError()
+    if len({call["call_id"] for call in calls}) != len(calls):
+        raise NativeProtocolError()
+    return calls
+
+
+class CodexResponseStream:
+    """Pass incremental text; hold every executable frame until capture succeeds."""
+    def __init__(self, names, model, capture, admit, check_calls=lambda calls: None):
+        self.names, self.model, self.capture, self.admit = names, model, capture, admit
+        self.buffer, self.held = b"", []
+        self.holding = self.finished = False
+        self.started, self.done, self.arguments = {}, {}, {}
+        self.response_id = None
+        self.check_calls = check_calls
+
+    def feed(self, chunk):
+        self.buffer += chunk
+        emitted = []
+        while boundary := re.search(br"\r?\n\r?\n", self.buffer):
+            raw, self.buffer = self.buffer[:boundary.start()], self.buffer[boundary.end():]
+            data = b"\n".join(line[5:].lstrip() for line in raw.splitlines() if line.startswith(b"data:"))
+            if not data:
+                continue
+            if data == b"[DONE]" and self.finished:
+                continue
+            if self.finished:
+                raise NativeProtocolError()
+            event = json.loads(data)
+            kind = event.get("type")
+            if kind in ("response.created", "response.in_progress"):
+                response = event["response"]
+                if response.get("output") != [] or not isinstance(response.get("id"), str):
+                    raise NativeProtocolError()
+                if self.response_id not in (None, response["id"]):
+                    raise NativeProtocolError()
+                self.response_id = response["id"]
+            elif kind in ("response.output_item.added", "response.output_item.done"):
+                index, item = event["output_index"], event["item"]
+                if type(index) is not int or index < 0:
+                    raise NativeProtocolError()
+                if item.get("type") == "function_call":
+                    call_item(item, self.names, complete=kind.endswith("done"))
+                    self.holding = True
+                elif item.get("type") not in ("message", "reasoning"):
+                    raise NativeProtocolError()
+                else:
+                    checked_output([{**item,'status':'completed'}],self.names)
+                if kind.endswith("added"):
+                    if index in self.started:
+                        raise NativeProtocolError()
+                    self.started[index] = copy.deepcopy(item)
+                    self.arguments[index] = item.get("arguments", "")
+                else:
+                    initial = self.started.get(index)
+                    if not initial or index in self.done or any(item.get(k) != initial.get(k)
+                            for k in ("type", "id", "call_id", "name", "namespace", "role")):
+                        raise NativeProtocolError()
+                    checked_output([item], self.names)
+                    if item["type"] == "function_call" and item["arguments"] != self.arguments[index]:
+                        raise NativeProtocolError()
+                    self.done[index] = copy.deepcopy(item)
+            elif kind in ("response.function_call_arguments.delta", "response.function_call_arguments.done"):
+                index = event["output_index"]
+                item = self.started.get(index, {})
+                if item.get("type") != "function_call" or item.get("id") != event["item_id"] or index in self.done:
+                    raise NativeProtocolError()
+                if kind.endswith("delta"):
+                    if not isinstance(event["delta"], str):
+                        raise NativeProtocolError()
+                    self.arguments[index] += event["delta"]
+                elif event["arguments"] != self.arguments[index]:
+                    raise NativeProtocolError()
+            elif kind in ("response.output_text.delta", "response.output_text.done", "response.refusal.delta",
+                          "response.refusal.done", "response.content_part.added", "response.content_part.done",
+                          "response.reasoning_summary_part.added", "response.reasoning_summary_part.done",
+                          "response.reasoning_summary_text.delta", "response.reasoning_summary_text.done"):
+                item = self.started.get(event["output_index"], {})
+                expected = "reasoning" if ".reasoning_" in kind else "message"
+                if item.get("type") != expected or item.get("id") != event["item_id"]:
+                    raise NativeProtocolError()
+                if "part" in event and event["part"].get("type") not in ("output_text", "refusal", "summary_text"):
+                    raise NativeProtocolError()
+            elif kind == "response.completed":
+                response = event["response"]
+                if (response.get("id") != self.response_id or response.get("model") != self.model
+                        or response.get("status") != "completed"
+                        or response.get("output") != [self.done[i] for i in sorted(self.done)]
+                        or set(self.started) != set(self.done)):
+                    raise NativeProtocolError()
+                calls = checked_output(response["output"], self.names)
+                self.check_calls(calls)
+                self.capture(copy.deepcopy(response))
+                self.admit(calls)
+                self.finished = True
+            else:
+                # Includes server-hosted exec/computer/custom/collaboration forms.
+                raise NativeProtocolError()
+            frame = raw + b"\n\n"
+            if self.holding:
+                self.held.append(frame)
+                if self.finished:
+                    emitted.extend(self.held); self.held = []
+            else:
+                emitted.append(frame)
+        return emitted
+
+    def finish(self):
+        if self.buffer.strip() or not self.finished:
+            raise NativeProtocolError()
+
+
+class CodexGateway(NativeGateway):
+    """Reuse only the reviewed socket cancellation/drain implementation."""
+    def __init__(self, context, *, upstream, selected_model, policy, context_update, account_binding=None):
+        endpoint = urlsplit(upstream)
+        if (context.native_services is None or endpoint.scheme not in ("https", "http")
+                or not endpoint.hostname or endpoint.username or endpoint.password or endpoint.query or endpoint.fragment
+                or endpoint.scheme == "http" and endpoint.hostname not in ("127.0.0.1", "localhost")):
+            raise NativeHistoryUnavailable()
+        self.endpoint, self.context = endpoint, context
+        config = context.native_services.invocation_env
+        scope = invocation_channel.checked_scope(json.loads(config[invocation_channel.SCOPE_ENV]))
+        if scope["conversation_id"] != context.conversation_id or scope["turn"] != context.turn:
+            raise NativeHistoryUnavailable()
+        self.client = invocation_channel.Client(config[invocation_channel.ADDRESS_ENV],
+            config[invocation_channel.TOKEN_ENV], scope)
+        self.registry = invoke.Registry()
+        self.names = frozenset((*self.registry.bindings, invoke.EXPAND_SKILL_DETAILS))
+        self.journal = CodexJournal(context.native_services, turn=context.turn, selected_model=selected_model,
+            policy=policy, context_update=context_update, origin=endpoint.geturl().rstrip("/"), scope=scope,
+            account_binding=account_binding)
+        self._token = secrets.token_urlsafe(32)
+        self._lock = threading.RLock()
+        self._pending, self._seen_calls = {}, set()
+        self._calls, self._connections, self._streams = set(), set(), set()
+        self._clients, self._connectors = set(), set()
+        self._closed_event = threading.Event()
+        self._closing = self.failed = self._inflight = False
+        self._stopping = False
+        self.failure_code = None
+        self._captured_response_count = self.originated_requests = self.forwarded_requests = 0
+        self._root = context.private_dir / ("codex-"+uuid.uuid4().hex)
+        self._root.mkdir(parents=True, mode=0o700)
+        self._fragments = context.private_dir / "native-captures" / context.conversation_id / str(context.turn)
+        self._fragments.mkdir(parents=True, mode=0o700, exist_ok=True)
+        owner = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def setup(self):
+                super().setup(); self.connection.settimeout(5)
+                with owner._lock:
+                    owner._clients.add(self.connection)
+
+            def finish(self):
+                try:
+                    super().finish()
+                finally:
+                    with owner._lock:
+                        owner._clients.discard(self.connection)
+
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                try:
+                    if (self.path != "/v1/responses"
+                            or not hmac.compare_digest(self.headers.get(MODEL_HEADER, ""), owner._token)):
+                        raise NativeProtocolError()
+                    raw = self.rfile.read(int(self.headers["Content-Length"]))
+                    encoding = self.headers.get("Content-Encoding", "identity")
+                    if encoding == "gzip":
+                        raw = gzip.decompress(raw)
+                    elif encoding != "identity":
+                        raise NativeProtocolError()
+                    with owner._lock:
+                        if owner._closing or owner._stopping or owner.failed or owner._inflight:
+                            raise NativeProtocolError()
+                        owner.originated_requests += 1
+                        body = owner.journal.assemble(json.loads(raw))
+                        owner._inflight = True
+                    try:
+                        owner.journal.admit()
+                        owner._forward(self, wire.encoded(body).encode())
+                    finally:
+                        with owner._lock:
+                            owner._inflight = False
+                except Exception as error:
+                    owner.failed = True
+                    owner.failure_code = 'session_unavailable' if isinstance(error,NativeHistoryUnavailable) else 'runtime_failed'
+                    if not getattr(self, "response_started", False):
+                        try:
+                            payload = b'{"error":{"message":"Assistant request unavailable","type":"permission_error"}}'
+                            self.send_response(403); self.send_header("Content-Length", str(len(payload)))
+                            self.end_headers(); self.wfile.write(payload)
+                        except OSError:
+                            pass
+                    self.close_connection = True
+
+        self._server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._server.daemon_threads = False
+        self.address = "http://127.0.0.1:"+str(self._server.server_port)
+        self._thread = threading.Thread(target=lambda:self._server.serve_forever(poll_interval=0.05), daemon=True)
+        self._thread.start()
+
+    def _check_calls(self, calls):
+        with self._lock:
+            historical = {e["call_id"] for e in self.journal.public if e["type"] == "tool_call"}
+            if (historical | self._seen_calls).intersection(c["call_id"] for c in calls):
+                raise NativeProtocolError()
+
+    def _admit(self, calls):
+        with self._lock:
+            if self._closing or self._stopping:
+                raise NativeProtocolError()
+            self._check_calls(calls)
+            for call in calls:
+                self._seen_calls.add(call["call_id"])
+                self._pending[call["call_id"]] = copy.deepcopy(call)
+
+    def stop_admission(self):
+        with self._lock:
+            self._stopping = self.failed = True
+
+    def _invoke(self, request):
+        with self._lock:
+            if (self._closing or self._stopping or self.failed
+                    or history_digest(self._pending.get(request['call_id'])) != history_digest(request)):
+                raise NativeProtocolError()
+            call = self.client.begin(request['name'],request['arguments'],request['call_id'])
+            self._calls.add(call)
+        try:
+            result = call.wait()
+            matches = [e for e in self.journal.inspect().current_exchange
+                       if e['type']=='tool_result' and e['call_id']==request['call_id']]
+            if len(matches)!=1 or matches[0]['result']!=result:
+                raise NativeHistoryUnavailable()
+            return {'result':wire.result_text(matches[0])}
+        finally:
+            with self._lock:self._calls.discard(call)
+
+    def invoke(self, params):
+        required = {"threadId", "turnId", "callId", "tool", "arguments"}
+        if (not isinstance(params, dict) or not required <= set(params)
+                or set(params)-required-{"namespace", "supportedResultFormat"}
+                or params.get("namespace") is not None
+                or params["threadId"] != self.journal.thread_id or params["turnId"] != self.journal.turn_id):
+            raise NativeProtocolError()
+        answer = self._invoke({"call_id": params["callId"], "name": params["tool"], "arguments": params["arguments"]})
+        results = [e for e in self.journal.inspect().current_exchange
+                   if e["type"] == "tool_result" and e["call_id"] == params["callId"]]
+        if len(results) != 1:
+            raise NativeHistoryUnavailable()
+        return {"contentItems": [{"type": "inputText", "text": answer["result"]}],
+                "success": results[0]["outcome"] == "completed"}
+
+    def _forward(self, handler, raw):
+        endpoint = self.endpoint
+        cls = http.client.HTTPSConnection if endpoint.scheme == "https" else http.client.HTTPConnection
+        conn = cls(endpoint.hostname, endpoint.port, timeout=5); conn.auto_open = 0
+        with self._lock:
+            if self._closing:
+                raise NativeProtocolError()
+            self._connections.add(conn)
+        # Neither native auth nor private gateway authorization is persisted.
+        headers = {k:v for k,v in handler.headers.items() if k.lower() not in
+            ("host", "content-length", "content-encoding", "connection", MODEL_HEADER)}
+        response = response_socket = None
+        try:
+            self._connect(conn)
+            with self._lock:
+                if self._closing or conn.sock is None:
+                    raise NativeProtocolError()
+                conn.sock.setblocking(False)
+            deadline = time.monotonic()+WRITE_TIMEOUT_SECONDS
+            conn.send = lambda data:self._send(conn, data, deadline)
+            conn.request("POST", endpoint.path.rstrip("/")+"/responses", body=raw, headers=headers)
+            self.forwarded_requests += 1
+            with self._lock:
+                if self._closing or conn.sock is None:
+                    raise NativeProtocolError()
+                conn.sock.settimeout(60)
+            response = conn.getresponse()
+            response_socket = socket.socket(fileno=os.dup(response.fileno()))
+            with self._lock:
+                if self._closing:
+                    raise NativeProtocolError()
+                self._streams.add(response_socket)
+            if 300 <= response.status < 400:
+                raise NativeProtocolError()
+            if response.status != 200:
+                payload = response.read()
+                handler.send_response(response.status)
+                for key,value in response.getheaders():
+                    if key.lower() not in ('content-length','connection','transfer-encoding'):
+                        handler.send_header(key,value)
+                handler.send_header("Content-Length", str(len(payload)))
+                handler.end_headers(); handler.response_started = True
+                handler.wfile.write(payload); self.failed = True
+                return
+            if "text/event-stream" not in response.getheader("Content-Type", ""):
+                raise NativeProtocolError()
+            encoding = response.getheader("Content-Encoding", "identity")
+            if encoding not in ("gzip", "identity"):
+                raise NativeProtocolError()
+            decompressor = zlib.decompressobj(16+zlib.MAX_WBITS) if encoding == "gzip" else None
+            stream = CodexResponseStream(self.names, self.journal.model, self.journal.capture, self._admit, self._check_calls)
+            handler.send_response(200)
+            for key,value in response.getheaders():
+                if key.lower() not in ('content-length','content-encoding','connection','transfer-encoding'):
+                    handler.send_header(key,value)
+            handler.end_headers(); handler.response_started = True
+            fragment = self._fragments / (uuid.uuid4().hex+".sse")
+            completed_frames = []
+            with os.fdopen(os.open(fragment, os.O_WRONLY|os.O_CREAT|os.O_EXCL, 0o600), "wb") as saved:
+                while chunk := response.read1(65536):
+                    if decompressor is not None:
+                        chunk = decompressor.decompress(chunk)
+                    saved.write(chunk); saved.flush()
+                    frames = stream.feed(chunk) if not stream.finished else []
+                    if stream.finished and decompressor is not None:
+                        # Do not release completion/executable frames before
+                        # gzip integrity is established, even with a split trailer.
+                        completed_frames.extend(frames)
+                        frames = []
+                    for frame in frames:
+                        handler.wfile.write(frame); handler.wfile.flush()
+                    if stream.finished and (decompressor is None or decompressor.eof):
+                        stream.finish()
+                        for frame in completed_frames:
+                            handler.wfile.write(frame); handler.wfile.flush()
+                        self._captured_response_count += 1
+                        break
+                if decompressor is not None and not decompressor.eof:
+                    raise NativeProtocolError()
+                os.fsync(saved.fileno())
+            stream.finish()
+        finally:
+            if response is not None:
+                response.close()
+            if response_socket is not None:
+                response_socket.close()
+            conn.close()
+            with self._lock:
+                self._connections.discard(conn); self._streams.discard(response_socket)
+
+    def close(self):
+        with self._lock:
+            if self._closing:
+                return
+            self._closing = True
+            self._closed_event.set()
+            calls = list(self._calls)
+            streams = [*self._streams, *self._clients]
+            connections = list(self._connections)
+        for call in calls:
+            try:
+                call.cancel()
+            except invocation_channel.ChannelError:
+                self.failed = True
+        for sock in streams:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        for connection in connections:
+            try:
+                if connection.sock is not None:
+                    connection.sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            connection.close()
+        self._server.shutdown(); self._server.server_close(); self._thread.join()
+        deadline = time.monotonic()+5
+        while self._calls and time.monotonic() < deadline:
+            time.sleep(0.01)
+        drained = not self._calls
+        try:
+            self.journal.finish(complete=drained and not self.failed and self._captured_response_count > 0)
+        finally:
+            shutil.rmtree(self._root)
+        if not drained:
+            raise RuntimeError("Native invocation drain unavailable")
