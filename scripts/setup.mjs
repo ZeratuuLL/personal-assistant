@@ -44,16 +44,18 @@ export function setupOptions(argv) {
   return {credentials:argv.includes('--credentials'), maps:argv.includes('--maps')};
 }
 
-const mapsAuthorizeAgain = 'Run npm run setup -- --maps again and choose Always Allow in the macOS dialog.';
+export const SETUP_GUIDE = 'docs/setup.md';
+const mapsAuthorizeAgain = 'Run npm run setup again and choose Always Allow in the macOS dialog.';
 const mapsMessages = {
-  setup_required: 'No Google Maps key is enrolled on this device. Run bin/route-plan auth enroll in a terminal, then npm run setup -- --maps again.',
-  keychain_cancelled: 'Google Maps key authorization was cancelled at the macOS dialog. Run npm run setup -- --maps again when ready.',
+  setup_required: `No Google Maps key is enrolled on this device. Follow ${SETUP_GUIDE}: enroll it with bin/route-plan auth enroll in a terminal, then run npm run setup again.`,
+  keychain_cancelled: 'Google Maps key authorization was cancelled at the macOS dialog. Run npm run setup again when ready.',
   keychain_access_denied: 'macOS did not allow this device\'s runtime to read the saved Google Maps key. ' + mapsAuthorizeAgain,
   keychain_interaction_required: 'macOS approval for the saved Google Maps key did not complete, or the login Keychain is locked. Unlock it if needed. ' + mapsAuthorizeAgain,
-  keychain_unavailable: 'macOS Keychain is unavailable. Sign in to a macOS desktop session, then run npm run setup -- --maps again.',
-  keychain_invalid_item: 'The saved Google Maps key is unreadable. Replace it with bin/route-plan auth enroll in a terminal, then run npm run setup -- --maps.',
+  keychain_unavailable: 'macOS Keychain is unavailable. Sign in to a macOS desktop session, then run npm run setup again.',
+  keychain_invalid_item: 'The saved Google Maps key is unreadable. Replace it with bin/route-plan auth enroll in a terminal, then run npm run setup again.',
 };
-const mapsUnresolved = 'Google Maps key access could not be confirmed. Run bin/route-plan auth status in a terminal for the cause, then npm run setup -- --maps again.';
+const mapsUnresolved = `Google Maps key access could not be confirmed. Run bin/route-plan auth status in a terminal for the cause, then npm run setup again (see ${SETUP_GUIDE}).`;
+const mapsUnconfigured = `Google Maps is not configured on this device, so route and place tools are unavailable. To use them, follow ${SETUP_GUIDE}: enroll a key with bin/route-plan auth enroll, then run npm run setup again.`;
 
 function routePlanStatus(result) {
   try {
@@ -65,11 +67,13 @@ function routePlanStatus(result) {
 
 // Exported to verify the Maps stage without a real Keychain. Child output is
 // classified by its fixed status only; its messages never reach the terminal.
-export async function setupMaps({root, run, notify = message => console.log(message)}) {
+// Default setup reports a missing key as unconfigured; --maps (required) fails.
+export async function setupMaps({root, run, required = false, notify = message => console.log(message)}) {
   const routePlan = path.join(root, 'bin/route-plan');
   const check = async label => routePlanStatus(await run(label, routePlan, ['auth','status','--json'], {capture:true}));
   const first = await check('Check Google Maps key access');
   if (first.code === 'enrolled' && first.ok) return {status:'complete', message:'Google Maps key access is ready.'};
+  if (first.code === 'setup_required' && !required) return {status:'unconfigured', message:mapsUnconfigured};
   if (first.code !== 'keychain_access_denied' && first.code !== 'keychain_interaction_required') {
     return {status:'error', message:mapsMessages[first.code] ?? mapsUnresolved};
   }
@@ -100,7 +104,7 @@ export function assessConnectionPreparation(result) {
 
 async function main(argv) {
   if (argv.length === 1 && argv[0] === '--help') {
-    console.log('Repository setup: npm run setup [-- --credentials] [--maps]\nInstalls npm and uv dependencies and builds the browser extension. --credentials also validates and installs macOS Keychain support.\n--maps checks that this device\'s runtime can read the saved Google Maps key and, if macOS needs approval, asks once.\nAccount credential enrollment is a separate native step with explicit source/profile.');
+    console.log(`Repository setup: npm run setup [-- --credentials] [--maps]\nFirst-time guide: ${SETUP_GUIDE}\nInstalls npm and uv dependencies and builds the browser extension. On macOS it also checks that this device's runtime can read an enrolled Google Maps key and, if macOS needs approval, asks once; a missing key is reported as unconfigured.\n--credentials also validates and installs macOS Keychain support for airline and hotel sign-in.\n--maps makes the Google Maps check required: setup fails if no key is enrolled.\nAccount credential enrollment is a separate native step with explicit source/profile.`);
     return 0;
   }
   const options = setupOptions(argv);
@@ -117,6 +121,9 @@ async function main(argv) {
   if (Number(process.versions.node.split('.')[0]) < 22) {
     console.error('Repository setup requires Node 22 or newer.'); return 2;
   }
+  console.log(`First-time setup guide: ${SETUP_GUIDE}`);
+  // Maps access is device-local; Keychain support exists only on macOS.
+  const checkMaps = maps || process.platform === 'darwin';
   const home = os.userInfo().homedir;
   const node = fs.realpathSync(process.execPath);
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'personal-assistant-setup-'));
@@ -177,11 +184,11 @@ async function main(argv) {
     const connection = assessConnectionPreparation(await run('Prepare device-local saved connections',
       path.join(repository, 'bin/device-state'), ['migrate-slack'], {capture:true}));
     let mapsResult;
-    if (maps) {
-      try { mapsResult = await setupMaps({root:repository, run}); }
+    if (checkMaps) {
+      try { mapsResult = await setupMaps({root:repository, run, required:maps}); }
       catch {
-        mapsResult = {status:'error', message:interrupted ? 'Google Maps key setup was cancelled. Run npm run setup -- --maps again when ready.' :
-          'Google Maps key access could not be checked. Run npm run setup -- --maps again.'};
+        mapsResult = {status:'error', message:interrupted ? 'Google Maps key setup was cancelled. Run npm run setup again when ready.' :
+          'Google Maps key access could not be checked. Run npm run setup again.'};
       }
     }
     let exit = 0;

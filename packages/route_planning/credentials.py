@@ -15,13 +15,14 @@ from .models import RouteError
 SERVICE = "personal-assistant.routes.google"
 ACCOUNT = "default"
 ERR_NOT_FOUND = -25300
-AUTHORIZE_HINT = "Run npm run setup -- --maps (or bin/route-plan auth authorize) in a terminal and allow access in the macOS dialog."
+SETUP_GUIDE = "docs/setup.md"
+AUTHORIZE_HINT = f"Run npm run setup in a terminal (see {SETUP_GUIDE}) and allow access in the macOS dialog."
 _INTERACTION_LOCK = threading.RLock()
 
 
 def _status_error(status: int, operation: str) -> RouteError:
     if status == ERR_NOT_FOUND and operation in ("read", "authorize"):
-        return RouteError("setup_required", "No Google Maps API key is enrolled. Run bin/route-plan auth enroll in a terminal.")
+        return RouteError("setup_required", f"No Google Maps API key is enrolled on this device. Follow {SETUP_GUIDE}: run bin/route-plan auth enroll in a terminal, then npm run setup.")
     cancelled = ("Keychain authorization was cancelled; run bin/route-plan auth enroll when ready." if operation == "write" else
                  "Keychain authorization was cancelled at the macOS dialog. " + AUTHORIZE_HINT)
     errors = {

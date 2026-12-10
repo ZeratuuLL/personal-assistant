@@ -44,7 +44,10 @@ test('all independent installation steps finish before connection preparation',a
   ]);
 });
 
-function setupFixture(t:TestContext,{status=0,stdout=JSON.stringify({status:'complete'}),stderr='UNTRUSTED_CHILD_STDERR',buildStatus=0,mapsStatus='enrolled'}={}){
+// mapsStatus: the fake bin/route-plan's status for each successive call (the last one repeats).
+// platform: the platform setup.mjs observes; the default is the real one.
+function setupFixture(t:TestContext,{status=0,stdout=JSON.stringify({status:'complete'}),stderr='UNTRUSTED_CHILD_STDERR',buildStatus=0,
+  mapsStatus=['enrolled'] as string[]|string,platform=undefined as string|undefined}={}){
   // An ordinary working folder under the checkout's ignored .dev; the leaf must not already exist.
   const parent=path.resolve(import.meta.dirname,'../../../.dev/test-work/setup-interface');
   fs.mkdirSync(parent,{recursive:true});
@@ -61,9 +64,13 @@ function setupFixture(t:TestContext,{status=0,stdout=JSON.stringify({status:'com
   executable('fake-bin/uv','process.exitCode=0;');
   executable('packages/browser-extension/build.mjs',`process.exitCode=${buildStatus};`);
   executable('bin/device-state',`process.stderr.write(${JSON.stringify(stderr)});process.stdout.write(${JSON.stringify(stdout)});process.exitCode=${status};`);
-  executable('bin/route-plan',`process.stdout.write(JSON.stringify({schema_version:'route-plan.v1',status:${JSON.stringify(mapsStatus)},message:'UNTRUSTED_MAPS_OUTPUT'}));process.exitCode=${JSON.stringify(mapsStatus)}==='enrolled'?0:2;`);
+  const statuses=typeof mapsStatus==='string'?[mapsStatus]:mapsStatus, counter=path.join(root,'maps-calls');
+  executable('bin/route-plan',`const statuses=${JSON.stringify(statuses)};const index=fs.existsSync(${JSON.stringify(counter)})?Number(fs.readFileSync(${JSON.stringify(counter)},'utf8')):0;
+fs.writeFileSync(${JSON.stringify(counter)},String(index+1));const status=statuses[Math.min(index,statuses.length-1)];
+process.stdout.write(JSON.stringify({schema_version:'route-plan.v1',status,message:'UNTRUSTED_MAPS_OUTPUT'}));process.exitCode=['enrolled','authorized'].includes(status)?0:2;`);
+  const platformOverride=platform?['--import',`data:text/javascript,Object.defineProperty(process,"platform",{value:${JSON.stringify(platform)}})`]:[];
   return {
-    run:(...options:string[])=>spawnSync(process.execPath,[path.join(root,'scripts/setup.mjs'),...options],{encoding:'utf8',env:{...process.env,PATH:path.join(root,'fake-bin')+path.delimiter+process.env.PATH,TMPDIR:root}}),
+    run:(...options:string[])=>spawnSync(process.execPath,[...platformOverride,path.join(root,'scripts/setup.mjs'),...options],{encoding:'utf8',env:{...process.env,PATH:path.join(root,'fake-bin')+path.delimiter+process.env.PATH,TMPDIR:root}}),
     calls:()=>fs.readFileSync(log,'utf8').trim().split('\n').map(line=>JSON.parse(line)),
   };
 }
@@ -74,7 +81,8 @@ for(const [name,status,value,exit,message] of [
   ['conflict',1,{status:'error',message:'Conflicting Slack credentials. Existing files were preserved.'},1,/connection remains unresolved.*Conflicting Slack credentials/],
 ] as const){
   test(`setup ${name} result on ${status === 0 ? 'stdout' : 'stderr'} preserves finished installation and gives accurate connection status`,t=>{
-    const f=setupFixture(t,{status,...(status===0 ? {stdout:JSON.stringify(value)} : {stdout:'UNTRUSTED_CHILD_STDOUT',stderr:JSON.stringify(value)})});
+    // Slack-only behavior: a non-macOS platform has no default Maps stage.
+    const f=setupFixture(t,{platform:'linux',status,...(status===0 ? {stdout:JSON.stringify(value)} : {stdout:'UNTRUSTED_CHILD_STDOUT',stderr:JSON.stringify(value)})});
     const result=f.run();
     assert.equal(result.status,exit,result.stderr);
     assert.deepEqual(f.calls(),[['uv','--version'],['npm','ci'],['uv','sync','--frozen'],['build.mjs'],['device-state','migrate-slack']]);
@@ -140,21 +148,60 @@ test('setup options: --maps is independent of --credentials and unknown or repea
   for(const argv of [['--maps','--maps'],['--map'],['--maps','extra']])assert.equal(setupOptions(argv),undefined);
 });
 
-for(const [name,mapsStatus,exit,message] of [
-  ['ready','enrolled',0,/Google Maps key access is ready/],
-  ['missing key','setup_required',1,/Google Maps key setup is unresolved\. No Google Maps key is enrolled.*bin\/route-plan auth enroll.*npm run setup -- --maps/],
-  ['unavailable Keychain','keychain_unavailable',1,/Google Maps key setup is unresolved.*macOS Keychain is unavailable/],
+const installed=[['uv','--version'],['npm','ci'],['uv','sync','--frozen'],['build.mjs'],['device-state','migrate-slack']];
+const statusCall=['route-plan','auth','status','--json'], authorizeCall=['route-plan','auth','authorize','--json'];
+// Plain setup and --maps on macOS (simulated where needed), with no credential install steps.
+for(const [name,options,mapsStatus,exit,calls,message] of [
+  ['default, ready: no dialog',[],['enrolled'],0,[statusCall],/Google Maps key access is ready/],
+  ['default, denied: consent then a fresh check',[],['keychain_access_denied','authorized','enrolled'],0,[statusCall,authorizeCall,statusCall],
+    /macOS will ask once[\s\S]*Always Allow[\s\S]*authorized and verified without a prompt/],
+  ['default, missing key: unconfigured, never enrolled',[],['setup_required'],0,[statusCall],
+    /Google Maps is not configured on this device[\s\S]*docs\/setup\.md[\s\S]*bin\/route-plan auth enroll/],
+  ['default, cancelled consent',[],['keychain_interaction_required','keychain_cancelled'],1,[statusCall,authorizeCall],
+    /Google Maps key setup is unresolved\. [^\n]*cancelled at the macOS dialog\. Run npm run setup again/],
+  ['default, fresh check still denied',[],['keychain_access_denied','authorized','keychain_access_denied'],1,[statusCall,authorizeCall,statusCall],
+    /Google Maps key setup is unresolved\. macOS approved one read, but a fresh prompt-free check still failed/],
+  ['default, unavailable Keychain',[],['keychain_unavailable'],1,[statusCall],/Google Maps key setup is unresolved\. macOS Keychain is unavailable/],
+  ['--maps, ready',['--maps'],['enrolled'],0,[statusCall],/Google Maps key access is ready/],
+  ['--maps, missing key fails',['--maps'],['setup_required'],1,[statusCall],
+    /Google Maps key setup is unresolved\. No Google Maps key is enrolled[\s\S]*docs\/setup\.md[\s\S]*bin\/route-plan auth enroll/],
 ] as const){
-  test(`setup --maps after installation (${name}) runs no credential install steps`,{skip:process.platform!=='darwin'},t=>{
-    const f=setupFixture(t,{mapsStatus});
-    const result=f.run('--maps');
-    assert.equal(result.status,exit,result.stderr);
-    assert.deepEqual(f.calls(),[['uv','--version'],['npm','ci'],['uv','sync','--frozen'],['build.mjs'],['device-state','migrate-slack'],['route-plan','auth','status','--json']]);
-    assert.match(result.stdout+result.stderr,message);
+  test(`setup on macOS: ${name}`,t=>{
+    const f=setupFixture(t,{platform:'darwin',mapsStatus:[...mapsStatus]});
+    const result=f.run(...options);
+    const output=result.stdout+result.stderr;
+    assert.equal(result.status,exit,output);
+    assert.deepEqual(f.calls(),[...installed,...calls]);
+    assert.match(output,message);
+    assert.match(output,/First-time setup guide: docs\/setup\.md/);
     assert.match(result.stdout,/Repository installation is complete/);
-    assert.doesNotMatch(result.stdout+result.stderr,/UNTRUSTED/);
+    assert.doesNotMatch(output,/UNTRUSTED|--maps/);
+    if(exit!==0||/not configured/.test(output))assert.doesNotMatch(output,/key access is ready|verified without a prompt/);
   });
 }
+
+test('setup off macOS: default skips Maps entirely; --maps and --credentials are refused before installation',t=>{
+  const f=setupFixture(t,{platform:'linux',mapsStatus:['keychain_access_denied']});
+  const result=f.run();
+  assert.equal(result.status,0,result.stderr);
+  assert.deepEqual(f.calls(),installed);
+  assert.doesNotMatch(result.stdout+result.stderr,/Google Maps/);
+  for(const [option,message] of [['--maps',/Google Maps key setup currently requires macOS/],['--credentials',/Credential setup currently requires macOS/]] as const){
+    const g=setupFixture(t,{platform:'linux'});
+    const refused=g.run(option);
+    assert.equal(refused.status,2);
+    assert.match(refused.stderr,message);
+    assert.throws(()=>g.calls(),/ENOENT/,'no setup step ran');
+  }
+});
+
+test('setup help names the guide, the automatic Maps check and both options',t=>{
+  const result=setupFixture(t).run('--help');
+  assert.equal(result.status,0);
+  assert.match(result.stdout,/First-time guide: docs\/setup\.md/);
+  assert.match(result.stdout,/On macOS it also checks[\s\S]*Google Maps key[\s\S]*unconfigured/);
+  assert.match(result.stdout,/--credentials[\s\S]*--maps makes the Google Maps check required/);
+});
 
 function mapsRun(...responses:Array<{code:number,status?:string,stdout?:string}>){
   const calls:Array<{label:string,args:string[]}>=[];
@@ -170,15 +217,16 @@ function mapsRun(...responses:Array<{code:number,status?:string,stdout?:string}>
 }
 const notices=()=>{const lines:string[]=[];return {lines,notify:(line:string)=>{lines.push(line);}};};
 
-test('Maps stage: readable key needs no dialog; a missing key fails with enrollment guidance and is never enrolled',async()=>{
-  for(const [status,code,expected] of [['enrolled',0,'complete'],['setup_required',2,'error']] as const){
+test('Maps stage: readable key needs no dialog; a missing key is unconfigured by default, an error when required, never enrolled',async()=>{
+  for(const [status,code,required,expected] of [['enrolled',0,false,'complete'],['enrolled',0,true,'complete'],
+    ['setup_required',2,false,'unconfigured'],['setup_required',2,true,'error']] as const){
     const f=mapsRun({code,status}), n=notices();
-    const result=await setupMaps({root:'/fixture',run:f.run,notify:n.notify});
+    const result=await setupMaps({root:'/fixture',run:f.run,required,notify:n.notify});
     assert.equal(result.status,expected);
     assert.deepEqual(f.calls.map(call=>call.args),[['auth','status','--json']]);
     assert.deepEqual(n.lines,[]);
-    assert.doesNotMatch(result.message,/UNTRUSTED|optional/);
-    if(expected==='error')assert.match(result.message,/bin\/route-plan auth enroll[\s\S]*npm run setup -- --maps/);
+    assert.doesNotMatch(result.message,/UNTRUSTED|optional|--maps/);
+    if(status==='setup_required')assert.match(result.message,/docs\/setup\.md[\s\S]*bin\/route-plan auth enroll[\s\S]*npm run setup/);
   }
 });
 
@@ -195,7 +243,7 @@ test('Maps stage: denied access gets one OS-dialog notice, authorization, then a
 
 test('Maps stage: cancelled, failed or unverified authorization is actionable and never complete',async()=>{
   const cases=[
-    {responses:[{code:2,status:'keychain_access_denied'},{code:2,status:'keychain_cancelled'}],message:/cancelled at the macOS dialog[\s\S]*npm run setup -- --maps/,steps:2},
+    {responses:[{code:2,status:'keychain_access_denied'},{code:2,status:'keychain_cancelled'}],message:/cancelled at the macOS dialog[\s\S]*npm run setup again/,steps:2},
     {responses:[{code:2,status:'keychain_access_denied'},{code:2,status:'keychain_access_denied'}],message:/did not allow[\s\S]*Always Allow/,steps:2},
     {responses:[{code:2,status:'keychain_access_denied'},{code:2,status:'internal_error'}],message:/could not be confirmed/,steps:2},
     {responses:[{code:2,status:'keychain_access_denied'},{code:0,status:'authorized'},{code:2,status:'keychain_interaction_required'}],message:/fresh prompt-free check still failed/,steps:3},
@@ -208,7 +256,7 @@ test('Maps stage: cancelled, failed or unverified authorization is actionable an
     const result=await setupMaps({root:'/fixture',run:f.run,notify:()=>{}});
     assert.equal(result.status,'error');
     assert.match(result.message,message);
-    assert.doesNotMatch(result.message,/UNTRUSTED/);
+    assert.doesNotMatch(result.message,/UNTRUSTED|--maps/);
     assert.equal(f.calls.length,steps);
   }
   const removed=mapsRun({code:2,status:'keychain_access_denied'},{code:2,status:'setup_required'});

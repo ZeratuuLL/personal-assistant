@@ -39,7 +39,7 @@ def parser():
     route.add_argument("--units", choices=["metric", "imperial"])
     auth = commands.add_parser("auth", help="Secure local API-key enrollment, status and runtime authorization.")
     auth.add_argument("action", choices=["status", "enroll", "authorize"],
-                      help="authorize: allow this device's runtime to read the existing key (one macOS dialog).")
+                      help="authorize (maintenance; npm run setup does this): allow this device's runtime to read the existing key (one macOS dialog).")
     auth.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     return p
 

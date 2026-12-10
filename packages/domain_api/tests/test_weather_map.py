@@ -76,8 +76,11 @@ class WeatherMapTest(unittest.TestCase):
                 self.assertEqual(code, result["error"])
                 self.assertNotIn("Utility text", str(result))
                 self.assertNotIn("Keychain Access", result["message"])
-                if code in ("keychain_access_denied", "keychain_interaction_required", "keychain_cancelled"):
-                    self.assertIn("npm run setup -- --maps", result["message"])
+                self.assertNotIn("--maps", result["message"])
+                self.assertNotIn("auth authorize", result["message"])
+                if code in ("keychain_access_denied", "keychain_interaction_required", "keychain_cancelled", "setup_required"):
+                    self.assertIn("npm run setup", result["message"])
+                    self.assertIn("docs/setup.md", result["message"])
 
 
 if __name__ == "__main__":

@@ -80,6 +80,7 @@ class CredentialsTests(unittest.TestCase):
         binding.read_status = credentials.ERR_NOT_FOUND
         error = self.assert_error("setup_required", credentials.get_key)
         self.assertIn("bin/route-plan auth enroll", error.message)
+        self.assertIn("docs/setup.md", error.message)
         self.assertTrue(binding.allowed)
 
     def test_distinct_native_denials(self):
@@ -90,8 +91,10 @@ class CredentialsTests(unittest.TestCase):
             binding.read_status = status
             error = self.assert_error(code, credentials.get_key)
             if status in (-25308, -25293, -128):
-                self.assertIn("npm run setup -- --maps", error.message)
-                self.assertIn("bin/route-plan auth authorize", error.message)
+                self.assertIn("npm run setup", error.message)
+                self.assertIn("docs/setup.md", error.message)
+                self.assertNotIn("--maps", error.message)
+                self.assertNotIn("auth authorize", error.message)
                 self.assertNotIn("auth enroll", error.message)
                 self.assertNotIn("Keychain Access", error.message)
             self.assertTrue(binding.allowed)
@@ -144,7 +147,8 @@ class CredentialsTests(unittest.TestCase):
             binding.read_status = status
             error = self.assert_error(code, credentials.authorize_existing)
             if status == -128:
-                self.assertIn("npm run setup -- --maps", error.message)
+                self.assertIn("npm run setup", error.message)
+                self.assertNotIn("--maps", error.message)
             self.assertFalse(binding.allowed)
             self.assertEqual(["interaction_allowed", "set_interaction", "read", "set_interaction"],
                              [event[0] for event in binding.events])
