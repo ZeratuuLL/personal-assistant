@@ -270,9 +270,11 @@ test('native mirror follows the Swift shared-connection checks', t => {
     fs.writeFileSync(file, original + ' '.repeat(32768)); assert.deepEqual(nativeConnectionCheck(root), {ok: false, failure: 'connection'});
     fs.writeFileSync(file, original);
     const settingsFile = path.join(root, 'hotel.json');
-    for (const value of [{version: 2, ...settings, extra: 1}, {version: 2, source: 'hilton', profile: 'personal'}, {version: 1, source: 'hilton', profile: 'personal', browserSubdir: 'browser'}, {version: 3, ...settings}, {version: 2, source: 'hotels', profile: 'Bad Name'}]) {
+    for (const value of [{version: 2, ...settings, extra: 1}, {version: 2, source: 'hilton', profile: 'personal'}, {version: 1, source: 'hilton', profile: 'personal', browserSubdir: 'browser'}, {version: 3, ...settings}, {version: 2, source: 'hotels', profile: 'Bad Name'}, {version: 2, source: 'hotels', profile: 'a..b'}]) {
         fs.writeFileSync(settingsFile, JSON.stringify(value)); assert.deepEqual(nativeConnectionCheck(root), {ok: false, failure: 'settings'}, JSON.stringify(value));
     }
+    // A profile alias may join its segments with single dots.
+    fs.writeFileSync(settingsFile, JSON.stringify({version: 2, source: 'hotels', profile: 'lifeng.wei'})); assert.deepEqual(nativeConnectionCheck(root, 'lifeng.wei'), {ok: true});
     fs.writeFileSync(settingsFile, JSON.stringify({version: 2, ...settings})); assert.deepEqual(nativeConnectionCheck(root, 'other'), {ok: false, failure: 'settings'});
     const alias = path.join(path.dirname(root), path.basename(root) + '-alias'); fs.symlinkSync(root, alias);
     t.after(() => fs.rmSync(alias, {force: true}));

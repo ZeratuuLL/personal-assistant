@@ -135,6 +135,17 @@ test('one legacy installation migrates in place and preserves its connection wit
   assert.ok(!JSON.stringify(result).includes(old.state.token));assert.equal((await setup(stateRoot)).changed,false);
  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
+test('a legacy installation under a dotted profile alias is read and migrated; a malformed alias is not a candidate',async()=>{
+ const {root,bundle,setup}=fixture();try{
+  const stateRoot=path.join(root,'state');fs.mkdirSync(stateRoot,{mode:0o700});
+  const old=await legacy(stateRoot,bundle,'lifeng.wei');
+  const malformed=path.join(stateRoot,'delta','a..b');fs.mkdirSync(malformed,{mode:0o700});fs.writeFileSync(path.join(malformed,'connection.json'),'broken',{mode:0o600});
+  assert.deepEqual(readConnection(stateRoot,'delta','lifeng.wei'),old.state);
+  assert.throws(()=>readConnection(stateRoot,'delta','a..b'),{code:'INVALID_INPUT'});
+  const result=await setup(stateRoot);assert.equal(result.migrated,true);assert.equal(result.extension,old.extension);
+  assert.equal(readDeviceConnection(stateRoot).extensionDirectory,'delta/lifeng.wei/extension');
+ }finally{fs.rmSync(root,{recursive:true,force:true});}
+});
 test('multiple legacy installations require explicit selection; corrupt legacy state is never skipped',async()=>{
  const {root,bundle,setup}=fixture();try{
   const stateRoot=path.join(root,'state');fs.mkdirSync(stateRoot,{mode:0o700});

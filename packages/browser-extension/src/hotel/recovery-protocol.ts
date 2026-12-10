@@ -1,4 +1,4 @@
-import {exactKeys} from '../protocol.js';
+import {exactKeys,validProfile} from '../protocol.js';
 import {validProof,type AccountProof} from '../account-protocol.js';
 import {hotelFailures,hotelAccountStages,type HotelAccountStage} from './protocol.js';
 
@@ -150,12 +150,12 @@ export function validMarriottRecoveryRequest(value:unknown):value is MarriottRec
 }
 export function validMarriottRecoveryOperation(value:unknown):value is MarriottRecoveryOperation {
  if(validMarriottRecoveryRequest(value))return true;
- return exactKeys(value,['action','source','profile','salt','automaticTimeoutMs'])&&value.action==='manual'&&value.source==='marriott'&&typeof value.profile==='string'&&/^[a-z0-9_-]{1,32}$/.test(value.profile)&&typeof value.salt==='string'&&/^[a-f0-9]{64}$/.test(value.salt)&&Number.isInteger(value.automaticTimeoutMs)&&Number(value.automaticTimeoutMs)>=1000&&Number(value.automaticTimeoutMs)<=80000;
+ return exactKeys(value,['action','source','profile','salt','automaticTimeoutMs'])&&value.action==='manual'&&value.source==='marriott'&&validProfile(value.profile)&&typeof value.salt==='string'&&/^[a-f0-9]{64}$/.test(value.salt)&&Number.isInteger(value.automaticTimeoutMs)&&Number(value.automaticTimeoutMs)>=1000&&Number(value.automaticTimeoutMs)<=80000;
 }
 export function validHotelRecoveryRequest(value:unknown):value is HotelRecoveryRequest {
  if(!value||typeof value!=='object'||Array.isArray(value))return false;
  const record=value as Record<string,unknown>,marriott=record.source==='marriott';
- if(!exactKeys(value,['action','source','profile',marriott?'salt':'expected','credential','automaticTimeoutMs'])||record.action!=='recover'||(!marriott&&record.source!=='hilton'&&record.source!=='ihg')||typeof record.profile!=='string'||!/^[a-z0-9_-]{1,32}$/.test(record.profile)||(marriott?(typeof record.salt!=='string'||!/^[a-f0-9]{64}$/.test(record.salt)):!validProof(record.expected)))return false;
+ if(!exactKeys(value,['action','source','profile',marriott?'salt':'expected','credential','automaticTimeoutMs'])||record.action!=='recover'||(!marriott&&record.source!=='hilton'&&record.source!=='ihg')||!validProfile(record.profile)||(marriott?(typeof record.salt!=='string'||!/^[a-f0-9]{64}$/.test(record.salt)):!validProof(record.expected)))return false;
  if(!Number.isInteger(record.automaticTimeoutMs)||Number(record.automaticTimeoutMs)<1000||Number(record.automaticTimeoutMs)>80000)return false;
  const c=record.credential;
  return exactKeys(c,['username','password'])&&typeof c.username==='string'&&c.username.length>0&&c.username.length<=1024&&typeof c.password==='string'&&c.password.length>0&&c.password.length<=4096;
@@ -180,7 +180,7 @@ export function validHotelRecoveryResult(value:unknown,source?:HotelRecoverySour
 
 // This matcher needs no credential or serialized request.
 export function recoveryResultMatchesRequest(value:unknown,scope:HotelRecoveryScope):value is HotelRecoveryResult {
- const validScope=/^[a-z0-9_-]{1,32}$/.test(scope.profile)&&(scope.source==='marriott'?/^[a-f0-9]{64}$/.test(scope.salt):validProof(scope.expected));
+ const validScope=validProfile(scope.profile)&&(scope.source==='marriott'?/^[a-f0-9]{64}$/.test(scope.salt):validProof(scope.expected));
 
  // Marriott response stages are valid only for a Marriott scope.
  return validScope&&validHotelRecoveryResult(value,scope.source)&&(scope.source==='marriott'||value.status==='authenticated'||!(marriottResponseStages as readonly string[]).includes(String(value.stage)))&&(value.status!=='authenticated'||(scope.source==='marriott'?value.proof.salt===scope.salt:value.proof.salt===scope.expected.salt&&value.proof.identityDigest===scope.expected.identityDigest));

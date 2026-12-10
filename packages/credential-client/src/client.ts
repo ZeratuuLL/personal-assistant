@@ -59,7 +59,8 @@ function validateAccessorInstall():void{
   if(!accessorPlistSupported(plist))throw new CredentialClientError('KEYCHAIN_ACCESSOR_UPDATE_REQUIRED');
 }
 export async function callCredentialAccessor(operation:AccessorOperation, source:string, profile:string, directory:string, onVerification?:()=>void, onEvidence?:(events:RecoveryEvent[])=>void, options:AccessorInvocationOptions={}):Promise<AccessorResult> {
-  if(!/^[a-z0-9_-]{1,32}$/.test(source)||!/^[a-z0-9_-]{1,32}$/.test(profile))throw new CredentialClientError('INVALID_INPUT');
+  // A profile alias may join its segments with single dots; a source name may not.
+  if(!/^[a-z0-9_-]{1,32}$/.test(source)||profile.length>32||!/^[a-z0-9_-]+(?:\.[a-z0-9_-]+)*$/.test(profile))throw new CredentialClientError('INVALID_INPUT');
   const args=accessorArguments(operation,source,profile,options);
   const expected=path.join(os.homedir(),'Library','Application Support','Personal Assistant','browser-profiles',source,profile);
   if(directory!==expected)throw new CredentialClientError('INVALID_INPUT');

@@ -20,7 +20,14 @@ func testNaming() {
     TestRun.check((try? Naming.validateSource("united", supported: ["united"])) == "united", "native accessor is source-agnostic")
     TestRun.expectFailure(.invalidInput, "malformed source") { _ = try Naming.validateSource("Alaska!", supported: alaskaOnly) }
     TestRun.expectFailure(.invalidInput, "malformed source syntax before membership") { _ = try Naming.validateSourceSyntax("Delta") }
-    TestRun.expectFailure(.invalidInput, "malformed profile") { _ = try Naming.validateProfile("../x") }
+    // Profile aliases alone may join name segments with single dots; 32 bytes in all.
+    let longest = String(repeating: "a", count: 15) + "." + String(repeating: "b", count: 16)
+    for profile in ["a", "lifeng_wei", "abc-123", "lifeng.wei", "a.b-c.d_e", longest] {
+        TestRun.check((try? Naming.validateProfile(profile)) == profile, "valid profile \(profile)")
+    }
+    for profile in ["", ".", "..", ".a", "a.", "a..b", "../x", "a/b", "A.b", "a.ä", "a b", "a\u{0}b", "a\n", "lifeng.wei\n", "a" + longest] {
+        TestRun.expectFailure(.invalidInput, "malformed profile \(profile.debugDescription)") { _ = try Naming.validateProfile(profile) }
+    }
 }
 
 func testParser() {
@@ -121,10 +128,13 @@ func testKeychainClassification() {
     let store = KeychainStore(source: "alaska", profile: "p")
     TestRun.check(store.service == "personal-assistant.credential" && store.account == "alaska/p", "service and account naming")
     TestRun.check((try? CredentialNamespace.decodeAccount("alaska/p"))?.source == "alaska", "account encoding roundtrip")
+    TestRun.check(KeychainStore(source: "alaska", profile: "lifeng.wei").account == "alaska/lifeng.wei", "dotted profile account naming")
+    let dotted = try? CredentialNamespace.decodeAccount("alaska/lifeng.wei")
+    TestRun.check(dotted?.source == "alaska" && dotted?.profile == "lifeng.wei", "dotted profile account roundtrip")
     TestRun.check(MigrationSupport.normalizeFreshVerification(.authorizationIncomplete) == .authorizationIncomplete, "fresh child authorization-incomplete passes through")
     TestRun.check(MigrationSupport.normalizeFreshVerification(.accessDenied) == .authorizationIncomplete, "legacy fresh-child access-denied normalizes")
     TestRun.check(MigrationSupport.normalizeFreshVerification(.enrolled) == .enrolled, "fresh child success passes through")
-    for account in ["alaska", "alaska/p/extra", "/p", "alaska/", "Alaska/p"] {
+    for account in ["alaska", "alaska/p/extra", "/p", "alaska/", "Alaska/p", "al.aska/p", "alaska/a..b"] {
         TestRun.expectFailure(.invalidInput, "invalid credential account \(account)") { _ = try CredentialNamespace.decodeAccount(account) }
     }
     let query = store.baseQuery

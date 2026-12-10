@@ -6,7 +6,7 @@ import {createHash, createPublicKey, generateKeyPairSync, randomBytes} from 'nod
 import {fileURLToPath} from 'node:url';
 import {spawn} from 'node:child_process';
 import {BridgeError} from './errors.js';
-import {requestContext, exactKeys} from './protocol.js';
+import {requestContext, exactKeys, validProfile} from './protocol.js';
 export interface LegacyConnection {
   version: 1; source: string; profile: string; token: string; port: number; publicKey: string; extensionId: string;
 }
@@ -92,8 +92,13 @@ function validIdentity(value: Record<string, unknown>): boolean {
     value.extensionId === extensionId(value.publicKey);
 }
 function exists(file: string): boolean { return !!fs.lstatSync(file,{throwIfNoEntry:false}); }
+// The extension directory is `extension`, or a migrated legacy `delta/PROFILE/extension`.
+function validExtensionRelative(relative: string): boolean {
+  const parts = relative.split('/');
+  return relative === 'extension' || (parts.length === 3 && parts[0] === 'delta' && validProfile(parts[1]) && parts[2] === 'extension');
+}
 function extensionDirectory(root: string, relative: string, create = false, installed = false): string {
-  if (!/^(?:extension|delta\/[a-z0-9_-]{1,32}\/extension)$/.test(relative)) throw new BridgeError('BRIDGE_STATE_INVALID');
+  if (!validExtensionRelative(relative)) throw new BridgeError('BRIDGE_STATE_INVALID');
   if (create && installed) throw new BridgeError('BRIDGE_STATE_INVALID');
   let current = root;
   const components = relative.split('/');
@@ -155,7 +160,7 @@ function legacyCandidates(root: string): LegacyConnection[] {
   directory(delta);
   const values: LegacyConnection[]=[];
   for (const profile of fs.readdirSync(delta)) {
-    if (!/^[a-z0-9_-]{1,32}$/.test(profile)) continue;
+    if (!validProfile(profile)) continue;
     directory(path.join(delta,profile));
     if (exists(path.join(delta,profile,'connection.json'))) values.push(readLegacy(root,'delta',profile));
   }
@@ -179,7 +184,7 @@ function bundleFiles(bundleDir: string): {worker: string; manifest: Record<strin
   } catch { throw new BridgeError('BRIDGE_BUILD_REQUIRED'); }
 }
 function recoverExtensionSwap(root:string,relative:string):void {
-  if(!/^(?:extension|delta\/[a-z0-9_-]{1,32}\/extension)$/.test(relative))throw new BridgeError('BRIDGE_STATE_INVALID');
+  if(!validExtensionRelative(relative))throw new BridgeError('BRIDGE_STATE_INVALID');
   const extension=path.join(root,relative),parent=path.dirname(extension);
   directory(parent);
   try{
