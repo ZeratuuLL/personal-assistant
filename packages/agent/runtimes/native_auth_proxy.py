@@ -7,11 +7,13 @@ import select
 import socket
 import socketserver
 import threading
+import time
 from urllib.parse import urlsplit
 
 from ..context import NativeHistoryUnavailable
 
 AUTH_AUTHORITIES = frozenset({"platform.claude.com:443", "claude.ai:443"})
+CONNECT_TIMEOUT_SECONDS = 5
 
 
 class NativeAuthProxy:
@@ -28,6 +30,8 @@ class NativeAuthProxy:
         self._connector = connector
         self._lock = threading.Lock()
         self._sockets = set()
+        self._connectors = set()
+        self._closed_event = threading.Event()
         self._closed = False
         owner = self
 
@@ -75,30 +79,33 @@ class NativeAuthProxy:
                         if length == 2:
                             break
                     host = authority.rsplit(":", 1)[0]
-                    remote = owner._connector((host, 443), timeout=5)
+                    remote = owner._connect(host)
                     with owner._lock:
                         if owner._closed:
                             return
-                        owner._sockets.add(remote)
-                    client.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                        client.setblocking(False)
+                        remote.setblocking(False)
+                    owner._send(client, b"HTTP/1.1 200 Connection Established\r\n\r\n")
                     established = True
-                    client.settimeout(None)
-                    remote.settimeout(None)
                     while True:
-                        readable, _, _ = select.select([client, remote], [], [], 1)
+                        readable, _, _ = select.select([client, remote], [], [], .05)
                         with owner._lock:
                             if owner._closed:
                                 return
                         for source in readable:
-                            data = source.recv(65536)
+                            try:
+                                data = source.recv(65536)
+                            except BlockingIOError:
+                                continue
                             if not data:
                                 return
-                            (remote if source is client else client).sendall(data)
+                            owner._send(remote if source is client else client, data)
                 except (OSError, ValueError):
                     try:
                         if established:
                             return
-                        client.sendall(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+                        client.setblocking(False)
+                        owner._send(client, b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
                     except OSError:
                         pass
                 finally:
@@ -117,6 +124,69 @@ class NativeAuthProxy:
         self._thread = threading.Thread(target=lambda: self._server.serve_forever(poll_interval=0.05), daemon=True)
         self._thread.start()
 
+    def _connect(self, host):
+        # A platform resolver/connector may ignore its timeout. The detached
+        # worker can establish only a socket; it can never forward tunnel bytes.
+        ready, abandoned = threading.Event(), threading.Event()
+        result = []
+
+        def establish():
+            remote = None
+            try:
+                if not self._closed_event.is_set():
+                    remote = self._connector((host, 443), timeout=CONNECT_TIMEOUT_SECONDS)
+                with self._lock:
+                    if remote is not None and not self._closed and not abandoned.is_set():
+                        self._sockets.add(remote)
+                        result.append(remote)
+                        remote = None
+            except OSError:
+                pass
+            finally:
+                if remote is not None:
+                    remote.close()
+                with self._lock:
+                    self._connectors.discard(threading.current_thread())
+                ready.set()
+
+        worker = threading.Thread(target=establish, daemon=True)
+        with self._lock:
+            if self._closed:
+                raise OSError("Native authentication transport closed")
+            self._connectors.add(worker)
+            worker.start()
+        deadline = time.monotonic() + CONNECT_TIMEOUT_SECONDS
+        while not ready.wait(.05):
+            if self._closed_event.is_set() or time.monotonic() >= deadline:
+                break
+        with self._lock:
+            if ready.is_set() and not self._closed and result:
+                return result[0]
+            abandoned.set()
+            for remote in result:
+                self._sockets.discard(remote)
+                remote.close()
+        raise OSError("Native authentication connection unavailable")
+
+    def _send(self, destination, data):
+        remaining = memoryview(data)
+        deadline = time.monotonic() + 5
+        while remaining:
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Native authentication write timed out")
+            with self._lock:
+                if self._closed:
+                    raise OSError("Native authentication transport closed")
+                try:
+                    sent = destination.send(remaining)
+                    if not sent:
+                        raise OSError("Native authentication transport ended")
+                    remaining = remaining[sent:]
+                    continue
+                except BlockingIOError:
+                    pass
+            select.select([], [destination], [], .05)
+
     def environment(self, model_address):
         # Both cases override inherited proxies; only the owned model listener
         # bypasses this tunnel. No environment value is inspected for credentials.
@@ -130,6 +200,7 @@ class NativeAuthProxy:
             if self._closed:
                 return
             self._closed = True
+            self._closed_event.set()
             sockets = tuple(self._sockets)
         for sock in sockets:
             try:

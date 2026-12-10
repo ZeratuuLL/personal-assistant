@@ -1,5 +1,7 @@
 """Codex-only opaque auth transport; no native login or upstream traffic."""
 import socket
+import threading
+import time
 import unittest
 from unittest.mock import patch
 from urllib.parse import urlsplit
@@ -71,6 +73,54 @@ class CodexAuthProxyTests(unittest.TestCase):
                 NativeAuthProxy(model_origin="https://api.openai.com", authorities=authorities)
         with self.assertRaises(NativeHistoryUnavailable):
             NativeAuthProxy(model_origin="https://auth.openai.com/model", authorities=CODEX_AUTH_AUTHORITIES)
+
+    def paused_connector(self):
+        self.proxy.close()
+        started, release, ended = threading.Event(), threading.Event(), threading.Event()
+        def connect(address, timeout):
+            started.set()
+            release.wait(5)
+            remote, peer = socket.socketpair()
+            self.peers.append(peer)
+            ended.set()
+            return remote
+        self.proxy = NativeAuthProxy(model_origin="https://api.openai.com",
+                                     authorities=CODEX_AUTH_AUTHORITIES, connector=connect)
+        self.addCleanup(self.proxy.close)
+        self.addCleanup(release.set)
+        address = urlsplit(self.proxy.address)
+        client = socket.create_connection((address.hostname, address.port), timeout=2)
+        self.addCleanup(client.close)
+        client.sendall(b"CONNECT auth.openai.com:443 HTTP/1.1\r\n\r\nsynthetic-pending-bytes")
+        self.assertTrue(started.wait(1))
+        return client, release, ended
+
+    def test_close_does_not_join_paused_connector_and_late_socket_carries_zero_bytes(self):
+        client, release, ended = self.paused_connector()
+        start = time.monotonic()
+        self.proxy.close()
+        self.assertLess(time.monotonic()-start,1)
+        self.assertEqual(client.recv(1),b"")
+        self.assertFalse(ended.is_set())  # The resolver was not killed or claimed drained.
+        self.assertEqual(len(self.proxy._connectors),1)
+        self.assertFalse(self.proxy._thread.is_alive())
+        release.set();self.assertTrue(ended.wait(1))
+        self.peers[-1].settimeout(1)
+        self.assertEqual(self.peers[-1].recv(100),b"")
+        deadline=time.monotonic()+1
+        while self.proxy._connectors and time.monotonic()<deadline:time.sleep(.01)
+        self.assertEqual(self.proxy._connectors,set())
+
+    def test_connection_deadline_rejects_without_close_and_disposes_late_socket(self):
+        with patch('packages.agent.runtimes.native_auth_proxy.CONNECT_TIMEOUT_SECONDS',.1):
+            client, release, ended = self.paused_connector()
+            start=time.monotonic();response=client.recv(4096)
+            self.assertLess(time.monotonic()-start,1)
+            self.assertTrue(response.startswith(b'HTTP/1.1 403 '))
+            self.assertFalse(ended.is_set())
+            release.set();self.assertTrue(ended.wait(1))
+            self.peers[-1].settimeout(1)
+            self.assertEqual(self.peers[-1].recv(100),b'')
 
 
 if __name__ == "__main__":
