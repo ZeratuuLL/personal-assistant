@@ -46,7 +46,7 @@ export function setupOptions(argv) {
 
 const mapsAuthorizeAgain = 'Run npm run setup -- --maps again and choose Always Allow in the macOS dialog.';
 const mapsMessages = {
-  setup_required: 'No Google Maps key is enrolled; Maps stays optional. To use it, run bin/route-plan auth enroll in a terminal, then npm run setup -- --maps.',
+  setup_required: 'No Google Maps key is enrolled on this device. Run bin/route-plan auth enroll in a terminal, then npm run setup -- --maps again.',
   keychain_cancelled: 'Google Maps key authorization was cancelled at the macOS dialog. Run npm run setup -- --maps again when ready.',
   keychain_access_denied: 'macOS did not allow this device\'s runtime to read the saved Google Maps key. ' + mapsAuthorizeAgain,
   keychain_interaction_required: 'macOS approval for the saved Google Maps key did not complete, or the login Keychain is locked. Unlock it if needed. ' + mapsAuthorizeAgain,
@@ -70,13 +70,11 @@ export async function setupMaps({root, run, notify = message => console.log(mess
   const check = async label => routePlanStatus(await run(label, routePlan, ['auth','status','--json'], {capture:true}));
   const first = await check('Check Google Maps key access');
   if (first.code === 'enrolled' && first.ok) return {status:'complete', message:'Google Maps key access is ready.'};
-  if (first.code === 'setup_required') return {status:'optional', message:mapsMessages.setup_required};
   if (first.code !== 'keychain_access_denied' && first.code !== 'keychain_interaction_required') {
     return {status:'error', message:mapsMessages[first.code] ?? mapsUnresolved};
   }
   notify('macOS will ask once whether this device\'s runtime may read the saved Google Maps key. Choose Always Allow; enter your Mac password only in that macOS dialog.');
   const authorized = routePlanStatus(await run('Authorize Google Maps key access', routePlan, ['auth','authorize','--json'], {capture:true}));
-  if (authorized.code === 'setup_required') return {status:'optional', message:mapsMessages.setup_required};
   if (authorized.code !== 'authorized' || !authorized.ok) return {status:'error', message:mapsMessages[authorized.code] ?? mapsUnresolved};
   const fresh = await check('Verify Google Maps key access without a prompt');
   if (fresh.code === 'enrolled' && fresh.ok) return {status:'complete', message:'Google Maps key access is authorized and verified without a prompt.'};

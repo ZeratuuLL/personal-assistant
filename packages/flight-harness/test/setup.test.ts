@@ -1,8 +1,8 @@
 import test, {type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+import {randomUUID} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import {parseArgs} from '../src/args.js';
 // @ts-expect-error Setup is standalone JavaScript and runs without npm dependencies.
@@ -45,7 +45,11 @@ test('all independent installation steps finish before connection preparation',a
 });
 
 function setupFixture(t:TestContext,{status=0,stdout=JSON.stringify({status:'complete'}),stderr='UNTRUSTED_CHILD_STDERR',buildStatus=0,mapsStatus='enrolled'}={}){
-  const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'setup-interface-')));
+  // An ordinary working folder under the checkout's ignored .dev; the leaf must not already exist.
+  const parent=path.resolve(import.meta.dirname,'../../../.dev/test-work/setup-interface');
+  fs.mkdirSync(parent,{recursive:true});
+  const root=path.join(fs.realpathSync(parent),`${process.pid}-${randomUUID()}`);
+  fs.mkdirSync(root,{mode:0o700});
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
   for(const folder of ['scripts','bin','fake-bin','packages/browser-extension'])fs.mkdirSync(path.join(root,folder),{recursive:true});
   fs.copyFileSync(new URL('../../../scripts/setup.mjs',import.meta.url),path.join(root,'scripts/setup.mjs'));
@@ -138,7 +142,7 @@ test('setup options: --maps is independent of --credentials and unknown or repea
 
 for(const [name,mapsStatus,exit,message] of [
   ['ready','enrolled',0,/Google Maps key access is ready/],
-  ['missing key','setup_required',0,/Maps stays optional.*bin\/route-plan auth enroll/],
+  ['missing key','setup_required',1,/Google Maps key setup is unresolved\. No Google Maps key is enrolled.*bin\/route-plan auth enroll.*npm run setup -- --maps/],
   ['unavailable Keychain','keychain_unavailable',1,/Google Maps key setup is unresolved.*macOS Keychain is unavailable/],
 ] as const){
   test(`setup --maps after installation (${name}) runs no credential install steps`,{skip:process.platform!=='darwin'},t=>{
@@ -166,14 +170,15 @@ function mapsRun(...responses:Array<{code:number,status?:string,stdout?:string}>
 }
 const notices=()=>{const lines:string[]=[];return {lines,notify:(line:string)=>{lines.push(line);}};};
 
-test('Maps stage: readable key needs no dialog; missing key stays optional and is never enrolled',async()=>{
-  for(const [status,code,expected] of [['enrolled',0,'complete'],['setup_required',2,'optional']] as const){
+test('Maps stage: readable key needs no dialog; a missing key fails with enrollment guidance and is never enrolled',async()=>{
+  for(const [status,code,expected] of [['enrolled',0,'complete'],['setup_required',2,'error']] as const){
     const f=mapsRun({code,status}), n=notices();
     const result=await setupMaps({root:'/fixture',run:f.run,notify:n.notify});
     assert.equal(result.status,expected);
     assert.deepEqual(f.calls.map(call=>call.args),[['auth','status','--json']]);
     assert.deepEqual(n.lines,[]);
-    assert.doesNotMatch(result.message,/UNTRUSTED/);
+    assert.doesNotMatch(result.message,/UNTRUSTED|optional/);
+    if(expected==='error')assert.match(result.message,/bin\/route-plan auth enroll[\s\S]*npm run setup -- --maps/);
   }
 });
 
@@ -207,5 +212,8 @@ test('Maps stage: cancelled, failed or unverified authorization is actionable an
     assert.equal(f.calls.length,steps);
   }
   const removed=mapsRun({code:2,status:'keychain_access_denied'},{code:2,status:'setup_required'});
-  assert.equal((await setupMaps({root:'/fixture',run:removed.run,notify:()=>{}})).status,'optional');
+  const disappeared=await setupMaps({root:'/fixture',run:removed.run,notify:()=>{}});
+  assert.equal(disappeared.status,'error');
+  assert.match(disappeared.message,/No Google Maps key is enrolled[\s\S]*auth enroll/);
+  assert.equal(removed.calls.length,2);
 });
