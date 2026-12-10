@@ -9,9 +9,9 @@ from unittest.mock import patch
 import anyio
 from mcp.shared.memory import create_connected_server_and_client_session
 
-from packages.domain_api import generate, invoke, trace
+from packages.domain_api import errors, generate, invoke, trace
 from packages.domain_api.invocation_channel import (
-    ADDRESS_ENV, TOKEN_ENV, SCOPE_ENV, Authority, ChannelError, Client, Server, binding_for,
+    ADDRESS_ENV, TOKEN_ENV, SCOPE_ENV, Authority, ChannelError, Client, Server, binding_for, execution_id,
 )
 from packages.domain_api.mcp_server import ToolServer
 from .test_dispatch import DispatchCase
@@ -119,6 +119,140 @@ class InvocationChannelTest(DispatchCase):
         self.assertEqual(answer["result"], {"status": "ok", "data": {"facts": [1, 2]}})
         self.assertEqual(self.owned[0]["pid"], self.launches()[0]["pid"])
 
+    def test_seal_waits_for_winning_begin_and_result_and_refuses_late_identity(self):
+        at_begin, at_result = threading.Event(), threading.Event()
+        release_begin, release_result = threading.Event(), threading.Event()
+        self.addCleanup(release_begin.set)
+        self.addCleanup(release_result.set)
+
+        def before(record):
+            at, release = (at_begin, release_begin) if record["phase"] == "begin" else (at_result, release_result)
+            at.set()
+            if not release.wait(5):
+                raise AssertionError("durability gate was not released")
+        self.ledger.before = before
+        work = Background(self.call)
+        self.assertTrue(at_begin.wait(5))
+        sealing = Background(lambda: self.authority.seal(5))
+        self.assertFalse(sealing.ended.is_set())
+        release_begin.set()
+        self.assertTrue(at_result.wait(5))
+        # A zero-budget attempt deterministically closes admission even if the
+        # concurrent seal has not yet acquired the lock; the result is still pending.
+        self.assertIsNone(self.authority.seal(0))
+        with self.assertRaisesRegex(ChannelError, "admission_closed"):
+            self.call("losing-late-call")
+        self.assertEqual(len(self.ledger.records()), 1)
+        self.assertFalse(sealing.ended.is_set())
+        release_result.set()
+        answer = work.result()
+        self.assertEqual(sealing.result(), {"scope": SCOPE, "drained": True,
+                                          "admitted": [execution_id(self.binding())]})
+        self.assertEqual(self.call(), answer)
+        self.assertEqual(len(self.launches()), 1)
+        self.assertEqual(len(self.ledger.records()), 2)
+
+    def test_cancel_before_callback_seals_empty_and_late_delivery_has_no_effect(self):
+        self.authority.cancel_all()
+        expected = {"scope": SCOPE, "drained": True, "admitted": []}
+        self.assertEqual(self.authority.seal(0), expected)
+        with self.assertRaisesRegex(ChannelError, "admission_closed"):
+            self.call()
+        self.assertEqual(self.ledger.records(), [])
+        self.assertEqual(self.launches(), [])
+        self.assertEqual(self.authority.seal(0), expected)
+
+    def test_seal_has_sorted_ids_and_returns_independent_scope_and_list(self):
+        self.call("z")
+        self.call("a")
+        expected = {"scope": SCOPE, "drained": True,
+                    "admitted": sorted(execution_id(self.binding(name)) for name in ("z", "a"))}
+        actual = self.authority.seal(1)
+        self.assertEqual(actual, expected)
+        actual["scope"]["turn"] = 99
+        actual["admitted"].clear()
+        self.assertEqual(self.authority.seal(1), expected)
+
+    def test_seal_timeout_closes_admission_but_can_later_observe_durable_completion(self):
+        at_result, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+
+        def before(record):
+            if record["phase"] == "result":
+                at_result.set()
+                if not release.wait(5):
+                    raise AssertionError("result gate was not released")
+        self.ledger.before = before
+        work = Background(self.call)
+        self.assertTrue(at_result.wait(5))
+        self.assertIsNone(self.authority.seal(0.01))
+        with self.assertRaisesRegex(ChannelError, "admission_closed"):
+            self.call("after-timeout")
+        release.set()
+        work.result()
+        self.assertEqual(self.authority.seal(1)["admitted"], [execution_id(self.binding())])
+
+    def test_seal_timeout_behind_begin_commit_still_permanently_closes_admission(self):
+        at_begin, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+
+        def before(record):
+            if record["phase"] == "begin":
+                at_begin.set()
+                if not release.wait(5):
+                    raise AssertionError("begin gate was not released")
+        self.ledger.before = before
+        work = Background(self.call)
+        self.assertTrue(at_begin.wait(5))
+        self.assertIsNone(self.authority.seal(0.01))
+        late = Background(lambda: self.call("late-after-lock-timeout"))
+        release.set()
+        work.result()
+        with self.assertRaisesRegex(ChannelError, "admission_closed"):
+            late.result()
+        self.assertEqual(len(self.launches()), 1)
+        self.assertEqual(len(self.ledger.records()), 2)
+        self.assertEqual(self.authority.seal(1)["admitted"], [execution_id(self.binding())])
+
+    def test_failed_terminal_recording_never_seals_even_after_worker_ended(self):
+        for failure_at in ("before", "after"):
+            with self.subTest(failure_at=failure_at):
+                ledger = Ledger(self.scratch / ("result-" + failure_at + ".jsonl"))
+
+                def fail(record):
+                    if record["phase"] == "result":
+                        raise OSError("synthetic result acknowledgment failure")
+                setattr(ledger, failure_at, fail)
+                authority = self.authority_for(ledger)
+                with self.assertRaisesRegex(ChannelError, "acknowledgment_failed"):
+                    self.call(authority=authority)
+                self.assertTrue(authority.wait(0))
+                self.assertIsNone(authority.seal(1))
+                setattr(ledger, failure_at, None)
+                self.assertIsNone(authority.seal(1))
+
+    def test_seal_checks_actual_terminal_facts_not_only_finished_workers(self):
+        self.call()
+        original_lookup = self.ledger.lookup
+        for altered in (None, self.ledger.records()[0],
+                        {**self.ledger.records()[-1], "binding": self.binding("wrong")},
+                        {**self.ledger.records()[-1], "outcome": "uncertain"}):
+            with self.subTest(altered=altered):
+                self.ledger.lookup = lambda identity: altered
+                self.assertTrue(self.authority.wait(0))
+                self.assertIsNone(self.authority.seal(1))
+        self.ledger.lookup = original_lookup
+        self.assertTrue(self.authority.seal(1)["drained"])
+
+    def test_seal_lookup_failure_and_recovered_ownership_cannot_certify_scope(self):
+        self.call()
+        recovered = self.authority_for(Ledger(self.ledger.path))
+        self.call(authority=recovered)
+        self.assertIsNone(recovered.seal(1))
+        with patch.object(self.ledger, "lookup", side_effect=OSError("synthetic lookup failure")):
+            self.assertIsNone(self.authority.seal(1))
+        self.assertIsNone(self.authority.seal(1))
+
     def test_punctuated_host_id_correlates_owner_events_and_ledger_but_not_private_trace(self):
         host_id = "native:call/1"
 
@@ -162,6 +296,7 @@ class InvocationChannelTest(DispatchCase):
                 with self.assertRaises(ChannelError):
                     self.call("native:call/1", authority=authority)
                 self.assertEqual(self.launches(), [])
+                self.assertIsNone(authority.seal(1))
                 setattr(ledger, phase, None)
                 if phase == "after":
                     recovered = self.authority_for(Ledger(ledger.path))
@@ -238,10 +373,12 @@ class InvocationChannelTest(DispatchCase):
     def test_no_child_owner_or_cancel_before_start_never_releases_utility(self):
         authority = Authority(scope=SCOPE, registry=self.registry, ledger=self.ledger)
         self.assertEqual(self.call(authority=authority)["outcome"], "failed")
+        not_started = {"outcome": "cancelled", "result": {
+            "status": "error", "error": "not_started", "message": "The request did not start."}}
         self.authority.cancel(self.binding("stopped"))
-        self.assertEqual(self.call(call_id="stopped")["outcome"], "cancelled")
+        self.assertEqual(self.call(call_id="stopped"), not_started)
         self.authority.cancel_all()
-        self.assertEqual(self.call(call_id="late")["outcome"], "cancelled")
+        self.assertEqual(self.call(call_id="late"), not_started)
         self.assertEqual(self.launches(), [])
 
     def test_remote_cancel_records_actual_uncertain_write_result_without_replay(self):
@@ -332,6 +469,7 @@ class InvocationChannelTest(DispatchCase):
         release.set()
         answer = work.result()
         self.assertEqual(answer["outcome"], "cancelled")
+        self.assertEqual(answer["result"], errors.not_started_summary())
         self.assertNotIn("uncertain", answer["result"])
         self.assertEqual(self.launches(), [])
         with self.assertRaises(ProcessLookupError):

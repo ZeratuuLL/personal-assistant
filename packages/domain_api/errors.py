@@ -32,6 +32,8 @@ UNKNOWN_CODE = "unknown_error"
 UNKNOWN_MESSAGE = "The tool encountered an unknown type of error."
 STOPPED_CODE = "cancelled"
 STOPPED_MESSAGE = "The request was stopped before it finished."
+NOT_STARTED_CODE = "not_started"
+NOT_STARTED_MESSAGE = "The request did not start."
 UNCERTAIN_NOTE = "A change may already have been made. Check before trying again; nothing was retried."
 LOGIN_TIMEOUT_CODE = "LOGIN_TIMEOUT"
 LOGIN_TIMEOUT_MESSAGE = ("Human login is still needed. This attempt timed out after 10 minutes. "
@@ -161,6 +163,11 @@ def error_summary(code: str | None, definition: Definition, *, partial=None, unc
 def stopped_summary(*, partial=None, uncertain: bool = False) -> dict:
     """The error object for a call that was stopped on request."""
     return _finish({"status": "error", "error": STOPPED_CODE, "message": STOPPED_MESSAGE}, partial, uncertain)
+
+
+def not_started_summary() -> dict:
+    """The canonical result only when execution is proven not to have started."""
+    return {"status": "error", "error": NOT_STARTED_CODE, "message": NOT_STARTED_MESSAGE}
 
 
 def without_readiness(output, definition: Definition):

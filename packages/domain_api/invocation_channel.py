@@ -17,6 +17,7 @@ import select
 import socket
 import socketserver
 import threading
+import time
 
 from . import errors, invoke
 
@@ -62,7 +63,7 @@ def _outcome(result):
     if isinstance(result, dict):
         if result.get("uncertain"):
             return "uncertain"
-        if result.get("error") == "cancelled":
+        if result.get("error") in (errors.STOPPED_CODE, errors.NOT_STARTED_CODE):
             return "cancelled"
         if result.get("status") != "ok":
             return "failed"
@@ -95,6 +96,10 @@ class Authority:
         self._active = {}
         self._cancelled = set()
         self._stopping = False
+        self._admission_closed = threading.Event()
+        self._admitted = {}
+        self._ack_failed = threading.Event()
+        self._recovered = False
 
     def _binding(self, binding):
         if not isinstance(binding, dict) or binding != binding_for(self.scope, binding.get("host_call_id")):
@@ -105,12 +110,14 @@ class Authority:
         try:
             return _copy(self.ledger.lookup(identity))
         except Exception:
+            self._ack_failed.set()
             raise ChannelError("acknowledgment_failed") from None
 
     def _commit(self, record):
         try:
             self.ledger.commit(_copy(record))
         except Exception:
+            self._ack_failed.set()
             raise ChannelError("acknowledgment_failed") from None
 
     @staticmethod
@@ -128,8 +135,12 @@ class Authority:
         except (TypeError, ValueError):
             raise ChannelError("invalid_call") from None
         with self._lock:
+            if self._admission_closed.is_set() and identity not in self._admitted:
+                raise ChannelError("admission_closed")
             prior = self._lookup(identity)
             if prior is not None:
+                if identity not in self._admitted:
+                    self._recovered = True
                 if (prior.get("binding") != binding or _canonical({"name": prior.get("name"),
                         "arguments": prior.get("arguments")}) != payload):
                     raise ChannelError("conflicting_call")
@@ -143,7 +154,10 @@ class Authority:
                     return self._answer(record)
                 owner = False
             else:
+                if self._admission_closed.is_set():
+                    raise ChannelError("admission_closed")
                 self._commit(fact)  # acknowledgment MUST precede any utility or skill read
+                self._admitted[identity] = fact
                 active = self._active[identity] = _Active()
                 if self._stopping or identity in self._cancelled:
                     active.cancelled.set()
@@ -170,7 +184,7 @@ class Authority:
 
         try:
             if active.cancelled.is_set():
-                result = errors.stopped_summary()
+                result = errors.not_started_summary()
             else:
                 call = self.registry.begin(name, fact["arguments"], progress, binding["host_call_id"], on_child=child)
                 with self._lock:
@@ -179,7 +193,7 @@ class Authority:
                         call.cancel()
                 result = call.wait()
                 if active.not_started:
-                    result = errors.stopped_summary()
+                    result = errors.not_started_summary()
             record = {**fact, "phase": "result", "result": result, "outcome": _outcome(result)}
             self._commit(record)  # exact public result must be durable before returning to a native client
             return self._answer(record)
@@ -213,6 +227,44 @@ class Authority:
         with self._lock:
             active = list(self._active.values())
         return all(item.ended.wait(timeout) for item in active)
+
+    def seal(self, timeout):
+        """Close admission and certify this owner's acknowledged, terminal ledger facts.
+
+        The timeout is one budget for acquiring ownership and draining executions.
+        Ledger operations must themselves return or raise, as for invoke(). A failed
+        acknowledgment or recovered ownership cannot establish a complete seal.
+        """
+        deadline = time.monotonic() + max(0, timeout)
+        # Admission checks happen under _lock. A begin already past its check
+        # wins; closing never waits behind that begin's durable acknowledgment.
+        self._admission_closed.set()
+        if not self._lock.acquire(timeout=max(0, deadline - time.monotonic())):
+            return None
+        try:
+            active = list(self._active.values())
+        finally:
+            self._lock.release()
+        for item in active:
+            if not item.ended.wait(max(0, deadline - time.monotonic())):
+                return None
+        if not self._lock.acquire(timeout=max(0, deadline - time.monotonic())):
+            return None
+        try:
+            if self._active or self._ack_failed.is_set() or self._recovered:
+                return None
+            for identity, begin in self._admitted.items():
+                try:
+                    terminal = self._lookup(identity)
+                except ChannelError:
+                    return None
+                if (not isinstance(terminal, dict) or terminal.get("phase") != "result"
+                        or any(terminal.get(key) != value for key, value in begin.items() if key != "phase")
+                        or "result" not in terminal or terminal.get("outcome") != _outcome(terminal["result"])):
+                    return None
+            return {"scope": dict(self.scope), "drained": True, "admitted": sorted(self._admitted)}
+        finally:
+            self._lock.release()
 
 
 def _send(connection, value):
