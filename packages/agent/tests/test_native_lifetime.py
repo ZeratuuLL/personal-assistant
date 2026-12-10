@@ -79,8 +79,12 @@ class NativeLifetimeTests(unittest.TestCase):
                 seq = self.capture(services)
                 with self.assertRaises(NativeHistoryUnavailable):
                     services.refresh_snapshot(**TARGET)
+                before = self.store.records(cid)
+                inspected = services.inspect_snapshot(**TARGET)
+                self.assertEqual(inspected.sequence, seq)
+                self.assertEqual(self.store.records(cid), before)
                 services.finish_capture(source_id="verified", complete=True, segment_sequences=(seq,),
-                                        through_seq=seq)
+                                        through_seq=inspected.sequence)
                 self.closed.append(True)
             return Launch(command(), command_prefix=(sys.executable, "-c",
                           'import os,sys; os.execv(sys.argv[1],sys.argv[1:])'), close=close)
@@ -320,3 +324,41 @@ class NativeLifetimeTests(unittest.TestCase):
         self.assertEqual(sum(r["type"] == "private_segment" for r in records), 1)
         with self.assertRaises(NativeHistoryUnavailable):
             self.capture(runtime.context.native_services)
+
+    def test_exact_claude_descriptor_reaches_reconstruction_with_incomplete_source(self):
+        observed = []
+        def prepare(context):
+            observed.append(context)
+            self.assertFalse(context.snapshot.complete)
+            self.assertEqual(context.snapshot.history_through_turn, 1)
+            self.assertEqual(context.history, context.snapshot.public_history)
+            self.assertEqual(context.snapshot.current_exchange, [{"turn": 2, "type": "user", "text": "current"}])
+            # The bridge must establish source completeness before forwarding.
+            raise NativeHistoryUnavailable()
+        turns, runtime, cid = self.runner(prepare)
+        runtime.provider, runtime.history_wire_format = "anthropic", "anthropic-native-v1"
+        self.store.append(cid, 1, "user", text="earlier")
+        self.store.append(cid, 1, "launch", runtime=runtime.name)
+        self.store.append(cid, 1, "end", status="failed", error_code="runtime_failed")
+        before = self.store.native_state(cid, runtime.name)
+        with patch("packages.agent.runner.procs.spawn", side_effect=AssertionError("unverified source forwarded")):
+            events = self.finish(turns.start(cid, "current"))
+        self.assertEqual(events[-1][1]["error_code"], "session_unavailable")
+        self.assertEqual(len(observed), 1)
+        self.assertEqual(self.store.native_state(cid, runtime.name), before)
+        with self.assertRaises(NativeHistoryUnavailable):
+            observed[0].native_services.inspect_snapshot(**TARGET)
+
+    def test_nonmatching_or_missing_descriptor_keeps_strict_native_guard(self):
+        for provider, wire_format in ((None, None), ("anthropic", "anthropic-messages-v1"),
+                                      ("openai", "anthropic-native-v1")):
+            with self.subTest(provider=provider, wire_format=wire_format):
+                turns, runtime, cid = self.runner(lambda _: self.fail("unproved legacy import reached launch"))
+                if provider is not None:
+                    runtime.provider, runtime.history_wire_format = provider, wire_format
+                self.store.append(cid, 1, "user", text="earlier")
+                self.store.append(cid, 1, "launch", runtime=runtime.name)
+                self.store.append(cid, 1, "end", status="failed", error_code="runtime_failed")
+                events = self.finish(turns.start(cid, "current"))
+                self.assertEqual(events[-1][1]["error_code"], "session_unavailable")
+                self.assertIsNone(runtime.context)

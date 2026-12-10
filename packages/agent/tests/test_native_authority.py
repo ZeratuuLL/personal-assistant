@@ -355,3 +355,56 @@ print(json.dumps({"ok": True}), flush=True)
         self.assertEqual(results[0]["outcome"], "completed")
         self.assertEqual(results[0]["result"]["data"], {"facts": [1, 2]})
         self.assertEqual(len(self.launches()), 1)
+
+    def test_stop_inspection_sees_admitted_result_and_capture_fence_without_admission(self):
+        from packages.agent.context import NativeHistoryUnavailable
+        services = self.turns._native_services(self.turn, self.env)
+        reached, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        original = self.channel.authority.ledger.commit
+        def delayed(record):
+            if record["phase"] == "result":
+                reached.set()
+                self.assertTrue(release.wait(5))
+            original(record)
+        target = {"provider": "synthetic-provider", "wire_format": "synthetic-wire"}
+        with patch.object(self.channel.authority.ledger, "commit", side_effect=delayed):
+            work = Background(self.call)
+            self.assertTrue(reached.wait(5))
+            self.turn.stop = "cancelled"
+            self.turn.cancel.cancel()
+            self.turn.driver_done = True
+            with self.assertRaises(NativeHistoryUnavailable):
+                services.refresh_snapshot(**target)
+            with self.assertRaises(ChannelError):
+                self.call("after-stop")
+            release.set()
+            result = work.result()
+        before = self.store.records(self.cid)
+        snapshot = services.inspect_snapshot(**target)
+        self.assertEqual(self.store.records(self.cid), before, "inspection is read-only")
+        self.assertEqual(snapshot.current_exchange[-1]["result"], result)
+        seq = services.append_segment(**target, source_id="drained-capture",
+            compatible_runtimes=("synthetic-native",), required_runtimes=("synthetic-native",),
+            response={"anchor": 1, "public": [], "output": []}, complete=False)
+        with self.assertRaises(NativeHistoryUnavailable):
+            services.finish_capture(source_id="stale", complete=False, segment_sequences=(seq,),
+                                    through_seq=snapshot.sequence)
+        latest = services.inspect_snapshot(**target)
+        self.assertEqual(latest.sequence, seq)
+        self.assertNotEqual(snapshot.digest, latest.digest)
+        services.finish_capture(source_id="drained", complete=False, segment_sequences=(seq,), through_seq=seq)
+        self.turn.native_service_key = None
+        callbacks = [lambda: services.inspect_snapshot(**target), lambda: services.refresh_snapshot(**target),
+            lambda: services.append_segment(**target, source_id="late", compatible_runtimes=(),
+                required_runtimes=(), response={}, complete=False),
+            lambda: services.import_public_history(target_turn=1, source_id="late", entries=(),
+                capture_sequences=(), through_seq=seq),
+            lambda: services.attest_history(target_turn=1, source_id="late", complete=False, segment_sequences=()),
+            lambda: services.finish_capture(source_id="late", complete=False, segment_sequences=(), through_seq=seq)]
+        saved = self.store.records(self.cid)
+        for callback in callbacks:
+            with self.assertRaises(NativeHistoryUnavailable):
+                callback()
+        self.assertEqual(self.store.records(self.cid), saved)
+        self.assertEqual(len(self.launches()), 1)

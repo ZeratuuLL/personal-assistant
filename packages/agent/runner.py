@@ -479,9 +479,24 @@ class Turns:
             return turn.stop or "failed", None if turn.stop else "runtime_not_installed"
         state = self.store.native_state(turn.conversation_id, meta["runtime"])
         records = self.store.records(turn.conversation_id)
-        delegated = can_continue_native_session(records, state, meta["runtime"], turn.number,
-                                                meta.get("original_runtime", meta["runtime"]))
-        history = [] if delegated else native_history(records, state, runtime=meta["runtime"], current_turn=turn.number)
+        snapshot = None
+        authoritative = (getattr(runtime, "provider", None), getattr(runtime, "history_wire_format", None)) == (
+            "anthropic", "anthropic-native-v1")
+        if authoritative:
+            if not callable(getattr(runtime, "launch", None)):
+                raise NativeHistoryUnavailable()
+            # Preparation can establish missing source evidence. An incomplete
+            # snapshot is never permission for the mandatory gateway to forward.
+            snapshot = self.store.snapshot(
+                turn.conversation_id, provider=runtime.provider, runtime=meta["runtime"],
+                wire_format=runtime.history_wire_format, through_seq=records[-1]["seq"],
+                through_turn=turn.number - 1)
+            delegated = False
+            history = snapshot.public_history
+        else:
+            delegated = can_continue_native_session(records, state, meta["runtime"], turn.number,
+                                                    meta.get("original_runtime", meta["runtime"]))
+            history = [] if delegated else native_history(records, state, runtime=meta["runtime"], current_turn=turn.number)
         if history and not hasattr(runtime, "launch"):
             raise NativeHistoryUnavailable()
         # Preserve proven empty state before launch makes an untracked legacy state unknown.
@@ -497,7 +512,7 @@ class Turns:
                               history_through_turn=(state["through_turn"] or 0) if delegated else
                               max((r["turn"] for r in records if r["type"] == "end"), default=0),
                               input_accepted_through_turn=state["input_accepted_through_turn"],
-                              native_services=services)
+                              native_services=services, snapshot=snapshot)
         turn.native_context, turn.native = context, dict(state["data"])
         if hasattr(runtime, "launch"):
             launch_with = runtime.launch(meta["model"], meta["effort"], dict(state["data"]), context)
@@ -572,7 +587,8 @@ class Turns:
         key = turn.native_service_key = object()
         return NativeServices(
             invocation_env=invocation_env,
-            refresh_snapshot=lambda **fields: self._native_snapshot(turn, _service_key=key, **fields),
+            refresh_snapshot=lambda **fields: self._native_snapshot(turn, _service_key=key, _inspect=False, **fields),
+            inspect_snapshot=lambda **fields: self._native_snapshot(turn, _service_key=key, _inspect=True, **fields),
             append_segment=lambda **fields: self._append_native_segment(turn, _service_key=key, **fields),
             import_public_history=lambda **fields: self._import_native_history(turn, key, **fields),
             attest_history=lambda **fields: self._attest_native_history(turn, key, **fields),
@@ -618,11 +634,11 @@ class Turns:
             turn.native_capture_proof = {"source_id": source_id, "complete": complete,
                                          "through_seq": through_seq, "segment_sequences": sequences}
 
-    def _native_snapshot(self, turn: _Turn, *, provider: str, wire_format: str, _service_key=None):
+    def _native_snapshot(self, turn: _Turn, *, provider: str, wire_format: str, _service_key=None, _inspect=False):
         """Freeze finalized history separately from the active exchange; infer no ack."""
         with turn.guard:
             self._check_native_service(turn, _service_key)
-            if turn.stop or turn.driver_done:
+            if not _inspect and (turn.stop or turn.driver_done):
                 raise NativeHistoryUnavailable()
             records = self.store.records(turn.conversation_id)
             return self.store.snapshot(turn.conversation_id, provider=provider, runtime=turn.meta["runtime"],
