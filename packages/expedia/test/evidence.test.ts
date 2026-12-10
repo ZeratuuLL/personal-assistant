@@ -545,6 +545,7 @@ describe("private record", () => {
     record.stage("verification-requested");
     for (const value of ["person@example.test", "tok-SENTINEL", "482913", "content-returned ", "saved-access-absent\n", "__proto__", "toString"]) record.stage(value as never);
     record.stage(42 as never);
+    record.stage("mail-code-found");
     record.stage("code-submitted");
     record.stage("content-returned");
     record.stays(staysResponse([stay("Sentinel Harbor Hotel", { deeplink_url: "https://www.expedia.com/h/SENTINEL-LINK" })]), [card("Sentinel Harbor Hotel", "322.5", undefined, "https://www.expedia.com/h/SENTINEL-LINK")]);
@@ -558,7 +559,7 @@ describe("private record", () => {
       [saved_.tool, saved_.operation, saved_.profile, saved_.pid, saved_.status, saved_.invalidStages],
       ["hotel", "search", "travel_1", process.pid, "complete", 8],
     );
-    assert.deepEqual(saved_.stages.map((s: { stage: string }) => s.stage), ["saved-access-expired", "verification-requested", "code-submitted", "content-returned"]);
+    assert.deepEqual(saved_.stages.map((s: { stage: string }) => s.stage), ["saved-access-expired", "verification-requested", "mail-code-found", "code-submitted", "content-returned"]);
     assert.equal(saved_.comparisons[0].verdict, "match");
     for (const secret of ["Sentinel", "SENTINEL", "322", "example.test", "tok-", "482913", "expedia.com", "USD", "Harbor"]) assert.ok(!text.includes(secret), secret);
   });

@@ -31,13 +31,17 @@ import {
   type SearchStaysRequest,
   type SearchStaysResponse,
 } from "../src/index.js";
+import { MailCodeError, type MailCodeOptions, type MailCodeSearch } from "../src/mail-code.js";
 import { ExpediaPromptError, type PromptFailureKind, type PromptOptions } from "../src/prompt.js";
 import type { SignupResponse, TenantStatusResponse, VerificationResponse } from "../src/types.js";
 
-// Implementation checks only. The provider, the dialog and the clock are
-// stand-ins written here, and every identity, token and code is synthetic:
-// nothing contacts Expedia, opens a dialog or touches the OS Keychain, and
-// nothing here is evidence of live behavior. Most tests use an in-memory store
+// Implementation checks only. The provider, the dialog, the mailbox and the
+// clock are stand-ins written here, and every identity, token and code is
+// synthetic: nothing contacts Expedia, opens a dialog, reads mail or touches
+// the OS Keychain, and nothing here is evidence of live behavior. A mailbox is
+// read only by the scenarios that pass the stand-in (`withMailbox`); every
+// other scenario replaces the dialog alone, so no mailbox exists for it. Most
+// tests use an in-memory store
 // that follows the transaction contract; the last three run the real
 // lock-owning helper over a synthetic file store under the ignored .dev/.
 
@@ -90,8 +94,9 @@ const FLIGHTS_REQUEST: SearchFlightsRequest = { origin: "SEA", destination: "SFO
 const STAYS = { request_id: "synthetic-stays", results: [] } as unknown as SearchStaysResponse;
 const FLIGHTS = { request_id: "synthetic-flights", results: [] } as unknown as SearchFlightsResponse;
 
-type Step = "read" | "tenant" | "signup" | "ready" | "ask" | "verify" | "save" | "stays" | "flights";
+type Step = "read" | "tenant" | "signup" | "mail" | "ready" | "ask" | "verify" | "save" | "stays" | "flights";
 type Answer = string | Error | ((options: PromptOptions) => string | Promise<string>);
+type Mail = MailCodeSearch | Error | ((options: MailCodeOptions) => MailCodeSearch | Promise<MailCodeSearch>);
 
 /** One profile's store, provider, dialog and clock, with everything that reached them. */
 class World {
@@ -101,15 +106,18 @@ class World {
   busyOpens = 0;
   saveFailure: StoreErrorKind | undefined;
   answers: Answer[] = [];
+  /** What the mailbox lookups answer, in order; a lookup without an answer fails the test. */
+  mailbox: Mail[] = [];
   readonly caller = new AbortController();
 
-  /** Every store operation, provider call, readiness callback and dialog, in order. */
+  /** Every store operation, provider call, mailbox lookup, readiness callback and dialog, in order. */
   readonly steps: Step[] = [];
   readonly stages: AccessStage[] = [];
   /** Things no search or connection check may ever do. */
   readonly violations: string[] = [];
   readonly sleeps: number[] = [];
   readonly asked: PromptOptions[] = [];
+  readonly looked: { contact: string; notBeforeMs: number; deadline: number }[] = [];
   readonly saves: { expected: { generation: number; contact: string }; access: ExpediaAccess | null }[] = [];
   readonly calls = {
     tenant: [] as string[],
@@ -164,6 +172,16 @@ class World {
       this.calls.flights.push([token, request]);
       return this.flights();
     },
+  };
+
+  /** The mailbox stand-in. Only a scenario that passes it (`withMailbox`) has a mailbox. */
+  readonly findCode: NonNullable<AccessTesting["findCode"]> = async (contact, notBeforeMs, options) => {
+    this.step("mail", options.signal);
+    this.looked.push({ contact, notBeforeMs, deadline: options.deadline });
+    const answer = this.mailbox.shift();
+    if (answer === undefined) throw new assert.AssertionError({ message: "the mailbox was read without an answer" });
+    if (answer instanceof Error) throw answer;
+    return typeof answer === "function" ? answer(options) : answer;
   };
 
   /** The transaction contract of withExpediaProfile, in memory. */
@@ -295,6 +313,10 @@ async function rejects(
   assert.equal(caught.cause, undefined);
   return caught;
 }
+
+/** The world's options with its mailbox stand-in: recovery looks there before any dialog. */
+const withMailbox = (world: World): AccessOptions => world.options({ findCode: world.findCode });
+const MAILED: MailCodeSearch = { status: "found", code: CODE };
 
 const EXPIRED = () => failure("auth-expired", "tenant", { status: 401, providerCode: "token_expired" });
 /** A provider whose saved token is expired and whose newly issued one is good. */
@@ -591,6 +613,225 @@ for (const [kind, expected] of DIALOG_FAILURES) {
     assert.deepEqual(world.record, before);
   });
 }
+
+// --- The code from the mailbox ---
+
+scenario("a code read from the mailbox is submitted once and the search resumes: one code request, no readiness and no dialog", async (world) => {
+  expireSavedToken(world);
+  world.mailbox = [MAILED];
+  // Expedia takes two seconds to accept the request for a code.
+  world.onStep = (step) => {
+    if (step === "signup") world.time += 2_000;
+  };
+  assert.equal(await searchStays("main", STAYS_REQUEST, withMailbox(world)), STAYS);
+  assert.deepEqual(world.steps, ["read", "tenant", "signup", "mail", "verify", "tenant", "save", "stays"]);
+  assert.deepEqual(world.stages, [
+    "saved-access-expired",
+    "verification-requested",
+    "mail-code-found",
+    "code-submitted",
+    "new-access-verified",
+    "access-saved",
+    "content-dispatched",
+    "content-returned",
+  ]);
+  assert.deepEqual(world.calls.signup, [CONTACT]);
+  assert.deepEqual(world.calls.verify, [[CONTACT, CODE]]);
+  // Mail from before the request does not count, and the lookup ends 45 seconds after Expedia accepted it.
+  assert.deepEqual(world.looked, [{ contact: CONTACT, notBeforeMs: NOW, deadline: NOW + 2_000 + 45_000 }]);
+  assert.deepEqual(world.asked, []);
+  assert.deepEqual(world.sleeps, []);
+  assert.deepEqual(world.saves.map(({ expected, access }) => [expected, access?.token]), [[{ generation: 3, contact: CONTACT }, NEW_TOKEN]]);
+  assert.deepEqual(world.calls.stays, [[NEW_TOKEN, STAYS_REQUEST]]);
+});
+
+scenario("saved access that proves the identity, and the connection check, read no mailbox", async (world) => {
+  assert.equal(await searchStays("main", STAYS_REQUEST, withMailbox(world)), STAYS);
+  await checkAccess("main", withMailbox(world));
+  world.record = record(1, null);
+  await rejects(checkAccess("main", withMailbox(world)), "verification-required", "verification-required");
+  assert.deepEqual(world.steps, ["read", "tenant", "stays", "read", "tenant", "read"]);
+  assert.deepEqual(world.looked, []);
+});
+
+scenario("an email that has not arrived yet is looked for again after five seconds, against the same end", async (world) => {
+  world.record = record(1, null);
+  world.mailbox = [{ status: "not-yet" }, { status: "not-yet" }, MAILED];
+  assert.equal(await searchFlights("main", FLIGHTS_REQUEST, withMailbox(world)), FLIGHTS);
+  assert.deepEqual(world.steps, ["read", "signup", "mail", "mail", "mail", "verify", "tenant", "save", "flights"]);
+  assert.deepEqual(world.sleeps, [5_000, 5_000]);
+  assert.deepEqual(world.looked, Array(3).fill({ contact: CONTACT, notBeforeMs: NOW, deadline: NOW + 45_000 }));
+  assert.deepEqual(world.calls.verify, [[CONTACT, CODE]]);
+  assert.deepEqual(world.asked, []);
+});
+
+scenario("an email that does not arrive within forty-five seconds leaves the code to the dialog, in the window that began at the code request", async (world) => {
+  world.record = record(1, null);
+  world.mailbox = Array<Mail>(9).fill({ status: "not-yet" });
+  world.answers = [CODE];
+  assert.equal(await searchStays("main", STAYS_REQUEST, withMailbox(world)), STAYS);
+  assert.deepEqual(world.steps, ["read", "signup", ...Array<Step>(9).fill("mail"), "ready", "ask", "verify", "tenant", "save", "stays"]);
+  // The last look starts at 40 seconds; a further pause would leave no time for another.
+  assert.deepEqual(world.sleeps, Array(8).fill(5_000));
+  assert.deepEqual(world.mailbox, []);
+  assert.equal(world.looked.every(({ deadline }) => deadline === NOW + 45_000), true);
+  assert.deepEqual(world.asked.map(({ profile, deadlineMs }) => ({ profile, deadlineMs })), [{ profile: "main", deadlineMs: NOW + 600_000 }]);
+  assert.deepEqual(world.calls.signup, [CONTACT]);
+  assert.deepEqual(world.calls.verify, [[CONTACT, CODE]]);
+});
+
+const NO_MAILED_CODE: [name: string, answer: Mail][] = [
+  ...(["no-mailbox", "ambiguous-mailbox", "mailbox-mismatch", "login-required", "unavailable", "ambiguous-message", "unreadable"] as const).map(
+    (status): [string, Mail] => [`answers ${status}`, { status }],
+  ),
+  ["times out with its helper gone", new MailCodeError("timeout")],
+  ["cannot run its helper", new MailCodeError("helper-failed")],
+];
+
+for (const [name, answer] of NO_MAILED_CODE) {
+  scenario(`a mailbox lookup that ${name} is not repeated: readiness, then the dialog asks in the same window, and nothing is requested again`, async (world) => {
+    expireSavedToken(world);
+    world.mailbox = [answer, MAILED];
+    world.answers = [SECOND_CODE];
+    // The lookup itself takes twenty seconds; the dialog's end does not move.
+    world.onStep = (step) => {
+      if (step === "mail") world.time += 20_000;
+    };
+    assert.equal(await searchStays("main", STAYS_REQUEST, withMailbox(world)), STAYS);
+    assert.deepEqual(world.steps, ["read", "tenant", "signup", "mail", "ready", "ask", "verify", "tenant", "save", "stays"]);
+    assert.deepEqual(world.asked.map((options) => options.deadlineMs), [NOW + 600_000]);
+    assert.deepEqual(world.sleeps, []);
+    assert.deepEqual(world.calls.signup, [CONTACT]);
+    assert.deepEqual(world.calls.verify, [[CONTACT, SECOND_CODE]]);
+    assert.equal(world.stages.includes("mail-code-found"), false);
+  });
+}
+
+scenario("a mailbox code that Expedia rejects with attempts left goes to the dialog: the mailbox is not read again and no second code is requested", async (world) => {
+  world.record = record(1, null);
+  world.mailbox = [MAILED, { status: "found", code: SECOND_CODE }];
+  world.answers = [SECOND_CODE];
+  world.verify = (code) => {
+    if (code === CODE) throw failure("verification-rejected", "verify", { status: 400, attemptsRemaining: 2 });
+    return ISSUED;
+  };
+  assert.equal(await searchStays("main", STAYS_REQUEST, withMailbox(world)), STAYS);
+  assert.deepEqual(world.steps, ["read", "signup", "mail", "verify", "ready", "ask", "verify", "tenant", "save", "stays"]);
+  assert.deepEqual(world.stages.slice(1, 7), [
+    "verification-requested",
+    "mail-code-found",
+    "code-submitted",
+    "code-rejected",
+    "code-submitted",
+    "new-access-verified",
+  ]);
+  assert.deepEqual(world.calls.signup, [CONTACT]);
+  assert.deepEqual(world.calls.verify, [
+    [CONTACT, CODE],
+    [CONTACT, SECOND_CODE],
+  ]);
+  assert.deepEqual(world.asked.map((options) => options.deadlineMs), [NOW + 600_000]);
+});
+
+for (const [name, error] of CODE_FAILURES) {
+  scenario(`a mailbox code ${name} is verification-failed: no readiness, no dialog, no second lookup and the prior record survives`, async (world) => {
+    const before = structuredClone(world.record);
+    expireSavedToken(world);
+    world.mailbox = [MAILED, MAILED];
+    world.answers = [SECOND_CODE];
+    world.verify = () => {
+      throw error;
+    };
+    assert.equal(await rejects(searchStays("main", STAYS_REQUEST, withMailbox(world)), "verification-failed"), error);
+    assert.deepEqual(world.steps, ["read", "tenant", "signup", "mail", "verify"]);
+    assert.deepEqual(world.record, before);
+  });
+}
+
+for (const [kind, fields, expected] of UNCERTAIN_SUBMISSIONS) {
+  scenario(`a ${kind} answer to a submitted mailbox code is ${expected}, never a reason to ask a person: no readiness, no dialog and no second lookup`, async (world) => {
+    world.record = record(1, null);
+    world.mailbox = [MAILED, MAILED];
+    world.answers = [SECOND_CODE];
+    world.verify = () => {
+      throw failure(kind, "verify", fields);
+    };
+    await rejects(searchFlights("main", FLIGHTS_REQUEST, withMailbox(world)), expected);
+    assert.deepEqual(world.steps, ["read", "signup", "mail", "verify"]);
+    assert.deepEqual(world.record, record(1, null));
+  });
+}
+
+scenario("a mail helper that had to be stopped by force ends the search: no readiness, no dialog, and nothing is submitted or saved", async (world) => {
+  const before = structuredClone(world.record);
+  expireSavedToken(world);
+  world.mailbox = [new MailCodeError("cleanup-unconfirmed"), MAILED];
+  world.answers = [CODE];
+  await rejects(searchStays("main", STAYS_REQUEST, withMailbox(world)), "verification-failed", "mail-cleanup-unconfirmed");
+  assert.deepEqual(world.steps, ["read", "tenant", "signup", "mail"]);
+  assert.deepEqual(world.record, before);
+});
+
+const MAIL_CANCELLATIONS: [name: string, answer: Mail][] = [
+  ["the helper reports it was interrupted", { status: "cancelled" }],
+  ["the lookup ends as cancelled", new MailCodeError("cancelled")],
+];
+
+for (const [name, answer] of MAIL_CANCELLATIONS) {
+  scenario(`when ${name} the search is cancelled: no readiness, no dialog, and nothing is submitted or saved`, async (world) => {
+    const before = structuredClone(world.record);
+    expireSavedToken(world);
+    world.mailbox = [answer, MAILED];
+    world.answers = [CODE];
+    const error = await rejects(searchStays("main", STAYS_REQUEST, withMailbox(world)), "cancelled");
+    assert.ok(error instanceof StoreError);
+    assert.deepEqual(world.steps, ["read", "tenant", "signup", "mail"]);
+    assert.deepEqual(world.record, before);
+  });
+}
+
+const LATE_MAIL: [name: string, kind: AccessFailureKind, fence: (world: World) => void][] = [
+  ["the request is cancelled", "cancelled", (world) => world.caller.abort()],
+  ["the transaction loses its lock", "lock-lost", (world) => world.fence("lock-lost")],
+];
+
+for (const [name, kind, fence] of LATE_MAIL) {
+  scenario(`a code the mailbox returns as ${name} is never submitted, and no dialog opens`, async (world) => {
+    const before = structuredClone(world.record);
+    expireSavedToken(world);
+    world.mailbox = [
+      () => {
+        fence(world);
+        return MAILED;
+      },
+    ];
+    world.answers = [CODE];
+    await rejects(searchStays("main", STAYS_REQUEST, withMailbox(world)), kind);
+    assert.deepEqual(world.steps, ["read", "tenant", "signup", "mail"]);
+    assert.deepEqual(world.stages, ["saved-access-expired", "verification-requested"]);
+    assert.deepEqual(world.record, before);
+  });
+}
+
+scenario("cancelling during the pause between two lookups ends there: the mailbox is not read again and no dialog opens", async (world) => {
+  expireSavedToken(world);
+  world.mailbox = [{ status: "not-yet" }, MAILED];
+  world.answers = [CODE];
+  const options = withMailbox(world);
+  const clock = options.testing!.clock!;
+  options.testing!.clock = {
+    now: clock.now,
+    sleep: async (ms, signal) => {
+      await clock.sleep(ms, signal);
+      world.caller.abort();
+    },
+  };
+  await rejects(searchStays("main", STAYS_REQUEST, options), "cancelled");
+  assert.deepEqual(world.steps, ["read", "tenant", "signup", "mail"]);
+  assert.deepEqual(world.sleeps, [5_000]);
+  assert.deepEqual(world.mailbox, [MAILED]);
+  assert.deepEqual(world.record, record(3, SAVED));
+});
 
 // --- Save and search failures ---
 

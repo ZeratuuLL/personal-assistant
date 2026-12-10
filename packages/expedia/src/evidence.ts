@@ -90,6 +90,7 @@ const STAGES: Record<AccessStage, true> = {
   "saved-access-expired": true,
   "saved-access-verified": true,
   "verification-requested": true,
+  "mail-code-found": true,
   "code-submitted": true,
   "code-rejected": true,
   "new-access-verified": true,

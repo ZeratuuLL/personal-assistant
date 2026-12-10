@@ -7,6 +7,7 @@ import {
   type StoreErrorKind,
 } from "./credential-store.js";
 import { ExpediaError, type ExpediaErrorKind } from "./errors.js";
+import { findCode, MailCodeError, type MailCodeSearch } from "./mail-code.js";
 import { askCode, ExpediaPromptError, type PromptFailureKind, type PromptOptions } from "./prompt.js";
 import type {
   SearchFlightsRequest,
@@ -20,11 +21,20 @@ import type {
 // Access coordinator for one Expedia profile. A search is one profile
 // transaction: read the enrolled record, prove the saved access against the
 // provider's tenant endpoint, recover only absent or expired access through one
-// emailed code, save the newly proven access, then send the search once.
-// Nothing here enrolls or changes a contact, and nothing clears saved access.
+// emailed code, save the newly proven access, then send the search once. The
+// code is read from the owner's own mailbox when it can be; otherwise a dialog
+// asks for it. Nothing here enrolls or changes a contact, and nothing clears
+// saved access.
 
-/** One absolute window for a person's answer: every code entry of a search, or the email at enrollment. */
+/**
+ * One absolute window: at enrollment, for the email; in a search, from the
+ * accepted request for a code, for the mailbox lookups and every code entry.
+ */
 export const DIALOG_WINDOW_MS = 600_000;
+/** The first part of that window in which the owner's mailbox is watched for the code before the dialog asks. */
+const MAIL_WINDOW_MS = 45_000;
+/** The pause before another look when the email has not arrived yet. */
+const MAIL_RETRY_MS = 5_000;
 const BUSY_RETRY_MS = 1_000;
 const BUSY_WAIT_MS = 30_000;
 // 1-32 characters: segments of a-z, 0-9, _ or -, joined by single dots (never leading, trailing or doubled).
@@ -68,6 +78,7 @@ const DECISIONS = {
   "identity-unreadable": ["unexpected", "Expedia's tenant response did not identify the tenant; nothing was saved or searched."],
   "verification-required": ["verification-required", "This Expedia profile's saved access is missing or expired; a search will ask for verification."],
   "code-unusable": ["verification-failed", "The entered Expedia verification code was empty or malformed; it was not submitted."],
+  "mail-cleanup-unconfirmed": ["verification-failed", "The Expedia verification email helper had to be stopped by force; no code was submitted and nothing was saved or searched."],
   "new-access-rejected": ["verification-failed", "Expedia did not accept the access it had just issued; nothing was saved or searched."],
   "access-expired": ["access-expired", "Expedia rejected the verified access during the search; the search was not repeated."],
   unexpected: ["unexpected", "The Expedia operation failed unexpectedly."],
@@ -148,8 +159,9 @@ export function failureKind(error: unknown): AccessFailureKind {
  * - `saved-access-expired`: Expedia answered the saved access as expired.
  * - `saved-access-verified`: the saved access proved the enrolled identity.
  * - `verification-requested`: Expedia accepted the one request for a code.
- * - `code-submitted`: one entered code is about to be submitted, once.
- * - `code-rejected`: Expedia rejected it with attempts remaining; the dialog reopens.
+ * - `mail-code-found`: the code was read from the owner's own mailbox; no dialog has opened.
+ * - `code-submitted`: one code, read from the mailbox or entered, is about to be submitted, once.
+ * - `code-rejected`: Expedia rejected it with attempts remaining; the dialog opens or reopens.
  * - `new-access-verified`: the newly issued access proved the enrolled identity.
  * - `access-saved`: that access was saved under the record read at the start.
  * - `content-dispatched`: the search is about to be sent, once.
@@ -160,6 +172,7 @@ export type AccessStage =
   | "saved-access-expired"
   | "saved-access-verified"
   | "verification-requested"
+  | "mail-code-found"
   | "code-submitted"
   | "code-rejected"
   | "new-access-verified"
@@ -171,6 +184,11 @@ export type AccessStage =
 export interface AccessTesting {
   client?: Pick<ExpediaClient, "signup" | "verify" | "tenant" | "searchStays" | "searchFlights">;
   askCode?: (options: PromptOptions) => Promise<string>;
+  /**
+   * Replaces the mailbox lookup. A caller that replaces the code dialog without
+   * giving this reads no mailbox at all: its dialog is the only source of a code.
+   */
+  findCode?: typeof findCode;
   askEmail?: (options: PromptOptions) => Promise<string>;
   store?: typeof withExpediaProfile;
   clock?: { now(): number; sleep(ms: number, signal: AbortSignal): Promise<void> };
@@ -180,8 +198,9 @@ export interface AccessOptions {
   /** Cancels the whole operation: pending calls and dialogs stop, and nothing is verified, saved or searched afterwards. */
   signal: AbortSignal;
   /**
-   * Called at most once per search, after Expedia accepted the request for a
-   * code and before the code dialog opens. The caller reports
+   * Called at most once per search, and only when a person has to enter the
+   * code: immediately before the code dialog first opens. A search whose code
+   * was read from the mailbox and accepted never calls it. The caller reports
    * `verificationReadyLine(profile)` as the request's readiness.
    */
   onVerificationReady?: () => void | Promise<void>;
@@ -194,8 +213,10 @@ export interface AccessOptions {
 /**
  * The readiness line of a search that is waiting for a code: this fixed text
  * and the validated profile name, nothing else. It means Expedia has emailed a
- * code to the profile's enrolled contact and a dialog on this Mac is about to
- * ask for it, for at most ten minutes.
+ * code to the profile's enrolled contact, the code was not taken from the
+ * mailbox (or Expedia rejected that one with attempts left), and a dialog on
+ * this Mac is about to ask for it. The dialog has what is left of the ten
+ * minutes that began when Expedia accepted the request for the code.
  */
 export function verificationReadyLine(profile: string): string {
   return `Enter the Expedia verification code for profile '${validProfile(profile)}' in the dialog on this Mac. This request will resume automatically; press Cancel in the dialog to cancel.`;
@@ -227,6 +248,8 @@ export interface AccessContext {
   tx: ProfileTransaction;
   client: NonNullable<AccessTesting["client"]>;
   now(): number;
+  /** Resolves after `ms`, or as soon as `signal` aborts. */
+  sleep(ms: number, signal: AbortSignal): Promise<void>;
   stage(stage: AccessStage): void;
   /** Rejects once the transaction is fenced. Called before every provider call, dialog and save. */
   live(): void;
@@ -258,6 +281,7 @@ export async function inProfile<T>(
               tx,
               client,
               now: clock.now,
+              sleep: clock.sleep,
               stage: (stage) => options.onStage?.(stage),
               live: () => {
                 if (tx.signal.aborted) throw tx.signal.reason instanceof StoreError ? tx.signal.reason : new StoreError("cancelled");
@@ -331,9 +355,71 @@ async function provenSavedToken(context: AccessContext, record: ExpediaRecord): 
 }
 
 /**
- * One request for a code, the person's entries within one window, proof of the
- * newly issued access, then its save. Each entered code is submitted once; the
- * dialog reopens only when Expedia rejected a code and reports attempts left.
+ * The emailed code, read from the owner's own mailbox, or undefined when the
+ * dialog has to ask for it. It looks again, after a pause, only while the
+ * email has not arrived, and never past `untilMs`. Any other miss, and a
+ * lookup that timed out or could not run with its helper confirmed gone, ends
+ * the looking. Cancellation (the caller's or one the helper reports), a fenced
+ * transaction and a helper that had to be stopped by force reject instead:
+ * they are never "no email".
+ */
+async function mailedCode(
+  { tx, now, sleep, live }: AccessContext,
+  contact: string,
+  notBeforeMs: number,
+  untilMs: number,
+  find: typeof findCode,
+): Promise<string | undefined> {
+  while (true) {
+    live();
+    if (untilMs - now() < 1) return undefined;
+    let reply: MailCodeSearch;
+    try {
+      reply = await find(contact, notBeforeMs, { signal: tx.signal, deadline: untilMs });
+    } catch (error) {
+      live();
+      if (!(error instanceof MailCodeError)) throw error;
+      if (error.kind === "cancelled") throw new StoreError("cancelled");
+      if (error.kind === "cleanup-unconfirmed") throw new ExpediaAccessError("mail-cleanup-unconfirmed");
+      return undefined;
+    }
+    // An answer that arrives with a cancellation or a lost lock is not used.
+    live();
+    if (reply.status === "found") return reply.code;
+    if (reply.status === "cancelled") throw new StoreError("cancelled");
+    if (reply.status !== "not-yet") return undefined;
+    // A pause that leaves no time for another look is not taken.
+    if (untilMs - now() <= MAIL_RETRY_MS) return undefined;
+    await sleep(MAIL_RETRY_MS, tx.signal);
+  }
+}
+
+/** Submits one code, once. Undefined only when Expedia rejected it and reports attempts left. */
+async function submitted(
+  { client, tx, stage, live }: AccessContext,
+  contact: string,
+  code: string,
+): Promise<VerificationResponse | undefined> {
+  live();
+  stage("code-submitted");
+  try {
+    return await client.verify(contact, code, tx.signal);
+  } catch (error) {
+    const mayReenter =
+      error instanceof ExpediaError && error.kind === "verification-rejected" && (error.attemptsRemaining ?? 0) > 0;
+    if (!mayReenter) throw error;
+    stage("code-rejected");
+    return undefined;
+  }
+}
+
+/**
+ * One request for a code, the code from the mailbox or from the person within
+ * one window, proof of the newly issued access, then its save. Every code is
+ * submitted once. The mailbox gives at most one code and is not read again
+ * after it. The dialog opens only when the mailbox gave none, or when Expedia
+ * rejected that one and reports attempts left; it reopens only on the same
+ * kind of rejection.
  */
 async function recoveredToken(
   context: AccessContext,
@@ -342,32 +428,35 @@ async function recoveredToken(
 ): Promise<string> {
   const { profile, client, tx, stage, live, now } = context;
   live();
+  // Only an email that arrives from here on can carry the code requested next.
+  const notBeforeMs = now();
   await client.signup(record.contact, tx.signal);
   stage("verification-requested");
-  const deadlineMs = now() + DIALOG_WINDOW_MS;
-  live();
-  await options.onVerificationReady?.();
+  const requestedMs = now();
+  const deadlineMs = requestedMs + DIALOG_WINDOW_MS;
 
   const ask = options.testing?.askCode ?? askCode;
+  const find = options.testing?.findCode ?? (options.testing?.askCode ? undefined : findCode);
   let issued: VerificationResponse | undefined;
-  while (!issued) {
+  const mailed = find && (await mailedCode(context, record.contact, notBeforeMs, requestedMs + MAIL_WINDOW_MS, find));
+  if (mailed !== undefined) {
+    stage("mail-code-found");
+    issued = await submitted(context, record.contact, mailed);
+  }
+  if (!issued) {
+    // Only now is a person needed; the dialog keeps the window that began at the request.
     live();
-    let code: string;
-    try {
-      code = await ask({ profile, signal: tx.signal, deadlineMs });
-    } catch (error) {
-      if (error instanceof ExpediaPromptError && error.kind === "invalid-answer") throw new ExpediaAccessError("code-unusable");
-      throw error;
-    }
-    live();
-    stage("code-submitted");
-    try {
-      issued = await client.verify(record.contact, code, tx.signal);
-    } catch (error) {
-      const mayReenter =
-        error instanceof ExpediaError && error.kind === "verification-rejected" && (error.attemptsRemaining ?? 0) > 0;
-      if (!mayReenter) throw error;
-      stage("code-rejected");
+    await options.onVerificationReady?.();
+    while (!issued) {
+      live();
+      let code: string;
+      try {
+        code = await ask({ profile, signal: tx.signal, deadlineMs });
+      } catch (error) {
+        if (error instanceof ExpediaPromptError && error.kind === "invalid-answer") throw new ExpediaAccessError("code-unusable");
+        throw error;
+      }
+      issued = await submitted(context, record.contact, code);
     }
   }
 
