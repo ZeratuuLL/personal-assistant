@@ -352,10 +352,10 @@ scripts, and the worker are outside the freeze.
 <!-- accessor-source-freeze:begin -->
 ```json
 {
-  "sourceRevision": "ee87c53a779486635abd021b9c0d988372843979",
+  "sourceRevision": "3d211f319d5cc16ed2fc2a3a125340f12a633dbb",
   "protocol": 4,
-  "justification": "The user requested the canonical profile alias lifeng.wei on 2026-12-09. This reviewed profile-only syntax extension adds a separate isValidProfile predicate in Naming.swift and uses it for the profile component in CredentialNamespace.swift. It permits single internal dots within the existing 1-32-byte ASCII limit and rejects leading, trailing or consecutive dots and controls. Source-name syntax, command shapes, credential payloads, Keychain service and SOURCE/PROFILE account structure, recipient-signature checks, locks and sealed delivery remain unchanged. The compatibility change does not create or rename profiles, change account identities or rewrite saved credentials.",
-  "compatibility": "Backward-compatible profile syntax extension: existing aliases remain valid, runtime protocol 4 and worker range 4..4 are unchanged. An installed accessor that rejects dots requires a deliberate build-install.sh --install --upgrade-accessor upgrade before using dotted profiles; routine setup must not rebuild or re-sign it. Preserve the existing device signing identity. macOS may require normal reauthorization after an upgrade; use migrate and fresh-process status --verify-access for the affected source/profile. Profile renaming is a separate authorized maintenance action and must preserve the existing connection, credentials and bindings.",
+  "justification": "The user requested the canonical profile alias lifeng.wei on 2026-12-09. This reviewed profile-only syntax extension adds a separate isValidProfile predicate in Naming.swift and uses it for the profile component in CredentialNamespace.swift. It permits single internal dots within the existing 1-32-byte ASCII limit and rejects leading, trailing or consecutive dots and controls. Source-name syntax, command shapes, credential payloads, Keychain service and SOURCE/PROFILE account structure, recipient-signature checks, locks and sealed delivery remain unchanged. The compatibility change does not create or rename profiles, change account identities or rewrite saved credentials. A separately reviewed installer preflight probes the exact staged worker Node runtime with an empty environment and a bounded timeout before either signing path. It rejects copied runtimes that cannot start before accessor compilation or signing, preserving existing installed bundles and trust. The existing --node option can select the device's verified self-contained ARM runtime without changing the host environment or signing identity. This installer-only change leaves native commands, credential handling, recipient validation and runtime protocol unchanged.",
+  "compatibility": "Backward-compatible profile syntax extension: existing aliases remain valid, runtime protocol 4 and worker range 4..4 are unchanged. An installed accessor that rejects dots requires a deliberate build-install.sh --install --upgrade-accessor upgrade before using dotted profiles; routine setup must not rebuild or re-sign it. Preserve the existing device signing identity. macOS may require normal reauthorization after an upgrade; use migrate and fresh-process status --verify-access for the affected source/profile. Profile renaming is a separate authorized maintenance action and must preserve the existing connection, credentials and bindings. Installer preflight rejects a staged Node executable that cannot start in a clean environment. Use the existing --node PATH option to select a self-contained runtime, including the verified runtime in the current worker installation. A rejected runtime leaves installed bundles and Keychain authorization unchanged; no host runtime replacement or protocol migration is required.",
   "files": [
     {"path": "ImportSigningIdentity.swift", "sha256": "f763b6a612b449460ab32bc360d2a3a4a295500c77bcb02c51504d77849fcd91"},
     {"path": "Info.plist.template", "sha256": "d65a6ff10db95f23b4fe7cbde02f8ed42b1a1998d0ceb8cf2277d0aad101614f"},
@@ -377,7 +377,7 @@ scripts, and the worker are outside the freeze.
     {"path": "Sources/Core/Worker.swift", "sha256": "035a3815c05900d4dc75284fd03bb0e2381888bdc22b82801344a923f8930e43"},
     {"path": "Worker-Info.plist.template", "sha256": "10b2ddc0ea921a4044b0f8bfbda70f6b382bca3b0264fa66eb73002319ca3146"},
     {"path": "create-identity.mjs", "sha256": "00737c7beb55d7c40f3ad96f5851258f02bc6f40e4575c8aad6dfc976dac302a"},
-    {"path": "scripts/build-install.sh", "sha256": "599645c25c1b43f1187696b0811abfb32ec66dec54bdb99bf5f79819810c63a7"}
+    {"path": "scripts/build-install.sh", "sha256": "39c83303507ca95e9d4bdc2e5721cd079c0bea7c3f647d11793aafde6e9b70c6"}
   ]
 }
 ```
@@ -428,15 +428,21 @@ and then runs the routine or initial `--install`. Account enrollment and
 provider login remain separate explicit operations.
 
 `A/scripts/build-install.sh --install` without `--upgrade-accessor` performs
-the initial install of both bundles only when no accessor is installed
-(`build-install.sh:153–161`). Otherwise it runs routine mode. Routine mode
-inspects the installed accessor's certificate signature, leaf and declared
-protocol without rebuilding or touching its bytes (`:171–182`). It builds and
-signs only the worker (`:229–233`), requires the worker signer to match the
-installed accessor's leaf (`:235–241`), and replaces only the worker bundle
-(`:263–266`). The installer resolves the device root from the passwd home
-(`:127–130`), so routine installation has no scratch-root mode. Tests lay out
+the initial install of both bundles only when no accessor is installed.
+Otherwise it runs routine mode. Routine mode inspects the installed accessor's
+certificate signature, leaf and declared protocol without rebuilding or touching
+its bytes. It builds and signs only the worker, requires the worker signer to
+match the installed accessor's leaf, and replaces only the worker bundle.
+The installer resolves the device root from the passwd home, so routine
+installation has no scratch-root mode. Tests lay out
 bundles themselves and do not run it.
+
+Before accessor compilation or either signing path, the installer checks the
+exact staged Node executable in an empty environment with a bounded timeout.
+Choose a self-contained runtime with `--node PATH`; a shared-library runtime
+that works in its original installation may fail after copying. The current
+worker's verified self-contained runtime can be reused without changing the
+host Node installation. A failed preflight leaves installed bundles untouched.
 
 Lower-level development commands:
 
@@ -445,7 +451,7 @@ packages/credential-accessor/scripts/build-install.sh \
   --worker dist/credential-worker --identity SHA1 --node PATH --install
 
 packages/credential-accessor/scripts/build-install.sh \
-  --worker dist/credential-worker --dev --output DIR
+  --worker dist/credential-worker --node PATH --dev --output DIR
 
 packages/credential-accessor/scripts/run-native-tests.sh
 ```
