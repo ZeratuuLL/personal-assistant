@@ -128,6 +128,7 @@ class CodexAppServer:
                 '-c', 'model_provider='+json.dumps(PROVIDER_NAME),
                 '-c', 'model_providers.'+PROVIDER_NAME+'='+inline,
                 '-c', 'chatgpt_base_url='+json.dumps(self.discovery.address),
+                '-c', 'tool_registry.error_on_tool_collisions=true',
                 '-c', 'model_reasoning_effort='+json.dumps(self.effort)]
         return argv
 

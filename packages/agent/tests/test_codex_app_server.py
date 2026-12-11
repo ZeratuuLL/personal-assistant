@@ -21,7 +21,7 @@ from packages.agent.runtimes.codex_local import CodexBridge, CodexLocal, RUNTIME
 from packages.agent.runner import Turns
 from packages.agent.store import Store
 from packages.agent.tests import test_codex_gateway as fixture
-from packages.domain_api import dispatch
+from packages.domain_api import dispatch, invoke
 
 ACCOUNT = {'account':{'type':'chatgpt','email':'email-canary','planType':'plan-canary'},
            'requiresOpenaiAuth':True,'userId':'user-canary','workspaceRouting':{
@@ -363,6 +363,30 @@ class CodexControllerTests(unittest.TestCase):
         self.assertEqual((self.seen,self.effects),([],[]))
         self.assert_runner_closed()
 
+    def test_real_turns_tool_collision_failure_never_forwards_or_executes(self):
+        # The scripted SDK reports the supported router failure before its
+        # first model request. This tests app failure/cleanup, not vendor routing.
+        turns=self.runner_fixture()
+        collision="send({'method':'turn/completed','params':{'threadId':'thread','turn':" \
+            "{'id':'native-turn-1','status':'failed','error':{'message':'Tool collision: functions.weather'}}}});sys.exit(0)\n"
+        self.program.write_text(SDK.replace("items=[{'role':'user'",collision+"items=[{'role':'user'"))
+        with patch.object(invoke.Registry,'begin') as registry:
+            events=self.finished(turns.start(self.cid,self.user))
+            registry.assert_not_called()
+        records=self.store.records(self.cid)
+        self.assertEqual(events[-1][0],'turn_failed')
+        self.assertEqual(records[-1]['error_code'],'runtime_failed')
+        self.assertNotIn('reply',records[-1])
+        self.assertFalse(records[-1]['history_evidence']['complete'])
+        self.assertFalse(any(r.get('capture') or r['type'] in ('tool_call','tool_result') for r in records))
+        self.assertEqual((self.seen,self.effects),([],[]))
+        self.assertEqual(len(self.controllers),1)
+        controller=self.controllers[0]
+        self.assertEqual((controller.gateway.originated_requests,controller.gateway.forwarded_requests),(0,0))
+        self.assertFalse(controller.discovery._thread.is_alive())
+        self.assertFalse(controller.discovery._root.exists())
+        self.assert_runner_closed()
+
     def test_real_turns_sdk_replacement_text_cannot_rewrite_captured_answer(self):
         turns=self.runner_fixture()
         output=[fixture.fixture.OPAQUE,fixture.message('Captured answer')]
@@ -577,6 +601,9 @@ class CodexControllerTests(unittest.TestCase):
             'localhost:'+str(urlsplit(self.driver.auth_proxy.address).port),
             'localhost:'+str(urlsplit(self.driver.discovery.origin).port)})
         self.assertIn('chatgpt_base_url='+json.dumps(self.driver.discovery.address), command)
+        overrides=[command[index+1] for index,value in enumerate(command) if value=='-c']
+        self.assertEqual([value for value in overrides if value.startswith('tool_registry.')],
+                         ['tool_registry.error_on_tool_collisions=true'])
         env = self.driver.environment()
         self.assertEqual(env['CODEX_CA_CERTIFICATE'], str(self.driver.discovery.ca_file))
         self.assertEqual(env['NO_PROXY'], '127.0.0.1,localhost')
