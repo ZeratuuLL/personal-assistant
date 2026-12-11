@@ -447,6 +447,20 @@ def prepare_snapshot(services, *, turn, provider, runtime, wire_format, validate
                 # import validates the actual fenced receipt/request and its
                 # complete response under lock before writing anything.
                 continue
+            if ((provider, runtime, wire_format) == (PROVIDER, RUNTIME, WIRE_FORMAT)
+                    and record.get("capture", {}).get("source_response", {}).get("type") == "native_request_admission"):
+                capture = NativeCapture.from_dict(record["capture"])
+                native_partial.validate_request_admission(capture.source_response)
+                checked = private_segment(**segment)
+                if (capture.declared_pair is not None
+                        or checked["complete"] or checked["required_runtimes"]
+                        or checked["compatible_runtimes"] != [runtime]
+                        or checked["response"]["public"] or checked["response"]["output"]):
+                    raise NativeHistoryUnavailable()
+                # Retain the source-only receipt in the proposal. Store checks
+                # its actual preappend history and matching first response;
+                # this shape check cannot establish admission or completeness.
+                continue
             if not segment["complete"]:
                 raise NativeHistoryUnavailable()
             replay_sources.append(record)
