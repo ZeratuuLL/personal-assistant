@@ -302,10 +302,22 @@ an open tool exchange prevents continuation. Neither case replays an action.
 For the immediately previous bridge turn, a complete capture and valid durable
 settlement seal can establish that a captured call was never admitted. Recovery
 can then record a `not_started` result with a `cancelled` outcome. Admitted or
-uncertain actions retain their recorded outcomes. Recovery uses a refreshed complete Store
-snapshot; a missing, changed or foreign seal, a recovered end record, or unknown
-later evidence prevents continuation. A failed import or attestation can leave
-saved evidence, but refuses continuation without automatic rollback or retry.
+uncertain actions retain their recorded outcomes. Recovery uses a refreshed
+complete Store snapshot; a missing, changed or foreign seal, a recovered end
+record, or unknown later evidence prevents continuation. A failed import or
+attestation can leave saved evidence, but refuses continuation without automatic
+rollback or retry.
+
+The immediately preceding cancelled or interrupted text-only Claude generation
+can also be retained for the next turn when its request provenance, durable Stop,
+emitted-text witness, drained handlers and finalized settlement seal all validate.
+Private partial-stream records keep
+the raw bytes and exact observed text, including any suffix not shown to the
+client. That text enters model history before the interrupted turn's end; it
+does not become a saved assistant reply or a complete response. Tool effects,
+results and uncertainty remain unchanged. Unknown thinking or tool-use frames,
+undecodable tails, changed evidence or incompatible continuation state refuse
+recovery. These records do not establish complete usage or cost.
 
 Complete model responses are captured before frames can trigger registered tool
 execution. Calls and results require durable acknowledgements. The gateway
