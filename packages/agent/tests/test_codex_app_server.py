@@ -312,6 +312,20 @@ class CodexControllerTests(unittest.TestCase):
             self.assertFalse(any(w.is_alive() for w in controller._workers))
         self.assertIs(type(RUNTIME),CodexLocal)
 
+    def captured_responses(self, records):
+        sources=[r for r in records if r.get('capture')]
+        responses=[r for r in sources if r['segment']['complete']]
+        receipts=[r for r in sources if not r['segment']['complete']]
+        self.assertEqual(len(receipts),len(responses))
+        for receipt,response in zip(receipts,responses):
+            self.assertEqual(receipt['capture']['source_response']['type'],'codex_request_admission')
+            self.assertEqual(receipt['capture']['source_response']['output'],[])
+            self.assertLess(receipt['seq'],response['seq'])
+            self.assertEqual(receipt['capture']['projected_prefix'],response['capture']['projected_prefix'])
+            self.assertEqual(response['segment']['source_id'],
+                receipt['segment']['source_id'].replace('codex-request-v1:','codex-native-v1:',1))
+        return [r['capture'] for r in responses]
+
     def test_real_turns_driver_captures_effect_and_restores_full_history_on_a_fresh_thread(self):
         turns=self.runner_fixture()
         self.outputs=[[fixture.fixture.OPAQUE,fixture.fixture.call()],[fixture.message('First answer')],
@@ -326,7 +340,7 @@ class CodexControllerTests(unittest.TestCase):
         ends=[r for r in records if r['type']=='end']
         self.assertEqual([r['reply'] for r in ends],['First answer\n\n','Second answer\n\n'])
         self.assertTrue(all(r['history_evidence']['complete'] for r in ends))
-        self.assertEqual(len([r for r in records if r.get('capture')]),3)
+        self.assertEqual(len(self.captured_responses(records)),3)
         self.assertEqual(len([r for r in records if r['type']=='launch']),2)
         final_input=self.seen[-1]['body']['input']
         self.assertEqual(sum(i==fixture.fixture.OPAQUE for i in final_input),1)
@@ -398,7 +412,7 @@ class CodexControllerTests(unittest.TestCase):
         self.assertEqual(events[-1][0],'turn_failed')
         self.assertNotIn('reply',records[-1])
         self.assertFalse(records[-1]['history_evidence']['complete'])
-        captures=[r['capture'] for r in records if r.get('capture')]
+        captures=self.captured_responses(records)
         self.assertEqual(len(captures),1)
         self.assertEqual(captures[0]['source_response']['output'],output)
         self.assertEqual(len(self.seen),1);self.assertEqual(self.effects,[])
@@ -417,7 +431,7 @@ class CodexControllerTests(unittest.TestCase):
         self.assertEqual(records[-1]['reply'],'Before tool\n\nAfter tool\n\nLast paragraph\nwith a line\n\n')
         self.assertTrue(records[-1]['history_evidence']['complete'])
         self.assertEqual(self.effects,['call-1'])
-        captures=[r['capture'] for r in records if r.get('capture')]
+        captures=self.captured_responses(records)
         self.assertEqual([c['source_response']['output'] for c in captures],self.outputs)
         self.assertEqual(len(self.seen),2)
         self.assert_runner_closed()
@@ -433,7 +447,7 @@ class CodexControllerTests(unittest.TestCase):
         self.assertEqual(events[-1][0],'turn_failed')
         self.assertFalse(records[-1]['history_evidence']['complete'])
         self.assertNotIn('reply',records[-1])
-        self.assertEqual([r['capture']['source_response']['output'] for r in records if r.get('capture')],[output])
+        self.assertEqual([c['source_response']['output'] for c in self.captured_responses(records)],[output])
         self.assertEqual(self.effects,[])
         self.assert_runner_closed()
 
@@ -447,7 +461,7 @@ class CodexControllerTests(unittest.TestCase):
         self.assertEqual(events[-1][0],'turn_failed')
         self.assertFalse(records[-1]['history_evidence']['complete'])
         self.assertNotIn('reply',records[-1])
-        self.assertEqual([r['capture']['source_response']['output'] for r in records if r.get('capture')],[output])
+        self.assertEqual([c['source_response']['output'] for c in self.captured_responses(records)],[output])
         self.assertEqual(self.effects,[])
         self.assert_runner_closed()
 
@@ -463,7 +477,7 @@ class CodexControllerTests(unittest.TestCase):
         self.assertFalse(records[-1]['history_evidence']['complete'])
         self.assertNotIn('reply',records[-1])
         self.assertEqual([r for r in records if r['type'] in ('tool_call','tool_result')],[])
-        self.assertEqual([r['capture']['source_response']['output'] for r in records if r.get('capture')],[output])
+        self.assertEqual([c['source_response']['output'] for c in self.captured_responses(records)],[output])
         self.assertEqual(len(self.seen),1);self.assertEqual(self.effects,[])
         self.assert_runner_closed()
 
@@ -498,7 +512,7 @@ class CodexControllerTests(unittest.TestCase):
         self.assertEqual(records[-1]['status'],'cancelled')
         self.assertNotIn('reply',records[-1])
         self.assertEqual(len([r for r in records if r['type']=='tool_result']),1)
-        self.assertEqual(len([r for r in records if r.get('capture')]),1)
+        self.assertEqual(len(self.captured_responses(records)),1)
         self.assertFalse(any(kind=='text' for kind,_ in events))
         self.assertEqual(len(self.seen),1)
         self.assert_runner_closed()

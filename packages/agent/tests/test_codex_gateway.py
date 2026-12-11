@@ -178,7 +178,13 @@ class CodexGatewayTests(unittest.TestCase):
         self.assertIn(fixture.OPAQUE,bodies[-1]['input'])
         self.assertEqual(self.effects,['current-weather'])
         self.assertEqual((self.gateway.originated_requests,self.gateway.forwarded_requests),(3,3))
-        captures=[r['capture'] for r in self.store.records(self.cid) if r.get('capture') and r['turn']==2]
+        records=[r for r in self.store.records(self.cid) if r.get('capture') and r['turn']==2]
+        captures=[r['capture'] for r in records if r['segment']['complete']]
+        receipts=[r for r in records if not r['segment']['complete']]
+        self.assertEqual(len(receipts),3)
+        self.assertTrue(all(r['capture']['source_response']['type']=='codex_request_admission' for r in receipts))
+        self.assertEqual([r['capture']['projected_prefix'] for r in receipts],
+            [{k:b[k] for k in ('instructions','tools','input')} for b in bodies])
         self.assertEqual([c['projected_prefix'] for c in captures],
             [{k:b[k] for k in ('instructions','tools','input')} for b in bodies])
 

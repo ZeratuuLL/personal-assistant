@@ -28,6 +28,7 @@ from ...domain_api import invocation_channel, invoke
 from ..api import wire
 from ..context import NativeHistoryUnavailable, history_digest, public_entry
 from .codex_journal import CodexJournal, response_public
+from . import codex_partial
 from .native_gateway import NativeGateway, WRITE_TIMEOUT_SECONDS
 from .native_protocol import NativeProtocolError
 
@@ -36,6 +37,7 @@ MODEL_HEADER = "x-pa-native"
 DISCOVERY_PATHS = frozenset({"/backend-api/wham/accounts/check", "/backend-api/wham/config/bundle"})
 DISCOVERY_SECONDS = 15
 DISCOVERY_LIMIT = 1024 * 1024
+DRAIN_SECONDS = 5
 _HOP_HEADERS = frozenset({"connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
                           "te", "trailer", "transfer-encoding", "upgrade"})
 
@@ -525,6 +527,8 @@ class CodexGateway(NativeGateway):
         self._pending, self._seen_calls = {}, set()
         self._calls, self._connections, self._streams = set(), set(), set()
         self._clients, self._connectors = set(), set()
+        self._handlers = set()
+        self._partial_pending = None
         self._closed_event = threading.Event()
         self._closing = self.failed = self._inflight = False
         self._stopping = False
@@ -542,6 +546,7 @@ class CodexGateway(NativeGateway):
                 super().setup(); self.connection.settimeout(5)
                 with owner._lock:
                     owner._clients.add(self.connection)
+                    owner._handlers.add(threading.current_thread())
 
             def finish(self):
                 try:
@@ -549,6 +554,7 @@ class CodexGateway(NativeGateway):
                 finally:
                     with owner._lock:
                         owner._clients.discard(self.connection)
+                        owner._handlers.discard(threading.current_thread())
 
             def log_message(self, *args):
                 pass
@@ -571,7 +577,7 @@ class CodexGateway(NativeGateway):
                         body = owner.journal.assemble(json.loads(raw))
                         owner._inflight = True
                     try:
-                        owner.journal.admit()
+                        owner.journal.admit_generation(uuid.uuid4().hex + ".sse")
                         owner._forward(self, wire.encoded(body).encode())
                     finally:
                         with owner._lock:
@@ -589,7 +595,8 @@ class CodexGateway(NativeGateway):
                     self.close_connection = True
 
         self._server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self._server.daemon_threads = False
+        self._server.daemon_threads = True
+        self._server.block_on_close = False
         self.address = "http://127.0.0.1:"+str(self._server.server_port)
         self._thread = threading.Thread(target=lambda:self._server.serve_forever(poll_interval=0.05), daemon=True)
         self._thread.start()
@@ -619,8 +626,7 @@ class CodexGateway(NativeGateway):
                 self._pending[call["call_id"]] = copy.deepcopy(call)
 
     def stop_admission(self):
-        with self._lock:
-            self._stopping = self.failed = True
+        self._stopping = True
 
     def confirm_completion(self, segments, emitted):
         """An SDK terminal notification is only a claim about captured source."""
@@ -664,6 +670,13 @@ class CodexGateway(NativeGateway):
             with self._lock:self._calls.discard(call)
 
     def invoke(self, params):
+        try:
+            return self._invoke_params(params)
+        except Exception:
+            self.failed = True
+            raise
+
+    def _invoke_params(self, params):
         required = {"threadId", "turnId", "callId", "tool", "arguments"}
         if (not isinstance(params, dict) or not required <= set(params)
                 or set(params)-required-{"namespace", "supportedResultFormat"}
@@ -678,12 +691,48 @@ class CodexGateway(NativeGateway):
         return {"contentItems": [{"type": "inputText", "text": answer["result"]}],
                 "success": results[0]["outcome"] == "completed"}
 
+    def _send(self, connection, data, deadline):
+        remaining = memoryview(data)
+        while remaining:
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Native request write timed out")
+            readable, writable = [], []
+            with self._lock:
+                if self._closing or self._stopping or connection.sock is None:
+                    raise NativeProtocolError()
+                sock = connection.sock
+                try:
+                    sent = sock.send(remaining)
+                    if not sent:
+                        raise NativeProtocolError()
+                    remaining = remaining[sent:]
+                    continue
+                except ssl.SSLWantReadError:
+                    readable = [sock]
+                except (BlockingIOError, ssl.SSLWantWriteError):
+                    writable = [sock]
+            select.select(readable, writable, [], min(.05, max(0, deadline-time.monotonic())))
+
+    def _stopped_prefix(self, raw, fragment_id, encoding):
+        # Only a supported transport termination can enter this branch. Parser,
+        # capture, invocation and non-200 failures never become partial success.
+        stop = self.journal.stop_reference()
+        if encoding not in ("identity", "gzip"):
+            raise NativeProtocolError()
+        codex_partial.decode_prefix(raw, model=self.journal.model)
+        with self._lock:
+            if (self.failed or self._partial_pending is not None
+                    or self.journal.admitted_generations != self._captured_response_count + 1):
+                raise NativeProtocolError()
+            self._stopping = True
+            self._partial_pending = {"raw": raw, "fragment_id": fragment_id, "stop": stop}
+
     def _forward(self, handler, raw):
         endpoint = self.endpoint
         cls = http.client.HTTPSConnection if endpoint.scheme == "https" else http.client.HTTPConnection
         conn = cls(endpoint.hostname, endpoint.port, timeout=5); conn.auto_open = 0
         with self._lock:
-            if self._closing:
+            if self._closing or self._stopping:
                 raise NativeProtocolError()
             self._connections.add(conn)
         # Neither native auth nor private gateway authorization is persisted.
@@ -693,7 +742,7 @@ class CodexGateway(NativeGateway):
         try:
             self._connect(conn)
             with self._lock:
-                if self._closing or conn.sock is None:
+                if self._closing or self._stopping or conn.sock is None:
                     raise NativeProtocolError()
                 conn.sock.setblocking(False)
             deadline = time.monotonic()+WRITE_TIMEOUT_SECONDS
@@ -734,36 +783,59 @@ class CodexGateway(NativeGateway):
                 if key.lower() not in ('content-length','content-encoding','connection','transfer-encoding'):
                     handler.send_header(key,value)
             handler.end_headers(); handler.response_started = True
-            fragment = self._fragments / (uuid.uuid4().hex+".sse")
+            fragment = self._fragments / self.journal.generation["fragment_id"]
             completed_frames = []
+            observed = bytearray()
+            interrupted = False
             with os.fdopen(os.open(fragment, os.O_WRONLY|os.O_CREAT|os.O_EXCL, 0o600), "wb") as saved:
-                while chunk := response.read1(65536):
-                    if decompressor is not None:
-                        chunk = decompressor.decompress(chunk)
-                    saved.write(chunk); saved.flush()
-                    frames = stream.feed(chunk) if not stream.finished else []
-                    if stream.finished and decompressor is not None:
-                        # Do not release completion/executable frames before
-                        # gzip integrity is established, even with a split trailer.
-                        completed_frames.extend(frames)
-                        frames = []
-                    complete = stream.finished and (decompressor is None or decompressor.eof)
-                    if complete:
-                        stream.finish()
-                        os.fsync(saved.fileno())
-                        # Publish validated, durable transport completion before
-                        # the SDK can consume its terminal/executable frames.
-                        with self._lock:
-                            self._captured_response_count += 1
-                    for frame in frames:
-                        handler.wfile.write(frame); handler.wfile.flush()
-                    if complete:
-                        for frame in completed_frames:
-                            handler.wfile.write(frame); handler.wfile.flush()
-                        break
-                if decompressor is not None and not decompressor.eof:
-                    raise NativeProtocolError()
-                os.fsync(saved.fileno())
+                try:
+                    while True:
+                        try:
+                            chunk = response.read1(65536)
+                        except (OSError, http.client.HTTPException):
+                            self._stopped_prefix(bytes(observed), fragment.name, encoding)
+                            interrupted = True
+                            break
+                        if not chunk:
+                            if not stream.finished:
+                                self._stopped_prefix(bytes(observed), fragment.name, encoding)
+                                interrupted = True
+                            break
+                        if decompressor is not None:
+                            chunk = decompressor.decompress(chunk)
+                        saved.write(chunk); saved.flush()
+                        observed.extend(chunk)
+                        frames = stream.feed(chunk) if not stream.finished else []
+                        if stream.finished and decompressor is not None:
+                            completed_frames.extend(frames)
+                            frames = []
+                        complete = stream.finished and (decompressor is None or decompressor.eof)
+                        if complete:
+                            stream.finish()
+                            os.fsync(saved.fileno())
+                            with self._lock:
+                                self._captured_response_count += 1
+                        try:
+                            for frame in frames:
+                                handler.wfile.write(frame); handler.wfile.flush()
+                            if complete:
+                                for frame in completed_frames:
+                                    handler.wfile.write(frame); handler.wfile.flush()
+                        except OSError:
+                            if stream.finished:
+                                raise  # Completed source is not a partial observation.
+                            self._stopped_prefix(bytes(observed), fragment.name, encoding)
+                            interrupted = True
+                            break
+                        if complete:
+                            break
+                    if not interrupted and decompressor is not None and not decompressor.eof:
+                        raise NativeProtocolError()
+                finally:
+                    saved.flush()
+                    os.fsync(saved.fileno())
+            if interrupted:
+                return
             stream.finish()
         finally:
             if response is not None:
@@ -800,13 +872,24 @@ class CodexGateway(NativeGateway):
             except OSError:
                 pass
             connection.close()
-        self._server.shutdown(); self._server.server_close(); self._thread.join()
-        deadline = time.monotonic()+5
+        self._server.shutdown(); self._server.server_close(); self._thread.join(timeout=1)
+        deadline = time.monotonic()+DRAIN_SECONDS
+        with self._lock:
+            handlers = tuple(self._handlers)
+        for handler in handlers:
+            handler.join(timeout=max(0, deadline-time.monotonic()))
         while self._calls and time.monotonic() < deadline:
             time.sleep(0.01)
-        drained = not self._calls
+        drained = not self._calls and not self._handlers and not self._thread.is_alive()
+        if not drained:
+            self.failed = True
         try:
+            if drained and not self.failed and self._partial_pending is not None:
+                self.journal.capture_partial(**self._partial_pending)
             self.journal.finish(complete=drained and not self.failed and self._captured_response_count > 0)
+        except Exception:
+            self.failed = True
+            raise
         finally:
             shutil.rmtree(self._root)
         if not drained:

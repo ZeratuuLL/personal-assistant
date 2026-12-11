@@ -21,6 +21,7 @@ from .native_auth_proxy import NativeAuthProxy
 from .native_protocol import NativeProtocolError
 
 PROVIDER_NAME = "pa_native_bridge"
+SETUP_SECONDS = 60
 CODEX_AUTH_AUTHORITIES = frozenset({"auth.openai.com:443"})
 CODEX_MODEL_AUTHORITIES = frozenset({"chatgpt.com:443", "api.openai.com:443"})
 PRODUCTION_ROUTES = {'chatgpt': 'https://chatgpt.com/backend-api/codex', 'api': 'https://api.openai.com/v1'}
@@ -30,6 +31,10 @@ class AccountBindingError(Exception):
     def __init__(self, code='runtime_failed'):
         self.code = code
         super().__init__(code)
+
+
+class _DriverStopped(NativeProtocolError):
+    """An owned cancellation prevented a control-pipe write; no protocol claim."""
 
 
 def account_source(result, *, discovery_origin=None):
@@ -140,10 +145,18 @@ class CodexAppServer:
 
     def _send(self, message):
         with self._lock:
-            if self._process is None or self._cancel.is_set() or self._closed:
+            if self._cancel.is_set():
+                raise _DriverStopped()
+            if self._process is None or self._closed:
                 raise NativeProtocolError()
-            self._process.stdin.write(json.dumps(message)+'\n')
-            self._process.stdin.flush()
+            payload = json.dumps(message)+'\n'
+            try:
+                self._process.stdin.write(payload)
+                self._process.stdin.flush()
+            except OSError:
+                if self._cancel.is_set():
+                    raise _DriverStopped() from None
+                raise
 
     def environment(self):
         return {MODEL_TOKEN_ENV:self.gateway._token, **self.auth_proxy.environment(self.gateway.address),
@@ -155,12 +168,14 @@ class CodexAppServer:
         # on a request, invocation, pipe write or listener shutdown.
         self._cancel.set()
         self.discovery.stop_admission()
-        self.gateway._stopping = self.gateway.failed = True
+        self.gateway._stopping = True
 
     def _tool(self, message):
         try:
             answer = self.gateway.invoke(message['params'])
             self._send({'id':message['id'],'result':answer})
+        except _DriverStopped:
+            pass  # The admitted outcome is already durable; delivery was stopped.
         except Exception:
             self.gateway.failed = True
             try:
@@ -182,7 +197,7 @@ class CodexAppServer:
         def emit(text):
             emitted.append(text)
             on_event(Text(text))
-        setup_deadline = time.monotonic()+60
+        setup_deadline = time.monotonic()+SETUP_SECONDS
         definitions = [invoke.loader_definition(), *generate.tools_document()['tools']]
         tools = [{'name':d['name'],'description':d['description'],'inputSchema':d['input_schema']} for d in definitions]
         try:
@@ -191,11 +206,20 @@ class CodexAppServer:
                 'clientInfo':{'name':'personal-assistant-native','version':'1'},'capabilities':{'experimentalApi':True}}})
             while not self._cancel.is_set():
                 if phase != 'turn' and time.monotonic() >= setup_deadline:
+                    if not self._cancel.is_set():
+                        self.gateway.failed = True
                     break
                 if not selector.select(0.05):
                     continue
-                chunk = os.read(process.stdout.fileno(),65536)
+                try:
+                    chunk = os.read(process.stdout.fileno(),65536)
+                except OSError:
+                    if self._cancel.is_set():
+                        raise _DriverStopped() from None
+                    raise
                 if not chunk:
+                    if not self._cancel.is_set():
+                        self.gateway.failed = True
                     break
                 buffer += chunk
                 ended = False
@@ -211,6 +235,7 @@ class CodexAppServer:
                         if phase != 'initialize':
                             raise NativeProtocolError()
                         if 'error' in message:
+                            self.gateway.failed = True
                             final = Final(False,_failure(json.dumps(message['error']))); ended = True; break
                         self._send({'method':'initialized'})
                         self._send({'id':'account','method':'account/read','params':{}})
@@ -230,6 +255,7 @@ class CodexAppServer:
                         if phase != 'thread':
                             raise NativeProtocolError()
                         if 'error' in message:
+                            self.gateway.failed = True
                             final = Final(False,_failure(json.dumps(message['error']))); ended = True; break
                         result = message['result']
                         if result.get('modelProvider',result['thread'].get('modelProvider')) != PROVIDER_NAME:
@@ -240,6 +266,7 @@ class CodexAppServer:
                         phase = 'turn'
                     elif identity == 'turn':
                         if 'error' in message:
+                            self.gateway.failed = True
                             final = Final(False,_failure(json.dumps(message['error']))); ended = True; break
                         self.gateway.journal.bind_turn(self.gateway.journal.thread_id,message['result']['turn']['id'])
                     elif method == 'turn/started':
@@ -277,6 +304,7 @@ class CodexAppServer:
                             self.gateway.confirm_completion(segments,''.join(emitted))
                             final = Final(True)
                         else:
+                            self.gateway.failed = True
                             final = Final(False,self.gateway.failure_code or _failure(json.dumps(params['turn'].get('error'))))
                         ended = True; break
                     elif identity is not None and method is not None:
@@ -285,9 +313,18 @@ class CodexAppServer:
                         raise NativeProtocolError()
                 if ended:
                     break
+        except _DriverStopped:
+            final = Final(False,'runtime_failed')
         except AccountBindingError as exc:
+            self.gateway.failed = True
             final = Final(False, exc.code)
-        except (OSError, ValueError, KeyError, NativeProtocolError):
+        except OSError:
+            # Only owned pipe operations translate Stop-induced errors above.
+            # Source/storage errors remain fatal even when Stop arrived first.
+            self.gateway.failed = True
+            final = Final(False,self.gateway.failure_code or 'runtime_failed')
+        except (ValueError, KeyError, NativeProtocolError):
+            self.gateway.failed = True
             final = Final(False,self.gateway.failure_code or 'runtime_failed')
         finally:
             selector.close()
@@ -296,7 +333,7 @@ class CodexAppServer:
                 final = Final(False,self.gateway.failure_code)
             if self._cancel.is_set():
                 final = Final(False,'runtime_failed')
-            if not final.ok:
+            if not final.ok and not self._cancel.is_set():
                 self.gateway.failed = True
         return final
 
