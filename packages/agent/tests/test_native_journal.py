@@ -445,8 +445,8 @@ class SealedJournalTests(unittest.TestCase):
                                  policy='owned policy', context_update='UTC '+str(self.turn.number))
         from packages.agent.runtimes.codex_journal import CodexJournal
         journal = CodexJournal(self.services, turn=self.turn.number, selected_model='model',
-            policy='owned policy', context_update='UTC '+str(self.turn.number), origin=self.origin,
-            scope=self.turn.invocation_scope, account_binding=self.account)
+            policy='owned policy', context_update='UTC '+str(self.turn.number), scope=self.turn.invocation_scope)
+        journal.bind_source(origin=self.origin,account_binding=self.account)
         journal.bind_input(thread={'id':'synthetic-thread','turns':[]}, text=journal.user)
         return journal
 
@@ -720,8 +720,9 @@ class SealedJournalTests(unittest.TestCase):
                                     policy='owned policy',context_update='UTC 2')
         else:
             from packages.agent.runtimes.codex_gateway import CodexGateway
-            gateway = CodexGateway(context,upstream=self.origin,selected_model='model',
-                policy='owned policy',context_update='UTC 2',account_binding=self.account)
+            gateway = CodexGateway(context,routes={'chatgpt':self.origin,'api':self.origin},selected_model='model',
+                policy='owned policy',context_update='UTC 2')
+            gateway.bind('chatgpt',self.account)
             gateway.journal.bind_input(thread={'id':'thread','turns':[]},text='second user')
         self.addCleanup(gateway.close)
         def post(path, body, headers):

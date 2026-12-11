@@ -1,8 +1,11 @@
 """Owned subprocess/RPC lifecycle; scripted SDK tests are not vendor acceptance."""
+import copy
+import http.client
 import json
 import os
 import re
 import socket
+import subprocess
 from pathlib import Path
 from urllib.parse import urlsplit
 import sys
@@ -10,11 +13,19 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from packages.agent.runtimes.base import Final, Native, Text, TurnContext
+from packages.agent.runtimes.base import Cancellation, Final, Native, Text, TurnContext
 from packages.agent.context import NativeHistoryUnavailable
-from packages.agent.runtimes.codex_app_server import CodexAppServer
+from packages.agent.runtimes.codex_app_server import AccountBindingError, CodexAppServer, account_source
+from packages.agent.runtimes.codex_local import CodexBridge, CodexLocal, RUNTIME
+from packages.agent.runner import Turns
+from packages.agent.store import Store
 from packages.agent.tests import test_codex_gateway as fixture
 from packages.domain_api import dispatch
+
+ACCOUNT = {'account':{'type':'chatgpt','email':'email-canary','planType':'plan-canary'},
+           'requiresOpenaiAuth':True,'userId':'user-canary','workspaceRouting':{
+               'chatgptAccountId':'workspace-canary','backendOrigin':'https://chatgpt.com',
+               'accountRoutingOverride':'NO_CONSTRAINT'}}
 
 SDK = r'''
 import http.client,json,os,sys
@@ -27,6 +38,8 @@ def receive():return json.loads(sys.stdin.readline())
 assert receive()['method']=='initialize'
 send({'id':'initialize','result':{}})
 assert receive()['method']=='initialized'
+assert receive()=={'id':'account','method':'account/read','params':{}}
+send({'id':'account','result':json.loads(os.environ['FIXTURE_ACCOUNT'])})
 start=receive();assert start['method']=='thread/start'
 assert 'weather' in [t['name'] for t in start['params']['dynamicTools']]
 send({'id':'thread','result':{'modelProvider':'pa_native_bridge','thread':{'id':'thread','turns':[]}}})
@@ -47,10 +60,13 @@ for number in range(3):
  if complete is None:sys.exit(3)
  items.extend(complete['output'])
  calls=[i for i in complete['output'] if i['type']=='function_call']
+ for item in complete['output']:
+  if item['type']!='message':continue
+  text=''.join(b['text'] for b in item['content'])
+  for delta in (text[:2],text[2:]):
+   send({'method':'item/agentMessage/delta','params':{'threadId':'thread','turnId':'native-turn-1','itemId':item['id'],'delta':delta}})
+  send({'method':'item/completed','params':{'threadId':'thread','turnId':'native-turn-1','item':{'id':item['id'],'type':'agentMessage','text':text}}})
  if not calls:
-  text=''.join(b['text'] for i in complete['output'] if i['type']=='message' for b in i['content'])
-  send({'method':'item/agentMessage/delta','params':{'threadId':'thread','turnId':'native-turn-1','itemId':'done','delta':text}})
-  send({'method':'item/completed','params':{'threadId':'thread','turnId':'native-turn-1','item':{'id':'done','type':'agentMessage','text':text}}})
   send({'method':'turn/completed','params':{'threadId':'thread','turn':{'id':'native-turn-1','status':'completed'}}})
   break
  for call in calls:
@@ -60,6 +76,51 @@ for number in range(3):
   if 'result' not in result:sys.exit(4)
   items.append({'type':'function_call_output','call_id':call['call_id'],'output':result['result']['contentItems'][0]['text']})
 '''
+
+
+class AccountSourceTests(unittest.TestCase):
+    def test_closed_success_rows_and_stable_workspace_bound_marker(self):
+        original=copy.deepcopy(ACCOUNT)
+        route,marker=account_source(ACCOUNT)
+        self.assertEqual(route,'chatgpt')
+        self.assertRegex(marker,r'^native-account-v1:sha256:[0-9a-f]{64}$')
+        self.assertEqual(account_source(copy.deepcopy(ACCOUNT)),(route,marker))
+        different=copy.deepcopy(ACCOUNT);different['workspaceRouting']['chatgptAccountId']='another-workspace'
+        self.assertNotEqual(account_source(different)[1],marker)
+        port=copy.deepcopy(ACCOUNT);port['workspaceRouting']['backendOrigin']='https://chatgpt.com:443/'
+        self.assertEqual(account_source(port),(route,marker))
+        for kind in ('chatgpt','apiKey'):
+            for include_null in (False,True):
+                for routing in ([None,ACCOUNT['workspaceRouting']] if kind=='chatgpt' else [None]):
+                    row={'account':{'type':kind},'requiresOpenaiAuth':True,'workspaceRouting':routing}
+                    if include_null:row['userId']=None
+                    self.assertEqual(account_source(row),('api' if kind=='apiKey' else 'chatgpt',None))
+        self.assertEqual(account_source({**ACCOUNT,'workspaceRouting':None}),('chatgpt',None))
+        self.assertEqual(ACCOUNT,original)
+
+    def test_refusal_rows_never_coerce_or_guess_identity_or_routing(self):
+        rows=[]
+        rows.extend([{},None,{'account':[]},{**ACCOUNT,'requiresOpenaiAuth':False},
+                     {k:v for k,v in ACCOUNT.items() if k!='workspaceRouting'}])
+        rows.extend({**ACCOUNT,'account':{'type':kind}} for kind in ('apiKey','amazonBedrock','gcp','unknown'))
+        rows.extend({**ACCOUNT,'userId':value} for value in ('',False,1,[],{}))
+        for field,values in {
+            'chatgptAccountId':['',None,False,1,[],{}],
+            'backendOrigin':['http://chatgpt.com','https://elsewhere.invalid','https://chatgpt.com:0',
+                             'https://chatgpt.com:444','https://chatgpt.com/path',
+                             'https://user@chatgpt.com','https://chatgpt.com?x=1',None,1],
+            'accountRoutingOverride':['us','us_cr','unknown',None,1],
+        }.items():
+            rows.extend({**ACCOUNT,'workspaceRouting':{**ACCOUNT['workspaceRouting'],field:value}} for value in values)
+        rows.extend({**ACCOUNT,'workspaceRouting':value} for value in (
+            [],{},True,{**ACCOUNT['workspaceRouting'],'extra':True},
+            {k:v for k,v in ACCOUNT['workspaceRouting'].items() if k!='backendOrigin'}))
+        for index,row in enumerate(rows):
+            with self.subTest(index=index),self.assertRaises(AccountBindingError) as caught:
+                account_source(row)
+            self.assertEqual(caught.exception.code,'runtime_failed')
+        with self.assertRaises(AccountBindingError) as caught:account_source({'account':None})
+        self.assertEqual(caught.exception.code,'runtime_not_logged_in')
 
 
 class CodexControllerTests(unittest.TestCase):
@@ -72,15 +133,28 @@ class CodexControllerTests(unittest.TestCase):
         fixture.CodexGatewayTests.setUp(self)
         self.gateway.close()
         context=TurnContext(self.cid,1,self.root,self.root/'driver','sink','token',native_services=self.services)
-        self.driver=CodexAppServer(context,upstream=self.origin,model='model',effort='high',policy='Owned policy',context_update='UTC 1')
+        self.driver=CodexAppServer(context,routes={'chatgpt':self.origin,'api':self.origin},model='model',effort='high',policy='Owned policy',context_update='UTC 1')
         self.addCleanup(self.driver.close)
         self.program=self.root/'scripted_sdk.py';self.program.write_text(SDK)
 
-    def run_driver(self,seen):
-        with patch.object(self.driver,'command',return_value=[sys.executable,str(self.program)]):
-            return self.driver.run('unused',self.user,on_event=seen.append,
-                env={'FIXTURE_MODEL_URL':self.driver.gateway.address,
-                     'FIXTURE_AUTH_PROXY':self.driver.auth_proxy.address})
+    def run_driver(self,seen,*,account=ACCOUNT):
+        # The test owns its child. Controller access is restricted to the pipes.
+        env={**self.driver.environment(),'FIXTURE_MODEL_URL':self.driver.gateway.address,
+             'FIXTURE_AUTH_PROXY':self.driver.auth_proxy.address,'FIXTURE_ACCOUNT':json.dumps(account)}
+        process=subprocess.Popen([sys.executable,str(self.program)],stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,env=env,start_new_session=True,text=True)
+        self.child=process
+        class PipesOnly:
+            stdin,stdout=process.stdin,process.stdout
+            def __getattr__(self,name):
+                raise AssertionError('Controller accessed process ownership method: '+name)
+        try:
+            return self.driver.drive(PipesOnly(),self.user,seen.append,Cancellation())
+        finally:
+            process.terminate()
+            process.wait(timeout=3)
+            process.stdin.close();process.stdout.close()
+            self.driver.close()
 
     def test_typed_subprocess_loop_uses_private_registry_and_streams_exact_text(self):
         self.outputs=[[fixture.fixture.OPAQUE,fixture.fixture.call()],[fixture.message('SDK answer')]]
@@ -89,12 +163,283 @@ class CodexControllerTests(unittest.TestCase):
         self.assertEqual(result,Final(True))
         self.assertEqual(self.effects,['call-1'])
         self.assertEqual(''.join(e.text for e in seen if isinstance(e,Text)),'SDK answer\n\n')
-        self.assertEqual(len([e for e in seen if isinstance(e,Native) and e.input_accepted]),1)
-        self.assertIsNotNone(self.driver._process.poll())
+        self.assertFalse(any(isinstance(e,Native) for e in seen))
+        self.assertIsNotNone(self.child.poll())
         self.assertFalse(self.driver.gateway._thread.is_alive())
         self.assertFalse(self.driver.auth_proxy._thread.is_alive())
         self.assertFalse(any(w.is_alive() for w in self.driver._workers))
         self.assertEqual((self.driver.gateway.originated_requests,self.driver.gateway.forwarded_requests),(2,2))
+        for canary in ('user-canary','workspace-canary','email-canary','plan-canary'):
+            self.assertNotIn(canary,json.dumps(self.store.records(self.cid)))
+            for capture in self.driver.gateway._fragments.iterdir():
+                self.assertNotIn(canary,capture.read_text())
+
+    def test_account_null_is_login_refusal_before_thread_or_source_binding(self):
+        before=list(self.finishes)
+        self.assertEqual(self.run_driver([],account={'account':None}),Final(False,'runtime_not_logged_in'))
+        self.assertIsNone(self.driver.gateway.endpoint)
+        self.assertIsNone(self.driver.gateway.journal.thread_id)
+        self.assertIsNone(self.driver.gateway.journal.source_id)
+        self.assertEqual((self.seen,self.effects,self.finishes),([],[],before))
+
+    def test_invalid_account_receipt_stops_before_thread_and_model_admission(self):
+        bad={**ACCOUNT,'workspaceRouting':{**ACCOUNT['workspaceRouting'],'accountRoutingOverride':'us'}}
+        self.assertEqual(self.run_driver([],account=bad),Final(False,'runtime_failed'))
+        self.assertIsNone(self.driver.gateway.endpoint)
+        self.assertIsNone(self.driver.gateway.journal.thread_id)
+        self.assertEqual((self.seen,self.effects),([],[]))
+
+    def test_api_key_null_user_binds_api_route_with_unknown_account(self):
+        self.outputs=[[fixture.message('API fixture answer')]]
+        row={'account':{'type':'apiKey'},'requiresOpenaiAuth':True,'userId':None,'workspaceRouting':None}
+        self.assertEqual(self.run_driver([],account=row),Final(True))
+        self.assertEqual(self.driver.gateway.endpoint,self.driver.gateway.routes['api'])
+        self.assertIsNone(self.driver.gateway.journal.account)
+        self.assertEqual(len(self.seen),1)
+        self.assertEqual(self.effects,[])
+
+    def test_account_read_error_refuses_without_thread_or_model_request(self):
+        self.program.write_text(SDK.replace("send({'id':'account','result':json.loads(os.environ['FIXTURE_ACCOUNT'])})",
+            "send({'id':'account','error':{'code':-32603,'message':'synthetic failure'}})"))
+        self.assertEqual(self.run_driver([]),Final(False,'runtime_failed'))
+        self.assertIsNone(self.driver.gateway.endpoint)
+        self.assertIsNone(self.driver.gateway.journal.thread_id)
+        self.assertEqual((self.seen,self.effects),([],[]))
+
+    def test_unbound_request_never_assembles_or_forwards_and_cannot_bind_after_refusal(self):
+        gateway=self.driver.gateway
+        url=urlsplit(gateway.address)
+        conn=http.client.HTTPConnection(url.hostname,url.port,timeout=2)
+        try:
+            with patch.object(gateway.journal,'assemble') as assemble:
+                conn.request('POST','/v1/responses','{}',headers={'x-pa-native':gateway._token})
+                response=conn.getresponse();response.read()
+                self.assertEqual(response.status,403);assemble.assert_not_called()
+        finally:conn.close()
+        self.assertEqual((gateway.originated_requests,gateway.forwarded_requests),(0,0))
+        with self.assertRaises(fixture.NativeProtocolError):gateway.bind('chatgpt',None)
+
+    def test_binding_is_once_only_and_stop_hook_does_not_wait_for_gateway_lock(self):
+        gateway=self.driver.gateway
+        gateway.bind(*account_source(ACCOUNT))
+        with self.assertRaises(fixture.NativeProtocolError):gateway.bind('api',None)
+        stopped=threading.Event()
+        with gateway._lock:
+            worker=threading.Thread(target=lambda:(self.driver.cancel(),stopped.set()))
+            worker.start()
+            self.assertTrue(stopped.wait(0.5))
+        worker.join(1)
+        self.assertTrue(gateway._stopping)
+        self.assertFalse(self.seen)
+
+    def test_stop_before_binding_cannot_admit_a_route(self):
+        self.driver.cancel()
+        with self.assertRaises(fixture.NativeProtocolError):self.driver.gateway.bind('chatgpt',None)
+        self.assertIsNone(self.driver.gateway.journal.source_id)
+
+    def runner_fixture(self,account=ACCOUNT):
+        self.driver.close();self.channel.close()
+        self.store=Store(self.root/'runner-store')
+        runtime=CodexBridge(routes={'chatgpt':self.origin,'api':self.origin})
+        runtime.executable=sys.executable
+        turns=Turns(self.store,str(self.root),lambda _:runtime)
+        self.addCleanup(turns.shutdown)
+        self.cid=self.store.create('codex-local','model','high')['id']
+        self.controllers=[]
+        environment=CodexAppServer.environment
+        owner=self
+        def command(controller,executable):
+            owner.controllers.append(controller)
+            return [sys.executable,'-c','import os,sys;os.execv(sys.argv[1],sys.argv[1:])',
+                    executable,str(owner.program)]
+        def child_environment(controller):
+            return {**environment(controller),'FIXTURE_MODEL_URL':controller.gateway.address,
+                    'FIXTURE_AUTH_PROXY':controller.auth_proxy.address,'FIXTURE_ACCOUNT':json.dumps(account)}
+        for name,method in (('command',command),('environment',child_environment)):
+            patcher=patch.object(CodexAppServer,name,method)
+            patcher.start();self.addCleanup(patcher.stop)
+        return turns
+
+    def finished(self,stream):
+        events=[]
+        while (event:=stream.get(timeout=10)) is not None:events.append(event)
+        return events
+
+    def assert_runner_closed(self):
+        for controller in self.controllers:
+            self.assertIsNotNone(controller._process.returncode)
+            self.assertTrue(all(s.closed for s in (controller._process.stdin,controller._process.stdout,controller._process.stderr)))
+            self.assertFalse(controller.gateway._thread.is_alive())
+            self.assertFalse(controller.auth_proxy._thread.is_alive())
+            self.assertFalse(any(w.is_alive() for w in controller._workers))
+        self.assertIs(type(RUNTIME),CodexLocal)
+
+    def test_real_turns_driver_captures_effect_and_restores_full_history_on_a_fresh_thread(self):
+        turns=self.runner_fixture()
+        self.outputs=[[fixture.fixture.OPAQUE,fixture.fixture.call()],[fixture.message('First answer')],
+                      [fixture.message('Second answer')]]
+        with patch.object(dispatch.execute,'start',side_effect=self.counter),patch.object(dispatch.trace,'record'):
+            first=self.finished(turns.start(self.cid,self.user))
+            second=self.finished(turns.start(self.cid,'Second user'))
+        self.assertEqual(first[-1][0],'turn_completed',first)
+        self.assertEqual(second[-1][0],'turn_completed',second)
+        self.assertEqual(self.effects,['call-1'])
+        records=self.store.records(self.cid)
+        ends=[r for r in records if r['type']=='end']
+        self.assertEqual([r['reply'] for r in ends],['First answer\n\n','Second answer\n\n'])
+        self.assertTrue(all(r['history_evidence']['complete'] for r in ends))
+        self.assertEqual(len([r for r in records if r.get('capture')]),3)
+        self.assertEqual(len([r for r in records if r['type']=='launch']),2)
+        final_input=self.seen[-1]['body']['input']
+        self.assertEqual(sum(i==fixture.fixture.OPAQUE for i in final_input),1)
+        self.assertEqual(sum(i==fixture.fixture.call() for i in final_input),1)
+        self.assertEqual(sum(i.get('type')=='function_call_output' for i in final_input),1)
+        self.assertEqual([i['content'] for i in final_input if i.get('role')=='user'],
+                         [self.user,'{"turn":1,"type":"turn_end","status":"completed"}','Second user'])
+        user_positions=[n for n,i in enumerate(final_input) if i.get('role')=='user' and i['content'] in (self.user,'Second user')]
+        self.assertTrue(all(final_input[n+1].get('role')=='developer' for n in user_positions))
+        self.assertEqual(len([i for i in final_input if i.get('role')=='developer']),2)
+        self.assertEqual(self.store.native_state(self.cid,'codex-local')['data'],{})
+        self.assert_runner_closed()
+
+    def test_real_turns_never_bound_login_refusal_keeps_error_and_incomplete_evidence(self):
+        turns=self.runner_fixture({'account':None})
+        events=self.finished(turns.start(self.cid,self.user))
+        end=self.store.records(self.cid)[-1]
+        self.assertEqual(events[-1][0],'turn_failed')
+        self.assertEqual(end['error_code'],'runtime_not_logged_in')
+        self.assertFalse(end['history_evidence']['complete'])
+        self.assertFalse(any(r.get('capture') for r in self.store.records(self.cid)))
+        self.assertEqual(self.seen,[])
+        self.assert_runner_closed()
+
+    def test_real_turns_sdk_completion_without_model_source_is_not_success(self):
+        turns=self.runner_fixture()
+        self.program.write_text(SDK.replace("items=[{'role':'user'", "send({'method':'turn/completed','params':{'threadId':'thread','turn':{'id':'native-turn-1','status':'completed'}}});sys.exit(0)\nitems=[{'role':'user'"))
+        events=self.finished(turns.start(self.cid,self.user))
+        records=self.store.records(self.cid)
+        self.assertEqual(events[-1][0],'turn_failed')
+        self.assertNotIn('reply',records[-1])
+        self.assertFalse(records[-1]['history_evidence']['complete'])
+        self.assertEqual([r for r in records if r.get('capture')],[])
+        self.assertEqual((self.seen,self.effects),([],[]))
+        self.assert_runner_closed()
+
+    def test_real_turns_sdk_replacement_text_cannot_rewrite_captured_answer(self):
+        turns=self.runner_fixture()
+        output=[fixture.fixture.OPAQUE,fixture.message('Captured answer')]
+        self.outputs=[output]
+        self.program.write_text(SDK.replace("text=''.join(b['text'] for b in item['content'])",
+                                            "text='Uncaptured replacement'"))
+        events=self.finished(turns.start(self.cid,self.user))
+        records=self.store.records(self.cid)
+        self.assertEqual(events[-1][0],'turn_failed')
+        self.assertNotIn('reply',records[-1])
+        self.assertFalse(records[-1]['history_evidence']['complete'])
+        captures=[r['capture'] for r in records if r.get('capture')]
+        self.assertEqual(len(captures),1)
+        self.assertEqual(captures[0]['source_response']['output'],output)
+        self.assertEqual(len(self.seen),1);self.assertEqual(self.effects,[])
+        self.assert_runner_closed()
+
+    def test_real_turns_multiple_captured_messages_keep_order_separators_and_one_effect(self):
+        turns=self.runner_fixture()
+        before={**fixture.message('Before tool'),'id':'before'}
+        after={**fixture.message('After tool'),'id':'after'}
+        last={**fixture.message('Last paragraph\nwith a line'),'id':'last'}
+        self.outputs=[[before,fixture.fixture.call()],[fixture.fixture.OPAQUE,after,last]]
+        with patch.object(dispatch.execute,'start',side_effect=self.counter),patch.object(dispatch.trace,'record'):
+            events=self.finished(turns.start(self.cid,self.user))
+        records=self.store.records(self.cid)
+        self.assertEqual(events[-1][0],'turn_completed',events)
+        self.assertEqual(records[-1]['reply'],'Before tool\n\nAfter tool\n\nLast paragraph\nwith a line\n\n')
+        self.assertTrue(records[-1]['history_evidence']['complete'])
+        self.assertEqual(self.effects,['call-1'])
+        captures=[r['capture'] for r in records if r.get('capture')]
+        self.assertEqual([c['source_response']['output'] for c in captures],self.outputs)
+        self.assertEqual(len(self.seen),2)
+        self.assert_runner_closed()
+
+    def test_real_turns_equal_joined_text_does_not_hide_changed_message_boundaries(self):
+        turns=self.runner_fixture()
+        output=[{**fixture.message('First'),'id':'first'},{**fixture.message('Second'),'id':'second'}]
+        self.outputs=[output]
+        combined={'type':'message','id':'combined','content':[{'text':'First\n\nSecond'}]}
+        self.program.write_text(SDK.replace(" for item in complete['output']:",f" for item in [{combined!r}]:"))
+        events=self.finished(turns.start(self.cid,self.user))
+        records=self.store.records(self.cid)
+        self.assertEqual(events[-1][0],'turn_failed')
+        self.assertFalse(records[-1]['history_evidence']['complete'])
+        self.assertNotIn('reply',records[-1])
+        self.assertEqual([r['capture']['source_response']['output'] for r in records if r.get('capture')],[output])
+        self.assertEqual(self.effects,[])
+        self.assert_runner_closed()
+
+    def test_real_turns_completed_item_must_match_its_emitted_deltas(self):
+        turns=self.runner_fixture()
+        output=[fixture.message('Captured answer')]
+        self.outputs=[output]
+        self.program.write_text(SDK.replace("'type':'agentMessage','text':text", "'type':'agentMessage','text':text+' changed'"))
+        events=self.finished(turns.start(self.cid,self.user))
+        records=self.store.records(self.cid)
+        self.assertEqual(events[-1][0],'turn_failed')
+        self.assertFalse(records[-1]['history_evidence']['complete'])
+        self.assertNotIn('reply',records[-1])
+        self.assertEqual([r['capture']['source_response']['output'] for r in records if r.get('capture')],[output])
+        self.assertEqual(self.effects,[])
+        self.assert_runner_closed()
+
+    def test_real_turns_unexecuted_captured_call_cannot_be_claimed_completed(self):
+        turns=self.runner_fixture()
+        output=[fixture.fixture.OPAQUE,fixture.fixture.call()]
+        self.outputs=[output]
+        self.program.write_text(SDK.replace("for call in calls:",
+            "send({'method':'turn/completed','params':{'threadId':'thread','turn':{'id':'native-turn-1','status':'completed'}}});sys.exit(0)\n for call in calls:"))
+        events=self.finished(turns.start(self.cid,self.user))
+        records=self.store.records(self.cid)
+        self.assertEqual(events[-1][0],'turn_failed')
+        self.assertFalse(records[-1]['history_evidence']['complete'])
+        self.assertNotIn('reply',records[-1])
+        self.assertEqual([r for r in records if r['type'] in ('tool_call','tool_result')],[])
+        self.assertEqual([r['capture']['source_response']['output'] for r in records if r.get('capture')],[output])
+        self.assertEqual(len(self.seen),1);self.assertEqual(self.effects,[])
+        self.assert_runner_closed()
+
+    def test_real_turns_spawn_failure_closes_once_without_unwrapped_fallback(self):
+        turns=self.runner_fixture()
+        with patch('packages.agent.runner.procs.spawn',side_effect=FileNotFoundError()) as spawn:
+            events=self.finished(turns.start(self.cid,self.user))
+        self.assertEqual(events[-1][0],'turn_failed');self.assertEqual(spawn.call_count,1)
+        self.assertEqual(self.store.records(self.cid)[-1]['error_code'],'runtime_failed')
+        self.assertEqual(self.seen,[])
+        self.assertEqual(len(self.controllers),1)
+        controller=self.controllers[0]
+        self.assertIsNone(controller._process)
+        self.assertFalse(controller.gateway._thread.is_alive())
+        self.assertFalse(controller.auth_proxy._thread.is_alive())
+
+    def test_real_turns_stop_during_effect_keeps_result_and_reaps_before_capture_close(self):
+        turns=self.runner_fixture()
+        started,release=threading.Event(),threading.Event()
+        self.addCleanup(release.set)
+        class Running:
+            def cancel(self):release.set()
+            def wait(self):
+                started.set();release.wait(5)
+                return {'status':'cancelled','exit_code':130,'output':{},'stderr':''}
+        with patch.object(dispatch.execute,'start',return_value=Running()),patch.object(dispatch.trace,'record'):
+            stream=turns.start(self.cid,self.user)
+            self.assertTrue(started.wait(5))
+            turns.cancel(self.cid)
+            events=self.finished(stream)
+        records=self.store.records(self.cid)
+        self.assertEqual(records[-1]['status'],'cancelled')
+        self.assertNotIn('reply',records[-1])
+        self.assertEqual(len([r for r in records if r['type']=='tool_result']),1)
+        self.assertEqual(len([r for r in records if r.get('capture')]),1)
+        self.assertFalse(any(kind=='text' for kind,_ in events))
+        self.assertEqual(len(self.seen),1)
+        self.assert_runner_closed()
 
     def test_stop_during_effect_keeps_durable_outcome_but_no_completed_reply_or_next_request(self):
         started,release=threading.Event(),threading.Event()
@@ -115,15 +460,18 @@ class CodexControllerTests(unittest.TestCase):
         self.assertFalse(any(r['type']=='end' for r in records))
         self.assertEqual(self.finishes[-1]['through_seq'],records[-1]['seq'])
         self.assertEqual(len(self.seen),1)
-        self.assertIsNotNone(self.driver._process.poll())
+        self.assertIsNotNone(self.child.poll())
         self.assertFalse(self.driver.gateway._thread.is_alive())
         self.assertFalse(self.driver.auth_proxy._thread.is_alive())
 
-    def test_start_failure_closes_listener_and_never_uses_an_unwrapped_fallback(self):
-        with patch.object(self.driver,'command',return_value=['/no-such-fixture-executable']):
-            with self.assertRaises(FileNotFoundError):self.driver.run('unused',self.user,env={})
+    def test_close_without_a_process_closes_unbound_resources_without_capture(self):
+        before=list(self.finishes)
+        self.driver.close()
         self.assertFalse(self.driver.gateway._thread.is_alive());self.assertEqual(self.seen,[])
         self.assertFalse(self.driver.auth_proxy._thread.is_alive())
+        self.assertEqual(self.finishes,before)
+        self.assertIsNone(self.driver.gateway.journal.source_id)
+        with self.assertRaises(fixture.NativeProtocolError):self.driver.gateway.bind('chatgpt',None)
 
     def test_auth_proxy_setup_failure_closes_already_created_model_listener(self):
         created=[]
@@ -132,16 +480,16 @@ class CodexControllerTests(unittest.TestCase):
         with patch('packages.agent.runtimes.codex_app_server.CodexGateway',side_effect=gateway), patch(
                 'packages.agent.runtimes.codex_app_server.NativeAuthProxy',side_effect=NativeHistoryUnavailable()):
             with self.assertRaises(NativeHistoryUnavailable):
-                CodexAppServer(self.driver.context,upstream=self.origin,model='model',effort='high',
+                CodexAppServer(self.driver.context,routes={'chatgpt':self.origin,'api':self.origin},model='model',effort='high',
                                policy='Owned policy',context_update='UTC 1')
         self.assertEqual(len(created),1)
         self.assertFalse(created[0]._thread.is_alive())
 
-    def test_initial_rpc_write_failure_reaps_child_and_closes_listener(self):
+    def test_initial_rpc_write_failure_leaves_cleanup_to_the_owner(self):
         with patch.object(self.driver,'_send',side_effect=BrokenPipeError()):
             result=self.run_driver([])
         self.assertEqual(result,Final(False,'runtime_failed'))
-        self.assertIsNotNone(self.driver._process.poll())
+        self.assertIsNotNone(self.child.poll())
         self.assertFalse(self.driver.gateway._thread.is_alive())
         self.assertEqual(self.seen,[])
 
@@ -150,7 +498,7 @@ class CodexControllerTests(unittest.TestCase):
             "send({'id':'initialize','error':{'message':'401 Unauthorized'}});sys.exit(1)"))
         self.assertEqual(self.run_driver([]),Final(False,'runtime_not_logged_in'))
         self.assertEqual(self.seen,[])
-        self.assertIsNotNone(self.driver._process.poll())
+        self.assertIsNotNone(self.child.poll())
 
     def test_native_source_refusal_retains_classification_and_never_forwards_again(self):
         load=fixture.fixture.call('expand_skill_details','load',{'name':'weather'})

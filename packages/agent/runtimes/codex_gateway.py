@@ -19,11 +19,12 @@ import time
 import uuid
 import zlib
 from urllib.parse import urlsplit
+from types import MappingProxyType
 
 from ...domain_api import invocation_channel, invoke
 from ..api import wire
-from ..context import NativeHistoryUnavailable, history_digest
-from .codex_journal import CodexJournal
+from ..context import NativeHistoryUnavailable, history_digest, public_entry
+from .codex_journal import CodexJournal, response_public
 from .native_gateway import NativeGateway, WRITE_TIMEOUT_SECONDS
 from .native_protocol import NativeProtocolError
 
@@ -191,13 +192,19 @@ class CodexResponseStream:
 
 class CodexGateway(NativeGateway):
     """Reuse only the reviewed socket cancellation/drain implementation."""
-    def __init__(self, context, *, upstream, selected_model, policy, context_update, account_binding=None):
-        endpoint = urlsplit(upstream)
-        if (context.native_services is None or endpoint.scheme not in ("https", "http")
+    def __init__(self, context, *, routes, selected_model, policy, context_update):
+        if context.native_services is None or set(routes) != {"chatgpt", "api"}:
+            raise NativeHistoryUnavailable()
+        endpoints = {}
+        for route, upstream in routes.items():
+            endpoint = urlsplit(upstream)
+            if (endpoint.scheme not in ("https", "http")
                 or not endpoint.hostname or endpoint.username or endpoint.password or endpoint.query or endpoint.fragment
                 or endpoint.scheme == "http" and endpoint.hostname not in ("127.0.0.1", "localhost")):
-            raise NativeHistoryUnavailable()
-        self.endpoint, self.context = endpoint, context
+                raise NativeHistoryUnavailable()
+            endpoints[route] = endpoint
+        self.routes = MappingProxyType(endpoints)
+        self.endpoint, self.context = None, context
         config = context.native_services.invocation_env
         scope = invocation_channel.checked_scope(json.loads(config[invocation_channel.SCOPE_ENV]))
         if scope["conversation_id"] != context.conversation_id or scope["turn"] != context.turn:
@@ -207,8 +214,7 @@ class CodexGateway(NativeGateway):
         self.registry = invoke.Registry()
         self.names = frozenset((*self.registry.bindings, invoke.EXPAND_SKILL_DETAILS))
         self.journal = CodexJournal(context.native_services, turn=context.turn, selected_model=selected_model,
-            policy=policy, context_update=context_update, origin=endpoint.geturl().rstrip("/"), scope=scope,
-            account_binding=account_binding)
+            policy=policy, context_update=context_update, scope=scope)
         self._token = secrets.token_urlsafe(32)
         self._lock = threading.RLock()
         self._pending, self._seen_calls = {}, set()
@@ -217,6 +223,7 @@ class CodexGateway(NativeGateway):
         self._closed_event = threading.Event()
         self._closing = self.failed = self._inflight = False
         self._stopping = False
+        self._terminal_confirmed = False
         self.failure_code = None
         self._captured_response_count = self.originated_requests = self.forwarded_requests = 0
         self._root = context.private_dir / ("codex-"+uuid.uuid4().hex)
@@ -253,7 +260,7 @@ class CodexGateway(NativeGateway):
                     elif encoding != "identity":
                         raise NativeProtocolError()
                     with owner._lock:
-                        if owner._closing or owner._stopping or owner.failed or owner._inflight:
+                        if owner.endpoint is None or owner._closing or owner._stopping or owner.failed or owner._inflight:
                             raise NativeProtocolError()
                         owner.originated_requests += 1
                         body = owner.journal.assemble(json.loads(raw))
@@ -282,6 +289,15 @@ class CodexGateway(NativeGateway):
         self._thread = threading.Thread(target=lambda:self._server.serve_forever(poll_interval=0.05), daemon=True)
         self._thread.start()
 
+    def bind(self, route, account_binding):
+        with self._lock:
+            if (self.endpoint is not None or self._closing or self._stopping or self.failed
+                    or route not in self.routes):
+                raise NativeProtocolError()
+            endpoint = self.routes[route]
+            self.journal.bind_source(origin=endpoint.geturl().rstrip("/"), account_binding=account_binding)
+            self.endpoint = endpoint
+
     def _check_calls(self, calls):
         with self._lock:
             historical = {e["call_id"] for e in self.journal.public if e["type"] == "tool_call"}
@@ -300,6 +316,30 @@ class CodexGateway(NativeGateway):
     def stop_admission(self):
         with self._lock:
             self._stopping = self.failed = True
+
+    def confirm_completion(self, segments, emitted):
+        """An SDK terminal notification is only a claim about captured source."""
+        with self._lock:
+            journal = self.journal
+            if (self._closing or self._stopping or self.failed or self._calls
+                    or not self._captured_response_count
+                    or self._captured_response_count != len(journal.sequences)
+                    or journal.response is None or journal.turn_id is None):
+                raise NativeProtocolError()
+            expected = [entry['text'] for entry in response_public(journal.outputs) if entry['type']=='assistant']
+            if segments != expected or emitted != ''.join(expected):
+                raise NativeProtocolError()
+            # Earlier call outcomes were checked before the following model
+            # request. A last captured proposal must also have a durable result.
+            current = journal.inspect().current_exchange
+            for call in journal.pending:
+                calls = [public_entry(e) for e in current if e['type']=='tool_call' and e['call_id']==call['call_id']]
+                results = [e for e in current if e['type']=='tool_result' and e['call_id']==call['call_id']]
+                if (len(calls)!=1 or history_digest(calls[0])!=history_digest({'type':'tool_call',**call})
+                        or len(results)!=1):
+                    raise NativeProtocolError()
+            self._terminal_confirmed = True
+            self._stopping = True
 
     def _invoke(self, request):
         with self._lock:
@@ -402,13 +442,19 @@ class CodexGateway(NativeGateway):
                         # gzip integrity is established, even with a split trailer.
                         completed_frames.extend(frames)
                         frames = []
+                    complete = stream.finished and (decompressor is None or decompressor.eof)
+                    if complete:
+                        stream.finish()
+                        os.fsync(saved.fileno())
+                        # Publish validated, durable transport completion before
+                        # the SDK can consume its terminal/executable frames.
+                        with self._lock:
+                            self._captured_response_count += 1
                     for frame in frames:
                         handler.wfile.write(frame); handler.wfile.flush()
-                    if stream.finished and (decompressor is None or decompressor.eof):
-                        stream.finish()
+                    if complete:
                         for frame in completed_frames:
                             handler.wfile.write(frame); handler.wfile.flush()
-                        self._captured_response_count += 1
                         break
                 if decompressor is not None and not decompressor.eof:
                     raise NativeProtocolError()
@@ -460,3 +506,5 @@ class CodexGateway(NativeGateway):
             shutil.rmtree(self._root)
         if not drained:
             raise RuntimeError("Native invocation drain unavailable")
+        if self._terminal_confirmed and self.failed:
+            raise NativeProtocolError()

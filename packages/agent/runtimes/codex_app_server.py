@@ -4,18 +4,17 @@ Only SDK input/control and typed tool results are sent here. Every model request
 originates in the native client and crosses the mandatory confined gateway.
 """
 import copy
+import hashlib
 import json
 import os
 import selectors
-import subprocess
 import threading
 import time
 from urllib.parse import urlsplit
 
 from ...domain_api import generate, invoke
-from .. import procs
 from ..context import NativeHistoryUnavailable
-from .base import Final, Native, Text
+from .base import Final, Text
 from .codex_gateway import CodexGateway, MODEL_HEADER, MODEL_TOKEN_ENV
 from .codex_local import _failure
 from .native_auth_proxy import NativeAuthProxy
@@ -24,18 +23,70 @@ from .native_protocol import NativeProtocolError
 PROVIDER_NAME = "pa_native_bridge"
 CODEX_AUTH_AUTHORITIES = frozenset({"auth.openai.com:443"})
 CODEX_MODEL_AUTHORITIES = frozenset({"chatgpt.com:443", "api.openai.com:443"})
+PRODUCTION_ROUTES = {'chatgpt': 'https://chatgpt.com/backend-api/codex', 'api': 'https://api.openai.com/v1'}
+
+
+class AccountBindingError(Exception):
+    def __init__(self, code='runtime_failed'):
+        self.code = code
+        super().__init__(code)
+
+
+def account_source(result):
+    """Classify only the native account receipt; retain no raw identity fields."""
+    if not isinstance(result, dict) or 'account' not in result:
+        raise AccountBindingError()
+    account = result['account']
+    if account is None:
+        raise AccountBindingError('runtime_not_logged_in')
+    if (not isinstance(account, dict) or result.get('requiresOpenaiAuth') is not True
+            or 'workspaceRouting' not in result):
+        raise AccountBindingError()
+    user = result.get('userId')
+    if user is not None and (not isinstance(user, str) or not user):
+        raise AccountBindingError()
+    routing = result['workspaceRouting']
+    if account.get('type') == 'apiKey' and routing is None and user is None:
+        return 'api', None
+    if account.get('type') != 'chatgpt':
+        raise AccountBindingError()
+    if routing is None:
+        return 'chatgpt', None
+    if (not isinstance(routing, dict)
+            or set(routing) != {'chatgptAccountId', 'backendOrigin', 'accountRoutingOverride'}
+            or routing['accountRoutingOverride'] != 'NO_CONSTRAINT'
+            or not isinstance(routing['chatgptAccountId'], str) or not routing['chatgptAccountId']
+            or not isinstance(routing['backendOrigin'], str)):
+        raise AccountBindingError()
+    try:
+        origin = urlsplit(routing['backendOrigin'])
+        valid = (origin.scheme == 'https' and origin.hostname == 'chatgpt.com' and origin.port in (None, 443)
+                 and origin.username is None and origin.password is None and origin.path in ('', '/')
+                 and not origin.query and not origin.fragment)
+    except ValueError:
+        valid = False
+    if not valid:
+        raise AccountBindingError()
+    marker = None
+    if user is not None:
+        preimage = ['personal-assistant/codex-account/v1', user, routing['chatgptAccountId'],
+                    'https', 'chatgpt.com', 443]
+        marker = 'native-account-v1:sha256:' + hashlib.sha256(
+            json.dumps(preimage, separators=(',', ':'), ensure_ascii=False).encode()).hexdigest()
+    return 'chatgpt', marker
 
 
 class CodexAppServer:
     """Own one fresh SDK thread and one app turn; not a registered runtime."""
-    def __init__(self, context, *, upstream, model, effort, policy, context_update, account_binding=None):
-        if CODEX_AUTH_AUTHORITIES & CODEX_MODEL_AUTHORITIES:
+    def __init__(self, context, *, routes, model, effort, policy, context_update):
+        if (CODEX_AUTH_AUTHORITIES & CODEX_MODEL_AUTHORITIES or
+                {urlsplit(url).netloc+':443' for url in PRODUCTION_ROUTES.values()} != CODEX_MODEL_AUTHORITIES):
             raise NativeHistoryUnavailable()
         self.context, self.model, self.effort = context, model, effort
-        self.gateway = CodexGateway(context, upstream=upstream, selected_model=model,
-            policy=policy, context_update=context_update, account_binding=account_binding)
+        self.gateway = CodexGateway(context, routes=routes, selected_model=model,
+            policy=policy, context_update=context_update)
         try:
-            self.auth_proxy = NativeAuthProxy(model_origin=upstream, authorities=CODEX_AUTH_AUTHORITIES)
+            self.auth_proxy = NativeAuthProxy(model_origin=routes['chatgpt'], authorities=CODEX_AUTH_AUTHORITIES)
         except BaseException:
             self.gateway.close()
             raise
@@ -73,22 +124,20 @@ class CodexAppServer:
 
     def _send(self, message):
         with self._lock:
-            if self._process is None or self._process.poll() is not None:
+            if self._process is None or self._cancel.is_set() or self._closed:
                 raise NativeProtocolError()
-            self._process.stdin.write((json.dumps(message)+'\n').encode())
+            self._process.stdin.write(json.dumps(message)+'\n')
             self._process.stdin.flush()
 
+    def environment(self):
+        return {MODEL_TOKEN_ENV:self.gateway._token, **self.auth_proxy.environment(self.gateway.address),
+                'NO_PROXY':'127.0.0.1', 'no_proxy':'127.0.0.1'}
+
     def cancel(self):
+        # The runner owns signals and reaping. This callback must never block
+        # on a request, invocation, pipe write or listener shutdown.
         self._cancel.set()
-        # Close model/effect admission before interrupting or killing the SDK.
-        self.gateway.stop_admission()
-        if self.gateway.journal.turn_id:
-            try:
-                self._send({'id':'interrupt','method':'turn/interrupt','params':{
-                    'threadId':self.gateway.journal.thread_id,'turnId':self.gateway.journal.turn_id}})
-            except (OSError, NativeProtocolError):
-                pass
-        self.gateway.close()
+        self.gateway._stopping = self.gateway.failed = True
 
     def _tool(self, message):
         try:
@@ -98,43 +147,34 @@ class CodexAppServer:
             self.gateway.failed = True
             try:
                 self._send({'id':message['id'],'error':{'code':-32603,'message':'Assistant execution unavailable'}})
-            except (OSError, NativeProtocolError):
+            except (OSError, ValueError, NativeProtocolError):
                 pass
 
-    def run(self, executable, text, *, on_event=lambda event: None, env=None):
+    def drive(self, process, text, on_event, cancel):
         if text != self.gateway.journal.user or self._process is not None or self._closed:
             raise NativeHistoryUnavailable()
-        child_env = procs.clean_env(os.environ if env is None else env)
-        child_env.update({MODEL_TOKEN_ENV:self.gateway._token,
-                          **self.auth_proxy.environment(self.gateway.address),
-                          # The native HTTP client matches a hostname here, not
-                          # host:port. OS confinement still admits only the two
-                          # owned listener ports; no other origin is bypassed.
-                          'NO_PROXY':'127.0.0.1', 'no_proxy':'127.0.0.1'})
-        # No credential value is read, interpreted, copied out, or retained.
-        try:
-            process = subprocess.Popen(self.command(executable), cwd=self.context.checkout, env=child_env,
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
-        except BaseException:
-            self.close()
-            raise
         self._process = process
-        selector = selectors.DefaultSelector(); selector.register(process.stdout,selectors.EVENT_READ)
+        unregister = cancel.register(self.cancel)
+        selector = selectors.DefaultSelector()
         buffer = b''
         final = Final(False, 'runtime_failed')
-        phase, streamed = 'initialize', set()
+        phase, streamed, completed = 'initialize', {}, set()
+        segments, emitted = [], []
+
+        def emit(text):
+            emitted.append(text)
+            on_event(Text(text))
         setup_deadline = time.monotonic()+60
         definitions = [invoke.loader_definition(), *generate.tools_document()['tools']]
         tools = [{'name':d['name'],'description':d['description'],'inputSchema':d['input_schema']} for d in definitions]
         try:
+            selector.register(process.stdout,selectors.EVENT_READ)
             self._send({'id':'initialize','method':'initialize','params':{
                 'clientInfo':{'name':'personal-assistant-native','version':'1'},'capabilities':{'experimentalApi':True}}})
             while not self._cancel.is_set():
                 if phase != 'turn' and time.monotonic() >= setup_deadline:
                     break
                 if not selector.select(0.05):
-                    if process.poll() is not None:
-                        break
                     continue
                 chunk = os.read(process.stdout.fileno(),65536)
                 if not chunk:
@@ -142,6 +182,8 @@ class CodexAppServer:
                 buffer += chunk
                 ended = False
                 while b'\n' in buffer:
+                    if self._cancel.is_set():
+                        ended = True; break
                     line,buffer = buffer.split(b'\n',1)
                     if not line:
                         continue
@@ -153,6 +195,15 @@ class CodexAppServer:
                         if 'error' in message:
                             final = Final(False,_failure(json.dumps(message['error']))); ended = True; break
                         self._send({'method':'initialized'})
+                        self._send({'id':'account','method':'account/read','params':{}})
+                        phase = 'account'
+                    elif identity == 'account':
+                        if phase != 'account' or 'error' in message:
+                            raise AccountBindingError()
+                        route, marker = account_source(message['result'])
+                        if self._cancel.is_set():
+                            break
+                        self.gateway.bind(route, marker)
                         self._send({'id':'thread','method':'thread/start','params':{
                             'model':self.model,'modelProvider':PROVIDER_NAME,'cwd':str(self.context.checkout),
                             'approvalPolicy':'never','sandbox':'read-only','dynamicTools':tools}})
@@ -173,7 +224,6 @@ class CodexAppServer:
                         if 'error' in message:
                             final = Final(False,_failure(json.dumps(message['error']))); ended = True; break
                         self.gateway.journal.bind_turn(self.gateway.journal.thread_id,message['result']['turn']['id'])
-                        on_event(Native({'thread_id':self.gateway.journal.thread_id},input_accepted=True))
                     elif method == 'turn/started':
                         self.gateway.journal.bind_turn(message['params']['threadId'],message['params']['turn']['id'])
                     elif method == 'item/tool/call':
@@ -181,20 +231,32 @@ class CodexAppServer:
                         self._workers.append(worker); worker.start()
                     elif method == 'item/agentMessage/delta':
                         params = message['params']
-                        if params['threadId'] != self.gateway.journal.thread_id or params['turnId'] != self.gateway.journal.turn_id:
+                        if (params['threadId'] != self.gateway.journal.thread_id or params['turnId'] != self.gateway.journal.turn_id
+                                or not isinstance(params['itemId'],str) or not params['itemId']
+                                or params['itemId'] in completed or not isinstance(params['delta'],str)):
                             raise NativeProtocolError()
-                        streamed.add(params['itemId']); on_event(Text(params['delta']))
+                        streamed.setdefault(params['itemId'],[]).append(params['delta'])
+                        emit(params['delta'])
                     elif method == 'item/completed' and message['params']['item'].get('type') == 'agentMessage':
                         params = message['params']
                         if params['threadId'] != self.gateway.journal.thread_id or params['turnId'] != self.gateway.journal.turn_id:
                             raise NativeProtocolError()
                         item = params['item']
-                        on_event(Text(('' if item['id'] in streamed else item['text'])+'\n\n'))
+                        if (not isinstance(item['id'],str) or not item['id'] or item['id'] in completed
+                                or not isinstance(item['text'],str)
+                                or item['id'] in streamed and ''.join(streamed[item['id']]) != item['text']):
+                            raise NativeProtocolError()
+                        completed.add(item['id'])
+                        segments.append(item['text']+'\n\n')
+                        emit(('' if item['id'] in streamed else item['text'])+'\n\n')
                     elif method == 'turn/completed':
                         params = message['params']
                         if params['threadId'] != self.gateway.journal.thread_id or params['turn']['id'] != self.gateway.journal.turn_id:
                             raise NativeProtocolError()
                         if params['turn']['status'] == 'completed' and not self.gateway.failed:
+                            if set(streamed)-completed:
+                                raise NativeProtocolError()
+                            self.gateway.confirm_completion(segments,''.join(emitted))
                             final = Final(True)
                         else:
                             final = Final(False,self.gateway.failure_code or _failure(json.dumps(params['turn'].get('error'))))
@@ -205,18 +267,19 @@ class CodexAppServer:
                         raise NativeProtocolError()
                 if ended:
                     break
+        except AccountBindingError as exc:
+            final = Final(False, exc.code)
         except (OSError, ValueError, KeyError, NativeProtocolError):
             final = Final(False,self.gateway.failure_code or 'runtime_failed')
         finally:
             selector.close()
+            unregister()
             if not final.ok and self.gateway.failure_code:
                 final = Final(False,self.gateway.failure_code)
             if self._cancel.is_set():
                 final = Final(False,'runtime_failed')
-            try:
-                self.close()
-            except Exception:
-                final = Final(False,'runtime_failed')
+            if not final.ok:
+                self.gateway.failed = True
         return final
 
     def close(self):
@@ -224,16 +287,10 @@ class CodexAppServer:
             if self._closed:
                 return
             self._closed = True
-            process = self._process
         try:
             self.gateway.close()
         finally:
             try:
-                if process is not None:
-                    procs.terminate(process)
-                    process.wait(timeout=3)
-                    for stream in (process.stdin,process.stdout):
-                        stream.close()
                 for worker in self._workers:
                     worker.join(timeout=5)
                 if any(worker.is_alive() for worker in self._workers):

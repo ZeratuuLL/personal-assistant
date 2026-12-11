@@ -56,10 +56,26 @@ class CodexJournalTests(unittest.TestCase):
 
     def journal(self,account=ACCOUNT):
         journal = CodexJournal(self.services,turn=self.turn,selected_model='model',policy='Owned policy',
-            context_update='UTC '+str(self.turn),origin=self.origin,scope=self.scope,account_binding=account)
+            context_update='UTC '+str(self.turn),scope=self.scope)
+        journal.bind_source(origin=self.origin,account_binding=account)
         journal.bind_input(thread={'id':'thread','turns':[]},text=journal.user)
         journal.bind_turn('thread','native-turn-'+str(self.turn))
         return journal
+
+    def test_unbound_journal_cannot_consume_or_capture_and_finish_does_not_call_services(self):
+        journal=CodexJournal(self.services,turn=self.turn,selected_model='model',policy='Owned policy',
+                             context_update='UTC 1',scope=self.scope)
+        before=self.store.records(self.cid)
+        with self.assertRaises(NativeHistoryUnavailable):
+            journal.bind_input(thread={'id':'thread','turns':[]},text=journal.user)
+        with self.assertRaises(NativeHistoryUnavailable):journal.assemble({'model':'model'})
+        with self.assertRaises(NativeHistoryUnavailable):journal.capture(response([]))
+        journal.inspect=lambda: self.fail('Unbound finish inspected services')
+        journal.finish(complete=True)
+        self.assertEqual(self.finishes,[])
+        self.assertEqual(self.store.records(self.cid),before)
+        journal.bind_source(origin=self.origin,account_binding=ACCOUNT)
+        with self.assertRaises(NativeHistoryUnavailable):journal.bind_source(origin=self.origin,account_binding=ACCOUNT)
 
     def native(self,journal):
         items = [{'type':'message','id':'native-context','role':'user','content':[{'type':'input_text','text':'native environment'}]},
@@ -173,7 +189,8 @@ class CodexJournalTests(unittest.TestCase):
                 attest_history=lambda **_:None,finish_capture=lambda **_:None)
             with self.subTest(field=field):
                 journal=CodexJournal(services,turn=2,selected_model='model',policy='Owned policy',
-                    context_update='UTC 2',origin=self.origin,scope=self.scope,account_binding=ACCOUNT)
+                    context_update='UTC 2',scope=self.scope)
+                journal.bind_source(origin=self.origin,account_binding=ACCOUNT)
                 journal.bind_input(thread={'id':'thread','turns':[]},text=journal.user)
                 with self.assertRaises(NativeHistoryUnavailable):journal.assemble(self.native(journal))
                 self.assertEqual(journal.sequences,[])

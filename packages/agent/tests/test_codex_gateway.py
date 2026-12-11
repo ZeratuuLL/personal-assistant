@@ -115,9 +115,10 @@ class CodexGatewayTests(unittest.TestCase):
             refresh_snapshot=self.snapshot,inspect_snapshot=self.snapshot,append_segment=self.append_segment,
             import_public_history=lambda **k:None,attest_history=lambda **k:None,finish_capture=lambda **k:self.finishes.append(k))
         context=TurnContext(self.cid,self.turn,self.root,self.root/'private','sink','token',native_services=self.services)
-        self.gateway=CodexGateway(context,upstream=self.origin,selected_model='model',policy='Owned policy',
-            context_update='UTC '+str(self.turn),account_binding=fixture.ACCOUNT)
+        self.gateway=CodexGateway(context,routes={'chatgpt':self.origin,'api':self.origin},selected_model='model',policy='Owned policy',
+            context_update='UTC '+str(self.turn))
         self.addCleanup(self.gateway.close)
+        self.gateway.bind('chatgpt',fixture.ACCOUNT)
         self.gateway.journal.bind_input(thread={'id':'thread','turns':[]},text=self.gateway.journal.user)
         self.gateway.journal.bind_turn('thread','native-turn-'+str(self.turn))
 

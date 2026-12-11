@@ -40,18 +40,15 @@ def _opaque(output):
 
 
 class CodexJournal:
-    def __init__(self, services, *, turn, selected_model, policy, context_update, origin, scope,
-                 account_binding=None):
+    def __init__(self, services, *, turn, selected_model, policy, context_update, scope):
         if (not selected_model or not isinstance(policy, str) or not isinstance(context_update, str)
                 or services.inspect_snapshot is None or scope["turn"] != turn):
             raise NativeHistoryUnavailable()
         self.services, self.turn, self.model = services, turn, selected_model
         self.policy, self.update = policy, context_update
-        self.account = account_binding
-        self.origin_id = hashlib.sha256(origin.encode()).hexdigest()
+        self.account = self.origin_id = self.source_id = None
         self.scope = copy.deepcopy(scope)
         self.scope_id = history_digest(scope)
-        self.source_id = f"codex-native-v1:{self.origin_id}:{self.scope_id}"
         self.launch_digest = None
         self.snapshot = prepare_snapshot(services, turn=turn, provider=PROVIDER, runtime=RUNTIME,
                                          wire_format=WIRE_FORMAT, validate_captures=self._captures)
@@ -74,6 +71,15 @@ class CodexJournal:
         self._input_bound = False
         self._restored = False
 
+    def bind_source(self, *, origin, account_binding):
+        if (self.source_id is not None or not isinstance(origin, str) or not origin
+                or account_binding is not None and (not isinstance(account_binding, str)
+                    or re.fullmatch(r"native-account-v1:sha256:[0-9a-f]{64}", account_binding) is None)):
+            raise NativeHistoryUnavailable()
+        self.origin_id = hashlib.sha256(origin.encode()).hexdigest()
+        self.account = account_binding
+        self.source_id = f"codex-native-v1:{self.origin_id}:{self.scope_id}"
+
     def _snapshot(self, *, inspect=False):
         callback = self.services.inspect_snapshot if inspect else self.services.refresh_snapshot
         snapshot = callback(provider=PROVIDER, wire_format=WIRE_FORMAT)
@@ -87,14 +93,14 @@ class CodexJournal:
     def bind_input(self, *, thread, text):
         # This receipt is issued only by the owned SDK controller after a fresh,
         # empty thread/start and immediately before its sole typed turn/start.
-        if (self._input_bound or not isinstance(thread, dict) or thread.get("turns") != []
+        if (self.source_id is None or self._input_bound or not isinstance(thread, dict) or thread.get("turns") != []
                 or not isinstance(thread.get("id"), str) or not thread["id"] or text != self.user):
             raise NativeHistoryUnavailable()
         self.thread_id = thread["id"]
         self._input_bound = True
 
     def bind_turn(self, thread_id, turn_id):
-        if (thread_id != self.thread_id or not isinstance(turn_id, str) or not turn_id
+        if (not self._input_bound or thread_id != self.thread_id or not isinstance(turn_id, str) or not turn_id
                 or self.turn_id not in (None, turn_id)):
             raise NativeHistoryUnavailable()
         self.turn_id = turn_id
@@ -256,6 +262,8 @@ class CodexJournal:
             raise NativeHistoryUnavailable()
 
     def assemble(self, raw):
+        if self.source_id is None:
+            raise NativeHistoryUnavailable()
         snapshot = self._snapshot()
         if history_digest(snapshot.public_history) != history_digest(self.history) or raw.get("model") != self.model:
             raise NativeHistoryUnavailable()
@@ -304,7 +312,7 @@ class CodexJournal:
             raise NativeHistoryUnavailable()
 
     def capture(self, response):
-        if (self.admission is None or self.body is None or self.response is not None
+        if (self.source_id is None or self.admission is None or self.body is None or self.response is not None
                 or response.get("model") != self.model or response.get("status") != "completed"):
             raise NativeHistoryUnavailable()
         public = response_public(response["output"])
@@ -322,6 +330,8 @@ class CodexJournal:
         self.pending = [{k: e[k] for k in ("call_id", "name", "arguments")} for e in public if e["type"] == "tool_call"]
 
     def finish(self, *, complete):
+        if self.source_id is None:
+            return
         snapshot = self.inspect()
         self.services.finish_capture(source_id=self.source_id, complete=complete,
             segment_sequences=tuple(self.sequences), through_seq=snapshot.sequence)
