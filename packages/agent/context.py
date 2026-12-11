@@ -24,6 +24,7 @@ class ContextLimitExceeded(Exception):
 _FIELDS = {
     "user": ("text",),
     "assistant": ("text",),
+    "assistant_observation": ("kind", "text", "status"),
     "tool_call": ("call_id", "name", "arguments"),
     "tool_result": ("call_id", "result", "outcome"),
     "turn_end": ("status",),
@@ -39,6 +40,11 @@ def public_entry(entry: dict) -> dict:
     kind = entry["type"]
     if kind not in _FIELDS:
         raise ValueError("unsupported public history entry")
+    if kind == "assistant_observation" and (
+            set(entry) - {"turn"} != {"type", "kind", "text", "status"}
+            or entry.get("kind") != "reasoning_summary" or entry.get("status") != "interrupted"
+            or not isinstance(entry.get("text"), str)):
+        raise ValueError("unsupported assistant observation")
     result = {"type": kind, **{key: copy.deepcopy(entry[key]) for key in _FIELDS[kind]}}
     if kind == "turn_end" and entry.get("error_code") is not None:
         result["error_code"] = entry["error_code"]
@@ -61,6 +67,8 @@ def _record_history(records: list[dict], *, after_turn: int = 0) -> list[dict]:
         end = next((r for r in reversed(saved) if r["type"] == "end"), None)
         users = [public_entry(r) for r in saved if r["type"] == "user"]
         if end and end["status"] == "completed" and "history" in end:
+            if any(r.get("type") == "assistant_observation" for r in end["history"]):
+                raise ValueError("assistant observation requires a validated partial import")
             exchange = [public_entry(r) for r in end["history"]]
         else:
             exchange = [public_entry(r) for r in saved if r["type"] in ("tool_call", "tool_result")]
@@ -264,13 +272,13 @@ def admission_seal_for(records: list[dict], turn: int) -> dict | None:
 def _is_partial_observation(record: dict) -> bool:
     capture = record.get("capture")
     source = capture.get("source_response") if isinstance(capture, dict) else None
-    return isinstance(source, dict) and source.get("type") == "native_partial_stream"
+    return isinstance(source, dict) and source.get("type") in ("native_partial_stream", "codex_partial_stream")
 
 
 def _is_request_admission(record: dict) -> bool:
     capture = record.get("capture")
     source = capture.get("source_response") if isinstance(capture, dict) else None
-    return isinstance(source, dict) and source.get("type") == "native_request_admission"
+    return isinstance(source, dict) and source.get("type") in ("native_request_admission", "codex_request_admission")
 
 
 def _request_admission_for(records: list[dict], turn: int):
@@ -391,6 +399,8 @@ def _partial_turn(records: list[dict], turn: int) -> dict | None:
     import json
     from .native_partial import validate_observation
     sources = _turn_sources(records, turn)
+    if any(_codex_source(r, "codex_partial_stream") for r in sources):
+        return _codex_partial_turn(records, turn)
     partials = [record for record in sources if record["type"] == "private_segment" and _is_partial_observation(record)]
     if not partials:
         return None
@@ -524,6 +534,152 @@ def _partial_turn(records: list[dict], turn: int) -> dict | None:
             "emitted_characters": len(shown)}
 
 
+def _codex_source(record: dict, kind: str) -> bool:
+    return (record.get("type") == "private_segment"
+            and record.get("capture", {}).get("source_response", {}).get("type") == kind)
+
+
+def _codex_receipts(records: list[dict], turn: int) -> list[tuple[dict, dict]]:
+    """Validate native-owned receipts against actual, exactly fenced records."""
+    from .runtimes.codex_journal import validate_admitted_request
+    from .runtimes.codex_partial import validate_request_admission
+    sources = _turn_sources(records, turn)
+    launches = [r for r in sources if r["type"] == "launch"]
+    receipts = [r for r in sources if _codex_source(r, "codex_request_admission")]
+    if not receipts or len(launches) != 1:
+        raise ValueError("Codex observation lacks original request receipts")
+    launch = launches[0]
+    result, identities = [], set()
+    for record in receipts:
+        generation = validate_request_admission(record["capture"]["source_response"])
+        if (launch.get("runtime") != "codex-local"
+                or launch.get("native_pair") != {"provider": "openai", "wire_format": "openai-native-v1"}
+                or _snapshot_bytes(generation["scope"]) != _snapshot_bytes(launch.get("invocation_scope"))
+                or generation["scope"]["turn"] != turn or generation["scope"]["launch_id"] != launch.get("launch_id")
+                or _snapshot_bytes(generation["launch"]) != _snapshot_bytes(_source_ref(launch))
+                or generation["id"] in identities):
+            raise ValueError("Codex request has a foreign launch or repeated identity")
+        identities.add(generation["id"])
+        prefix = [r for r in records if r["seq"] <= record["seq"]]
+        actual = build_history_snapshot(prefix, provider="openai", runtime="codex-local",
+            wire_format="openai-native-v1", through_seq=record["seq"], through_turn=turn - 1,
+            continuations=generation["admission"]["snapshot"].get("source_continuations", {}))
+        try:
+            checked = validate_admitted_request(actual, receipt_sequence=record["seq"])
+        except NativeHistoryUnavailable as exc:
+            raise ValueError("Codex request lacks authoritative reconstruction") from exc
+        if _snapshot_bytes(checked) != _snapshot_bytes(generation):
+            raise ValueError("Codex admitted generation changed")
+        result.append((record, generation))
+    return result
+
+
+def _codex_accounted(records: list[dict], turn: int, receipts, partial=None) -> None:
+    """Every receipt has one actual response; no raw prefix is a completion."""
+    from .runtimes.codex_journal import response_public
+    sources = _turn_sources(records, turn)
+    ends = [r for r in sources if r["type"] == "end"]
+    if len(ends) != 1:
+        raise ValueError("Codex receipt accounting requires settlement")
+    end = ends[0]
+    private = [r for r in sources if r["type"] == "private_segment"]
+    expected = []
+    for index, (receipt, generation) in enumerate(receipts):
+        expected.append(receipt["seq"])
+        bound = receipts[index + 1][0]["seq"] if index + 1 < len(receipts) else end["seq"]
+        responses = [r for r in private if receipt["seq"] < r["seq"] < bound]
+        if len(responses) != 1:
+            raise ValueError("Codex request has an unaccounted or repeated response")
+        record = responses[0]
+        expected.append(record["seq"])
+        if record["segment"]["response"]["anchor"] != receipt["segment"]["response"]["anchor"]:
+            raise ValueError("Codex response moved from its admitted history position")
+        if partial is not None and record["seq"] == partial["segment"]["seq"]:
+            if index + 1 != len(receipts):
+                raise ValueError("Codex partial observation was not terminal")
+        else:
+            capture, original = _capture_from_record(record), _capture_from_record(receipt)
+            segment = private_segment(**record["segment"])
+            response = capture.source_response
+            if (record["turn"] != turn or record.get("source_turn", turn) != turn
+                    or (segment["provider"], segment["runtime"], segment["wire_format"])
+                       != ("openai", "codex-local", "openai-native-v1")
+                    or segment["complete"] is not True
+                    or segment["source_id"] != receipt["segment"]["source_id"].replace("codex-request-v1:", "codex-native-v1:", 1)
+                    or capture.model != original.model or capture.account_binding != original.account_binding
+                    or response.get("model") != capture.model or response.get("status") != "completed"
+                    or _snapshot_bytes(capture.projected_prefix) != _snapshot_bytes(original.projected_prefix)
+                    or _snapshot_bytes(capture.context_updates) != _snapshot_bytes(original.context_updates)
+                    or _snapshot_bytes(capture.context_bindings) != _snapshot_bytes(original.context_bindings)
+                    or _snapshot_bytes(response.get("output")) != _snapshot_bytes(segment["response"]["output"])
+                    or _snapshot_bytes(response_public(response["output"])) != _snapshot_bytes(segment["response"]["public"])):
+                raise ValueError("Codex response does not account for its exact admitted request")
+    if expected != [r["seq"] for r in private]:
+        raise ValueError("Codex turn has unaccounted private source")
+    declared = end.get("history_evidence", {}).get("private_segments", [])
+    if _snapshot_bytes(declared) != _snapshot_bytes([_segment_ref(r) for r in private]):
+        raise ValueError("Codex private source changed after settlement")
+
+
+def _codex_partial_turn(records: list[dict], turn: int) -> dict:
+    from .runtimes.codex_partial import validate_observation
+    sources = _turn_sources(records, turn)
+    partials = [r for r in sources if _is_partial_observation(r)]
+    ends = [r for r in sources if r["type"] == "end"]
+    stops = [r for r in sources if r["type"] == "stop"]
+    witnesses = [r for r in sources if r["type"] == "native_text_witness"]
+    if len(partials) != 1 or len(ends) != 1 or len(stops) != 1 or len(witnesses) != 1:
+        raise ValueError("Codex partial observation lacks unique finalized evidence")
+    record, end, stop, witness = partials[0], ends[0], stops[0], witnesses[0]
+    source = record["capture"]["source_response"]
+    observed = validate_observation(source)
+    receipts = _codex_receipts(records, turn)
+    receipt, generation = receipts[-1]
+    capture, original = _capture_from_record(record), _capture_from_record(receipt)
+    segment = private_segment(**record["segment"])
+    seal = admission_seal_for(records, turn)
+    if (seal is None or end.get("status") not in ("cancelled", "interrupted") or "reply" in end or "history" in end
+            or record["turn"] != turn or record.get("source_turn", turn) != turn
+            or capture.declared_pair != ("openai", "openai-native-v1")
+            or (segment["provider"], segment["runtime"], segment["wire_format"])
+               != ("openai", "codex-local", "openai-native-v1")
+            or segment["complete"] is not False or segment["required_runtimes"] != []
+            or segment["compatible_runtimes"] != ["codex-local"] or segment["response"]["output"] != []
+            or segment["source_id"] != receipt["segment"]["source_id"].replace("codex-request-v1:", "codex-partial-v1:", 1)
+            or _snapshot_bytes(segment["response"]["public"]) != _snapshot_bytes(observed["public"])
+            or _snapshot_bytes(source["generation"]) != _snapshot_bytes(generation)
+            or _snapshot_bytes(source["request_admission"]) != _snapshot_bytes(_source_ref(receipt))
+            or capture.model != original.model or capture.account_binding != original.account_binding
+            or _snapshot_bytes(capture.projected_prefix) != _snapshot_bytes(original.projected_prefix)
+            or _snapshot_bytes(capture.context_updates) != _snapshot_bytes(original.context_updates)
+            or _snapshot_bytes(capture.context_bindings) != _snapshot_bytes(original.context_bindings)
+            or _snapshot_bytes(generation["scope"]) != _snapshot_bytes(seal["scope"])
+            or _snapshot_bytes(source["closure"]["stop"]) != _snapshot_bytes(_source_ref(stop))
+            or stop.get("status") != end["status"]
+            or not receipt["seq"] < stop["seq"] < record["seq"] < witness["seq"] <= seal["through_seq"]):
+        raise ValueError("Codex partial observation changed source or settlement binding")
+    evidence = end.get("history_evidence", {})
+    for fact in (stop, witness):
+        if not any(_snapshot_bytes(ref) == _snapshot_bytes(_source_ref(fact)) for ref in evidence.get("source_records", [])):
+            raise ValueError("Codex settlement source changed")
+    if (set(witness) != {"seq", "turn", "type", "version", "launch_id", "scope", "chunks", "through_seq"}
+            or type(witness["version"]) is not int or witness["version"] != 1
+            or witness["launch_id"] != generation["scope"]["launch_id"]
+            or _snapshot_bytes(witness["scope"]) != _snapshot_bytes(generation["scope"])
+            or type(witness["through_seq"]) is not int or witness["seq"] != witness["through_seq"] + 1
+            or not isinstance(witness["chunks"], list) or any(not isinstance(s, str) for s in witness["chunks"])):
+        raise ValueError("Codex observation lacks an exact emitted-answer witness")
+    answer = "".join(e["text"] for r in sources if r["type"] == "private_segment"
+                     for e in r["segment"]["response"]["public"] if e["type"] == "assistant")
+    shown = "".join(witness["chunks"])
+    if not answer.startswith(shown):
+        raise ValueError("Codex emitted answer differs from provider observation")
+    result = {"segment": _source_ref(record), "receipt": _source_ref(receipt), "stop": _source_ref(stop),
+              "witness": _source_ref(witness), "emitted_characters": len(shown)}
+    _codex_accounted(records, turn, receipts, result)
+    return result
+
+
 
 def history_import_fields(records: list[dict], *, target_turn: int, source_id: str,
                           entries, capture_sequences, through_seq: int, refines=()) -> dict:
@@ -557,6 +713,9 @@ def history_import_fields(records: list[dict], *, target_turn: int, source_id: s
             or any(e["type"] in ("user", "turn_end") for e in clean[1:-1])):
         raise ValueError("public import changes user or outcome")
     partial = _partial_turn(records, target_turn)
+    if any(e["type"] == "assistant_observation" for e in clean) and (
+            partial is None or not any(_codex_source(r, "codex_partial_stream") for r in sources)):
+        raise ValueError("assistant observation requires validated Codex partial source")
     if partial is not None:
         users_after = [r for r in records if r["type"] == "user" and r["turn"] > target_turn]
         if (not users_after or len(users_after) != 1 or users_after[0]["turn"] != target_turn + 1
@@ -580,7 +739,7 @@ def history_import_fields(records: list[dict], *, target_turn: int, source_id: s
     captures = [captures_by_id[seq] for seq in sequences]
     expected = []
     public_positions = [index for index, entry in enumerate(clean)
-                        if entry["type"] in ("assistant", "tool_call")]
+                        if entry["type"] in ("assistant", "assistant_observation", "tool_call")]
     public_cursor = 0
     prior_count = sum(entry["type"] != "assistant" for entry in public_history(records)
                       if entry["turn"] < target_turn)
@@ -588,6 +747,10 @@ def history_import_fields(records: list[dict], *, target_turn: int, source_id: s
     identities = set()
     previous_anchor = -1
     for record in captures:
+        if _codex_source(record, "codex_request_admission"):
+            _codex_accounted(records, target_turn, _codex_receipts(records, target_turn), partial)
+            user_seen = True
+            continue
         if _is_request_admission(record):
             receipt = _request_admission_for(records, target_turn)
             if receipt is None or not _request_admission_accounted(records, target_turn, *receipt):
@@ -620,7 +783,7 @@ def history_import_fields(records: list[dict], *, target_turn: int, source_id: s
     if not user_seen:
         raise ValueError("public import has no captured user source")
     if _snapshot_bytes(expected) != _snapshot_bytes(
-            [e for e in clean if e["type"] in ("assistant", "tool_call")]):
+            [e for e in clean if e["type"] in ("assistant", "assistant_observation", "tool_call")]):
         raise ValueError("public import does not cover captured response order")
     calls, results = {}, {}
     for index, entry in enumerate(clean):
@@ -853,8 +1016,10 @@ def private_segment(*, provider: str, runtime: str, wire_format: str, source_id:
             or not isinstance(response["public"], list) or not isinstance(response["output"], list)):
         raise ValueError("invalid private response envelope")
     for entry in response["public"]:
-        if entry.get("type") not in ("assistant", "tool_call") or public_entry(entry) != entry:
+        if entry.get("type") not in ("assistant", "assistant_observation", "tool_call") or public_entry(entry) != entry:
             raise ValueError("private response public entries must be exact assistant/call envelopes")
+        if entry["type"] == "assistant_observation" and (complete or response["output"]):
+            raise ValueError("assistant observation cannot be a completed response")
     # Canonical encoding rejects non-JSON data but never transforms opaque blocks.
     import json
     return json.loads(_snapshot_bytes({
@@ -1366,6 +1531,13 @@ def build_history_snapshot(records: list[dict], *, provider: str, runtime: str,
         if through_turn is not None and source_turn > through_turn:
             continue  # Current opaque capture is retained as source, not historical proof.
         declaration = declared_private.get(record["seq"])
+        if _codex_source(record, "codex_request_admission"):
+            try:
+                partial = _partial_turn(saved, source_turn)
+                _codex_accounted(saved, source_turn, _codex_receipts(saved, source_turn), partial)
+            except (ValueError, KeyError, TypeError, IndexError, NativeHistoryUnavailable):
+                issues.append(f"segment:{record['seq']}:request_admission_invalid")
+            continue
         if _is_request_admission(record):
             try:
                 receipt = _request_admission_for(saved, source_turn)
