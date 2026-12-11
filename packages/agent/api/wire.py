@@ -74,7 +74,8 @@ def history_input(provider, history):
         kind = entry["type"]
         if kind in ("user", "assistant"):
             item = {"role": kind, "content": entry["text"]}
-        elif kind == "turn_end":
+        elif kind in ("turn_end", "assistant_observation"):
+            # Engine-owned history data, not an actual user submission or reply.
             item = {"role": "user", "content": encoded(entry)}
         elif provider == "openai":
             if kind == "tool_call":
