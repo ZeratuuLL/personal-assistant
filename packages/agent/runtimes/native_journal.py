@@ -8,7 +8,7 @@ import uuid
 
 from ..api import wire
 from ..api.transport import ProviderError
-from ..context import NativeHistoryUnavailable, history_digest, public_entry
+from ..context import NativeHistoryUnavailable, history_digest, private_segment, public_entry
 from ...domain_api.errors import not_started_summary
 from ...domain_api.invoke import visible_definitions
 from .base import NativeCapture
@@ -57,6 +57,125 @@ def _visible_tools(history, anchor=None):
         history = prefix
     return [{**definition, "strict": False}
             for definition in visible_definitions(wire.loaded_skills(history))]
+
+
+def validate_partial_request(snapshot, *, model, account_binding, projected_prefix,
+                             context_updates, context_bindings):
+    """Compare a partial generation's request with independent admitted source.
+
+    The caller supplies the validated admission snapshot, not a snapshot rebuilt
+    from the partial observation. This function neither executes nor writes.
+    With no complete current-turn capture, the snapshot cannot establish this
+    launch's bootstrap/clock; that case needs independent admission authority.
+    """
+    def same(left, right):
+        return left == right and history_digest(left) == history_digest(right)
+
+    try:
+        # Container validation is structural only, never the expected prefix.
+        NativeCapture(model=model, account_binding=account_binding,
+                      projected_prefix=projected_prefix, source_response={},
+                      context_updates=tuple(context_updates), context_bindings=tuple(context_bindings))
+        if not snapshot.complete:
+            raise NativeHistoryUnavailable()
+        current = snapshot.current_exchange
+        turn = snapshot.history_through_turn + 1
+        if (not current or current[0]["type"] != "user" or current[0]["turn"] != turn
+                or any(e["turn"] != turn or e["type"] == "turn_end" for e in current)
+                or sum(e["type"] == "user" for e in current) != 1):
+            raise NativeHistoryUnavailable()
+        history = snapshot.public_history + current
+        names = NativeNames()
+        records = {r["seq"]: r for r in snapshot.source_private_segments}
+        refs = {r["seq"]: r for r in snapshot.source_records}
+        selected = [records[s["seq"]] for s in snapshot.private_segments]
+        selected += [r for r in snapshot.source_private_segments
+                     if r.get("source_turn", r["turn"]) == turn]
+        captures = []
+        for record in selected:
+            if history_digest(record) != refs[record["seq"]]["digest"]:
+                raise NativeHistoryUnavailable()
+            segment = private_segment(**record["segment"])
+            if (not segment["complete"]
+                    or (segment["provider"], segment["runtime"], segment["wire_format"])
+                       != (PROVIDER, RUNTIME, WIRE_FORMAT)):
+                raise NativeHistoryUnavailable()
+            capture = NativeCapture.from_dict(record["capture"])
+            response = segment["response"]
+            if (capture.declared_pair is not None
+                    or capture.source_response.get("model") != capture.model
+                    or not same(capture.source_response["content"], response["output"])
+                    or not same(normalized_response(capture.source_response, names), response["public"])
+                    or not same(capture.projected_prefix["tools"], _visible_tools(history, response["anchor"]))):
+                raise NativeHistoryUnavailable()
+            captures.append((record.get("source_turn", record["turn"]), response, capture))
+        active = [c for t, _, c in captures if t == turn]
+        if not active or active[-1].source_response.get("stop_reason") != "tool_use":
+            raise NativeHistoryUnavailable()
+        if any(c.model != model for c in active):
+            raise NativeHistoryUnavailable()
+        captured_calls = [e for t, r, _ in captures if t == turn
+                          for e in r["public"] if e["type"] == "tool_call"]
+        actual_calls = [public_entry(e) for e in current if e["type"] == "tool_call"]
+        if (len({e["call_id"] for e in captured_calls}) != len(captured_calls)
+                or len(actual_calls) != len(captured_calls)
+                or not same({e["call_id"]: e for e in captured_calls}, {e["call_id"]: e for e in actual_calls})):
+            raise NativeHistoryUnavailable()
+        latest = {t: c for t, _, c in captures}
+        incompatible = [(t, c) for t, _, c in captures if _opaque(c.source_response["content"])
+                        and (c.model != model or account_binding is None or c.account_binding != account_binding)]
+        if any(t == turn or latest[t].source_response.get("stop_reason") == "tool_use"
+               for t, _ in incompatible):
+            raise NativeHistoryUnavailable()
+        # Match ordinary launch reconstruction: incompatible optional historical
+        # captures remain saved, while their public history is projected normally.
+        retained = [(t, r, c) for t, r, c in captures if not incompatible or t == turn]
+        bootstrap = {k: captures[0][2].projected_prefix[k] for k in ("system", "tools")}
+        updates = snapshot.owned_context_updates
+        state = {"version": 3, "provider": PROVIDER,
+                 "target": {"runtime": RUNTIME, "model": model, "protocol": WIRE_FORMAT},
+                 "bootstrap": bootstrap, "updates": [
+                     {"turn": u["turn"], "anchor": _anchor(history, u["turn"]),
+                      "item": {"role": "system", "content": u["text"]}} for u in updates],
+                 "responses": [], "input": []}
+        public = [public_entry(e) for e in history]
+        for _, response, capture in retained:
+            if not same(capture.projected_prefix["system"], bootstrap["system"]):
+                raise NativeHistoryUnavailable()
+            # Generic restoration has a missing-result fallback. An admitted
+            # later native request requires actual source outcomes instead.
+            for call in (e for e in response["public"] if e["type"] == "tool_call"):
+                calls = [e for e in public if e["type"] == "tool_call" and e["call_id"] == call["call_id"]]
+                results = [e for e in public if e["type"] == "tool_result" and e["call_id"] == call["call_id"]]
+                if len(calls) != 1 or len(results) != 1 or not same(calls[0], call):
+                    raise NativeHistoryUnavailable()
+            state["responses"].append({**copy.deepcopy(response),
+                "input": capture.projected_prefix["messages"], "output_digest": wire.digest(response["output"])})
+            state["input"] = capture.projected_prefix["messages"]
+        public, messages = wire.restore_native_anthropic(history, state,
+            project_response=lambda blocks: normalized_response({"content": blocks}, names))
+        expected = {"system": bootstrap["system"], "tools": _visible_tools(public), "messages": messages}
+        bindings, cursor = [], 0
+        for update in updates:
+            users = [e for e in history if e["type"] == "user" and e["turn"] == update["turn"]]
+            if len(users) != 1:
+                raise NativeHistoryUnavailable()
+            pair = [{"role": "user", "content": users[0]["text"]},
+                    {"role": "system", "content": update["text"]}]
+            while cursor + 1 < len(messages) and not same(messages[cursor:cursor + 2], pair):
+                cursor += 1
+            if cursor + 1 >= len(messages):
+                raise NativeHistoryUnavailable()
+            bindings.append({"turn": update["turn"], "user_message_index": cursor,
+                             "update_message_index": cursor + 1})
+            cursor += 2
+        # Bindings/updates are independent saved declarations, not values read
+        # from the candidate request being tested.
+        if (not same(projected_prefix, expected) or not same(list(context_updates), updates)
+                or not same(list(context_bindings), bindings)):
+            raise NativeHistoryUnavailable()
+    except (ValueError, KeyError, TypeError, AttributeError, NativeProtocolError, ProviderError):
+        raise NativeHistoryUnavailable() from None
 
 
 def prepare_snapshot(services, *, turn, provider, runtime, wire_format, validate_captures):

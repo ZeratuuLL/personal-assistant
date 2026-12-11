@@ -3,7 +3,7 @@ import copy
 import hashlib
 import json
 
-from ..context import public_entry
+from ..context import history_digest, public_entry
 from ..runtimes.base import AssistantMessage, ToolCall
 from .transport import ProviderError, decode_json
 
@@ -295,7 +295,28 @@ def _initial(provider, history, continuation, *, target, bootstrap, turn, contex
     return public, native, state
 
 
-def _restore(provider, history, state, *, project_response=None):
+def restore_native_anthropic(history, state, *, project_response):
+    """Reconstruct an admitted native prefix, including the active tool exchange.
+
+    Unlike initial_native_anthropic this does not add a user or a clock. The
+    native owner supplies validated captures, declarations and actual outcomes.
+    """
+    try:
+        if (state["target"].get("runtime") != "claude-code-local"
+                or state["target"].get("provider", "anthropic") != "anthropic"):
+            _unavailable()
+        _source("anthropic", history, state, protocol="anthropic-native-v1")
+        public, messages, _, _ = _restore("anthropic", history, state,
+                                         project_response=project_response, strict_json=True)
+        return public, messages
+    except (KeyError, TypeError, ValueError, AttributeError, ProviderError):
+        _unavailable()
+
+
+def _restore(provider, history, state, *, project_response=None, strict_json=False):
+    def equal(left, right):
+        return left == right and (not strict_json or history_digest(left) == history_digest(right))
+
     public = [public_entry(entry) for entry in history]
     native, cursor, anchor = copy.deepcopy(state["bootstrap"].get("prefix", [])), 0, 0
     updates = {}
@@ -336,7 +357,7 @@ def _restore(provider, history, state, *, project_response=None):
         if project_response is not None and ids != [block["id"] for block in response["output"]
                                                     if block.get("type") == "tool_use"]:
             _unavailable()
-        if (projected != response["public"]
+        if (not equal(projected, response["public"])
                 or digest(response["output"]) != response.get("output_digest")
                 or len(ids) != len(set(ids)) or seen_calls.intersection(ids)):
             _unavailable()
@@ -347,7 +368,7 @@ def _restore(provider, history, state, *, project_response=None):
         while anchor < at and cursor < len(public):
             append_public(public[cursor])
             cursor += 1
-        if anchor != at or native != response["input"]:
+        if anchor != at or not equal(native, response["input"]):
             _unavailable()
         if turn_at_anchor.get(at) is not None:
             candidates.add(turn_at_anchor[at])
@@ -363,7 +384,7 @@ def _restore(provider, history, state, *, project_response=None):
             if kind == "assistant" and texts and entry == texts[0]:
                 texts.pop(0)
             elif kind == "tool_call" and entry["call_id"] in calls:
-                if entry != calls[entry["call_id"]]:
+                if not equal(entry, calls[entry["call_id"]]):
                     _unavailable()
                 encountered.add(entry["call_id"])
             elif kind == "tool_result" and entry["call_id"] in encountered:
@@ -385,7 +406,7 @@ def _restore(provider, history, state, *, project_response=None):
         append_output(provider, native, response["output"], native_results)
     for entry in public[cursor:]:
         append_public(entry)
-    if applied != set(updates) or native[:len(state["input"])] != state["input"]:
+    if applied != set(updates) or not equal(native[:len(state["input"])], state["input"]):
         _unavailable()
     # Replaying public projection does not establish its source. Every model
     # message/action in a covered turn must match captured output.
