@@ -11,9 +11,12 @@ import http.server
 import json
 import os
 import re
+import select
 import secrets
 import shutil
 import socket
+import ssl
+import subprocess
 import threading
 import time
 import uuid
@@ -30,6 +33,308 @@ from .native_protocol import NativeProtocolError
 
 MODEL_TOKEN_ENV = "PA_CODEX_MODEL_TOKEN"
 MODEL_HEADER = "x-pa-native"
+DISCOVERY_PATHS = frozenset({"/backend-api/wham/accounts/check", "/backend-api/wham/config/bundle"})
+DISCOVERY_SECONDS = 15
+DISCOVERY_LIMIT = 1024 * 1024
+_HOP_HEADERS = frozenset({"connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
+                          "te", "trailer", "transfer-encoding", "upgrade"})
+
+
+class CodexDiscovery:
+    """Launch-local TLS alias for two native-owned, fixed-origin GET requests.
+
+    HTTP framing is parsed; auth values and response bodies remain transient,
+    opaque transport data. There is no model route, retry, or account binding.
+    """
+    def __init__(self, private_dir):
+        self._root = private_dir / ("codex-discovery-" + uuid.uuid4().hex)
+        self._root.mkdir(parents=True, mode=0o700)
+        self._lock = threading.Lock()
+        self._stopped = threading.Event()
+        self._closed = False
+        self._sockets, self._handlers, self._connectors = set(), set(), set()
+        self.admitted_requests = 0
+        self._server = self._thread = None
+        try:
+            self._certificate()
+            tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            tls.minimum_version = ssl.TLSVersion.TLSv1_2
+            tls.load_cert_chain(self._root / "server.pem", self._root / "server.key")
+            owner = self
+
+            class Handler(http.server.BaseHTTPRequestHandler):
+                def log_message(self, *args):
+                    pass
+
+                def setup(self):
+                    self.deadline = time.monotonic() + DISCOVERY_SECONDS
+                    self.expired = threading.Event()
+                    self.transport = None
+                    self.response_socket = None
+                    self.connection = self.request
+                    self.connection.settimeout(DISCOVERY_SECONDS)
+                    with owner._lock:
+                        if owner._closed:
+                            self.connection.close()
+                            raise OSError("Native discovery closed")
+                        owner._sockets.add(self.connection)
+                        owner._handlers.add(threading.current_thread())
+                    self.timer = threading.Timer(DISCOVERY_SECONDS, self.expire)
+                    self.timer.daemon = True
+                    self.timer.start()
+                    super().setup()
+
+                def expire(self):
+                    self.expired.set()
+                    owner._shutdown(self.connection)
+                    if self.transport is not None and self.transport.sock is not None:
+                        owner._shutdown(self.transport.sock)
+                    if self.response_socket is not None:
+                        owner._shutdown(self.response_socket)
+
+                def handle(self):
+                    try:
+                        super().handle()
+                    except (OSError, ValueError):
+                        pass
+
+                def finish(self):
+                    try:
+                        super().finish()
+                    finally:
+                        self.expired.set()
+                        self.timer.cancel()
+                        with owner._lock:
+                            owner._sockets.discard(self.connection)
+                            owner._handlers.discard(threading.current_thread())
+
+                def send_error(self, code, message=None, explain=None):
+                    # Never echo request paths, header values, or exceptions.
+                    self.send_response_only(code)
+                    self.send_header("Content-Length", "0")
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.close_connection = True
+
+                def do_GET(self):
+                    self.close_connection = True
+                    try:
+                        # BaseHTTPRequestHandler collapses leading slashes in
+                        # self.path. The contract applies to the original target.
+                        original_target = self.requestline.split()[1]
+                        if (original_target not in DISCOVERY_PATHS or self.path != original_target
+                                or self.headers.defects
+                                or any(re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", key) is None
+                                       for key in self.headers)
+                                or self.headers.get_all("Host", []) != [owner.authority]
+                                or self.headers.get_all("Content-Length", []) not in ([], ["0"])
+                                or any(key in self.headers for key in ("Transfer-Encoding", "Expect", "Trailer", "Upgrade"))):
+                            raise NativeProtocolError()
+                        owner._forward(self)
+                    except Exception:
+                        if not getattr(self, "response_started", False):
+                            try:
+                                self.send_error(403)
+                            except OSError:
+                                pass
+
+            class Server(http.server.ThreadingHTTPServer):
+                daemon_threads = True
+                block_on_close = False
+
+                def handle_error(self, request, client_address):
+                    pass
+
+            self._server = Server(("127.0.0.1", 0), Handler)
+            self._server.socket = tls.wrap_socket(self._server.socket, server_side=True, do_handshake_on_connect=False)
+            self.authority = "localhost:" + str(self._server.server_port)
+            self.origin = "https://" + self.authority
+            self.address = self.origin + "/backend-api/"
+            self._thread = threading.Thread(target=lambda: self._server.serve_forever(poll_interval=.05), daemon=True)
+            self._thread.start()
+        except BaseException:
+            if self._server is not None:
+                self._server.server_close()
+            shutil.rmtree(self._root)
+            raise
+
+    def _certificate(self):
+        # Separate CA and DNS-SAN leaf: the CA is not used as a server leaf.
+        config = self._root / "certificate.cnf"
+        config.write_text("[req]\nprompt=no\ndistinguished_name=dn\n[dn]\nCN=Personal Assistant local discovery\n"
+                          "[ca]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\nsubjectKeyIdentifier=hash\n"
+                          "[server]\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\n"
+                          "extendedKeyUsage=serverAuth\nsubjectAltName=DNS:localhost\n"
+                          "subjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid,issuer\n")
+        for name in ("certificate.cnf", "ca.key", "ca.pem", "server.key", "server.csr", "server.pem"):
+            path = self._root / name
+            if not path.exists():
+                path.touch(mode=0o600)
+            path.chmod(0o600)
+        commands = [
+            ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-config", str(config),
+             "-extensions", "ca", "-keyout", str(self._root / "ca.key"), "-out", str(self._root / "ca.pem")],
+            ["req", "-new", "-newkey", "rsa:2048", "-nodes", "-config", str(config), "-subj", "/CN=localhost",
+             "-keyout", str(self._root / "server.key"), "-out", str(self._root / "server.csr")],
+            ["x509", "-req", "-days", "1", "-in", str(self._root / "server.csr"),
+             "-CA", str(self._root / "ca.pem"), "-CAkey", str(self._root / "ca.key"), "-set_serial", "1",
+             "-extfile", str(config), "-extensions", "server", "-out", str(self._root / "server.pem")],
+        ]
+        deadline = time.monotonic() + DISCOVERY_SECONDS
+        for command in commands:
+            subprocess.run(["/usr/bin/openssl", *command], check=True, stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           timeout=max(.01, deadline - time.monotonic()))
+        for name in ("ca.key", "server.csr", "certificate.cnf"):
+            (self._root / name).unlink()
+        self.ca_file = self._root / "ca.pem"
+
+    @staticmethod
+    def _shutdown(sock):
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+    def stop_admission(self):
+        self._stopped.set()
+
+    def _connection(self, timeout):
+        return http.client.HTTPSConnection("chatgpt.com", 443, timeout=timeout)
+
+    def _connect(self, conn, handler):
+        ready, failed = threading.Event(), threading.Event()
+
+        def establish():
+            try:
+                conn.connect()
+            except Exception:
+                failed.set()
+            finally:
+                with self._lock:
+                    if self._closed or self._stopped.is_set() or handler.expired.is_set() or failed.is_set():
+                        conn.close()
+                    self._connectors.discard(threading.current_thread())
+                ready.set()
+
+        worker = threading.Thread(target=establish, daemon=True)
+        with self._lock:
+            if self._closed or self._stopped.is_set():
+                raise NativeProtocolError()
+            self._connectors.add(worker)
+            worker.start()
+        while not ready.wait(.02):
+            if self._closed or self._stopped.is_set() or handler.expired.is_set():
+                raise NativeProtocolError()
+        if failed.is_set() or handler.expired.is_set() or self._closed or self._stopped.is_set():
+            raise NativeProtocolError()
+
+    def _send(self, conn, data, handler):
+        remaining = memoryview(data)
+        while remaining:
+            readable, writable = [], []
+            with self._lock:
+                if (self._closed or self._stopped.is_set() or handler.expired.is_set()
+                        or time.monotonic() >= handler.deadline or conn.sock is None):
+                    raise NativeProtocolError()
+                try:
+                    sent = conn.sock.send(remaining)
+                    if not sent:
+                        raise NativeProtocolError()
+                    remaining = remaining[sent:]
+                    continue
+                except ssl.SSLWantReadError:
+                    readable = [conn.sock]
+                except (BlockingIOError, ssl.SSLWantWriteError):
+                    writable = [conn.sock]
+            select.select(readable, writable, [], .02)
+
+    @staticmethod
+    def _headers(headers):
+        excluded = _HOP_HEADERS | {"host", "content-length"}
+        for value in headers.get_all("Connection", []):
+            excluded |= {name.strip().lower() for name in value.split(",")}
+        return [(key, value) for key, value in headers.items() if key.lower() not in excluded]
+
+    def _forward(self, handler):
+        with self._lock:
+            if self._closed or self._stopped.is_set() or handler.expired.is_set() or self.admitted_requests >= 4:
+                raise NativeProtocolError()
+            self.admitted_requests += 1  # A failed connection consumes its slot; no retry.
+        conn = handler.transport = self._connection(max(.01, handler.deadline - time.monotonic()))
+        conn.auto_open = 0
+        response = response_socket = None
+        try:
+            self._connect(conn, handler)
+            with self._lock:
+                if self._closed or handler.expired.is_set() or conn.sock is None:
+                    raise NativeProtocolError()
+                self._sockets.add(conn.sock)
+                conn.sock.setblocking(False)
+                connected = conn.sock
+            conn.send = lambda data: self._send(conn, data, handler)
+            conn.putrequest("GET", handler.path, skip_host=True, skip_accept_encoding=True)
+            conn.putheader("Host", "chatgpt.com")
+            for key, value in self._headers(handler.headers):
+                conn.putheader(key, value)
+            conn.putheader("Connection", "close")
+            conn.endheaders()
+            conn.sock.settimeout(max(.01, handler.deadline - time.monotonic()))
+            response = conn.getresponse()
+            response_socket = handler.response_socket = socket.socket(fileno=os.dup(response.fileno()))
+            with self._lock:
+                if self._closed or handler.expired.is_set():
+                    self._shutdown(response_socket)
+                    raise NativeProtocolError()
+                self._sockets.add(response_socket)
+            lengths = response.headers.get_all("Content-Length", [])
+            transfer = response.headers.get_all("Transfer-Encoding", [])
+            if (300 <= response.status < 400 or len(lengths) > 1
+                    or lengths and (not lengths[0].isdigit() or int(lengths[0]) > DISCOVERY_LIMIT)
+                    or transfer and (transfer != ["chunked"] or lengths)):
+                raise NativeProtocolError()
+            payload = response.read(DISCOVERY_LIMIT + 1)
+            if (len(payload) > DISCOVERY_LIMIT or handler.expired.is_set()
+                    or lengths and len(payload) != int(lengths[0])):
+                raise NativeProtocolError()
+            handler.send_response_only(response.status)
+            for key, value in self._headers(response.headers):
+                handler.send_header(key, value)
+            handler.send_header("Content-Length", str(len(payload)))
+            handler.send_header("Connection", "close")
+            handler.end_headers()
+            handler.response_started = True
+            handler.wfile.write(payload)
+        finally:
+            if response is not None:
+                response.close()
+            if response_socket is not None:
+                response_socket.close()
+            conn.close()
+            with self._lock:
+                self._sockets.discard(locals().get("connected"))
+                self._sockets.discard(response_socket)
+
+    def close(self):
+        self.stop_admission()
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            sockets = tuple(self._sockets)
+        for sock in sockets:
+            self._shutdown(sock)
+        self._server.shutdown()
+        self._server.server_close()
+        self._thread.join(timeout=1)
+        deadline = time.monotonic() + 1
+        with self._lock:
+            handlers = tuple(self._handlers)
+        for handler in handlers:
+            handler.join(timeout=max(0, deadline - time.monotonic()))
+        shutil.rmtree(self._root)
+        if self._thread.is_alive() or any(h.is_alive() for h in self._handlers):
+            raise RuntimeError("Native discovery drain unavailable")
 
 
 def call_item(item, names, *, complete):

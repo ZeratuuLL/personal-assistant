@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 from ...domain_api import generate, invoke
 from ..context import NativeHistoryUnavailable
 from .base import Final, Text
-from .codex_gateway import CodexGateway, MODEL_HEADER, MODEL_TOKEN_ENV
+from .codex_gateway import CodexDiscovery, CodexGateway, MODEL_HEADER, MODEL_TOKEN_ENV
 from .codex_local import _failure
 from .native_auth_proxy import NativeAuthProxy
 from .native_protocol import NativeProtocolError
@@ -32,7 +32,7 @@ class AccountBindingError(Exception):
         super().__init__(code)
 
 
-def account_source(result):
+def account_source(result, *, discovery_origin=None):
     """Classify only the native account receipt; retain no raw identity fields."""
     if not isinstance(result, dict) or 'account' not in result:
         raise AccountBindingError()
@@ -63,6 +63,13 @@ def account_source(result):
         valid = (origin.scheme == 'https' and origin.hostname == 'chatgpt.com' and origin.port in (None, 443)
                  and origin.username is None and origin.password is None and origin.path in ('', '/')
                  and not origin.query and not origin.fragment)
+        if not valid and discovery_origin is not None:
+            alias = urlsplit(discovery_origin)
+            valid = (alias.scheme == 'https' and alias.hostname == 'localhost' and alias.port is not None
+                     and alias.username is None and alias.password is None and not alias.path
+                     and not alias.query and not alias.fragment
+                     and origin.scheme == alias.scheme and origin.netloc == alias.netloc
+                     and origin.path in ('', '/') and not origin.query and not origin.fragment)
     except ValueError:
         valid = False
     if not valid:
@@ -87,6 +94,11 @@ class CodexAppServer:
             policy=policy, context_update=context_update)
         try:
             self.auth_proxy = NativeAuthProxy(model_origin=routes['chatgpt'], authorities=CODEX_AUTH_AUTHORITIES)
+            try:
+                self.discovery = CodexDiscovery(context.private_dir)
+            except BaseException:
+                self.auth_proxy.close()
+                raise
         except BaseException:
             self.gateway.close()
             raise
@@ -101,9 +113,11 @@ class CodexAppServer:
         # the opaque, authority-pinned tunnel; neither permits model bypass.
         port = self.gateway._server.server_port
         auth_port = urlsplit(self.auth_proxy.address).port
+        discovery_port = urlsplit(self.discovery.origin).port
         profile = ('(version 1)(allow default)(deny network*)'
                    f'(allow network-outbound (remote ip "localhost:{port}"))'
                    f'(allow network-outbound (remote ip "localhost:{auth_port}"))'
+                   f'(allow network-outbound (remote ip "localhost:{discovery_port}"))'
                    '(allow network-bind network-inbound (local ip "localhost:*"))')
         provider = {'name': PROVIDER_NAME, 'base_url': self.gateway.address+'/v1',
                     'wire_api': 'responses', 'requires_openai_auth': True, 'supports_websockets': False,
@@ -113,6 +127,7 @@ class CodexAppServer:
         argv = ['/usr/bin/sandbox-exec', '-p', profile, executable, 'app-server',
                 '-c', 'model_provider='+json.dumps(PROVIDER_NAME),
                 '-c', 'model_providers.'+PROVIDER_NAME+'='+inline,
+                '-c', 'chatgpt_base_url='+json.dumps(self.discovery.address),
                 '-c', 'model_reasoning_effort='+json.dumps(self.effort)]
         return argv
 
@@ -131,12 +146,14 @@ class CodexAppServer:
 
     def environment(self):
         return {MODEL_TOKEN_ENV:self.gateway._token, **self.auth_proxy.environment(self.gateway.address),
-                'NO_PROXY':'127.0.0.1', 'no_proxy':'127.0.0.1'}
+                'NO_PROXY':'127.0.0.1,localhost', 'no_proxy':'127.0.0.1,localhost',
+                'CODEX_CA_CERTIFICATE':str(self.discovery.ca_file)}
 
     def cancel(self):
         # The runner owns signals and reaping. This callback must never block
         # on a request, invocation, pipe write or listener shutdown.
         self._cancel.set()
+        self.discovery.stop_admission()
         self.gateway._stopping = self.gateway.failed = True
 
     def _tool(self, message):
@@ -200,7 +217,7 @@ class CodexAppServer:
                     elif identity == 'account':
                         if phase != 'account' or 'error' in message:
                             raise AccountBindingError()
-                        route, marker = account_source(message['result'])
+                        route, marker = account_source(message['result'], discovery_origin=self.discovery.origin)
                         if self._cancel.is_set():
                             break
                         self.gateway.bind(route, marker)
@@ -287,6 +304,7 @@ class CodexAppServer:
             if self._closed:
                 return
             self._closed = True
+        self.discovery.stop_admission()
         try:
             self.gateway.close()
         finally:
@@ -296,4 +314,7 @@ class CodexAppServer:
                 if any(worker.is_alive() for worker in self._workers):
                     raise RuntimeError('Native invocation drain unavailable')
             finally:
-                self.auth_proxy.close()
+                try:
+                    self.discovery.close()
+                finally:
+                    self.auth_proxy.close()

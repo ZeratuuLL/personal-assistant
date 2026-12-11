@@ -5,6 +5,7 @@ import json
 import os
 import re
 import socket
+import ssl
 import subprocess
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -31,8 +32,8 @@ SDK = r'''
 import http.client,json,os,sys
 from urllib.parse import urlsplit
 assert os.environ['HTTPS_PROXY']==os.environ['FIXTURE_AUTH_PROXY']
-assert os.environ['NO_PROXY']=='127.0.0.1'
-assert os.environ['no_proxy']=='127.0.0.1'
+assert os.environ['NO_PROXY']=='127.0.0.1,localhost'
+assert os.environ['no_proxy']=='127.0.0.1,localhost'
 def send(m):print(json.dumps(m),flush=True)
 def receive():return json.loads(sys.stdin.readline())
 assert receive()['method']=='initialize'
@@ -122,6 +123,22 @@ class AccountSourceTests(unittest.TestCase):
         with self.assertRaises(AccountBindingError) as caught:account_source({'account':None})
         self.assertEqual(caught.exception.code,'runtime_not_logged_in')
 
+    def test_launch_alias_does_not_change_fixed_workspace_marker(self):
+        expected = account_source(ACCOUNT)
+        for port in (12345, 23456):
+            origin = 'https://localhost:'+str(port)
+            row = copy.deepcopy(ACCOUNT)
+            row['workspaceRouting']['backendOrigin'] = origin
+            self.assertEqual(account_source(row, discovery_origin=origin), expected)
+            with self.assertRaises(AccountBindingError):
+                account_source(row)
+            for invalid in ('https://localhost:34567', 'http://localhost:'+str(port),
+                            'https://127.0.0.1:'+str(port), origin+'/backend-api/',
+                            origin+'?query=1', origin.replace('localhost', 'user@localhost')):
+                row['workspaceRouting']['backendOrigin'] = invalid
+                with self.subTest(invalid=invalid), self.assertRaises(AccountBindingError):
+                    account_source(row, discovery_origin=origin)
+
 
 class CodexControllerTests(unittest.TestCase):
     snapshot = fixture.CodexGatewayTests.snapshot
@@ -208,6 +225,27 @@ class CodexControllerTests(unittest.TestCase):
 
     def test_unbound_request_never_assembles_or_forwards_and_cannot_bind_after_refusal(self):
         gateway=self.driver.gateway
+        before = copy.deepcopy(self.store.records(self.cid))
+        discovered = []
+        def discovery_response(handler):
+            discovered.append(handler.path)
+            handler.send_response_only(200); handler.send_header('Content-Length','6')
+            handler.end_headers(); handler.wfile.write(b'opaque')
+        with patch.object(self.origin_server.RequestHandlerClass, 'do_GET', discovery_response, create=True), \
+                patch.object(self.driver.discovery, '_connection', side_effect=lambda timeout:
+                    http.client.HTTPConnection('127.0.0.1', self.origin_server.server_port, timeout=timeout)):
+            client = http.client.HTTPSConnection('localhost', self.driver.discovery._server.server_port,
+                context=ssl.create_default_context(cafile=self.driver.discovery.ca_file), timeout=2)
+            try:
+                client.request('GET','/backend-api/wham/accounts/check')
+                response = client.getresponse()
+                self.assertEqual((response.status,response.read()),(200,b'opaque'))
+            finally:
+                client.close()
+        self.assertEqual(discovered,['/backend-api/wham/accounts/check'])
+        self.assertIsNone(gateway.endpoint)
+        self.assertIsNone(gateway.journal.source_id)
+        self.assertEqual(self.store.records(self.cid),before)
         url=urlsplit(gateway.address)
         conn=http.client.HTTPConnection(url.hostname,url.port,timeout=2)
         try:
@@ -532,11 +570,17 @@ class CodexControllerTests(unittest.TestCase):
         self.assertNotIn(self.driver.gateway._token,' '.join(command))
         self.assertIn('localhost:'+str(self.driver.gateway._server.server_port),command[2])
         self.assertIn('localhost:'+str(urlsplit(self.driver.auth_proxy.address).port),command[2])
-        self.assertEqual(command[2].count('(allow network-outbound'),2)
+        self.assertEqual(command[2].count('(allow network-outbound'),3)
         self.assertIn('(deny network*)',command[2])
         self.assertEqual(set(re.findall(r'\(remote ip "([^"]+)"\)',command[2])),{
             'localhost:'+str(self.driver.gateway._server.server_port),
-            'localhost:'+str(urlsplit(self.driver.auth_proxy.address).port)})
+            'localhost:'+str(urlsplit(self.driver.auth_proxy.address).port),
+            'localhost:'+str(urlsplit(self.driver.discovery.origin).port)})
+        self.assertIn('chatgpt_base_url='+json.dumps(self.driver.discovery.address), command)
+        env = self.driver.environment()
+        self.assertEqual(env['CODEX_CA_CERTIFICATE'], str(self.driver.discovery.ca_file))
+        self.assertEqual(env['NO_PROXY'], '127.0.0.1,localhost')
+        self.assertEqual(env['no_proxy'], '127.0.0.1,localhost')
 
     def test_hostname_bypass_does_not_allow_model_origins_through_auth_proxy(self):
         address=urlsplit(self.driver.auth_proxy.address)
