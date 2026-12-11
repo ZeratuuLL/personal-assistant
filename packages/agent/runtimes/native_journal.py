@@ -4,20 +4,35 @@ Native request history is an observation, not completeness evidence. The app
 snapshot and its retained projected prefixes supply the inert conversation.
 """
 import copy
+import json
 import uuid
 
 from ..api import wire
 from ..api.transport import ProviderError
 from ..context import NativeHistoryUnavailable, history_digest, private_segment, public_entry
+from .. import native_partial
 from ...domain_api.errors import not_started_summary
 from ...domain_api.invoke import visible_definitions
-from .base import NativeCapture
+from .base import HistorySnapshot, NativeCapture
 from .native_protocol import NativeNames, NativeProtocolError, public_response
 
 PROVIDER = "anthropic"
 RUNTIME = "claude-code-local"
 WIRE_FORMAT = "anthropic-native-v1"
 PARAGRAPH = "\n\n"
+
+
+def _same(left, right):
+    return left == right and history_digest(left) == history_digest(right)
+
+
+def _reference(record):
+    return {"seq": record["seq"], "digest": history_digest(record)}
+
+
+def _snapshot_from_document(document):
+    return HistorySnapshot(document["sequence"], history_digest(document), not document["issues"],
+                           tuple(document["issues"]), json.dumps(document, ensure_ascii=False).encode())
 
 
 def normalized_response(response, names):
@@ -59,15 +74,78 @@ def _visible_tools(history, anchor=None):
             for definition in visible_definitions(wire.loaded_skills(history))]
 
 
+def _request_receipts(snapshot):
+    """Validate source-only receipts without removing them from the snapshot."""
+    receipts = {}
+    refs = {r["seq"]: r for r in snapshot.source_records}
+    history = snapshot.public_history + snapshot.current_exchange
+    for record in snapshot.source_private_segments:
+        data = record.get("capture", {})
+        if data.get("source_response", {}).get("type") != native_partial.ADMISSION_TYPE:
+            continue
+        capture = NativeCapture.from_dict(data)
+        source = capture.source_response
+        generation = native_partial.validate_request_admission(source)
+        pre = _snapshot_from_document(generation["admission"]["snapshot"])
+        turn = generation["scope"]["turn"]
+        segment = private_segment(**record["segment"])
+        expected_response = {"anchor": sum(e["type"] != "assistant" for e in pre.public_history + pre.current_exchange),
+                             "public": [], "output": []}
+        if (record["turn"] != turn or record.get("source_turn", turn) != turn or turn in receipts
+                or record["seq"] != pre.sequence + 1 or not pre.complete
+                or pre.history_through_turn != turn - 1 or capture.declared_pair is not None
+                or generation["admission"]["digest"] != pre.digest
+                or refs[record["seq"]]["digest"] != history_digest(record)
+                or (segment["provider"], segment["runtime"], segment["wire_format"]) != (PROVIDER, RUNTIME, WIRE_FORMAT)
+                or segment["complete"] or segment["required_runtimes"] != []
+                or segment["compatible_runtimes"] != [RUNTIME]
+                or not _same(segment["response"], expected_response)
+                or not _same(pre.source_records, snapshot.source_records[:pre.sequence])
+                or not _same(pre.source_private_segments, [r for r in snapshot.source_private_segments if r["seq"] <= pre.sequence])
+                or not _same(pre.public_history, [e for e in history if e["turn"] < turn])
+                or not _same(pre.current_exchange, [e for e in history if e["type"] == "user" and e["turn"] == turn])
+                or len(pre.current_exchange) != 1
+                or any(r.get("source_turn", r["turn"]) == turn for r in pre.source_private_segments)
+                or not _same(generation["prior_captures"], [_reference(r) for r in pre.source_private_segments if r["segment"]["complete"]])
+                or capture.model != generation["request"]["model"]
+                or capture.account_binding != generation["account_binding"]
+                or not _same(capture.projected_prefix, {k: generation["request"][k] for k in ("system", "tools", "messages")})
+                or not _same(capture.context_updates, generation["context_updates"])
+                or not _same(capture.context_bindings, generation["context_bindings"])):
+            raise NativeHistoryUnavailable()
+        for key, kind in (("user", "user"), ("launch", "launch")):
+            reference = source["user"] if key == "user" else generation["launch"]
+            matches = [r for r in pre.source_records if r["turn"] == turn and r["type"] == kind]
+            if len(matches) != 1 or not _same(reference, {k: matches[0][k] for k in ("seq", "digest")}):
+                raise NativeHistoryUnavailable()
+        receipts[turn] = (record, capture, pre)
+    return receipts
+
+
 def validate_partial_request(snapshot, *, model, account_binding, projected_prefix,
                              context_updates, context_bindings):
     """Compare a partial generation's request with independent admitted source.
 
     The caller supplies the validated admission snapshot, not a snapshot rebuilt
     from the partial observation. This function neither executes nor writes.
-    With no complete current-turn capture, the snapshot cannot establish this
-    launch's bootstrap/clock; that case needs independent admission authority.
+    An earlier engine receipt supplies the first launch bootstrap/clock. Its
+    entire prefix is independently reconstructed from its preappend snapshot.
     """
+    try:
+        receipts = _request_receipts(snapshot)
+        for _, capture, pre in receipts.values():
+            _validate_partial_request(pre, model=capture.model, account_binding=capture.account_binding,
+                projected_prefix=capture.projected_prefix, context_updates=capture.context_updates,
+                context_bindings=capture.context_bindings, first=capture)
+        return _validate_partial_request(snapshot, model=model, account_binding=account_binding,
+            projected_prefix=projected_prefix, context_updates=context_updates, context_bindings=context_bindings,
+            receipts=receipts)
+    except (ValueError, KeyError, TypeError, AttributeError, NativeProtocolError, ProviderError):
+        raise NativeHistoryUnavailable() from None
+
+
+def _validate_partial_request(snapshot, *, model, account_binding, projected_prefix,
+                              context_updates, context_bindings, receipts=None, first=None):
     def same(left, right):
         return left == right and history_digest(left) == history_digest(right)
 
@@ -96,6 +174,10 @@ def validate_partial_request(snapshot, *, model, account_binding, projected_pref
             if history_digest(record) != refs[record["seq"]]["digest"]:
                 raise NativeHistoryUnavailable()
             segment = private_segment(**record["segment"])
+            if record.get("capture", {}).get("source_response", {}).get("type") == native_partial.ADMISSION_TYPE:
+                if receipts is None or record not in [item[0] for item in receipts.values()]:
+                    raise NativeHistoryUnavailable()
+                continue
             if (not segment["complete"]
                     or (segment["provider"], segment["runtime"], segment["wire_format"])
                        != (PROVIDER, RUNTIME, WIRE_FORMAT)):
@@ -110,8 +192,25 @@ def validate_partial_request(snapshot, *, model, account_binding, projected_pref
                 raise NativeHistoryUnavailable()
             captures.append((record.get("source_turn", record["turn"]), response, capture))
         active = [c for t, _, c in captures if t == turn]
-        if not active or active[-1].source_response.get("stop_reason") != "tool_use":
+        receipt = (receipts or {}).get(turn)
+        if first is None and not active and receipt is None:
             raise NativeHistoryUnavailable()
+        if active and active[-1].source_response.get("stop_reason") != "tool_use":
+            raise NativeHistoryUnavailable()
+        if receipt is not None:
+            original = receipt[1]
+            if model != original.model or not active and account_binding != original.account_binding:
+                raise NativeHistoryUnavailable()
+            if active:
+                first_record = next(r for r in selected if r["segment"]["complete"]
+                                    and r.get("source_turn", r["turn"]) == turn)
+                identity = uuid.UUID(original.source_response["generation"]["id"]).hex
+                if (first_record["segment"]["source_id"] != "native-response-" + identity
+                        or active[0].account_binding != original.account_binding
+                        or not _same(active[0].projected_prefix, original.projected_prefix)
+                        or not _same(active[0].context_updates, original.context_updates)
+                        or not _same(active[0].context_bindings, original.context_bindings)):
+                    raise NativeHistoryUnavailable()
         if any(c.model != model for c in active):
             raise NativeHistoryUnavailable()
         captured_calls = [e for t, r, _ in captures if t == turn
@@ -130,8 +229,14 @@ def validate_partial_request(snapshot, *, model, account_binding, projected_pref
         # Match ordinary launch reconstruction: incompatible optional historical
         # captures remain saved, while their public history is projected normally.
         retained = [(t, r, c) for t, r, c in captures if not incompatible or t == turn]
-        bootstrap = {k: captures[0][2].projected_prefix[k] for k in ("system", "tools")}
-        updates = snapshot.owned_context_updates
+        authority = first or (receipt[1] if receipt else None)
+        bootstrap_source = captures[0][2] if captures else authority
+        bootstrap = {k: bootstrap_source.projected_prefix[k] for k in ("system", "tools")}
+        updates = first.context_updates if first else snapshot.owned_context_updates
+        if first is not None:
+            older = [u for u in updates if u["turn"] < turn]
+            if not _same(older, snapshot.owned_context_updates) or [u["turn"] for u in updates if u["turn"] >= turn] != [turn]:
+                raise NativeHistoryUnavailable()
         state = {"version": 3, "provider": PROVIDER,
                  "target": {"runtime": RUNTIME, "model": model, "protocol": WIRE_FORMAT},
                  "bootstrap": bootstrap, "updates": [
@@ -152,6 +257,11 @@ def validate_partial_request(snapshot, *, model, account_binding, projected_pref
             state["responses"].append({**copy.deepcopy(response),
                 "input": capture.projected_prefix["messages"], "output_digest": wire.digest(response["output"])})
             state["input"] = capture.projected_prefix["messages"]
+        if not active and authority is not None:
+            # This is an earlier acknowledged source, not the candidate under
+            # validation. _restore still builds every message from public facts,
+            # complete outputs and explicit clocks and checks the whole prefix.
+            state["input"] = authority.projected_prefix["messages"]
         public, messages = wire.restore_native_anthropic(history, state,
             project_response=lambda blocks: normalized_response({"content": blocks}, names))
         expected = {"system": bootstrap["system"], "tools": _visible_tools(public), "messages": messages}
@@ -178,6 +288,102 @@ def validate_partial_request(snapshot, *, model, account_binding, projected_pref
         raise NativeHistoryUnavailable() from None
 
 
+def _prepare_partial_snapshot(services, snapshot, *, turn, validate_captures):
+    """Propose source text to the authoritative import/attest callbacks only.
+
+    The reader must already have classified the complete observation, witness
+    and seal as valid-but-unreconciled. This owner never certifies them from a
+    partial candidate or turns an arbitrary incomplete snapshot into authority.
+    """
+    previous = turn - 1
+    sources = [r for r in snapshot.source_private_segments if r.get("source_turn", r["turn"]) == previous]
+    partials = [r for r in sources if r.get("capture", {}).get("source_response", {}).get("type") == native_partial.TYPE]
+    if not partials:
+        return None
+    if len(partials) != 1:
+        raise NativeHistoryUnavailable()
+    record = partials[0]
+    expected_issues = {f"turn:{previous}:capture_incomplete", f"segment:{record['seq']}:partial_observation_unreconciled"}
+    if set(snapshot.issues) != expected_issues:
+        raise NativeHistoryUnavailable()
+    refs = snapshot.source_records
+    selected = [r for r in refs if r["turn"] == previous]
+    if any(sum(r["type"] == kind for r in selected) != 1
+           for kind in ("launch", "stop", "native_text_witness", "admission_seal", "end")):
+        raise NativeHistoryUnavailable()
+    end = next(r for r in selected if r["type"] == "end")
+    if any(r["seq"] > end["seq"] and r["type"] in ("history_import", "history_evidence") for r in refs):
+        raise NativeHistoryUnavailable()
+    source = record["capture"]["source_response"]
+    observed = native_partial.validate_observation(source)
+    generation = source["generation"]
+    admitted = _snapshot_from_document(generation["admission"]["snapshot"])
+    if (generation["scope"]["turn"] != previous
+            or not _same(admitted.source_records, refs[:admitted.sequence])
+            or not _same(admitted.source_private_segments, [r for r in snapshot.source_private_segments if r["seq"] <= admitted.sequence])):
+        raise NativeHistoryUnavailable()
+    capture = NativeCapture.from_dict(record["capture"])
+    validate_partial_request(admitted, model=capture.model, account_binding=capture.account_binding,
+        projected_prefix=capture.projected_prefix, context_updates=capture.context_updates,
+        context_bindings=capture.context_bindings)
+    validate_captures(snapshot)
+    entries = [public_entry(e) for e in snapshot.public_history if e["turn"] == previous]
+    if (not entries or entries[0]["type"] != "user" or entries[-1]["type"] != "turn_end"
+            or entries[-1]["status"] not in ("cancelled", "interrupted")
+            or any(e["type"] == "assistant" for e in entries)):
+        raise NativeHistoryUnavailable()
+    original = copy.deepcopy(entries)
+    cursor = 0
+    anchor = sum(e["type"] != "assistant" for e in snapshot.public_history if e["turn"] < previous)
+    by_seq = {r["seq"]: r for r in refs}
+    for saved in sources:
+        if history_digest(saved) != by_seq[saved["seq"]]["digest"]:
+            raise NativeHistoryUnavailable()
+        response = saved["segment"]["response"]
+        kind = saved.get("capture", {}).get("source_response", {}).get("type")
+        if kind == native_partial.ADMISSION_TYPE:
+            continue
+        if saved is record:
+            if not _same(response["public"], observed["public"]):
+                raise NativeHistoryUnavailable()
+        elif not saved["segment"]["complete"]:
+            raise NativeHistoryUnavailable()
+        while anchor < response["anchor"] and cursor < len(entries) - 1:
+            anchor += entries[cursor]["type"] != "assistant"
+            cursor += 1
+        if anchor != response["anchor"]:
+            raise NativeHistoryUnavailable()
+        for entry in response["public"]:
+            if entry["type"] == "assistant":
+                entries.insert(cursor, copy.deepcopy(entry)); cursor += 1
+            elif entry["type"] == "tool_call":
+                matches = [i for i, actual in enumerate(entries)
+                           if actual["type"] == "tool_call" and actual["call_id"] == entry["call_id"]]
+                results = [e for e in entries if e["type"] == "tool_result" and e["call_id"] == entry["call_id"]]
+                if (len(matches) != 1 or matches[0] < cursor or len(results) != 1
+                        or not _same(entries[matches[0]], entry)):
+                    raise NativeHistoryUnavailable()
+                while cursor <= matches[0]:
+                    anchor += entries[cursor]["type"] != "assistant"
+                    cursor += 1
+            else:
+                raise NativeHistoryUnavailable()
+    if not _same([e for e in entries if e["type"] != "assistant"], original):
+        raise NativeHistoryUnavailable()
+    sequences = tuple(r["seq"] for r in sources)
+    source_id = f"{RUNTIME}-partial-{previous}-{snapshot.digest}"
+    services.import_public_history(target_turn=previous, source_id=source_id, entries=tuple(entries),
+        capture_sequences=sequences, through_seq=snapshot.sequence, refines=())
+    services.attest_history(target_turn=previous, source_id=source_id, complete=True,
+        segment_sequences=sequences, supersedes=end["seq"])
+    refreshed = services.refresh_snapshot(provider=PROVIDER, wire_format=WIRE_FORMAT)
+    actual = [public_entry(e) for e in refreshed.public_history if e["turn"] == previous]
+    if (not refreshed.complete or refreshed.history_through_turn != previous
+            or not _same(actual, entries) or not _same(refreshed.source_records[:len(refs)], refs)):
+        raise NativeHistoryUnavailable()
+    return refreshed
+
+
 def prepare_snapshot(services, *, turn, provider, runtime, wire_format, validate_captures):
     """Propose only a sealed previous turn's missing outcomes to the Store.
 
@@ -194,6 +400,13 @@ def prepare_snapshot(services, *, turn, provider, runtime, wire_format, validate
     if snapshot.complete:
         return snapshot
     previous = turn - 1
+    if (provider, runtime, wire_format) == (PROVIDER, RUNTIME, WIRE_FORMAT):
+        try:
+            partial = _prepare_partial_snapshot(services, snapshot, turn=turn, validate_captures=validate_captures)
+            if partial is not None:
+                return partial
+        except (ValueError, KeyError, TypeError, NativeProtocolError):
+            raise NativeHistoryUnavailable() from None
     if previous < 1 or not snapshot.issues or set(snapshot.issues) != {f"turn:{previous}:capture_incomplete"}:
         raise NativeHistoryUnavailable()
     try:
@@ -294,6 +507,11 @@ class NativeJournal:
         self.account_binding = None
         self.request_account_binding = None
         self.admission = None
+        self.request_admission = None
+        self.generation = None
+        self.admitted_generations = 0
+        self.admission_failed = False
+        self.partial_sequence = None
         self.input_rejected = False
         self.source_id = "native-launch-" + uuid.uuid4().hex
         if services.inspect_snapshot is None:
@@ -509,6 +727,79 @@ class NativeJournal:
             raise NativeHistoryUnavailable()
         self.admission = snapshot
 
+    def admit_generation(self, expected_digest, scope):
+        """Persist the first engine request, then admit its exact readback only."""
+        try:
+            if (self.admission_failed or self.body is None
+                    or self.admitted_generations != len(self.sequences)):
+                raise NativeHistoryUnavailable()
+            self.admit_request(expected_digest)
+            snapshot = self.admission
+            if (scope.get("turn") != self.turn or set(scope) != {"conversation_id", "turn", "launch_id"}
+                    or any(not isinstance(scope[k], str) or not scope[k] for k in ("conversation_id", "launch_id"))):
+                raise NativeHistoryUnavailable()
+            launches = [r for r in snapshot.source_records if r["turn"] == self.turn and r["type"] == "launch"]
+            users = [r for r in snapshot.source_records if r["turn"] == self.turn and r["type"] == "user"]
+            if len(launches) != 1 or len(users) != 1:
+                raise NativeHistoryUnavailable()
+            generation = {"id": str(uuid.uuid4()), "ordinal": self.admitted_generations + 1,
+                "scope": copy.deepcopy(scope), "launch": {k: launches[0][k] for k in ("seq", "digest")},
+                "request": copy.deepcopy(self.body), "request_digest": history_digest(self.body),
+                "admission": {"sequence": snapshot.sequence, "digest": snapshot.digest,
+                              "snapshot": json.loads(snapshot.payload)},
+                "prior_captures": [_reference(r) for r in snapshot.source_private_segments if r["segment"]["complete"]],
+                "account_binding": self.request_account_binding, "context_updates": copy.deepcopy(self.updates),
+                "context_bindings": copy.deepcopy(self.bindings)}
+            if self.request_admission is None:
+                if self.admitted_generations or self.sequences:
+                    raise NativeHistoryUnavailable()
+                source = native_partial.make_request_admission(generation=generation,
+                    user={k: users[0][k] for k in ("seq", "digest")})
+                capture = NativeCapture(model=self.model,
+                    projected_prefix={k: self.body[k] for k in ("system", "tools", "messages")},
+                    source_response=source, context_updates=tuple(self.updates), context_bindings=tuple(self.bindings),
+                    account_binding=self.request_account_binding)
+                fields = dict(provider=PROVIDER, wire_format=WIRE_FORMAT,
+                    source_id="native-request-" + uuid.UUID(generation["id"]).hex,
+                    compatible_runtimes=(RUNTIME,), required_runtimes=(), complete=False,
+                    response={"anchor": sum(e["type"] != "assistant" for e in snapshot.public_history + snapshot.current_exchange),
+                              "public": [], "output": []})
+                sequence = self.services.append_segment(**fields, capture=capture)
+                if type(sequence) is not int or sequence != snapshot.sequence + 1:
+                    raise NativeHistoryUnavailable()
+                record = {"seq": sequence, "turn": self.turn, "type": "private_segment", "source_turn": self.turn,
+                          "segment": private_segment(runtime=RUNTIME, **fields), "capture": capture.to_dict()}
+                refreshed = self._snapshot()
+                expected = json.loads(snapshot.payload)
+                expected["sequence"] = sequence
+                expected["source_private_segments"].append(record)
+                expected["source_records"].append({"seq": sequence, "turn": self.turn,
+                                                   "type": "private_segment", "digest": history_digest(record)})
+                expected["owned_context_updates"] = copy.deepcopy(self.updates)
+                if not _same(json.loads(refreshed.payload), expected):
+                    raise NativeHistoryUnavailable()
+                self.request_admission = _reference(record)
+                self.admission = refreshed
+                generation["admission"] = {"sequence": refreshed.sequence, "digest": refreshed.digest,
+                                            "snapshot": json.loads(refreshed.payload)}
+            if self.request_admission is None:
+                raise NativeHistoryUnavailable()
+            current_receipts = _request_receipts(self.admission)
+            owned = current_receipts.get(self.turn)
+            if (owned is None or not _same(_reference(owned[0]), self.request_admission)
+                    or not _same(owned[1].source_response["generation"]["scope"], scope)):
+                raise NativeHistoryUnavailable()
+            validate_partial_request(self.admission, model=self.model,
+                account_binding=self.request_account_binding,
+                projected_prefix={k: self.body[k] for k in ("system", "tools", "messages")},
+                context_updates=self.updates, context_bindings=self.bindings)
+            self.generation = generation
+            self.admitted_generations += 1
+        except Exception:
+            self.admission_failed = True
+            self.admission = None
+            raise
+
     def capture(self,response):
         if self.body is None or self.response is not None or response.get("model")!=self.model:
             raise NativeHistoryUnavailable()
@@ -521,14 +812,74 @@ class NativeJournal:
         capture=NativeCapture(model=self.model,projected_prefix={k:copy.deepcopy(self.body[k]) for k in ("system","tools","messages")},
             source_response=response,context_updates=tuple(self.updates),context_bindings=tuple(self.bindings),
             account_binding=self.request_account_binding)
+        identity = uuid.UUID(self.generation["id"]).hex if self.generation is not None and self.generation["ordinal"] == 1 else uuid.uuid4().hex
         sequence=self.services.append_segment(provider=PROVIDER,wire_format=WIRE_FORMAT,
-            source_id="native-response-"+uuid.uuid4().hex,compatible_runtimes=(RUNTIME,),required_runtimes=(RUNTIME,),
+            source_id="native-response-"+identity,compatible_runtimes=(RUNTIME,),required_runtimes=(RUNTIME,),
             response={"anchor":anchor,"public":public,"output":response["content"]},complete=True,capture=capture)
         self.sequences.append(sequence)
         self.response=copy.deepcopy(response)
         self.pending=[{key:entry[key] for key in ("call_id","name","arguments")} for entry in public if entry["type"]=="tool_call"]
 
+    def stop_reference(self):
+        """Observe an already durable Stop after this exact request admission."""
+        if self.generation is None or self.admission is None:
+            raise NativeHistoryUnavailable()
+        snapshot = self.inspect()
+        refs = snapshot.source_records
+        if not _same(refs[:len(self.admission.source_records)], self.admission.source_records):
+            raise NativeHistoryUnavailable()
+        stops = [r for r in refs if r["turn"] == self.turn and r["type"] == "stop"
+                 and r["seq"] > self.admission.sequence]
+        if len(stops) != 1:
+            raise NativeHistoryUnavailable()
+        return {k: stops[0][k] for k in ("seq", "digest")}
+
+    def capture_partial(self, *, raw, fragment_id, stop):
+        """Called only after the gateway closes admission and joins handlers."""
+        if (self.partial_sequence is not None or self.request_admission is None or self.generation is None
+                or self.admission_failed or self.admitted_generations != len(self.sequences) + 1
+                or not _same(self.stop_reference(), stop)):
+            raise NativeHistoryUnavailable()
+        before = self.inspect()
+        current = [r for r in before.source_private_segments if r.get("source_turn", r["turn"]) == self.turn]
+        expected_sequences = sorted([self.request_admission["seq"], *self.sequences])
+        if [r["seq"] for r in current] != expected_sequences:
+            raise NativeHistoryUnavailable()
+        source = native_partial.make_observation(generation=self.generation, raw=raw,
+            fragment_id=fragment_id, request_admission=self.request_admission,
+            closure={"reason": "stop", "stop": stop, "http_status": 200,
+                     "admission_closed": True, "handler_ended": True,
+                     "admitted_request_count": self.admitted_generations})
+        generation = self.generation
+        capture = NativeCapture(model=generation["request"]["model"],
+            projected_prefix={k: generation["request"][k] for k in ("system", "tools", "messages")},
+            source_response=source, context_updates=tuple(generation["context_updates"]),
+            context_bindings=tuple(generation["context_bindings"]), account_binding=generation["account_binding"])
+        fields = dict(provider=PROVIDER, wire_format=WIRE_FORMAT,
+            source_id="native-partial-" + uuid.UUID(generation["id"]).hex,
+            compatible_runtimes=(RUNTIME,), required_runtimes=(), complete=False,
+            response={"anchor": sum(e["type"] != "assistant" for e in self.admission.public_history + self.admission.current_exchange),
+                      "public": source["observation"]["public"], "output": []})
+        sequence = self.services.append_segment(**fields, capture=capture)
+        if type(sequence) is not int or sequence != before.sequence + 1:
+            raise NativeHistoryUnavailable()
+        record = {"seq": sequence, "turn": self.turn, "type": "private_segment", "source_turn": self.turn,
+                  "segment": private_segment(runtime=RUNTIME, **fields), "capture": capture.to_dict()}
+        after = self.inspect()
+        expected = json.loads(before.payload)
+        expected["sequence"] = sequence
+        expected["source_private_segments"].append(record)
+        expected["source_records"].append({"seq": sequence, "turn": self.turn, "type": "private_segment",
+                                          "digest": history_digest(record)})
+        if not _same(json.loads(after.payload), expected):
+            raise NativeHistoryUnavailable()
+        self.partial_sequence = sequence
+
     def finish(self, *, complete):
         snapshot=self.inspect()
+        complete = (complete and not self.admission_failed
+                    and (self.request_admission is None or self.admitted_generations == len(self.sequences)))
         self.services.finish_capture(source_id=self.source_id,complete=complete,
-            segment_sequences=tuple(self.sequences),through_seq=snapshot.sequence)
+            segment_sequences=tuple(sorted([*self.sequences, *([self.request_admission["seq"]] if self.request_admission else []),
+                                            *([self.partial_sequence] if self.partial_sequence is not None else [])])),
+            through_seq=snapshot.sequence)

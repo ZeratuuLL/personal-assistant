@@ -569,10 +569,28 @@ class ConsumerEvidenceTests(ClaudeCase):
         self.assertEqual(len(self.consumer_requests), 2)
         self.assertEqual(len(self.ws.invocations()), 2)
         self.assertEqual([request["earlier"] for request in self.consumer_requests], [0, 1])
-        captures = [record for record in records if record["type"] == "private_segment"]
+        segments = [record for record in records if record["type"] == "private_segment"]
+        receipts = [record for record in segments
+                    if record["capture"]["source_response"].get("type") == "native_request_admission"]
+        captures = [record for record in segments if record["segment"]["complete"]]
+        self.assertEqual(len(segments), 4)
+        self.assertEqual(len(receipts), 2)
         self.assertEqual(len(captures), 2)
         for number, (observed, record) in enumerate(zip(self.consumer_requests, captures), 1):
             body, capture = observed["body"], record["capture"]
+            receipt = receipts[number-1]
+            self.assertEqual(receipt["turn"], number)
+            self.assertLess(receipt["seq"], record["seq"])
+            self.assertFalse(receipt["segment"]["complete"])
+            self.assertEqual(receipt["segment"]["response"]["public"], [])
+            self.assertEqual(receipt["segment"]["response"]["output"], [])
+            generation = receipt["capture"]["source_response"]["generation"]
+            self.assertEqual(receipt["capture"]["source_response"]["version"], 1)
+            self.assertEqual(generation["ordinal"], 1)
+            self.assertEqual(generation["scope"]["turn"], number)
+            self.assertEqual(generation["request"], body)
+            self.assertEqual(receipt["capture"]["projected_prefix"], capture["projected_prefix"])
+            self.assertEqual(record["segment"]["source_id"], "native-response-"+uuid.UUID(generation["id"]).hex)
             self.assertEqual((body["model"], capture["model"], capture["source_response"]["model"]),
                              ("model-x-20990101",) * 3)
             self.assertEqual(capture["projected_prefix"],

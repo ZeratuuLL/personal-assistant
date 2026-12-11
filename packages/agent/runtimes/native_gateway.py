@@ -25,6 +25,7 @@ from urllib.parse import urlsplit
 from ...domain_api import invocation_channel, invoke
 from ..api.wire import result_text
 from ..context import NativeHistoryUnavailable
+from .. import native_partial
 from .native_journal import NativeJournal
 from .native_identity import account_binding
 from .native_plugin import create_plugin
@@ -54,8 +55,11 @@ class NativeGateway:
                                      context_update=context_update, names=self.names)
         config = context.native_services.invocation_env
         try:
+            self.scope = invocation_channel.checked_scope(json.loads(config[invocation_channel.SCOPE_ENV]))
+            if self.scope["conversation_id"] != context.conversation_id or self.scope["turn"] != context.turn:
+                raise NativeHistoryUnavailable()
             self.client = invocation_channel.Client(config[invocation_channel.ADDRESS_ENV],
-                config[invocation_channel.TOKEN_ENV], json.loads(config[invocation_channel.SCOPE_ENV]))
+                config[invocation_channel.TOKEN_ENV], self.scope)
         except (ValueError, TypeError, invocation_channel.ChannelError):
             raise NativeHistoryUnavailable() from None
         self._token = secrets.token_urlsafe(32)
@@ -67,6 +71,7 @@ class NativeGateway:
         self._closing, self.failed = False, False
         self._inflight = False
         self._captured_response_count = 0
+        self._partial_pending = None
         self._root = context.private_dir / ("native-" + context.conversation_id + "-" + str(context.turn) + "-" + uuid.uuid4().hex)
         self._root.mkdir(parents=True, mode=0o700)
         self._fragments = context.private_dir / "native-captures" / context.conversation_id / str(context.turn)
@@ -108,7 +113,7 @@ class NativeGateway:
             def do_POST(self):
                 try:
                     with parent._lock:
-                        if parent._closing:
+                        if parent._closing or parent._partial_pending is not None:
                             raise NativeProtocolError()
                     size = int(self.headers.get("Content-Length", "0"))
                     if size < 0:
@@ -136,7 +141,7 @@ class NativeGateway:
                             raise NativeProtocolError()
                         parent._inflight = True
                     try:
-                        parent.journal.admit_request(receipt["snapshot_digest"])
+                        parent.journal.admit_generation(receipt["snapshot_digest"], parent.scope)
                         parent._forward(self, raw)
                     finally:
                         with parent._lock:
@@ -173,7 +178,7 @@ class NativeGateway:
                 or request["source"]["context"] is not True):
             raise NativeProtocolError()
         with self._lock:
-            if self._closing or self._inflight or self._receipts:
+            if self._closing or self._partial_pending is not None or self._inflight or self._receipts:
                 raise NativeProtocolError()
             body = self.journal.assemble(request["raw"], input_receipt=request["source"]["input"],
                 account_binding=account_binding(request["raw"], self.endpoint.geturl()))
@@ -266,6 +271,19 @@ class NativeGateway:
                     writable = [sock]
             select.select(readable, writable, [], min(0.05, max(0, deadline - time.monotonic())))
 
+    def _stopped_prefix(self, raw, fragment_id, encoding):
+        # This runs at the supported transport termination, never later during
+        # settlement. A later Stop cannot reclassify an earlier protocol failure.
+        stop = self.journal.stop_reference()
+        if encoding != "identity":
+            raise NativeProtocolError()
+        native_partial.decode_text_prefix(raw, model=self.journal.model)
+        with self._lock:
+            if (self.failed or self._partial_pending is not None
+                    or self.journal.admitted_generations != self._captured_response_count + 1):
+                raise NativeProtocolError()
+            self._partial_pending = {"raw": raw, "fragment_id": fragment_id, "stop": stop}
+
     def _forward(self, handler, raw):
         endpoint = self.endpoint
         cls = http.client.HTTPSConnection if endpoint.scheme == "https" else http.client.HTTPConnection
@@ -328,18 +346,44 @@ class NativeGateway:
             handler.end_headers()
             handler.response_started = True
             fragment = self._fragments / (uuid.uuid4().hex + ".sse")
+            observed = bytearray()
+            interrupted = False
             with os.fdopen(os.open(fragment, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as saved:
-                while chunk := response.read1(65536):
-                    if decompressor is not None:
-                        chunk = decompressor.decompress(chunk)
-                    saved.write(chunk)
-                    saved.flush()
-                    for frame in stream.feed(chunk):
-                        handler.wfile.write(frame)
-                        handler.wfile.flush()
-                if decompressor is not None and not decompressor.eof:
-                    raise NativeProtocolError()
-                os.fsync(saved.fileno())
+                try:
+                    while True:
+                        try:
+                            chunk = response.read1(65536)
+                        except (OSError, http.client.HTTPException):
+                            self._stopped_prefix(bytes(observed), fragment.name, encoding)
+                            interrupted = True
+                            break
+                        if not chunk:
+                            if not stream.finished:
+                                self._stopped_prefix(bytes(observed), fragment.name, encoding)
+                                interrupted = True
+                            break
+                        if decompressor is not None:
+                            chunk = decompressor.decompress(chunk)
+                        saved.write(chunk)
+                        saved.flush()
+                        observed.extend(chunk)
+                        # Parser/capture/storage exceptions never enter the
+                        # stopped-transport branch, even if Stop already exists.
+                        frames = stream.feed(chunk)
+                        try:
+                            for frame in frames:
+                                handler.wfile.write(frame)
+                                handler.wfile.flush()
+                        except OSError:
+                            self._stopped_prefix(bytes(observed), fragment.name, encoding)
+                            interrupted = True
+                            break
+                    if not interrupted and decompressor is not None and not decompressor.eof:
+                        raise NativeProtocolError()
+                finally:
+                    os.fsync(saved.fileno())
+            if interrupted:
+                return
             stream.finish()
             self._captured_response_count += 1
         finally:
@@ -381,6 +425,8 @@ class NativeGateway:
         self._server.server_close()
         self._thread.join()
         try:
+            if self._partial_pending is not None and not self.failed:
+                self.journal.capture_partial(**self._partial_pending)
             self.journal.finish(complete=not self.failed and self._captured_response_count > 0)
         finally:
             shutil.rmtree(self._root)

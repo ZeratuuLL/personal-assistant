@@ -54,7 +54,7 @@ from subprocess import TimeoutExpired
 from . import procs
 from .api.usage import summarize
 from .context import (NativeHistoryUnavailable, admission_seal_for, build_context, can_continue_native_session,
-                      history_evidence, native_history, public_entry)
+                      history_digest, history_evidence, native_history, public_entry)
 from .runtimes.base import (RUNTIME_ERROR_CODES, AssistantMessage, Cancellation, Continuation, Final,
                             Launch, ManagedCallbacks, ManagedRequest, Native, NativeCapture, NativeServices, Text, ToolCall,
                             ToolResult, TurnContext, Usage)
@@ -118,7 +118,7 @@ class _Turn:
         self.managed_preflight = False
         self.managed_callback_count = 0
         self.user_record = None
-        self.reply: list[str] = []      # text delivered so far; saved only if the turn completes
+        self.reply: list[str] = []      # exact chunks enqueued as public text events
         self.done = threading.Event()
         self.settled = False            # the outcome is decided; a stop request no longer changes it
         self.token: str | None = None   # the turn's place at the event sink
@@ -505,6 +505,10 @@ class Turns:
         with turn.guard:
             records = self.store.records(turn.conversation_id)
             self._settle_tool_results(turn, records)
+            witness_seq = None
+            if bridge_launched and status in ("cancelled", "interrupted"):
+                records, witness_seq = self._append_native_text_witness(turn, records)
+                cleanup_failed = cleanup_failed or witness_seq is None
             ending = _ending(status, error_code, "".join(turn.reply))
             if status == "completed" and turn.history is not None:
                 ending["history"] = turn.history
@@ -516,7 +520,7 @@ class Turns:
                     seal = self._append_admission_seal(turn, records, authority_seal)
                     if seal is not None:
                         records.append(seal)
-                ending["history_evidence"] = self._native_history_evidence(turn, ending, records, seal)
+                ending["history_evidence"] = self._native_history_evidence(turn, ending, records, seal, witness_seq)
             elif self._before_native_entry(turn, records, cleanup_failed):
                 ending["pre_launch"] = True
                 provisional = {"seq": records[-1]["seq"] + 1, "turn": turn.number, "type": "end", **ending}
@@ -558,6 +562,28 @@ class Turns:
                                 if record["turn"] == turn.number and record["type"] == "tool_result"
                                 and record["call_id"] in reconciled)
 
+    def _append_native_text_witness(self, turn: _Turn, records: list[dict]) -> tuple[list[dict], int | None]:
+        through_seq = records[-1]["seq"]
+        kind = "native_text_witness"
+        fields = {"version": 1, "launch_id": turn.launch_id, "scope": dict(turn.invocation_scope),
+                  "chunks": list(turn.reply), "through_seq": through_seq}
+        expected = {"seq": through_seq + 1, "turn": turn.number, "type": kind, **fields}
+        saved = None
+        try:
+            receipt_digest = history_digest(expected)
+            records_digest = history_digest([*records, expected])
+            receipt = self.store.append(turn.conversation_id, turn.number, kind, **fields)
+            saved = self.store.records(turn.conversation_id)
+            if (type(receipt) is dict and history_digest(receipt) == receipt_digest
+                    and history_digest(saved) == records_digest):
+                return saved, through_seq + 1
+        except Exception:
+            pass
+        # A failed acknowledgment can leave a durable row. Keep it without certifying it.
+        turn.native_capture_proof = None
+        print("Agent native text witness write unconfirmed.", file=sys.stderr)
+        return saved if saved is not None else self.store.records(turn.conversation_id), None
+
     def _append_admission_seal(self, turn: _Turn, records: list[dict], receipt: dict) -> dict | None:
         launches = [record for record in records if record["turn"] == turn.number and record["type"] == "launch"]
         scope = turn.invocation_scope
@@ -585,7 +611,8 @@ class Turns:
                                  seal={"version": 1, **receipt, "through_seq": records[-1]["seq"]})
 
     @staticmethod
-    def _native_history_evidence(turn: _Turn, ending: dict, records: list[dict], seal: dict | None) -> dict:
+    def _native_history_evidence(turn: _Turn, ending: dict, records: list[dict], seal: dict | None,
+                                 witness_seq: int | None = None) -> dict:
         provisional = {"seq": records[-1]["seq"] + 1, "turn": turn.number, "type": "end", **ending}
         sources = [*records, provisional]
         proof = turn.native_capture_proof
@@ -597,9 +624,15 @@ class Turns:
             # Bind the real seal reference even in the provisional end. The
             # evidence manifest is excluded when taking the end's source digest.
             provisional["history_evidence"] = incomplete
-            if (proof is None or seal is None or records[-1] is not seal
-                    or seal["seal"]["through_seq"] != proof["through_seq"]
-                    or seal["seq"] != proof["through_seq"] + 1
+            if proof is None or seal is None or records[-1] is not seal:
+                return incomplete
+            proof_fence = proof["through_seq"]
+            # Only this acknowledged runner observation may intervene before the seal,
+            # and only for already-complete capture at its immediate predecessor.
+            if proof["complete"] and witness_seq == proof_fence + 1:
+                proof_fence = witness_seq
+            if (seal["seal"]["through_seq"] != proof_fence
+                    or seal["seq"] != proof_fence + 1
                     or admission_seal_for(sources, turn.number) != seal["seal"]):
                 return incomplete
         return history_evidence(sources, turn=turn.number, source_id=proof["source_id"], complete=proof["complete"],
@@ -996,8 +1029,8 @@ class Turns:
                 return
             entry = None
             if isinstance(item, Text):
-                turn.reply.append(item.text)
                 turn.events.put(("text", {"turn": turn.number, "text": item.text}))
+                turn.reply.append(item.text)
             elif isinstance(item, AssistantMessage):
                 entry = {"type": "assistant", "text": item.text}
             elif isinstance(item, ToolCall):

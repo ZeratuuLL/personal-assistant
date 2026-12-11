@@ -45,7 +45,12 @@ class GatewayTests(unittest.TestCase):
                 else:
                     owner.store.append(owner.cid,owner.turn,"tool_result",call_id=record["binding"]["host_call_id"],
                                        result=record["result"],outcome=record["outcome"])
+        self.cid = self.store.create(journal_fixture.RUNTIME,"model","high")["id"]
         self.scope = {"conversation_id":self.cid,"turn":1,"launch_id":"fixture-launch"}
+        self.store.append(self.cid,1,"user",text=self.user_text,next_actor="agent")
+        self.store.append(self.cid,1,"launch",runtime=journal_fixture.RUNTIME,model="model",effort="high",
+            launch_id=self.scope["launch_id"],invocation_scope=self.scope,
+            native_pair={"provider":journal_fixture.PROVIDER,"wire_format":journal_fixture.WIRE_FORMAT})
         authority=invocation_channel.Authority(scope=self.scope,registry=self.registry,ledger=Ledger())
         self.invocations=invocation_channel.Server(authority,"fixture-channel-token")
         self.addCleanup(self.invocations.close)
@@ -75,6 +80,7 @@ class GatewayTests(unittest.TestCase):
                         prefix=frame("message_start",message={"id":"m","type":"message","role":"assistant","model":"model","content":[],"usage":{},"stop_reason":None})
                         prefix+=frame("content_block_start",index=0,content_block={"type":"text","text":""})
                         prefix+=frame("content_block_delta",index=0,delta={"type":"text_delta","text":"early"})
+                        prefix=getattr(owner,"partial_prefix",prefix)
                         self.wfile.write(prefix);self.wfile.flush()
                         owner.release.wait(5)
                         self.wfile.write(frame("content_block_stop",index=0)+frame("message_delta",delta={"stop_reason":"end_turn","stop_sequence":None})+frame("message_stop"))
@@ -125,7 +131,9 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(status,200)
         self.assertIn(b"mcp__pa_native__weather",payload)
         self.assertEqual(self.executions,[])
-        self.assertEqual(len([r for r in self.store.records(self.cid) if r["type"]=="private_segment"]),1)
+        segments = [r for r in self.store.records(self.cid) if r["type"]=="private_segment"]
+        self.assertEqual(len([r for r in segments if r["segment"]["complete"]]),1)
+        self.assertEqual(len([r for r in segments if r["capture"]["source_response"].get("type")=="native_request_admission"]),1)
         call={"call_id":"host-call","name":"weather","arguments":{"operation":"search","query":"/Users/example/literal"}}
         for _ in range(2):
             status,result=self.request("/invoke",call,authorized=True)
@@ -165,7 +173,8 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual([t["name"] for t in self.seen[-1][1]["tools"]],["expand_skill_details"])
         def start(*args,**kwargs):
             records=self.store.records(self.cid)
-            self.assertEqual(len([r for r in records if r.get("capture")]),1)
+            self.assertEqual(len([r for r in records if r.get("capture") and r["segment"]["complete"]]),1)
+            self.assertEqual(len([r for r in records if r.get("capture",{}).get("source_response",{}).get("type")=="native_request_admission"]),1)
             self.assertEqual([r["call_id"] for r in records if r["type"]=="tool_call"],[call["call_id"]])
             self.assertFalse(any(r["type"]=="tool_result" for r in records))
             return Mock(wait=lambda:{"status":"completed","exit_code":0,
@@ -193,7 +202,7 @@ class GatewayTests(unittest.TestCase):
         body=json.loads(self.assembled())
         self.assertEqual([t["name"] for t in body["tools"]],["expand_skill_details","map","weather"])
         self.assertTrue(all(t["input_schema"]["properties"] for t in body["tools"]))
-        captures=[r["capture"]["projected_prefix"]["tools"] for r in self.store.records(self.cid) if r.get("capture")]
+        captures=[r["capture"]["projected_prefix"]["tools"] for r in self.store.records(self.cid) if r.get("capture") and r["segment"]["complete"]]
         self.assertEqual([[t["name"] for t in tools] for tools in captures],
             [["expand_skill_details"],["expand_skill_details","weather"]])
         self.assertFalse(any(t["name"].startswith("mcp__pa__") for t in body["tools"]))
@@ -381,7 +390,9 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(self.seen,prior_seen,"a late connection sent an upstream request after close")
         self.assertEqual(self.executions,prior_executions)
         self.assertEqual(self.gateway.journal.sequences,prior_sequences)
-        self.assertEqual(self.finishes[0]["segment_sequences"],tuple(prior_sequences))
+        receipt=self.gateway.journal.request_admission
+        self.assertIsNotNone(receipt)
+        self.assertEqual(self.finishes[0]["segment_sequences"],tuple(sorted([receipt["seq"],*prior_sequences])))
         self.assertEqual(self.finishes[0]["through_seq"],self.store.records(self.cid)[-1]["seq"])
 
     def test_first_wire_model_mismatch_has_zero_upstream_requests(self):
@@ -390,6 +401,32 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(status,403)
         self.assertEqual(self.seen,[])
         self.assertEqual(self.executions,[])
+
+    def _receipt_failure_has_no_forward(self, *, race):
+        body = self.assembled()
+        original = self.services.append_segment
+        def append(**fields):
+            sequence = original(**fields)
+            if race:
+                self.store.append(self.cid, self.turn, 'progress', text='synthetic concurrent row')
+                return sequence
+            raise OSError('synthetic lost receipt ACK')
+        self.gateway.journal.services = NativeServices(invocation_env=self.services.invocation_env,
+            refresh_snapshot=self.services.refresh_snapshot, inspect_snapshot=self.services.inspect_snapshot,
+            append_segment=append, import_public_history=self.services.import_public_history,
+            attest_history=self.services.attest_history, finish_capture=self.services.finish_capture)
+        self.assertEqual(self.request('/v1/messages',body)[0],403)
+        self.assertEqual(self.seen,[])
+        self.assertEqual(self.executions,[])
+        self.assertEqual(self.gateway.journal.admitted_generations,0)
+        self.assertIsNone(self.gateway.journal.admission)
+        self.assertEqual(len([r for r in self.store.records(self.cid) if r.get('capture')]),1)
+
+    def test_lost_request_receipt_ack_has_zero_forward_and_effect(self):
+        self._receipt_failure_has_no_forward(race=False)
+
+    def test_race_after_request_receipt_has_zero_forward_and_effect(self):
+        self._receipt_failure_has_no_forward(race=True)
 
     def test_connected_peer_that_stops_reading_hits_write_deadline_without_stop(self):
         import socket
