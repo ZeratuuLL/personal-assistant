@@ -424,15 +424,35 @@ def prepare_snapshot(services, *, turn, provider, runtime, wire_format, validate
                    if r.get("source_turn", r["turn"]) == previous]
         segments = [s for s in snapshot.private_segments if s["source_turn"] == previous]
         by_seq = {r["seq"]: r for r in refs}
-        if (not sources or len(sources) != len(segments)
-                or {r["seq"] for r in sources} != {s["seq"] for s in segments}):
+        replay_sources = []
+        if not sources or not segments:
             raise NativeHistoryUnavailable()
         for record in sources:
             segment = record["segment"]
             if (history_digest(record) != by_seq[record["seq"]]["digest"]
-                    or not segment["complete"]
                     or (segment["provider"], segment["runtime"], segment["wire_format"]) != (provider, runtime, wire_format)):
                 raise NativeHistoryUnavailable()
+            if ((provider, runtime, wire_format) == ("openai", "codex-local", "openai-native-v1")
+                    and record.get("capture", {}).get("source_response", {}).get("type") == "codex_request_admission"):
+                from .codex_partial import validate_request_admission
+                capture = NativeCapture.from_dict(record["capture"])
+                validate_request_admission(capture.source_response)
+                checked = private_segment(**segment)
+                if (capture.declared_pair != (provider, wire_format)
+                        or checked["complete"] or checked["required_runtimes"]
+                        or checked["compatible_runtimes"] != [runtime]
+                        or checked["response"]["public"] or checked["response"]["output"]):
+                    raise NativeHistoryUnavailable()
+                # Shape and fingerprints only authorize a proposal. Store's
+                # import validates the actual fenced receipt/request and its
+                # complete response under lock before writing anything.
+                continue
+            if not segment["complete"]:
+                raise NativeHistoryUnavailable()
+            replay_sources.append(record)
+        if (len(replay_sources) != len(segments)
+                or {r["seq"] for r in replay_sources} != {s["seq"] for s in segments}):
+            raise NativeHistoryUnavailable()
         if [s["response"]["anchor"] for s in segments] != sorted(s["response"]["anchor"] for s in segments):
             raise NativeHistoryUnavailable()
         validate_captures(snapshot)
@@ -471,7 +491,7 @@ def prepare_snapshot(services, *, turn, provider, runtime, wire_format, validate
             entries.insert(position, copy.deepcopy(call))
         entries[-1:-1] = [{"type": "tool_result", "call_id": call["call_id"],
                            "result": not_started_summary(), "outcome": "cancelled"} for call in missing]
-        sequences = tuple(s["seq"] for s in segments)
+        sequences = tuple(r["seq"] for r in sources)
         source_id = f"{runtime}-sealed-{previous}-{snapshot.digest}"
         services.import_public_history(target_turn=previous, source_id=source_id,
             entries=tuple(entries), capture_sequences=sequences, through_seq=snapshot.sequence, refines=())
