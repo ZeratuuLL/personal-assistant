@@ -1,4 +1,6 @@
 import {errorCodes, methods, type Method} from '../../../../browser-extension/src/hotel/connector/contract.js';
+import {publicEvidenceValue} from '../../../../browser-extension/src/hotel/connector/policy-schema.js';
+import {hiltonEndpointPath} from '../../../../browser-extension/src/hotel/connector/registry/hilton.js';
 import {hotelAccountStages, type HotelAccountStage} from '../../../../browser-extension/src/hotel/protocol.js';
 import {HotelError} from '../../errors.js';
 
@@ -34,6 +36,9 @@ export class HiltonAccountTrace {
     stage?: HotelAccountStage;
     document?: HiltonDocumentClass;
     polls = 0;
+    /** The latest configuration read, labelled with the proof phase it was taken in. Kept across
+     * proofs (one sample, replaced by each newer read) and never part of the step. */
+    configuration?: HiltonConfigurationSample;
     private proofs = 0;
     private settled = 0;
     beginProof(): void { this.proofs++; this.stage = undefined; this.document = undefined; this.polls = 0; }
@@ -71,6 +76,82 @@ export class HiltonAccountTrace {
         // A tampered field collapses to no step, never a retained string.
         return hiltonAccountErrorDisplay(step).length ? step : undefined;
     }
+}
+
+const truths = ['true', 'false', 'absent', 'other'] as const;
+const valueKinds = ['absent', 'null', 'array', 'string', 'number', 'boolean', 'object', 'other'] as const;
+const configKinds = ['auth', 'guests', 'search', 'unsupported'] as const;
+const endpointClasses = ['valid', 'different', 'invalid', 'over-limit'] as const;
+const originClasses = ['same-origin', 'foreign'] as const;
+const pathClasses = ['equal', 'different'] as const;
+const versionClasses = ['valid', 'invalid', 'over-limit'] as const;
+const configProfiles = ['auth', 'guests', 'search', 'catalog', 'pricing'] as const;
+type Truth = typeof truths[number];
+/** One `hilton.configuration` read, reduced to closed classes. The only strings kept are the
+ * endpoint path the extension retained (same-origin, bounded grammar) and an APP_VER the existing
+ * public projection would export. Private diagnostics only. */
+export interface HiltonConfigurationSample {
+    phase: HiltonAccountPhase;
+    /** The inspection of that proof the read belonged to (1-based, saturating). */
+    inspection: number;
+    document?: HiltonDocumentClass;
+    present?: Truth;
+    ownData?: Truth;
+    kind?: typeof configKinds[number];
+    profiles: Partial<Record<typeof configProfiles[number], Truth>>;
+    endpoint: {type?: typeof valueKinds[number]; class?: typeof endpointClasses[number]; origin?: typeof originClasses[number]; userinfo?: Truth; query?: Truth; fragment?: Truth; path?: typeof pathClasses[number]; retainedPath?: string};
+    version: {type?: typeof valueKinds[number]; class?: typeof versionClasses[number]; value?: string};
+    complete: boolean;
+}
+interface ConfigurationRead {
+    facts: readonly {id: string; value: unknown}[];
+    public: readonly {path: readonly (string | number)[]; value: unknown}[];
+    complete: boolean;
+}
+/** The sample of one configuration read taken during the trace's current phase, or nothing. */
+export function hiltonConfigurationSample(read: ConfigurationRead, trace: HiltonAccountTrace): HiltonConfigurationSample | undefined {
+    if (!inList(hiltonAccountPhases, trace.phase)) return undefined;
+    const fact = <T extends readonly string[]>(id: string, list: T): T[number] | undefined => {
+        const value = (Array.isArray(read.facts) ? read.facts : []).find(f => f.id === id)?.value;
+        return inList(list, value) ? value : undefined;
+    };
+    const cell = (key: string) => (Array.isArray(read.public) ? read.public : []).find(c => Array.isArray(c.path) && c.path.length === 1 && c.path[0] === key)?.value;
+    const profiles: Record<string, unknown> = {};
+    for (const profile of configProfiles) profiles[profile] = fact('config.profile-' + profile, truths);
+    return sanitizeHiltonConfigurationSample({
+        phase: trace.phase, inspection: Math.min(hiltonPollCap, trace.polls + 1), document: trace.document,
+        present: fact('config.present', truths), ownData: fact('config.own-data', truths), kind: fact('native-config.kind', configKinds),
+        profiles,
+        endpoint: {type: fact('config.endpoint-type', valueKinds), class: fact('config.endpoint', endpointClasses), origin: fact('config.endpoint-origin', originClasses),
+            userinfo: fact('config.endpoint-userinfo', truths), query: fact('config.endpoint-query', truths), fragment: fact('config.endpoint-fragment', truths),
+            path: fact('config.endpoint-path', pathClasses), retainedPath: cell('endpointPath')},
+        version: {type: fact('config.version-type', valueKinds), class: fact('config.version', versionClasses), value: cell('APP_VER')},
+        complete: read.complete === true,
+    });
+}
+
+/** The sample rebuilt from any value: every field revalidated against its closed list, the
+ * inspection bounded, the endpoint path kept only beside the same-origin plain-path classes and the
+ * bounded path grammar, and APP_VER only as a string the existing public projection would export
+ * (at most its 128 characters). Invalid fields are omitted; without a valid phase and inspection
+ * there is no sample. Used when a sample is taken and again right before it is written. */
+export function sanitizeHiltonConfigurationSample(sample: unknown): HiltonConfigurationSample | undefined {
+    const own = (from: unknown, key: string): unknown => from !== null && typeof from === 'object' && Object.hasOwn(from, key) ? (from as Record<string, unknown>)[key] : undefined;
+    const pick = <T extends readonly string[]>(from: unknown, key: string, list: T): T[number] | undefined => { const value = own(from, key); return inList(list, value) ? value : undefined; };
+    const phase = own(sample, 'phase'), inspection = own(sample, 'inspection');
+    if (!inList(hiltonAccountPhases, phase) || typeof inspection !== 'number' || !Number.isInteger(inspection) || inspection < 1 || inspection > hiltonPollCap) return undefined;
+    const profilesIn = own(sample, 'profiles'), endpointIn = own(sample, 'endpoint'), versionIn = own(sample, 'version');
+    const profiles: HiltonConfigurationSample['profiles'] = {};
+    for (const profile of configProfiles) { const value = pick(profilesIn, profile, truths); if (value) profiles[profile] = value; }
+    const endpoint: HiltonConfigurationSample['endpoint'] = {type: pick(endpointIn, 'type', valueKinds), class: pick(endpointIn, 'class', endpointClasses), origin: pick(endpointIn, 'origin', originClasses),
+        userinfo: pick(endpointIn, 'userinfo', truths), query: pick(endpointIn, 'query', truths), fragment: pick(endpointIn, 'fragment', truths), path: pick(endpointIn, 'path', pathClasses)};
+    const retained = own(endpointIn, 'retainedPath');
+    if (endpoint.type === 'string' && endpoint.class === 'different' && endpoint.origin === 'same-origin' && endpoint.userinfo === 'false' && endpoint.query === 'false' && endpoint.fragment === 'false' && endpoint.path === 'different' && hiltonEndpointPath(retained)) endpoint.retainedPath = retained;
+    const version: HiltonConfigurationSample['version'] = {type: pick(versionIn, 'type', valueKinds), class: pick(versionIn, 'class', versionClasses)};
+    const value = own(versionIn, 'value');
+    if (version.type === 'string' && version.class !== undefined && typeof value === 'string' && value.length <= 128 && publicEvidenceValue(value, 128)) version.value = value;
+    return {phase, inspection, document: pick(sample, 'document', hiltonDocumentClasses), present: pick(sample, 'present', truths), ownData: pick(sample, 'ownData', truths),
+        kind: pick(sample, 'kind', configKinds), profiles, endpoint, version, complete: own(sample, 'complete') === true};
 }
 
 /** The account stage an earlier driver step names: `hilton-account` alone, or followed by a stage. */

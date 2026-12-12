@@ -4,7 +4,7 @@ import type {HotelAccountStage} from '../../../../browser-extension/src/hotel/pr
 import {HotelError} from '../../errors.js';
 import type {AccountDriver, AccountObservation} from '../../connector/recovery.js';
 import {inPage, isPageTimeout, operationLive, type PageGuard, type PageKind} from '../../connector/page-budget.js';
-import {HiltonAccountTrace} from './account-errors.js';
+import {HiltonAccountTrace, hiltonConfigurationSample} from './account-errors.js';
 import {debugEnabled, debugEvent} from '../../connector/debug-log.js';
 import {factOf, identityOf, truncated, type ConnectorOperation as HiltonOperation, type Observation} from '../connector-observation.js';
 import {delay, tabCreate, tabNavigate, tabReady} from '../connector-tab.js';
@@ -557,6 +557,8 @@ export class HiltonAccountDriver implements AccountDriver {
         if (this.human && this.nativeDocuments.has(document.id)) return passive(pending('native-awaiting-login'));
         if (this.human && this.humanNativeChecks >= 2) return passive(pending('native-human-check-limit'));
         const config = await this.read(op, document, salt, 'hilton.configuration');
+        // Private compatibility evidence only: it never decides the outcome below.
+        this.note(trace => { trace.configuration = hiltonConfigurationSample(config, trace) ?? trace.configuration; });
         const kind = String(factOf(config, 'native-config.kind'));
         if (factOf(config, 'config.present') !== 'true' || factOf(config, 'config.own-data') !== 'true') return passive(pending('native-config-pending'));
         if (!['auth', 'guests', 'search'].includes(kind)) return passive(this.human ? original : siteChanged('native-config-unsupported'));

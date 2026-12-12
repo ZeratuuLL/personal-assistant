@@ -10,6 +10,7 @@ import type {ConnectorOperation} from '../connector-observation.js';
 import {commandSignal, runWork, unlessSlow} from '../connector-run.js';
 import {delay} from '../connector-tab.js';
 import {labelHiltonAccountError} from './account-errors.js';
+import {writeHiltonConfigurationDiagnostic} from './configuration-diagnostic.js';
 import {hiltonAccountMethods, hiltonHomeURL, HiltonAccountDriver} from './connector-account.js';
 import {releaseResult} from './connector-pricing.js';
 import {hiltonCode, hiltonPayment, hiltonPrepare, hiltonQuote, hiltonRoomRates, publicText, refundable, type HiltonQuote, type HiltonSelection, type HiltonStay} from './rate-reads.js';
@@ -48,7 +49,12 @@ async function run<T>(profile: string, context: LayerContext, work: (op: Connect
     try {
         return await runWork({source: 'hilton', profile, methods, driver: () => driver = new HiltonAccountDriver(), signal, onHumanLogin: context.onHumanLogin, seams: context.connector, invocation: context.invocation},
             async op => { const tabs = new Tabs(op); try { return await work(op, tabs); } finally { await tabs.close(); } });
-    } catch (error) { throw labelHiltonAccountError(error, driver?.trace); }
+    } catch (error) {
+        const labelled = labelHiltonAccountError(error, driver?.trace);
+        // Private compatibility evidence for every failure, not only --debug; it never changes the error.
+        writeHiltonConfigurationDiagnostic(driver?.trace, labelled);
+        throw labelled;
+    }
     finally { dispose(); }
 }
 /** The command's one tab: created by its first page, navigated by every later one, spaced apart. */
