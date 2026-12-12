@@ -61,6 +61,10 @@
    Follow the
    [human review format](acceptance-and-review.md#human-review-file).
 
+9. **Fall back to Opus when Fable hits a limit.** Whenever a development task
+   calls for Fable and a budget, usage, or rate limit prevents its use, try Opus
+   (`opus`) at `xhigh` effort in the same role before applying any other fallback.
+
 For capability and utility design, read [skill-design practices](skill-design.md).
 
 ## Current credential setup

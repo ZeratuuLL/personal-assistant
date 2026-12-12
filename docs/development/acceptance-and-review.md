@@ -171,7 +171,9 @@ mkdir "$dev_run_dir"
 
 ### Alternative A: Claude worker (primary)
 
-Choose `claude_model`/`claude_effort` from the rated tier. Add only task-required
+Set `claude_model` to the orchestrator's choice of `sonnet` or `opus` under
+[worker selection](coordination.md#worker-selection-and-retries). Set
+`claude_effort=high`. Add only task-required
 `--allowedTools`; `acceptEdits` alone does not grant shell commands. From Claude
 Code, delegate natively to a fresh, non-fork worker with the unchanged task rather
 than launching a nested CLI.
@@ -211,8 +213,9 @@ Require the completion marker, actual exit status, native final result and
 Record observed models/effort and what the worker actually accomplished. Mocked,
 blocked, skipped or unfinished work is not a pass; login-required is a boundary
 result, not task completion. Arrange access through normal approvals, never bypass
-them to pass. Diagnose failures, fix code/guidance, and retry with a fresh worker
-one tier higher; top-tier failure returns to the same mentors.
+them to pass. Diagnose failures, fix code or guidance, and follow the
+[worker retry rules](coordination.md#worker-selection-and-retries) with a fresh
+worker for each run.
 
 After the run ends, a human may continue it from the recorded workspace using
 `claude --resume "$(cat "$dev_run_dir/e2e.id")"` or
