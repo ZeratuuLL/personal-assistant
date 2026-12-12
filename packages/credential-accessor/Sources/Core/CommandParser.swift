@@ -13,7 +13,7 @@ public enum CommandParser {
     public static let usage = """
     usage: PersonalAssistantKeychainAccessor enroll SOURCE PROFILE
            PersonalAssistantKeychainAccessor status SOURCE PROFILE [--verify-access]
-           PersonalAssistantKeychainAccessor recover SOURCE PROFILE [--browser chrome|firefox --human-policy allow|after-password]
+           PersonalAssistantKeychainAccessor recover SOURCE PROFILE [--browser chrome --human-policy allow|after-password]
            PersonalAssistantKeychainAccessor recover hyatt PROFILE [--hyatt-account bootstrap]
            PersonalAssistantKeychainAccessor migrate SOURCE PROFILE
     Exactly one status line is written to stdout. Supported sources are declared by

@@ -19,7 +19,7 @@ public struct RecoveryRoute: Equatable {
         }
         guard source == "delta" || source == "united",
               let browser = flags["--browser"],
-              browser == "chrome" || (source == "delta" && browser == "firefox"),
+              browser == "chrome",
               let policy = flags["--human-policy"], ["allow", "after-password"].contains(policy) else {
             throw AccessorFailure(.invalidInput)
         }

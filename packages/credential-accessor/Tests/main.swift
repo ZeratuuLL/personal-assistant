@@ -84,14 +84,14 @@ func testRecoveryRoute() {
         do { TestRun.check(try RecoveryRoute.parse(source: source, arguments: []) == nil, "legacy route \(source)") }
         catch { TestRun.check(false, "legacy route rejected") }
     }
-    for (source, browser) in [("delta", "firefox"), ("delta", "chrome"), ("united", "chrome")] {
+    for source in ["delta", "united"] {
         for policy in ["allow", "after-password"] {
-            let args = ["--browser", browser, "--human-policy", policy]
+            let args = ["--browser", "chrome", "--human-policy", policy]
             do {
                 let route = try RecoveryRoute.parse(source: source, arguments: args)
                 TestRun.check(route?.arguments == args, "explicit route roundtrip")
                 TestRun.check(try CommandParser.parse(["recover", source, "fixture"] + args) == .recover(source: source, profile: "fixture", route: route), "command carries complete route")
-                TestRun.check(try RecoveryRoute.parse(source: source, arguments: ["--human-policy", policy, "--browser", browser]) == route, "route flag order")
+                TestRun.check(try RecoveryRoute.parse(source: source, arguments: ["--human-policy", policy, "--browser", "chrome"]) == route, "route flag order")
             } catch { TestRun.check(false, "valid route rejected") }
         }
     }
@@ -100,17 +100,19 @@ func testRecoveryRoute() {
             _ = try RecoveryRoute.parse(source: source, arguments: ["--browser", "chrome", "--human-policy", "allow"])
         }
     }
-    for args in [["--browser", "firefox", "--human-policy", "allow"], ["--browser", "chrome"],
-                 ["--human-policy", "allow"], ["--browser", "chrome", "--browser", "chrome"],
+    for args in [["--browser", "chrome"], ["--human-policy", "allow"],
+                 ["--browser", "chrome", "--browser", "chrome"],
                  ["--browser", "chrome", "--human-policy", "allow", "extra"],
                  ["--browser", "webkit", "--human-policy", "allow"],
                  ["--browser", "chrome", "--human-policy", "never"],
                  ["--browser", "chrome", "--profile", "other"]] {
-        TestRun.expectFailure(.invalidInput, "invalid route shape or United browser") {
-            _ = try RecoveryRoute.parse(source: "united", arguments: args)
-        }
-        TestRun.expectFailure(.invalidInput, "invalid command route rejected before operations") {
-            _ = try CommandParser.parse(["recover", "united", "fixture"] + args)
+        for source in ["delta", "united"] {
+            TestRun.expectFailure(.invalidInput, "invalid route shape or browser") {
+                _ = try RecoveryRoute.parse(source: source, arguments: args)
+            }
+            TestRun.expectFailure(.invalidInput, "invalid command route rejected before operations") {
+                _ = try CommandParser.parse(["recover", source, "fixture"] + args)
+            }
         }
     }
 }
@@ -845,15 +847,16 @@ func testRoutedOperationRecovery() {
     let layout = Scratch.profileLayout(source: "delta", profile: "routed")
     // A synthetic sealed worker checks the actual argument vector. No real
     // credential, website or browser is involved.
-    let entry = "read -r line; if [ \"$#\" = 6 ] && [ \"$1\" = delta ] && [ \"$2\" = routed ] && [ \"$3\" = --browser ] && [ \"$4\" = firefox ] && [ \"$5\" = --human-policy ] && [ \"$6\" = after-password ]; then echo authenticated; else echo failed; fi\n"
+    let entry = "read -r line; if [ \"$#\" = 6 ] && [ \"$1\" = delta ] && [ \"$2\" = routed ] && [ \"$3\" = --browser ] && [ \"$4\" = chrome ] && [ \"$5\" = --human-policy ] && [ \"$6\" = after-password ]; then echo authenticated; else echo failed; fi\n"
     guard let pair = syntheticPair(name: "Routed", entry: entry) else { TestRun.check(false, "synthetic routed pair"); return }
     pair.writeWorkerPlist(workerPlist(sources: ["delta"]))
     guard pair.signBoth() else { TestRun.skip("codesign unavailable; routed recovery not run"); return }
     var context = pair.context(deviceRoot: layout.deviceRoot)
     context.testCredentialOverride = fixtureCredential
-    let route = RecoveryRoute(browser: "firefox", humanPolicy: "after-password")
+    let route = RecoveryRoute(browser: "chrome", humanPolicy: "after-password")
     TestRun.check(Operations.recover(source: "delta", profile: "routed", route: route, context: context) == .authenticated, "explicit route reaches sealed worker intact")
     TestRun.check(Operations.recover(source: "alaska", profile: "routed", route: route, context: context) == .invalidInput, "direct illegal route rejected before bundle or Keychain")
+    TestRun.check(Operations.recover(source: "delta", profile: "routed", route: RecoveryRoute(browser: "webkit", humanPolicy: "allow"), context: context) == .invalidInput, "direct unsupported browser rejected before bundle or Keychain")
 }
 
 /// One shared hotels connection for the target's profile name, as the harness
