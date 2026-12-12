@@ -14,6 +14,7 @@ Launch (the driver prepends the resolved ``codex``; the prompt arrives on stdin)
          -c approval_policy="never" -c web_search="disabled" -s read-only
          -c features.code_mode.direct_only_tool_namespaces=["mcp__pa","mcp__pa__","pa"]
          -c developer_instructions=TEXT --ignore-rules
+         --enable mcp_tool_list_changed
          --disable shell_tool --disable unified_exec --disable apps --disable plugins
          --disable code_mode_host --disable multi_agent --disable image_generation
          --disable goals --disable view_image --disable sleep_tool
@@ -119,6 +120,7 @@ class CodexLocal:
                 "--ignore-user-config", "--ignore-rules", *overrides, "-s", "read-only",
                 # JSON text is also a TOML string, so the instructions pass through whole.
                 "-c", f"developer_instructions={json.dumps(assistant_mode.text_for_turn(getattr(context, 'context_update', '')))}",
+                "--enable", "mcp_tool_list_changed",
                 *(word for feature in DISABLED_FEATURES for word in ("--disable", feature)),
                 "-C", str(context.checkout), *session, "-"]
         return Launch(argv, context.native_services.invocation_env if context.native_services is not None else {})

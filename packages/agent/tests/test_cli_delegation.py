@@ -95,6 +95,30 @@ class DelegationTests(unittest.TestCase):
                     runtime.launch("model", "high", {}, self.context)
                 write.assert_not_called()
 
+    def test_codex_refreshes_skill_definitions_on_fresh_and_resumed_launches(self):
+        for native in ({}, {"thread_id": "saved-session"}):
+            with self.subTest(resume=bool(native)):
+                launch = CodexLocal().launch("model", "low", native, self.context)
+                argv = launch.argv
+                self.assertEqual([argv[i + 1] for i, word in enumerate(argv) if word == "--enable"],
+                                 ["mcp_tool_list_changed"])
+                self.assertEqual([argv[i + 1] for i, word in enumerate(argv) if word == "--disable"],
+                    ["shell_tool", "unified_exec", "apps", "plugins", "code_mode_host", "multi_agent",
+                     "image_generation", "goals", "view_image", "sleep_tool"])
+                self.assertEqual(argv[argv.index("--model") + 1], "model")
+                self.assertIn('model_reasoning_effort="low"', argv)
+                self.assertIn("--ignore-user-config", argv)
+                self.assertIn("--ignore-rules", argv)
+                self.assertEqual(argv[argv.index("-s") + 1], "read-only")
+                self.assertEqual(launch.env, self.env)
+                self.assertEqual(argv[-3:] if native else argv[-1:],
+                                 ["resume", "saved-session", "-"] if native else ["-"])
+                settings = dict(arg.split("=", 1) for i, arg in enumerate(argv) if i and argv[i - 1] == "-c")
+                self.assertEqual(json.loads(settings["mcp_servers.pa.enabled_tools"]), assistant_mode.bindings())
+                self.assertEqual(json.loads(settings["mcp_servers.pa.args"]),
+                                 ["--require-invocation-channel", "--app-discovery"])
+                self.assertEqual(json.loads(settings["developer_instructions"]), assistant_mode.text_with_skills())
+
     def test_scripted_cli_stdin_events_and_environment_without_interception(self):
         self.context = SimpleNamespace(**{**vars(self.context), "context_update":
             "Current date and time (UTC): 2026-12-12T23:30:00Z\n"})
