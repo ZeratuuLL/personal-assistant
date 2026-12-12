@@ -118,11 +118,16 @@ schemas or deferred inventories. This policy changes model visibility, not the
 registry's callable set: complete valid registered calls can execute before
 expansion, subject to ordinary operation, parameter and read/write authorization.
 
-The app's Claude Code bridge enforces disclosure and execution boundaries around
-the native loop, using source-bound context and capture-before-execution. The
-current Codex path has different limits. See
+Ordinary native app launches use `bin/pa-tools --app-discovery` with the private
+invocation channel required. Discovery comes from the authority's durable loaded
+skill set; successful loader results grow it and trigger a tool-list-change
+notification attempt. Local calls and results retain the native call ID and are drained
+before settlement. This records tool execution, not complete native provider
+HTTP or model-input evidence. A native client's actual tool-list refresh and
+model-context contents require separate verification. See
 [native runtime boundaries](../agent/README.md#native-runtime-boundaries) for
-prerequisites, history recovery, refusal cases and live-verification limits.
+current continuation refusals, and [Product design and scope](../../docs/product.md)
+for the authoritative backend boundaries.
 
 ### Skill loading and structured calls
 

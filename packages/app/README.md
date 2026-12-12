@@ -16,14 +16,19 @@ It works on a laptop or a phone through private Tailscale access.
 HTTP server and API, the terminal client and synthetic backend fixtures. The
 server serves this package's assets, and the browser uses its HTTP API.
 
-The backend supports native CLI and app-owned API runtimes through that same
-interface. Existing browser controls continue selecting a chat's model and
+The same frontend serves ordinary native CLI delegation and app-owned API
+runtimes. Follow [Product design and scope](../../docs/product.md) for their
+required boundaries and the unimplemented future local-model direction.
+Existing browser controls continue selecting a chat's model and
 effort; per-turn backend changes use the agent's settings API. This package does
 not add a backend-switching control to an existing chat.
 
 History reconstruction and backend-specific continuation failures belong to the
 server; the browser does not rebuild or replay a refused handoff. See the
-[native runtime boundaries](../agent/README.md#native-runtime-boundaries).
+[native runtime boundaries](../agent/README.md#native-runtime-boundaries). Saved
+history can be displayed even when it cannot be continued. Ordinary native turns
+currently lack complete history evidence, so later native continuation and API
+handoff from those turns are unavailable.
 
 ## Run
 
