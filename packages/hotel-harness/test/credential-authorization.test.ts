@@ -1,10 +1,11 @@
 import test, {type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
+import {randomUUID} from 'node:crypto';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
+import {Sessions} from '../src/session.js';
 
 const cli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
 const clientModule=new URL('../../credential-client/src/client.ts',import.meta.url).href;
@@ -14,10 +15,11 @@ type Invocation={pid:number;argv:string[];previousExited:boolean};
 type Reply={output:string;exit:number;delayCloseMs?:number};
 const enrolled:Reply={output:'enrolled\n',exit:0};
 
-// The actual CLI/client spawn a synthetic executable in a temporary HOME. No
+// The actual CLI/client spawn a synthetic executable in an isolated HOME. No
 // installed native helper, Keychain credential, worker or browser is invoked.
 function fixture(t:TestContext,replies:Reply[]){
- const home=fs.mkdtempSync(path.join(os.tmpdir(),'hotel-authorization-'));
+ const home=path.resolve('.dev',`hotel-authorization-${randomUUID()}`);
+ fs.mkdirSync(home,{recursive:true,mode:0o700});
  t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
  const support=path.join(home,'Library','Application Support','Personal Assistant');
  const executable=path.join(support,'PersonalAssistantKeychainAccessor.app','Contents','MacOS','PersonalAssistantKeychainAccessor');
@@ -38,6 +40,7 @@ process.stdout.end(reply.output,()=>{
  const quote=(value:string)=>"'"+value.replaceAll("'","'\\''")+"'";
  fs.writeFileSync(executable,`#!/bin/sh\nexec ${quote(process.execPath)} ${quote(script)} "$@"\n`,{mode:0o700});
  return {
+  sessions:new Sessions(path.join(support,'browser-profiles')),
   calls:():Invocation[]=>fs.existsSync(log)?fs.readFileSync(log,'utf8').trim().split('\n').map(line=>JSON.parse(line) as Invocation):[],
   run:(args:string[])=>new Promise<{stdout:string;stderr:string;exit:number|null}>((resolve,reject)=>{
    const child=spawn(process.execPath,['--import','tsx',...args],{
@@ -55,6 +58,20 @@ const invokeScript=(body:string)=>['--input-type=module','-e',`import {callCrede
 import os from 'node:os';import path from 'node:path';
 const directory=source=>path.join(os.homedir(),'Library','Application Support','Personal Assistant','browser-profiles',source,${JSON.stringify(profile)});
 ${body}`];
+
+test('canonical inventory and profile add preserve the original profile; auth passes only its stored key to native',async t=>{
+ const fake=fixture(t,[enrolled]),directory=fake.sessions.ensure('ihg',profile);
+ await fake.sessions.renameAlias('ihg',profile,'public.name');
+ const marker=path.join(directory,'.harness-profile.json'),before=fs.readFileSync(marker);
+ const inventory=await fake.run([cli,'profiles','--source','ihg']);
+ assert.equal(inventory.exit,0,inventory.stderr);assert.deepEqual(JSON.parse(inventory.stdout),['public.name']);
+ const added=await fake.run([cli,'profile','add','--source','ihg','--profile','public.name']);
+ assert.equal(added.exit,0,added.stderr);assert.match(added.stdout,/profile public.name/);
+ assert.deepEqual(fake.calls(),[]);assert.deepEqual(fs.readFileSync(marker),before);
+ const status=await fake.run([cli,'auth','status','--source','ihg','--profile','public.name']);
+ assert.equal(status.exit,0,status.stderr);assert.deepEqual(fake.calls().map(call=>call.argv),[['status','ihg',profile]]);
+ assert.equal(fs.existsSync(fake.sessions.directory('ihg','public.name')),false);
+});
 
 test('native migration reports incomplete fresh-process authorization without retrying',async t=>{
  const fake=fixture(t,[{output:'authorization-incomplete\n',exit:21}]);

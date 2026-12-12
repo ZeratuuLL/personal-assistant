@@ -113,8 +113,9 @@ async function main(): Promise<void> {
     throw refused;
   }
   if (command === 'profile add') {
-    sessions.ensure(source, values.profile);
-    console.log(`${label} profile ${values.profile} is ready; login has not been verified.`); return;
+    const selection=sessions.select(source,values.profile),pinned=sessions.pinned(selection);
+    await pinned.locked(source,selection.profile,async()=>{});
+    console.log(`${label} profile ${selection.canonicalAlias} is ready; login has not been verified.`); return;
   }
   console.log(await hotelCredentials(command.split(' ')[1] as 'status'|'enroll'|'migrate',source,values.profile,{verifyAccess:values['verify-access']}));
 }

@@ -45,21 +45,23 @@ const installerHelp='See npm run hotel-connector -- --help for the build, worker
  * neutral settings file every provider's same-name profile reads. It never installs, pairs, builds,
  * reloads or relocates anything: that is the deliberate installer's job. */
 export async function hotelConnectorSetup(profile:string,options:{sessions?:Sessions}={}):Promise<{installed:boolean;release?:string;text:string}> {
- const sessions=options.sessions??new Sessions();
- const root=sessions.bridgeRoot(profile);
+ const store=options.sessions??new Sessions(),selection=store.select(hotelBridgeNamespace,profile),sessions=store.pinned(selection);
+ profile=selection.profile;
+ const publicProfile=selection.canonicalAlias,root=sessions.bridgeRoot(profile);
  try{return await sessions.locked(hotelBridgeNamespace,profile,async()=>{
   if(!fs.lstatSync(path.join(root,'connection.json'),{throwIfNoEntry:false}))
-   return {installed:false,text:`Hotels connector installation required. Run:\n  ${installerCommand('install',sessions.root,profile)}\n${installerHelp}`};
+   return {installed:false,text:`Hotels connector installation required. Run:\n  ${installerCommand('install',sessions.root,publicProfile)}\n${installerHelp}`};
   let release:string;
   try{release=(await readConnectorDiscovery(root)).discovery.connector.release;}
-  catch{return {installed:false,text:`Hotels connector installation required. Run:\n  ${installerCommand('upgrade',sessions.root,profile)}\n${installerHelp}`};}
+  catch{return {installed:false,text:`Hotels connector installation required. Run:\n  ${installerCommand('upgrade',sessions.root,publicProfile)}\n${installerHelp}`};}
   bridgeState.writeHotelBridgeSettings(sessions.root,profile);
-  return {installed:true,release,text:`Hotels connector ${release} is installed for profile ${profile}; Hilton, IHG and Marriott profile ${profile} use it. Settings recorded; nothing was installed or changed.`};
+  return {installed:true,release,text:`Hotels connector ${release} is installed for profile ${publicProfile}; Hilton, IHG and Marriott profile ${publicProfile} use it. Settings recorded; nothing was installed or changed.`};
  });}catch(error){throw mapError(error);}
 }
 
 /** The neutral connection for `profile`, without a lock. Developer discovery selects an existing
  * installation; it says nothing about a signed-in session. */
 export function readHotelConnection(sessions:Sessions,profile:string):Connection {
- return bridgeState.readHotelBridge(sessions.root,profile);
+ const selection=sessions.select(hotelBridgeNamespace,profile);
+ return bridgeState.readHotelBridge(sessions.root,selection.profile);
 }

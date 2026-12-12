@@ -349,9 +349,10 @@ async function reloadThroughBrowser(extensionId: string, build: string, deps: Co
 
 async function installOrUpgrade(args: Arguments, deps: CommandDependencies, signal: AbortSignal): Promise<void> {
     const {io} = deps;
-    const sessions = new Sessions(args.root);
-    const root = sessions.bridgeRoot(args.profile);
-    io.out(`Target: profile ${args.profile}, connection root ${root}`);
+    const store = new Sessions(args.root), selection = store.select(hotelBridgeNamespace,args.profile);
+    const sessions = store.pinned(selection), profile = selection.profile;
+    const root = sessions.bridgeRoot(profile);
+    io.out(`Target: profile ${selection.canonicalAlias}, connection root ${root}`);
     // Refuse before any write when the runtime composition or the inputs are missing.
     const composition = deps.composition;
     if (!composition) throw new CommandError('composition-unavailable');
@@ -379,13 +380,13 @@ async function installOrUpgrade(args: Arguments, deps: CommandDependencies, sign
             if (persisted === undefined && fs.lstatSync(root, {throwIfNoEntry: false})) throw new CommandError('identity-required');
         }
         if (args.saveBackup) {
-            const count = await saveBackup(sessions, args.profile, root, args.saveBackup);
+            const count = await saveBackup(sessions, profile, root, args.saveBackup);
             io.out(`Saved ${count} installed extension files to ${args.saveBackup}`);
         }
     }
     // First install creates only the connector's v2 record and extension; it does not write the
     // neutral hotel.json settings file that `browser setup` writes (left to CLI integration).
-    const profileLock = <T>(work: () => Promise<T>) => sessions.locked(hotelBridgeNamespace, args.profile, () => work());
+    const profileLock = <T>(work: () => Promise<T>) => sessions.locked(hotelBridgeNamespace, profile, () => work());
     const installer = await ConnectorInstaller.begin({root, mode: args.mode === 'install' ? 'first-install' : 'upgrade', profileLock}, {release: artifact.release, build: artifact.build});
     // A resumed transaction keeps its own publication identity.
     expectedInstallationId ??= installer.transition.publication?.installationId;
@@ -429,7 +430,7 @@ async function installOrUpgrade(args: Arguments, deps: CommandDependencies, sign
     }
     await installer.protect();
     await installer.complete();
-    io.out(`${args.mode === 'install' ? 'Installed' : 'Upgraded to'} release ${artifact.release} for profile ${args.profile}.`);
+    io.out(`${args.mode === 'install' ? 'Installed' : 'Upgraded to'} release ${artifact.release} for profile ${selection.canonicalAlias}.`);
 }
 
 /** Reinstall a saved extension directory in place; the final modes follow the restored
@@ -437,9 +438,10 @@ async function installOrUpgrade(args: Arguments, deps: CommandDependencies, sign
  * backup republishes its own discovery and is verified through the 1.0 handshake. */
 async function restoreBackup(args: Arguments, deps: CommandDependencies, signal: AbortSignal): Promise<void> {
     const {io} = deps;
-    const sessions = new Sessions(args.root);
-    const root = sessions.bridgeRoot(args.profile);
-    io.out(`Target: profile ${args.profile}, connection root ${root}`);
+    const store = new Sessions(args.root), selection = store.select(hotelBridgeNamespace,args.profile);
+    const sessions = store.pinned(selection), profile = selection.profile;
+    const root = sessions.bridgeRoot(profile);
+    io.out(`Target: profile ${selection.canonicalAlias}, connection root ${root}`);
     const backup = new Map<string, string>();
     const source = fs.lstatSync(args.from!, {throwIfNoEntry: false});
     if (!source || !source.isDirectory() || source.isSymbolicLink()) throw new CommandError('backup-invalid');
@@ -461,7 +463,7 @@ async function restoreBackup(args: Arguments, deps: CommandDependencies, signal:
     if (protect && !restored) throw new CommandError('backup-invalid', 'The 1.0 backup has no transport configuration.');
     if (protect && !deps.composition) throw new CommandError('composition-unavailable');
     let extensionId = '', published: Discovery | undefined;
-    await sessions.locked(hotelBridgeNamespace, args.profile, async () => {
+    await sessions.locked(hotelBridgeNamespace, profile, async () => {
         if (!fs.lstatSync(root, {throwIfNoEntry: false})) throw new ReleaseError('setup-required');
         // Re-sign the restored release's own discovery under this installation's token before any write.
         let signed: SignedDiscovery | undefined;

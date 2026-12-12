@@ -23,7 +23,10 @@ export function helperFailure(result:AccessorResult):never{
 export async function hotelCredentials(operation:'status'|'enroll'|'migrate',source:ChainSource,profile:string,options:AccessorInvocationOptions={}):Promise<AccessorResult>{
   if(!isHotelSource(source))throw new HotelError('INVALID_INPUT');
   validate(source,profile);
-  const directory=new Sessions().ensure(source,profile);
+  const sessions=new Sessions(),selection=sessions.select(source,profile),pinned=sessions.pinned(selection);
+  profile=selection.profile;
+  const directory=await pinned.locked(source,profile,async directory=>directory);
+  sessions.assertSelection(selection);
   try{
     const result=await callCredentialAccessor(operation,source,profile,directory,undefined,undefined,options);
     if(operation==='migrate'){
