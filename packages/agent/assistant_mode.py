@@ -28,8 +28,8 @@ def text() -> str:
 
 
 def bindings() -> list[str]:
-    """The sole model-facing disclosure binding."""
-    return [SKILL_TEXT]
+    """All callable bindings; the MCP server owns model-facing disclosure."""
+    return [SKILL_TEXT, *(tool["name"] for tool in _generate().tools_document()["tools"])]
 
 
 def text_with_skills() -> str:
@@ -38,6 +38,12 @@ def text_with_skills() -> str:
     return (text().rstrip("\n") + "\n\n## Skills\n\n"
             f"Use `{SKILL_TEXT}` with a canonical `name` below to read its full instructions.\n\n"
             + "\n".join(lines) + "\n")
+
+
+def text_for_turn(context_update: str = "") -> str:
+    """Append the driver's captured clock without changing the authored prefix."""
+    policy = text_with_skills()
+    return policy + ("\n" + context_update if context_update else "")
 
 
 def context_update(*, now: datetime.datetime | None = None) -> str:
@@ -56,7 +62,7 @@ def server_command(checkout: Path) -> str:
 def server_arguments() -> list[str]:
     """Arguments required for every app-managed native task server launch."""
     from ..domain_api.invocation_channel import REQUIRE_CHANNEL_ARGUMENT
-    return [REQUIRE_CHANNEL_ARGUMENT]
+    return [REQUIRE_CHANNEL_ARGUMENT, "--app-discovery"]
 
 
 def write_config(path: Path, document: dict) -> Path:

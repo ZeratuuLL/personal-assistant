@@ -8,8 +8,12 @@ from packages.domain_api import generate
 
 
 class AssistantModeTest(unittest.TestCase):
-    def test_only_loader_is_disclosed_as_a_binding(self):
-        self.assertEqual(assistant_mode.bindings(), ["expand_skill_details"])
+    def test_all_maintained_bindings_are_callable_and_return_a_fresh_list(self):
+        expected = ["expand_skill_details", *(tool["name"] for tool in generate.tools_document()["tools"])]
+        bindings = assistant_mode.bindings()
+        self.assertEqual(bindings, expected)
+        bindings.clear()
+        self.assertEqual(assistant_mode.bindings(), expected)
 
     def test_catalog_contains_exact_canonical_names_and_descriptions_only(self):
         with patch.object(assistant_mode, "text", return_value="Policy.\n"):
@@ -48,6 +52,14 @@ class AssistantModeTest(unittest.TestCase):
 
     def test_app_server_arguments_always_require_channel_and_return_a_fresh_list(self):
         arguments = assistant_mode.server_arguments()
-        self.assertEqual(arguments, ["--require-invocation-channel"])
+        self.assertEqual(arguments, ["--require-invocation-channel", "--app-discovery"])
         arguments.clear()
-        self.assertEqual(assistant_mode.server_arguments(), ["--require-invocation-channel"])
+        self.assertEqual(assistant_mode.server_arguments(), ["--require-invocation-channel", "--app-discovery"])
+
+    def test_turn_policy_uses_supplied_clock_without_changing_prefix_or_reading_time(self):
+        prefix = assistant_mode.text_with_skills()
+        update = "Current date and time (UTC): 2026-12-12T23:30:00Z\n"
+        with patch.object(assistant_mode, "context_update", side_effect=AssertionError("clock already captured")):
+            self.assertEqual(assistant_mode.text_for_turn(), prefix)
+            self.assertEqual(assistant_mode.text_for_turn(update), prefix + "\n" + update)
+        self.assertEqual(assistant_mode.text_with_skills(), prefix)

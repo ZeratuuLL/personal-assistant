@@ -1,20 +1,16 @@
-"""Claude Code native loop with an authoritative, receipt-gated model bridge.
+"""Ordinary Claude Code CLI delegation with the app's shared MCP task server.
 
-The native client keeps its own session and authentication. The app reconstructs
-model history from acknowledged captures and releases registered calls only after
-the complete response is durably captured. Partial reply text keeps the existing
-paragraph separators while the private journal retains the provider text.
+Claude owns provider HTTP, authentication and the model loop. The app supplies
+policy and tool configuration and preserves native session IDs and streamed text.
+History preparation and process cleanup belong to the shared turn driver.
 """
 import json
-import os
 import threading
 import time
 from types import MappingProxyType
 
 from .. import assistant_mode
 from ..context import NativeHistoryUnavailable
-from .native_auth_proxy import NativeAuthProxy
-from .native_confinement import command_prefix
 from .base import CatalogFailed, CatalogModel, Final, Launch, Native, Text, TurnContext
 
 DENIED_TOOLS = ("mcp__claude_ai_*", "Bash", "Read", "Edit", "Write", "NotebookEdit")
@@ -41,64 +37,40 @@ class _CatalogAttempt:
 class ClaudeCodeLocal:
     name = "claude-code-local"
     executable = "claude"
-    provider = "anthropic"
-    history_wire_format = "anthropic-native-v1"
     # Every documented value. A selection is checked against the chosen model's own list
     # (``catalog_probe``), because Claude Code would not refuse another value: it warns on
     # stderr, runs the turn at its default effort and reports success.
     efforts = ("low", "medium", "high", "xhigh", "max")
 
     def launch(self, model: str, effort: str, native: dict, context: TurnContext) -> Launch:
-        if context.native_services is None:
+        if context.history or context.native_services is None:
             raise NativeHistoryUnavailable()
-        # Catalog metadata works in the app+agent-only layout. Domain tools
-        # are required only when an actual assistant turn constructs its bridge.
-        from .native_gateway import NativeGateway
-
-        expected_model = self._expected_model(model, context.checkout)
-        prefix = command_prefix()
-        gateway = NativeGateway(context, expected_model=expected_model, upstream=os.environ.get("ANTHROPIC_BASE_URL", "https://api.anthropic.com"),
-                                policy=assistant_mode.text_with_skills(), context_update=assistant_mode.context_update())
-        proxy = None
-        try:
-            proxy = NativeAuthProxy(model_origin=gateway.endpoint.geturl())
-            limit_ms = assistant_mode.CALL_LIMIT_SECONDS * 1000
-            config = assistant_mode.write_config(
-                context.private_dir / f"{context.conversation_id}-{context.turn}.mcp.json",
-                {"mcpServers": {assistant_mode.SERVER_NAME: {
-                    "command": assistant_mode.server_command(context.checkout),
-                    "args": assistant_mode.server_arguments(),
-                    "env": {assistant_mode.SINK_ENV: context.sink_address, assistant_mode.TOKEN_ENV: context.sink_token,
-                            **context.native_services.invocation_env},
-                    "timeout": limit_ms}}})
-            registered = [gateway.names.wire(name) for name in sorted(gateway.names.names)]
-            session = ["--resume", native["session_id"]] if native else []
-            argv = ["-p", *session, "--model", model, "--effort", effort,
-                    "--permission-mode", "dontAsk", "--permission-prompts", "none",
-                    "--setting-sources", "", "--plugin-dir", str(gateway.plugin),
-                    "--mcp-config", str(config), "--strict-mcp-config",
-                    "--tools", ",".join(registered), "--allowedTools", *registered,
-                    "--disallowedTools", *DENIED_TOOLS,
-                    "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
-            env = {"ENABLE_CLAUDEAI_MCP_SERVERS": "false", "MCP_TOOL_TIMEOUT": str(limit_ms),
-                   "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT": str(limit_ms),
-                   "CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH": str(DESCRIPTION_LIMIT),
-                   "ANTHROPIC_BASE_URL": gateway.address,
-                   "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
-                   **proxy.environment(gateway.address)}
-            def close():
-                try:
-                    gateway.close()
-                finally:
-                    proxy.close()
-            return Launch(argv, env, (config,), command_prefix=prefix, close=close)
-        except BaseException:
-            try:
-                gateway.close()
-            finally:
-                if proxy is not None:
-                    proxy.close()
-            raise
+        self._expected_model(model, context.checkout)  # validate the selected native catalog entry
+        limit_ms = assistant_mode.CALL_LIMIT_SECONDS * 1000
+        registered = [f"mcp__{assistant_mode.SERVER_NAME}__{name}" for name in assistant_mode.bindings()]
+        session = ["--resume", native["session_id"]] if native else []
+        policy = assistant_mode.text_for_turn(getattr(context, "context_update", ""))
+        config = assistant_mode.write_config(
+            context.private_dir / f"{context.conversation_id}-{context.turn}.mcp.json",
+            {"mcpServers": {assistant_mode.SERVER_NAME: {
+                "command": assistant_mode.server_command(context.checkout),
+                "args": assistant_mode.server_arguments(),
+                "env": {assistant_mode.SINK_ENV: context.sink_address, assistant_mode.TOKEN_ENV: context.sink_token,
+                        **context.native_services.invocation_env},
+                "timeout": limit_ms}}})
+        argv = ["-p", *session, "--model", model, "--effort", effort,
+                "--permission-mode", "dontAsk", "--permission-prompts", "none",
+                "--setting-sources", "", "--system-prompt", policy,
+                "--system-prompt-snapshot", "off",
+                "--mcp-config", str(config), "--strict-mcp-config",
+                "--tools", "", "--allowedTools", *registered,
+                "--disallowedTools", *DENIED_TOOLS,
+                "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
+        env = {"ENABLE_CLAUDEAI_MCP_SERVERS": "false", "MCP_TOOL_TIMEOUT": str(limit_ms),
+               "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT": str(limit_ms),
+               "CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH": str(DESCRIPTION_LIMIT),
+               "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
+        return Launch(argv, env, (config,))
 
     def __init__(self):
         # Runtime objects are shared; each stdout reader owns its stream state.

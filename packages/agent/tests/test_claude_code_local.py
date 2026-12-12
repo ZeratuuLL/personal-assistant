@@ -401,7 +401,12 @@ class AssistantModeTests(ClaudeCase):
         definition.check_call_limit(CALL_LIMIT_MS // 1000, definition.load_all(require_bound=True))
 
 
-class HistoryGuardTests(ClaudeCase):
+class HistoryGuardTests(unittest.TestCase):
+    def setUp(self):
+        # Launch construction has no model transport or native process to fake.
+        self.ws = Workspace()
+        self.addCleanup(self.ws.remove)
+
     def test_imported_history_is_refused_before_launch_preparation(self):
         entries = [{"type": "user", "text": "Prior question"},
                    {"type": "tool_result", "call_id": "write-1",
@@ -448,20 +453,23 @@ class HistoryGuardTests(ClaudeCase):
                 native = {"session_id": session} if session else {}
                 launched = runtime.launch("model-x", "high", native, context)
                 try:
-                    plugin = launched.argv[launched.argv.index("--plugin-dir") + 1]
-                    self.assertTrue(Path(plugin).is_relative_to(context.private_dir))
-                    self.assertEqual(launched.argv, bridge_launch_line(
-                        turn_config(self.ws.home, conversation, 1), plugin, "model-x", "high", session))
-                    self.assertEqual(launched.command_prefix[:2], ("/usr/bin/sandbox-exec", "-p"))
-                    self.assertIn("(deny network*)", launched.command_prefix[2])
-                    self.assertEqual(len(launched.command_prefix), 3)
+                    self.assertEqual(launched.command_prefix, ())
+                    self.assertIsNone(launched.close)
+                    self.assertNotIn("--plugin-dir", launched.argv)
+                    self.assertEqual(launched.argv[launched.argv.index("--model") + 1], "model-x")
+                    self.assertEqual(launched.argv[launched.argv.index("--effort") + 1], "high")
+                    self.assertEqual(launched.argv[launched.argv.index("--tools") + 1], "")
+                    if session:
+                        self.assertEqual(launched.argv[launched.argv.index("--resume") + 1], session)
+                    else:
+                        self.assertNotIn("--resume", launched.argv)
+                    self.assertEqual(launched.files, (turn_config(self.ws.home, conversation, 1),))
+                    self.assertTrue(launched.files[0].is_file())
                     self.assertEqual(native, {"session_id": session} if session else {})
-                    self.assertTrue((Path(plugin) / "hooks/register.ts").is_file())
                 finally:
-                    launched.close()
                     for config in launched.files:
                         config.unlink()
-                self.assertFalse(Path(plugin).exists())
+                self.assertFalse(launched.files[0].exists())
         self.assertEqual(self.ws.invocations(), [])
 
 

@@ -56,7 +56,7 @@ EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
 FINALS = {"turn_completed", "turn_failed", "turn_cancelled"}
 # Personal-assistant mode, spelled out here rather than taken from the code under test.
 CALL_LIMIT_SECONDS = 64800
-BINDINGS = ["expand_skill_details"]
+BINDINGS = ["expand_skill_details", *(tool["name"] for tool in generate.tools_document()["tools"])]
 SKILLS = generate.skills_document()["skills"]
 MODE_TEXT = (
     (REPO / "packages" / "agent" / "assistant-mode.md").read_text(encoding="utf-8").rstrip("\n") + "\n\n## Skills\n\n"
@@ -157,7 +157,7 @@ def launch_line(model: str, effort: str, thread: str | None = None) -> list[str]
     return ["exec", "--json", "--model", model, "-c", f'model_reasoning_effort="{effort}"',
             "--ignore-user-config", "--ignore-rules",
             "-c", f'mcp_servers.pa.command="{REPO}/bin/pa-tools"',
-            "-c", 'mcp_servers.pa.args=["--require-invocation-channel"]',
+            "-c", 'mcp_servers.pa.args=["--require-invocation-channel", "--app-discovery"]',
             "-c", 'mcp_servers.pa.env_vars=["PA_EVENT_SINK", "PA_EVENT_TOKEN", "PA_INVOCATION_ADDRESS", "PA_INVOCATION_TOKEN", "PA_INVOCATION_SCOPE"]',
             "-c", "mcp_servers.pa.enabled_tools=" + json.dumps(BINDINGS),
             "-c", f"mcp_servers.pa.tool_timeout_sec={CALL_LIMIT_SECONDS}",

@@ -26,9 +26,10 @@ project's is the only tool server, with an exact tool list. Codex's shell tools,
 code host, apps, plugins and other native tools are switched off; with the code
 host off, ``direct_only_tool_namespaces`` is what offers the project tools to the
 model (three spellings are passed; which one Codex matches was not isolated).
-``TEXT`` is ``assistant-mode.md`` and the list of skills, read with ``skill_text``,
-since Codex cannot open skill files here. Observed with codex-cli 0.153.4 on one
-model: a forecast request called ``skill_text`` and the weather tool directly, and
+``TEXT`` is ``assistant-mode.md`` and the skill catalog. The app MCP server owns
+progressive definition disclosure; enabled_tools contains every callable binding,
+so loading a skill is not permission to execute its tools. Observed with the older
+codex-cli 0.153.4 on one model: a forecast called the skill loader and weather directly, and
 a request to run a command was declined with nothing run or written. A turn Codex
 denies or fails is reported as it ended.
 
@@ -117,7 +118,7 @@ class CodexLocal:
         argv = ["exec", "--json", "--model", model, "-c", f'model_reasoning_effort="{effort}"',
                 "--ignore-user-config", "--ignore-rules", *overrides, "-s", "read-only",
                 # JSON text is also a TOML string, so the instructions pass through whole.
-                "-c", f"developer_instructions={json.dumps(assistant_mode.text_with_skills())}",
+                "-c", f"developer_instructions={json.dumps(assistant_mode.text_for_turn(getattr(context, 'context_update', '')))}",
                 *(word for feature in DISABLED_FEATURES for word in ("--disable", feature)),
                 "-C", str(context.checkout), *session, "-"]
         return Launch(argv, context.native_services.invocation_env if context.native_services is not None else {})
