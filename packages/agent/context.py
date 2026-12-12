@@ -5,10 +5,10 @@ channels and provider continuation are never model input. Task payloads are
 already public at the domain boundary and stay byte-for-byte equivalent as JSON:
 do not recursively scrub keys or text that happen to resemble machine metadata.
 
-Assistant segments are staged in memory and committed as end.history only after
-success. Calls/results persist before settlement so a crash cannot erase an
-uncertain action. Completed history replaces these incremental entries, avoiding
-duplication while preserving their ordering around assistant segments.
+Managed assistant segments are staged in memory and committed as end.history
+after success. Ordinary CLI text observations and tool facts are durable in
+app-observed order. Calls/results persist before settlement so a crash cannot
+erase an uncertain action.
 """
 import copy
 from collections.abc import Callable, Iterable
@@ -66,7 +66,13 @@ def _record_history(records: list[dict], *, after_turn: int = 0) -> list[dict]:
     for turn, saved in grouped.items():
         end = next((r for r in reversed(saved) if r["type"] == "end"), None)
         users = [public_entry(r) for r in saved if r["type"] == "user"]
-        if end and end["status"] == "completed" and "history" in end:
+        launches = [r for r in saved if r["type"] == "launch"]
+        if (any(r.get("native_cli") is True for r in launches)
+                or any(r["type"] == "native_cli_text" for r in saved)):
+            if len(launches) != 1 or launches[0].get("native_cli") is not True:
+                raise ValueError("ordinary CLI observations require one launch")
+            exchange = _ordinary_cli_exchange(saved, launches[0], end)
+        elif end and end["status"] == "completed" and "history" in end:
             if any(r.get("type") == "assistant_observation" for r in end["history"]):
                 raise ValueError("assistant observation requires a validated partial import")
             exchange = [public_entry(r) for r in end["history"]]
@@ -88,6 +94,26 @@ def _record_history(records: list[dict], *, after_turn: int = 0) -> list[dict]:
     return history
 
 
+def _ordinary_cli_exchange(saved: list[dict], launch: dict, end: dict | None) -> list[dict]:
+    """Project observed host text and app effects in their durable order."""
+    exchange = []
+    for row in saved:
+        if row["type"] in ("tool_call", "tool_result"):
+            exchange.append(public_entry(row))
+        elif row["type"] == "native_cli_text":
+            if (row.get("launch_id") != launch["launch_id"] or type(row.get("text")) is not str
+                    or row["seq"] <= launch["seq"] or (end and row["seq"] >= end["seq"])):
+                raise ValueError("ordinary CLI text outside its launch")
+            if exchange and exchange[-1]["type"] == "assistant":
+                exchange[-1]["text"] += row["text"]
+            else:
+                exchange.append({"type": "assistant", "text": row["text"]})
+    if end and end["status"] == "completed":
+        if "".join(row["text"] for row in exchange if row["type"] == "assistant") != end["reply"]:
+            raise ValueError("ordinary CLI reply and saved observations disagree")
+    return exchange
+
+
 def public_history(records: list[dict], *, after_turn: int = 0) -> list[dict]:
     """Project validated append-only imports once, preserving original records."""
     imports = {}
@@ -103,7 +129,8 @@ def public_history(records: list[dict], *, after_turn: int = 0) -> list[dict]:
         if turn in imports:
             raise ValueError("ambiguous public imports")
         if any(r["turn"] == turn and (r["type"] in
-               ("user", "launch", "tool_call", "tool_result", "native_tool_start", "native_text_witness", "admission_seal", "end")
+               ("user", "launch", "tool_call", "tool_result", "native_tool_start", "native_text_witness",
+                "native_cli_text", "admission_seal", "end")
                or r["type"] == "stop" and "partial_observation" in fields)
                for r in records[position + 1:]):
             raise ValueError("public facts changed after import")
@@ -155,13 +182,15 @@ def _captured_result(entry: dict, captures: list[dict]) -> bool:
     return False
 
 
-def admission_seal_for(records: list[dict], turn: int) -> dict | None:
+def admission_seal_for(records: list[dict], turn: int, *, ordinary_cli: bool = False) -> dict | None:
     """Return a validated private seal for a finalized turn, never infer absence.
 
     Settlement callers must supply the exact provisional end with its assigned
     sequence and an evidence manifest committing to this seal (it may still be
     incomplete). Recovery ends cannot certify admission. Import callers supply
     persisted records; Store also binds the destination conversation under lock.
+    Ordinary CLI seals attest app tool closure only. Provider imports cannot
+    use them to infer anything about a vendor-side tool request or result.
     """
     from ..domain_api.invocation_channel import ChannelError, binding_for, checked_scope, execution_id
     try:
@@ -180,8 +209,12 @@ def admission_seal_for(records: list[dict], turn: int) -> dict | None:
             return None
         launch, record, end = launches[0], seals[0], ends[0]
         pair = launch.get("native_pair")
-        if pair not in ({"provider": "anthropic", "wire_format": "anthropic-native-v1"},
-                        {"provider": "openai", "wire_format": "openai-native-v1"}):
+        if ordinary_cli:
+            if launch.get("native_cli") is not True or "native_pair" in launch:
+                return None
+        elif (pair not in ({"provider": "anthropic", "wire_format": "anthropic-native-v1"},
+                          {"provider": "openai", "wire_format": "openai-native-v1"})
+              or "native_cli" in launch):
             return None
         scope = checked_scope(launch.get("invocation_scope"))
         if scope["turn"] != turn or scope["launch_id"] != launch.get("launch_id"):
@@ -214,6 +247,8 @@ def admission_seal_for(records: list[dict], turn: int) -> dict | None:
         for source in _turn_sources(records, turn):
             if source["type"] != "private_segment":
                 continue
+            if ordinary_cli:
+                return None
             segment = private_segment(**source["segment"])
             if not segment["complete"]:
                 continue
@@ -242,12 +277,14 @@ def admission_seal_for(records: list[dict], turn: int) -> dict | None:
             identity = execution_id(binding)
             invocation = fact.get("invocation")
             if fact["type"] == "tool_call":
-                if (host_id in calls or host_id not in captured or not isinstance(invocation, dict)
+                if not ordinary_cli and (host_id not in captured
+                                         or _snapshot_bytes(public_entry(fact)) != _snapshot_bytes(captured[host_id])):
+                    return None
+                if (host_id in calls or not isinstance(invocation, dict)
                         or invocation.get("version") != 1 or type(invocation.get("version")) is not int
                         or invocation.get("phase") != "begin"
                         or _snapshot_bytes(invocation.get("binding")) != _snapshot_bytes(binding)
                         or invocation.get("execution_id") != identity
-                        or _snapshot_bytes(public_entry(fact)) != _snapshot_bytes(captured[host_id])
                         or _snapshot_bytes(invocation.get("name")) != _snapshot_bytes(fact["name"])
                         or _snapshot_bytes(invocation.get("arguments")) != _snapshot_bytes(fact["arguments"])):
                     return None
@@ -261,6 +298,8 @@ def admission_seal_for(records: list[dict], turn: int) -> dict | None:
                                 "result": fact["result"], "outcome": fact["outcome"]}
                     if _snapshot_bytes(invocation) != _snapshot_bytes(expected):
                         return None
+                elif ordinary_cli:
+                    return None
                 results[host_id] = fact
         if calls.keys() != results.keys() or sorted(identity for identity, _ in calls.values()) != seal["admitted"]:
             return None
@@ -696,6 +735,8 @@ def history_import_fields(records: list[dict], *, target_turn: int, source_id: s
     if any(r["type"] == "history_import" and r["target_turn"] == target_turn for r in records):
         raise ValueError("conflicting public history import")
     sources = _turn_sources(records, target_turn)
+    if any(r["type"] == "launch" and r.get("native_cli") is True for r in sources):
+        raise ValueError("ordinary CLI history has no provider capture import")
     ends = [r for r in sources if r["type"] == "end"]
     users = [r for r in sources if r["type"] == "user"]
     if len(ends) != 1 or len(users) != 1:
@@ -1030,7 +1071,8 @@ def private_segment(*, provider: str, runtime: str, wire_format: str, source_id:
 
 
 def _turn_sources(records: list[dict], turn: int) -> list[dict]:
-    kinds = {"user", "launch", "tool_call", "tool_result", "native_tool_start", "native_text_witness", "admission_seal", "end"}
+    kinds = {"user", "launch", "tool_call", "tool_result", "native_tool_start", "native_text_witness",
+             "native_cli_text", "admission_seal", "end"}
     # Existing manifests never committed Stop. Only the tagged partial path
     # introduces that source dependency; do not reinterpret saved old evidence.
     if any(record["type"] == "private_segment" and record.get("source_turn", record["turn"]) == turn

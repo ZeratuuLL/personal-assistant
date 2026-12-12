@@ -357,13 +357,25 @@ class FinishCapture(Protocol):
 
 
 @dataclass(frozen=True, init=False, repr=False)
-class NativeServices:
-    """Private launch-bound capabilities; the runner owns validity and drain.
-
-    No Store or executor crosses this boundary. Invocation configuration is
-    child-only, copied on access, and never rendered in repr.
-    """
+class InvocationServices:
+    """Child-only configuration for the app's scoped tool connection."""
     _invocation_env: bytes = field(repr=False)
+
+    def __init__(self, *, invocation_env: dict[str, str]):
+        allowed = {"PA_INVOCATION_ADDRESS", "PA_INVOCATION_TOKEN", "PA_INVOCATION_SCOPE"}
+        if set(invocation_env) != allowed or any(not isinstance(v, str) or not v
+                                                for v in invocation_env.values()):
+            raise ValueError("invalid native invocation configuration")
+        object.__setattr__(self, "_invocation_env", json.dumps(invocation_env).encode("utf-8"))
+
+    @property
+    def invocation_env(self) -> dict[str, str]:
+        return json.loads(self._invocation_env)
+
+
+@dataclass(frozen=True, init=False, repr=False)
+class NativeServices(InvocationServices):
+    """Private launch-bound callbacks for native HTTP capture."""
     refresh_snapshot: RefreshSnapshot = field(repr=False)
     append_segment: AppendSegment = field(repr=False)
     import_public_history: ImportPublicHistory = field(repr=False)
@@ -377,11 +389,7 @@ class NativeServices:
                  append_segment: AppendSegment, import_public_history: ImportPublicHistory,
                  attest_history: AttestHistory, finish_capture: FinishCapture,
                  inspect_snapshot: RefreshSnapshot | None = None):
-        allowed = {"PA_INVOCATION_ADDRESS", "PA_INVOCATION_TOKEN", "PA_INVOCATION_SCOPE"}
-        if set(invocation_env) != allowed or any(not isinstance(v, str) or not v
-                                                for v in invocation_env.values()):
-            raise ValueError("invalid native invocation configuration")
-        object.__setattr__(self, "_invocation_env", json.dumps(invocation_env).encode("utf-8"))
+        super().__init__(invocation_env=invocation_env)
         for name, callback in (("refresh_snapshot", refresh_snapshot), ("append_segment", append_segment),
                                ("import_public_history", import_public_history),
                                ("attest_history", attest_history), ("finish_capture", finish_capture)):
@@ -391,10 +399,6 @@ class NativeServices:
         if inspect_snapshot is not None and not callable(inspect_snapshot):
             raise ValueError("native inspection requires a callback")
         object.__setattr__(self, "inspect_snapshot", inspect_snapshot)
-
-    @property
-    def invocation_env(self) -> dict[str, str]:
-        return json.loads(self._invocation_env)
 
 
 @dataclass(frozen=True)
@@ -412,7 +416,9 @@ class TurnContext:
     # None preserves unknown legacy acceptance; zero is known empty.
     input_accepted_through_turn: int | None = 0
     snapshot: HistorySnapshot | None = None
-    native_services: NativeServices | None = field(default=None, repr=False)
+    native_services: InvocationServices | None = field(default=None, repr=False)
+    # Trusted app clock for this launch, separate from the user input.
+    context_update: str = ""
 
 
 @dataclass(frozen=True)

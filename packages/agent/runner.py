@@ -33,7 +33,8 @@ its tool server's connection to close, so a result written as the runtime exits
 comes before the final event. Bridge turns also wait within that bound after a
 stop so a drained sink can be certified. A stop accepted before the outcome is
 decided controls the outcome. A call still open then is ended as ``lost``, or ``cancelled`` when the turn was stopped. Display events are
-not saved; structured runtime calls/results and usage are saved as they arrive.
+not saved by default; structured runtime calls/results and usage are saved as they arrive.
+Ordinary native CLI text observations and app-owned tool facts also form a local transcript.
 Managed drivers return one Final through the same settlement path. Their complete
 assistant segments are saved only in successful end.history; Text is UI streaming.
 """
@@ -48,22 +49,24 @@ import socket
 import sys
 import threading
 import time
+from contextlib import closing, contextmanager
 from pathlib import Path
 from subprocess import TimeoutExpired
 
-from . import procs
+from . import assistant_mode, procs
 from .api.usage import summarize
 from .context import (NativeHistoryUnavailable, admission_seal_for, build_context, can_continue_native_session,
-                      history_digest, history_evidence, native_history, public_entry)
+                      history_digest, history_evidence, native_history, public_entry, public_history)
 from .runtimes.base import (RUNTIME_ERROR_CODES, AssistantMessage, Cancellation, Continuation, Final,
-                            Launch, ManagedCallbacks, ManagedRequest, Native, NativeCapture, NativeServices, Text, ToolCall,
-                            ToolResult, TurnContext, Usage)
+                            InvocationServices, Launch, ManagedCallbacks, ManagedRequest, Native, NativeCapture,
+                            NativeServices, Text, ToolCall, ToolResult, TurnContext, Usage)
 from .store import Store, open_turn
 
 STDERR_KEPT_CHARS = 65536
 SINK_ENV, TOKEN_ENV = "PA_EVENT_SINK", "PA_EVENT_TOKEN"
 DRAIN_SECONDS = 5.0
 NATIVE_HISTORY_PAIRS = frozenset({("anthropic", "anthropic-native-v1"), ("openai", "openai-native-v1")})
+ORDINARY_CLIS = frozenset({"claude-code-local", "codex-local"})
 
 # The reason shown for a turn that did not complete: by error code for a failed turn, by status
 # for an interrupted one. It is saved in the ``end`` record and sent with the final event.
@@ -104,6 +107,7 @@ class _Turn:
         self.native_context: TurnContext | None = None
         self.native: dict = {}
         self.native_pair: tuple[str, str] | None = None
+        self.native_cli = False
         self.native_tool_start = None
         self.native_tool_calls: set[str] = set()
         self.invocation_server = None
@@ -125,6 +129,10 @@ class _Turn:
         self.files: tuple = ()          # per-turn files to remove when the turn ends
         self.calls: set | None = set()  # tool calls that started and have no result; None once settled
         self.calls_guard = threading.Lock()
+
+    @property
+    def scoped_invocations(self) -> bool:
+        return self.native_cli or self.native_pair is not None
 
     def tool_event(self, event: dict) -> None:
         """Put one task-tool event on the stream: a call's start, its readiness sentence or its result."""
@@ -187,7 +195,7 @@ class _InvocationLedger:
                 raise ValueError("invocation binding mismatch")
             if record["phase"] == "begin":
                 if (turn.stop or prior is not None or call_id in turn.pending
-                        or (turn.native_pair is not None and not turn.launch_acknowledged)):
+                        or (turn.scoped_invocations and not turn.launch_acknowledged)):
                     raise RuntimeError("invocation begin refused")
                 fields = {"call_id": call_id, "name": record["name"], "arguments": record["arguments"]}
                 kind = "tool_call"
@@ -425,7 +433,7 @@ class Turns:
         def close_invocations():
             nonlocal authority_seal, invocations_drained
             try:
-                if bridge_launched:
+                if scoped_launch:
                     authority_seal = authority_step(turn.invocation_server.authority.seal)
             finally:
                 invocations_drained = authority_step(lambda timeout: turn.invocation_server.close(timeout=timeout))
@@ -443,8 +451,8 @@ class Turns:
             # writable until the authority has drained and settlement begins.
             with turn.guard:
                 turn.driver_done = True
-                bridge = turn.native_pair is not None
-                bridge_launched = bridge and turn.launch_acknowledged
+                scoped = turn.scoped_invocations
+                scoped_launch = scoped and turn.launch_acknowledged
             cleanup_failed = turn.drive_cleanup_failed
             if cleanup_failed:
                 print("Agent turn cleanup failed.", file=sys.stderr)
@@ -452,7 +460,7 @@ class Turns:
             closers = []
             if turn.invocation_server is not None:
                 authority = turn.invocation_server.authority
-                if bridge:
+                if scoped:
                     closers.append(lambda: authority_step(authority.request_stop))
                 else:
                     closers.append(authority.cancel_all)
@@ -462,13 +470,13 @@ class Turns:
                 if turn.drive_cleanup is None:
                     closers.append(lambda: procs.terminate(proc))
                 else:
-                    def reap_controller():
+                    def reap_native_child():
                         if not self._reap_driven_child(turn, proc):
-                            raise RuntimeError("native controller cleanup unconfirmed")
-                    closers.append(reap_controller)
+                            raise RuntimeError("native child cleanup unconfirmed")
+                    closers.append(reap_native_child)
                 closers.extend(stream.close for stream in (proc.stdin, proc.stdout, proc.stderr))
             if turn.invocation_server is not None:
-                close_server = close_invocations if bridge else turn.invocation_server.close
+                close_server = close_invocations if scoped else turn.invocation_server.close
                 closers.extend((close_server, turn.invocation_unregister))
             if turn.launch_close is not None:
                 closers.append(turn.launch_close)
@@ -488,7 +496,7 @@ class Turns:
                     status, error_code = "failed", "runtime_failed"
         sink_drained = False
         if turn.token is not None:
-            sink_drained = self.sink.drain(turn.token, lambda: turn.stop is not None, certify=bridge_launched)
+            sink_drained = self.sink.drain(turn.token, lambda: turn.stop is not None, certify=scoped_launch)
         with turn.guard:  # decided once: an accepted stop is the outcome, never a completion
             if turn.stop:
                 status, error_code = turn.stop, None
@@ -506,7 +514,7 @@ class Turns:
             records = self.store.records(turn.conversation_id)
             self._settle_tool_results(turn, records)
             witness_seq = None
-            if bridge_launched and status in ("cancelled", "interrupted"):
+            if scoped_launch and status in ("cancelled", "interrupted"):
                 records, witness_seq = self._append_native_text_witness(turn, records)
                 cleanup_failed = cleanup_failed or witness_seq is None
             ending = _ending(status, error_code, "".join(turn.reply))
@@ -587,10 +595,14 @@ class Turns:
     def _append_admission_seal(self, turn: _Turn, records: list[dict], receipt: dict) -> dict | None:
         launches = [record for record in records if record["turn"] == turn.number and record["type"] == "launch"]
         scope = turn.invocation_scope
-        provider, wire_format = turn.native_pair
+        if turn.native_cli:
+            launch_kind = {"native_cli": True}
+        else:
+            provider, wire_format = turn.native_pair
+            launch_kind = {"native_pair": {"provider": provider, "wire_format": wire_format}}
         if (len(launches) != 1 or launches[0].get("invocation_scope") != scope
                 or launches[0].get("launch_id") != turn.launch_id
-                or launches[0].get("native_pair") != {"provider": provider, "wire_format": wire_format}
+                or any(launches[0].get(key) != value for key, value in launch_kind.items())
                 or receipt["scope"] != scope or receipt["drained"] is not True):
             return None
         admitted = set()
@@ -662,11 +674,13 @@ class Turns:
         state = self.store.native_state(turn.conversation_id, meta["runtime"])
         records = self.store.records(turn.conversation_id)
         snapshot = None
+        prior = []
         if hasattr(runtime, "history_wire_format"):
             pair = (getattr(runtime, "provider", None), runtime.history_wire_format)
             if not all(isinstance(value, str) for value in pair) or pair not in NATIVE_HISTORY_PAIRS:
                 raise NativeHistoryUnavailable()
             turn.native_pair = pair
+        turn.native_cli = meta["runtime"] in ORDINARY_CLIS and turn.native_pair is None
         if turn.native_pair is not None:
             if not callable(getattr(runtime, "launch", None)):
                 raise NativeHistoryUnavailable()
@@ -678,6 +692,13 @@ class Turns:
                 through_turn=turn.number - 1)
             delegated = False
             history = snapshot.public_history
+        elif turn.native_cli:
+            prior = [entry for entry in public_history(records) if entry["turn"] < turn.number]
+            if prior or state["data"]:
+                # The ordinary adapter has no proof it can reconstruct this prefix.
+                raise NativeHistoryUnavailable()
+            delegated = False
+            history = []
         else:
             delegated = can_continue_native_session(records, state, meta["runtime"], turn.number,
                                                     meta.get("original_runtime", meta["runtime"]))
@@ -689,17 +710,25 @@ class Turns:
         # Preserve proven empty state before launch makes an untracked legacy state unknown.
         if state["through_turn"] == 0 and state["input_accepted_through_turn"] == 0:
             self.store.set_native(turn.conversation_id, state["data"], runtime=meta["runtime"], through_turn=0)
-        turn.native_tool_start = lambda call_id: self.store.append(
-            turn.conversation_id, turn.number, "native_tool_start", call_id=call_id)
+        if not turn.native_cli:
+            turn.native_tool_start = lambda call_id: self.store.append(
+                turn.conversation_id, turn.number, "native_tool_start", call_id=call_id)
         turn.token = self.sink.open(turn)
-        invocation_env = self._open_invocations(turn)
-        services = self._native_services(turn, invocation_env)
+        if turn.native_cli:
+            from .api.wire import loaded_skills
+
+            invocation_env = self._open_invocations(turn, loaded_skills=loaded_skills(prior))
+            services = InvocationServices(invocation_env=invocation_env)
+        else:
+            invocation_env = self._open_invocations(turn)
+            services = self._native_services(turn, invocation_env)
         context = TurnContext(turn.conversation_id, turn.number, Path(self.cwd), self.store.root / "turns",
                               self.sink.address, turn.token, history=history,
                               history_through_turn=(state["through_turn"] or 0) if delegated else
                               max((r["turn"] for r in records if r["type"] == "end"), default=0),
                               input_accepted_through_turn=state["input_accepted_through_turn"],
-                              native_services=services, snapshot=snapshot)
+                              native_services=services, snapshot=snapshot,
+                              context_update=assistant_mode.context_update() if turn.native_cli else "")
         turn.native_context, turn.native = context, dict(state["data"])
         if hasattr(runtime, "launch"):
             launch_with = runtime.launch(meta["model"], meta["effort"], dict(state["data"]), context)
@@ -725,14 +754,19 @@ class Turns:
         if turn.native_pair is not None:
             provider, wire_format = turn.native_pair
             launch["native_pair"] = {"provider": provider, "wire_format": wire_format}
+        if turn.native_cli:
+            launch["native_cli"] = True
+        if turn.scoped_invocations:
             launch["invocation_scope"] = turn.invocation_scope
         with turn.guard:
             if turn.stop:
                 return turn.stop, None
             proc = procs.spawn(argv, self.cwd, env)
             turn.proc = proc
-            if drive is not None:
+            if drive is not None or turn.native_cli:
                 turn.drive_cleanup = threading.Event()
+            if turn.native_cli:
+                turn.drive_cleanup_failed = True  # Until both pipes have reached EOF and the leader is reaped.
             child = procs.identity(proc.pid)
             if drive is not None and (child is None or child["pgid"] != proc.pid):
                 raise RuntimeError("native controller process group identity unavailable")
@@ -743,6 +777,8 @@ class Turns:
 
         if drive is not None:
             return self._drive_native_process(turn, proc, drive, text)
+        if turn.native_cli:
+            return self._drive_ordinary_cli(turn, proc, runtime, context, text)
 
         stderr_tail: list[str] = []
         threads = [threading.Thread(target=_feed, args=(proc, text), daemon=True),
@@ -772,6 +808,74 @@ class Turns:
                 turn.proc = None
         return _outcome(turn.stop, finals, exit_code,
                         lambda: runtime.exit_error(exit_code, "".join(stderr_tail)))
+
+    def _drive_ordinary_cli(self, turn: _Turn, proc, runtime, context: TurnContext,
+                            text: str) -> tuple[str, str | None]:
+        # Only this driver reaps the leader. An exit notification lets us clean
+        # its still-pinned process group even if a descendant retains a pipe.
+        pipes = _OrdinaryCLIPipes(proc, text)
+        finals = []
+        error = None
+
+        def pump(timeout_ms):
+            nonlocal error
+            for line in pipes.poll(timeout_ms):
+                if error is not None:
+                    continue
+                try:
+                    for item in runtime.parse(line):
+                        if isinstance(item, Final):
+                            finals.append(item)
+                        elif isinstance(item, Native):
+                            self._native_event(turn, context, item)
+                        else:
+                            self._event(turn, item)
+                except Exception as failure:
+                    error = failure
+
+        def drain():
+            deadline = time.monotonic() + procs.TERM_WAIT_SECONDS
+            while not pipes.eof:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                pump(min(50, max(1, int(remaining * 1000))))
+
+        try:
+            with _watch_unreaped_exit(proc) as exited:
+                while not turn.stop and error is None and not exited():
+                    pump(50)
+        finally:
+            with turn.guard:
+                turn.drive_cleanup.set()
+                _signal_driven_group(proc, signal.SIGTERM)
+            try:
+                pipes.close_input()
+                drain()
+            finally:
+                # Signal before wait even when both streams reached EOF.
+                signalled = _signal_driven_group(proc, signal.SIGKILL)
+                try:
+                    drain()
+                finally:
+                    turn.drive_cleanup_failed = True
+                    try:
+                        proc.wait(timeout=procs.TERM_WAIT_SECONDS)
+                    except TimeoutExpired:
+                        pass  # The outer cleanup still owns the process.
+                    else:
+                        turn.drive_cleanup_failed = not signalled or not pipes.eof
+                        for stream in (proc.stdin, proc.stdout, proc.stderr):
+                            stream.close()
+                        with turn.guard:
+                            turn.proc = None
+        if error is not None:
+            raise error
+        if turn.drive_cleanup_failed:
+            return turn.stop or "failed", None if turn.stop else "runtime_failed"
+        stderr = pipes.stderr.decode("utf-8", errors="replace")
+        return _outcome(turn.stop, finals, proc.returncode,
+                        lambda: runtime.exit_error(proc.returncode, stderr))
 
     def _drive_native_process(self, turn: _Turn, proc, drive, text: str) -> tuple[str, str | None]:
         invalid_event = False
@@ -837,18 +941,19 @@ class Turns:
         return signalled
 
 
-    def _open_invocations(self, turn: _Turn, *, registry=None) -> dict[str, str]:
+    def _open_invocations(self, turn: _Turn, *, registry=None, loaded_skills=None) -> dict[str, str]:
         """Open one private native channel; cancellation permanently closes admission."""
         from ..domain_api.invocation_channel import (ADDRESS_ENV, SCOPE_ENV, TOKEN_ENV as INVOCATION_TOKEN_ENV,
                                                      Authority, Server as InvocationServer)
 
         scope = turn.invocation_scope
+        discovery = {} if loaded_skills is None else {"loaded_skills": loaded_skills}
         authority = Authority(scope=scope, ledger=_InvocationLedger(self.store, turn), registry=registry,
-                              sink=turn.tool_event, on_child=lambda child: self._on_child(turn, child))
+                              sink=turn.tool_event, on_child=lambda child: self._on_child(turn, child), **discovery)
         token = secrets.token_hex(32)
         server = InvocationServer(authority, token)
         turn.invocation_server = server
-        stop = authority.cancel_all if turn.native_pair is None else lambda: authority.request_stop(0)
+        stop = (lambda: authority.request_stop(0)) if turn.scoped_invocations else authority.cancel_all
         turn.invocation_unregister = turn.cancel.register(stop)
         return {ADDRESS_ENV: server.address, INVOCATION_TOKEN_ENV: token,
                 SCOPE_ENV: json.dumps(scope, separators=(",", ":"))}
@@ -1028,7 +1133,14 @@ class Turns:
                                   isinstance(item, ToolResult) and item.call_id in turn.pending):
                 return
             entry = None
+            if turn.native_cli and not isinstance(item, (Text, Usage)):
+                raise ValueError("ordinary CLI tool events must use the invocation channel")
             if isinstance(item, Text):
+                if turn.native_cli:
+                    if type(item.text) is not str:
+                        raise ValueError("invalid ordinary CLI text")
+                    self.store.append(turn.conversation_id, turn.number, "native_cli_text",
+                                      launch_id=turn.launch_id, text=item.text)
                 turn.events.put(("text", {"turn": turn.number, "text": item.text}))
                 turn.reply.append(item.text)
             elif isinstance(item, AssistantMessage):
@@ -1069,6 +1181,8 @@ class Turns:
             if any(key in turn.native and turn.native[key] != value for key, value in item.data.items()):
                 raise NativeHistoryUnavailable()
             covered = item.history_covered_through_turn
+            if turn.native_cli and (item.input_accepted or covered is not None):
+                raise NativeHistoryUnavailable()
             if covered is not None and (type(covered) is not int or not 0 <= covered <= context.history_through_turn):
                 raise NativeHistoryUnavailable()
             native = {**turn.native, **item.data}
@@ -1108,6 +1222,86 @@ def _drain(stream, tail: list[str]) -> None:
         kept += len(line)
         while kept > STDERR_KEPT_CHARS and len(tail) > 1:
             kept -= len(tail.pop(0))
+
+
+@contextmanager
+def _watch_unreaped_exit(proc):
+    """Observe process exit without releasing the leader's PID."""
+    if hasattr(os, "waitid"):
+        yield lambda: os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+        return
+    # Darwin Python exposes kqueue but does not expose waitid.
+    with closing(select.kqueue()) as watcher:
+        event = select.kevent(proc.pid, filter=select.KQ_FILTER_PROC,
+                              flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
+                              fflags=select.KQ_NOTE_EXIT)
+        try:
+            watcher.control([event], 0, 0)
+        except ProcessLookupError:
+            # The child exited before registration. It has not been reaped.
+            yield lambda: True
+        else:
+            yield lambda: bool(watcher.control(None, 1, 0))
+
+
+class _OrdinaryCLIPipes:
+    """Nonblocking CLI stdin, JSON lines and a bounded stderr tail."""
+
+    def __init__(self, proc, text: str):
+        self.poller = select.poll()
+        self.input = proc.stdin
+        self.stdout_fd, self.stderr_fd = proc.stdout.fileno(), proc.stderr.fileno()
+        self.output_fds = {self.stdout_fd, self.stderr_fd}
+        self.prompt = memoryview(text.encode("utf-8"))
+        self.stdout = bytearray()
+        self.stderr = bytearray()
+        for fd in self.output_fds:
+            os.set_blocking(fd, False)
+            self.poller.register(fd, select.POLLIN)
+        os.set_blocking(self.input.fileno(), False)
+        self.poller.register(self.input.fileno(), select.POLLOUT)
+
+    @property
+    def eof(self):
+        return not self.output_fds
+
+    def close_input(self):
+        if not self.input.closed:
+            self.poller.unregister(self.input.fileno())
+            self.input.close()
+
+    def poll(self, timeout_ms):
+        for fd, _ in self.poller.poll(timeout_ms):
+            if fd not in self.output_fds:
+                try:
+                    self.prompt = self.prompt[os.write(fd, self.prompt):]
+                except BrokenPipeError:
+                    self.close_input()
+                except BlockingIOError:
+                    pass
+                else:
+                    if not self.prompt:
+                        self.close_input()
+                continue
+            try:
+                chunk = os.read(fd, 65536)
+            except BlockingIOError:
+                continue
+            if not chunk:
+                self.poller.unregister(fd)
+                self.output_fds.remove(fd)
+            if fd == self.stderr_fd:
+                self.stderr.extend(chunk)
+                del self.stderr[:max(0, len(self.stderr) - STDERR_KEPT_CHARS)]
+            else:
+                self.stdout.extend(chunk)
+                lines = self.stdout.split(b"\n")
+                self.stdout = lines.pop()
+                if not chunk and self.stdout:
+                    lines.append(self.stdout)
+                    self.stdout = bytearray()
+                for line in lines:
+                    yield line.decode("utf-8", errors="replace").rstrip("\r")
 
 
 def _signal_driven_group(proc, sig: signal.Signals) -> bool:
