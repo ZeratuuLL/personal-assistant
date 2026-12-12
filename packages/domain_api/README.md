@@ -122,11 +122,14 @@ Ordinary native app launches use `bin/pa-tools --app-discovery` with the private
 invocation channel required. Discovery comes from the authority's durable loaded
 skill set; successful loader results grow it and trigger a tool-list-change
 notification attempt. Local calls and results retain the native call ID and are drained
-before settlement. This records tool execution, not complete native provider
-HTTP or model-input evidence. A native client's actual tool-list refresh and
+before settlement. These records preserve app-side effects and loaded skills;
+they are not a complete copy of native provider HTTP or vendor session history.
+Same-runtime resume uses the saved vendor session independently of exhaustive
+native tool-history coverage. Known undelivered app outcomes and foreign-history
+handoffs have separate checks. A native client's actual tool-list refresh and
 model-context contents require separate verification. See
 [native runtime boundaries](../agent/README.md#native-runtime-boundaries) for
-current continuation refusals, and [Product design and scope](../../docs/product.md)
+resume and cross-backend coverage limits, and [Product design and scope](../../docs/product.md)
 for the authoritative backend boundaries.
 
 ### Skill loading and structured calls

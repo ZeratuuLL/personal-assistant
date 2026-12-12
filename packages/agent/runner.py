@@ -691,7 +691,6 @@ class Turns:
         state = self.store.native_state(turn.conversation_id, meta["runtime"])
         records = self.store.records(turn.conversation_id)
         snapshot = None
-        prior = []
         cli_plan = None
         if hasattr(runtime, "history_wire_format"):
             pair = (getattr(runtime, "provider", None), runtime.history_wire_format)
@@ -712,12 +711,18 @@ class Turns:
             history = snapshot.public_history
         elif turn.native_cli:
             try:
-                prior = public_history(records[:-1])
+                original_runtime = meta.get("original_runtime", meta["runtime"])
+                native = state["data"]
                 if meta["runtime"] == "claude-code-local":
-                    api_covered = self._cli_api_coverage(turn, records[:-1], prior)
-                    cli_plan = cli_history.plan_input(records, state["data"], api_covered=api_covered)
-                elif prior or state["data"]:
-                    raise NativeHistoryUnavailable()  # Codex exec exposes no exact input receipt.
+                    api_covered = () if native else self._cli_api_coverage(
+                        turn, records[:-1], public_history(records[:-1]))
+                    cli_plan = cli_history.plan_input(
+                        records, native, api_covered=api_covered, original_runtime=original_runtime,
+                        input_accepted_through_turn=state["input_accepted_through_turn"])
+                elif native:
+                    cli_history.resume_session(records, native, meta["runtime"], original_runtime)
+                elif records[:-1]:
+                    raise NativeHistoryUnavailable()  # Codex has no supported cross-backend input handoff here.
             except (KeyError, TypeError, ValueError) as error:
                 raise NativeHistoryUnavailable() from error
             delegated = False
@@ -738,9 +743,7 @@ class Turns:
                 turn.conversation_id, turn.number, "native_tool_start", call_id=call_id)
         turn.token = self.sink.open(turn)
         if turn.native_cli:
-            from .api.wire import loaded_skills
-
-            invocation_env = self._open_invocations(turn, loaded_skills=loaded_skills(prior))
+            invocation_env = self._open_invocations(turn, loaded_skills=cli_history.saved_loaded_skills(records[:-1]))
             services = InvocationServices(invocation_env=invocation_env)
         else:
             invocation_env = self._open_invocations(turn)
@@ -910,7 +913,7 @@ class Turns:
             return turn.stop or "failed", None if turn.stop else "runtime_failed"
         stderr = pipes.stderr.decode("utf-8", errors="replace")
         outcome = _outcome(turn.stop, finals, proc.returncode, lambda: runtime.exit_error(proc.returncode, stderr))
-        if (outcome[0] == "completed" and turn.cli_input and turn.cli_input["mode"] != "fresh"
+        if (outcome[0] == "completed" and turn.cli_input and turn.cli_input["mode"] == "bootstrap"
                 and not turn.cli_input_accepted):
             raise NativeHistoryUnavailable()
         return outcome

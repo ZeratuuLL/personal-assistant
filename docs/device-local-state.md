@@ -28,10 +28,13 @@ independent of native Codex/Claude Code logins and conversation folders. Follow
 check saved status. No API key, native credential store or authenticated browser
 profile is copied into a worktree or between devices.
 
-The agent's own storage retains conversation history, API provider-private
-continuation state and local native tool-execution evidence. Ordinary native
-CLIs keep their own session stores and model-provider authentication; the app
-does not intercept their HTTP or create native response captures. Older
+The agent's own storage retains the app-visible conversation, vendor session IDs,
+API provider-private continuation state and local tool-effect evidence. Ordinary
+native CLIs own their session history and model-provider authentication; the app
+uses the saved ID to resume directly, without requiring an exhaustive local
+copy of native tool history. Cross-backend reconstruction has separate coverage
+checks, including validated public sources from completed Claude exchanges.
+The app does not intercept native HTTP or create native response captures. Older
 `agent/turns/native-captures/` files may remain for saved-state compatibility.
 Treat them as private conversation data: they can contain instructions, service
 results and partial model output. They exclude transport authentication headers

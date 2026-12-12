@@ -9,15 +9,23 @@ product requirements. No separate frontend is required for each backend.
 ## Native delegation
 
 Claude Code and Codex run through their ordinary vendor CLIs. The vendor client
-owns the agent and model loop, provider HTTP requests and model-provider
-authentication. The app owns local conversation persistence and reconstruction,
-and connects the shared task-tool interface through supported CLI inputs and
-tools.
+owns its session and history, the agent and model loop, provider HTTP requests
+and model-provider authentication. The app saves the vendor session identifier
+to resume that session directly, and retains an app-visible copy of the
+conversation and tool effects. It connects the shared task-tool interface
+through supported CLI inputs and tools.
 
 The app must not intercept or rebuild the vendor client's HTTP requests through
 an app-owned gateway. Replacing the vendor CLI with an SDK runtime is not native
-delegation. Conversation reconstruction must use the client's supported inputs,
-without taking over its provider requests or authentication.
+delegation. Continuing on the same native runtime must not require an exhaustive
+app copy of native tool history. The vendor session owns that context. If the
+vendor cannot resume it, the app must report the failure rather than silently
+replace the session or replay its conversation and actions.
+
+Moving to another backend is a separate operation. Any history supplied to a
+new native session must use supported CLI inputs; its coverage and the handling
+of private state and tool effects must be established independently of the
+saved session identifier.
 
 ## App-managed runtime
 
@@ -34,11 +42,18 @@ scope of the current backend work.
 
 ## Shared conversation and tool behavior
 
-The app must preserve complete conversation history and recorded tool outcomes
-when reopening or reconstructing a conversation. It must preserve uncertainty
-and must not replay completed or uncertain actions to rebuild context. If the
-selected backend cannot continue with the required history, it must report that
-limitation rather than silently omit context or repeat actions.
+Same-runtime native continuation uses the vendor's history; the app-visible copy
+does not replace it. App-managed reconstruction and cross-backend handoffs must
+preserve the complete required public conversation and recorded tool outcomes.
+Native private thinking remains vendor-owned, not an app-reconstructed history.
+Incomplete cross-backend evidence must not become a blanket prerequisite for
+resuming an existing native session.
+
+All backends must preserve uncertainty and must not replay completed or uncertain
+actions to rebuild context. A known app-side effect whose outcome has not reached
+the vendor must not be silently omitted on resume. Missing required foreign
+history or private state must produce an explicit handoff limitation, rather
+than silent context loss, session replacement or repeated actions.
 
 Standalone native clients retain all registered task tools from the start, along
 with their normal built-in tools. Inside the app, both native delegation and the

@@ -218,13 +218,13 @@ above and a model/effort pair listed for that runtime; `backend` is not an alias
 Omitting `runtime` keeps the current runtime. A successful change applies to the
 next turn; earlier turns retain their own settings and conversation history.
 
-Changing the selected backend does not establish that it can continue the saved
-history. The current ordinary native adapters refuse nonempty or unverified
-native continuation before launch. API continuation after an ordinary native
-turn is also unavailable because that turn lacks complete public-history
-evidence. The saved records remain available for display. See
-[native runtime boundaries](#native-runtime-boundaries) for these limits; refused
-handoffs do not replay actions or silently discard context.
+Changing the selected backend does not establish that it can consume the saved
+history. Continuing on the same native runtime uses its saved vendor session;
+cross-backend reconstruction separately checks the available public history,
+private state and tool outcomes. Validated completed Claude exchanges can supply
+public history to an API runtime. Missing required evidence still refuses the
+handoff. See [native runtime boundaries](#native-runtime-boundaries); the app
+does not replace a failed vendor session or replay actions to rebuild context.
 
 Settings cannot change while a turn is running. Invalid or busy requests save
 nothing. The `/turns` request remains a message submission and rejects settings
@@ -304,14 +304,35 @@ This mechanism does not prove that every native client refreshes its model's
 list correctly: actual two-skill refresh, calls to valid tools absent from the
 current list, and complete model-context contents still require verification.
 
-Native stream events preserve observed text and session IDs. Drained local call
-records establish acknowledged execution facts, not a capture of the client's
-complete provider requests, a receipt for its model input, or complete history.
-Ordinary native turns currently retain public-history evidence with
-`complete=false`. Nonempty history or saved native state prevents a later native
-launch with `session_unavailable`; API continuation from these turns is likewise
-unavailable. Reopening a saved chat for display does not remove this limitation.
-Neither a successful first reply nor a saved session ID proves safe continuation.
+The vendor owns native session history. The app saves Claude's session ID or
+Codex's thread ID and uses it to resume directly with the new user message.
+Same-runtime resume does not require exhaustive native tool observations or a
+complete app reconstruction of the vendor's context. Failed or cancelled turns
+do not by themselves require a replacement session. The app keeps its visible
+conversation and local tool-effect records separately from vendor history.
+
+Resume still preserves known app-side effects. A missing result, a late or
+uncertain outcome, or an interrupted write outcome not shown to have reached
+the vendor can refuse continuation with `session_unavailable`. Recorded outcomes remain
+intact and actions are not replayed. A missing vendor session is reported as
+unavailable; the app does not silently start a replacement.
+
+Cross-backend history has a separate coverage check. A saved vendor ID does not
+prove that the session received later turns from another backend. Such a foreign
+suffix is refused unless its input handoff is established. A separately
+validated Claude bootstrap can establish that a foreign prefix was accepted;
+the subsequent generation need not succeed for that acceptance to remain valid.
+Codex does not currently support this foreign-history bootstrap.
+
+For API reconstruction, completed Claude exchanges can provide validated public
+sources: observed text, correlated tool calls/results and their original app
+clock. Each source covers only its own turn; it does not make unrelated or
+incomplete history valid. Rejected native tool attempts remain inert history,
+separate from actual app executions, and are not retried during reconstruction.
+Native private thinking remains vendor-owned and unknown to the app. Public
+coverage is not proof of complete provider HTTP or private-state capture;
+missing required foreign evidence or private continuation state still refuses
+the handoff.
 
 Older source-capture readers remain for saved-state compatibility. The active
 ordinary CLI paths do not produce native HTTP captures or use them to reconstruct
@@ -392,8 +413,10 @@ interrupted, you keep your message, outcome and execution evidence but no reply
 text, even if some text was shown while it ran. An attempted or uncertain action
 is not made safe to repeat by the absence of a saved reply. App-owned API records
 retain complete skill expansions and ordered call/result exchanges. Ordinary
-native turns retain observed text, session identifiers, Registry calls/results and
-local settlement evidence, with incomplete public-history coverage. Retained
+native turns retain observed text, vendor session identifiers, Registry calls/results
+and local settlement evidence. Completed Claude exchanges may additionally have
+validated public-history sources for cross-backend reconstruction. This local
+copy is distinct from the vendor-owned session used for native resume. Retained
 older source captures may include partial output from failed or cancelled turns;
 compatibility readers do not make them new ordinary CLI captures. These records
 are not full native client transcripts. Native clients manage their own session

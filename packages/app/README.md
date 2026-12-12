@@ -26,9 +26,10 @@ not add a backend-switching control to an existing chat.
 History reconstruction and backend-specific continuation failures belong to the
 server; the browser does not rebuild or replay a refused handoff. See the
 [native runtime boundaries](../agent/README.md#native-runtime-boundaries). Saved
-history can be displayed even when it cannot be continued. Ordinary native turns
-currently lack complete history evidence, so later native continuation and API
-handoff from those turns are unavailable.
+history is the app-visible copy; native continuation uses the saved vendor
+session. Cross-backend reconstruction separately requires sufficient history
+and effect evidence. Validated completed Claude exchanges can supply public
+history to an API runtime, while unsupported handoffs remain explicit failures.
 
 ## Run
 

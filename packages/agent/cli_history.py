@@ -17,6 +17,7 @@ HISTORY_INSTRUCTION = (
     "retry those actions to reconstruct the conversation. Respond to the text in current_user."
 )
 _CLOCK = re.compile(r"Current date and time \(UTC\): ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)\n")
+_SESSION_FIELDS = {"claude-code-local": "session_id", "codex-local": "thread_id"}
 
 
 @dataclass(frozen=True, repr=False)
@@ -186,23 +187,19 @@ def reconcile_observations(saved: list[dict], launch: dict, end: dict | None,
     return [entry for _, entry in sorted([*ordered, *extras], key=lambda item: item[0])], False, opaque
 
 
-def terminal_evidence(records: list[dict], turn: int, end: dict) -> dict | None:
-    """Separate terminal CLI ledger coverage from input and provider evidence."""
-    saved = [row for row in records if row["turn"] == turn]
+def _accepted_input(records: list[dict], saved: list[dict], turn: int, before: int):
     launches = [row for row in saved if row["type"] == "launch" and "native_input" in row]
     receipts = [row for row in saved if row["type"] == "native_cli_input_accepted"]
-    if (len(launches) != 1 or len(receipts) != 1 or end["status"] != "completed"
-            or not saved or saved[-1]["type"] != "admission_seal"):
+    if len(launches) != 1 or len(receipts) != 1:
         return None
     launch, receipt = launches[0], receipts[0]
     prepared = launch["native_input"]
-    if (not launch["seq"] < receipt["seq"] < saved[-1]["seq"] or receipt["launch_id"] != launch["launch_id"]
+    if (launch.get("native_cli") is not True or not launch["seq"] < receipt["seq"] < before
+            or receipt["launch_id"] != launch["launch_id"]
             or receipt["scope"] != launch["invocation_scope"]
             or receipt["message_id"] != prepared["message_id"]
             or receipt["wire_digest"] != prepared["wire_digest"]
-            or (prepared["resume_session"] is not None and receipt["session_id"] != prepared["resume_session"])
-            or any(row["session_id"] != receipt["session_id"] for row in saved
-                   if row["type"] == "native_cli_observation")):
+            or (prepared["resume_session"] is not None and receipt["session_id"] != prepared["resume_session"])):
         return None
     prefix = [row for row in records if row["seq"] <= prepared["through_seq"]]
     if (not prefix or prefix[-1]["seq"] + 1 != launch["seq"] or prefix[-1]["type"] != "user"
@@ -214,6 +211,21 @@ def terminal_evidence(records: list[dict], turn: int, end: dict) -> dict | None:
     if (prepared["public_digest"] != history_digest(prior)
             or prepared["text_digest"] != history_digest(text)
             or prepared["policy_digest"] != history_digest([prepared["clock"], instruction])):
+        return None
+    return launch, receipt
+
+
+def terminal_evidence(records: list[dict], turn: int, end: dict) -> dict | None:
+    """Separate terminal CLI ledger coverage from input and provider evidence."""
+    saved = [row for row in records if row["turn"] == turn]
+    if end["status"] != "completed" or not saved or saved[-1]["type"] != "admission_seal":
+        return None
+    accepted = _accepted_input(records, saved, turn, saved[-1]["seq"])
+    if accepted is None:
+        return None
+    launch, receipt = accepted
+    if any(row["session_id"] != receipt["session_id"] for row in saved
+           if row["type"] == "native_cli_observation"):
         return None
     exchange, complete, opaque = _ordinary_cli_exchange(saved, launch, end, include_proof=True)
     if not complete:
@@ -282,33 +294,127 @@ def _no_entry(records: list[dict], end: dict) -> bool:
         records, turn=end["turn"], source_id=source_id, complete=True, segment_sequences=())
 
 
-def plan_input(records: list[dict], native: dict, *, api_covered=()) -> InputPlan:
-    """Resume established CLI history, or hand off a fully covered public suffix once."""
+def _settled_turns(records: list[dict]) -> dict[int, list[dict]]:
     current = records[-1]
+    grouped = {}
+    if (current["type"] != "user"
+            or any(type(r["seq"]) is not int or type(r["turn"]) is not int for r in records)
+            or [r["seq"] for r in records] != list(range(1, len(records) + 1))
+            or any(r["turn"] >= current["turn"] for r in records[:-1])):
+        raise NativeHistoryUnavailable()
+    for row in records[:-1]:
+        grouped.setdefault(row["turn"], []).append(row)
+    if (list(grouped) != sorted(grouped)
+            or any([row["type"] for row in saved if row["type"] in ("user", "end")] != ["user", "end"]
+                   or saved[0]["type"] != "user" for saved in grouped.values())):
+        raise NativeHistoryUnavailable()
+    return grouped
+
+
+def _check_app_outcomes(saved: list[dict], launch: dict, end: dict, session: str) -> None:
+    """Keep a late or unresolved app effect visible; never assume it reached the vendor."""
+    from ..domain_api import errors, generate
+
+    results = {row["call_id"]: row for row in saved if row["type"] == "tool_result"}
+    stopped_at = next((row["seq"] for row in saved if row["type"] == "stop"), None)
+    completed = end["status"] == "completed"
+    for call in (row for row in saved if row["type"] == "tool_call"):
+        result = results.get(call["call_id"])
+        if result is None:
+            raise NativeHistoryUnavailable()
+        late = stopped_at is not None and result["seq"] > stopped_at
+        unresolved = result["outcome"] == "uncertain"
+        interrupted_write = not completed and call["name"].endswith(generate.WRITE_SUFFIX)
+        if not (late or unresolved or interrupted_write) or result["result"] == errors.not_started_summary():
+            continue
+        observed = any(
+            block.get("type") == "tool_result" and block.get("tool_use_id") == call["call_id"]
+            and _result_matches(block, result["result"])
+            for row in saved if row["type"] == "native_cli_observation" and row["seq"] > result["seq"]
+            and row["launch_id"] == launch.get("launch_id") and row["session_id"] == session
+            for block in row["blocks"]
+        )
+        if not observed:
+            raise NativeHistoryUnavailable()
+
+
+def resume_session(records: list[dict], native: dict, runtime: str, original_runtime: str,
+                   *, input_accepted_through_turn: int | None = None) -> str:
+    """Select the app's saved native ID without reconstructing the vendor's history."""
+    key = _SESSION_FIELDS[runtime]
+    session = native.get(key)
+    if (set(native) != {key} or type(session) is not str or not session
+            or session.startswith("-") or any(char.isspace() for char in session)):
+        raise NativeHistoryUnavailable()
+    grouped = _settled_turns(records)
+    foreign, native_turns = set(), {}
+    for number, saved in grouped.items():
+        owner = saved[0].get("runtime", original_runtime)
+        launches = [row for row in saved if row["type"] == "launch"]
+        if len(launches) > 1 or (launches and launches[0].get("runtime", owner) != owner):
+            raise NativeHistoryUnavailable()
+        if owner != runtime:
+            foreign.add(number)
+        elif launches:
+            end = next(row for row in saved if row["type"] == "end")
+            native_turns[number] = (launches[0], end, saved)
+        elif any(row["type"] in ("tool_call", "tool_result") for row in saved):
+            raise NativeHistoryUnavailable()
+    # A durable receipt is written on first echo, before another frame can
+    # contradict it. The backend's settled acceptance boundary excludes those
+    # contradictions independently of whether the turn completed.
+    if foreign:
+        if (type(input_accepted_through_turn) is not int
+                or not 0 < input_accepted_through_turn < records[-1]["turn"]):
+            raise NativeHistoryUnavailable()
+        for number, (launch, end, saved) in native_turns.items():
+            if (runtime != "claude-code-local" or "native_input" not in launch
+                    or number > input_accepted_through_turn):
+                continue
+            prepared = launch["native_input"]
+            after = prepared["after_turn"]
+            if type(after) is not int or prepared["mode"] not in ("bootstrap", "resume"):
+                continue
+            covered = {turn for turn in foreign if after < turn < number}
+            if covered:
+                accepted = _accepted_input(records, saved, number, end["seq"])
+                if accepted and accepted[1]["session_id"] == session:
+                    foreign.difference_update(covered)
+        if foreign:
+            raise NativeHistoryUnavailable()
+    for launch, end, saved in native_turns.values():
+        _check_app_outcomes(saved, launch, end, session)
+    return session
+
+
+def plan_input(records: list[dict], native: dict, *, api_covered=(),
+               original_runtime="claude-code-local", input_accepted_through_turn: int | None = None) -> InputPlan:
+    """Send a new question to the saved CLI, or bootstrap with verified public history."""
+    current = records[-1]
+    if native:
+        session = resume_session(records, native, "claude-code-local", original_runtime,
+                                 input_accepted_through_turn=input_accepted_through_turn)
+        return InputPlan(NativeCLIInput(str(uuid.uuid4()), current["text"]), "resume",
+                         current["turn"] - 1, session)
     earlier = records[:-1]
-    if (current["type"] != "user" or [r["seq"] for r in records] != list(range(1, len(records) + 1))
-            or any(r["turn"] >= current["turn"] for r in earlier)):
-        raise NativeHistoryUnavailable()
-    users = [r["turn"] for r in earlier if r["type"] == "user"]
-    ends = [r for r in earlier if r["type"] == "end"]
-    if users != [r["turn"] for r in ends] or users != sorted(set(users)):
-        raise NativeHistoryUnavailable()
-    session = native.get("session_id")
-    if native and (set(native) != {"session_id"} or type(session) is not str or not session):
-        raise NativeHistoryUnavailable()
+    ends = [row for saved in _settled_turns(records).values() for row in saved if row["type"] == "end"]
     verified = {end["turn"]: validated_terminal(earlier, end) for end in ends}
-    after_turn = max((number for number, proof in verified.items()
-                      if session and proof and proof["session_id"] == session), default=0)
-    if session and not after_turn:
-        raise NativeHistoryUnavailable()
     for end in ends:
         number = end["turn"]
-        if number <= after_turn:
-            continue  # The verified resume anchor binds the whole accepted prefix.
         proof = verified[number]
         if not ((proof and not proof["opaque"]) or number in api_covered or _no_entry(earlier, end)):
             raise NativeHistoryUnavailable()
     prior = public_history(earlier)
-    text, instruction = _input_text({"turn": current["turn"], **public_entry(current)}, prior, after_turn)
-    mode = "resume" if session else "bootstrap" if prior else "fresh"
-    return InputPlan(NativeCLIInput(str(uuid.uuid4()), text, instruction), mode, after_turn, session)
+    text, instruction = _input_text({"turn": current["turn"], **public_entry(current)}, prior, 0)
+    return InputPlan(NativeCLIInput(str(uuid.uuid4()), text, instruction), "bootstrap" if prior else "fresh", 0, None)
+
+
+def saved_loaded_skills(records: list[dict]) -> tuple[str, ...]:
+    """Use the durable app tool pairs, independent of native transcript coverage."""
+    from .api.wire import loaded_skills
+
+    calls_by_turn = {}
+    for row in records:
+        if row["type"] in ("tool_call", "tool_result"):
+            calls_by_turn.setdefault(row["turn"], []).append(row)
+    return tuple(sorted({name for calls in calls_by_turn.values() for name in loaded_skills(calls)}))

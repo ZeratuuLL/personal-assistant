@@ -16,7 +16,7 @@ from packages.agent.context import (NativeHistoryUnavailable, admission_seal_for
 from packages.agent.credentials import ApiKey, ApiKeyRequired
 from packages.agent.model_catalog import Catalogs
 from packages.agent.runner import Turns, recover
-from packages.agent.runtimes.base import (Final, InvocationServices, Launch, Native, NativeInputReceipt,
+from packages.agent.runtimes.base import (AssistantMessage, Final, InvocationServices, Launch, Native, NativeInputReceipt,
                                          NativeObservation, Text)
 from packages.agent.store import Store, messages
 from packages.agent.server import Server
@@ -286,6 +286,34 @@ class OrdinaryCLITests(BindingCase):
         path.write_text(f"#!{sys.executable}\n" + script, encoding="utf-8")
         path.chmod(0o700)
 
+    def test_registered_codex_reuses_saved_thread_and_surfaces_vendor_session_loss(self):
+        conversation = self.store.create("codex-local", "synthetic-model", "high")["id"]
+        vendor_state = self.ws.stub_dir / "vendor-thread"
+        self.executable("codex", SCRIPTED_CODEX_RESUME)
+        with (patch.dict(os.environ, {"PATH": str(self.ws.bin) + os.pathsep + os.environ["PATH"],
+                                     "PA_FIXTURE_VENDOR_THREAD": str(vendor_state)}),
+              patch("packages.agent.runner.assistant_mode.context_update",
+                    side_effect=[CLI_CLOCK, CLI_RESUME_CLOCK, CLI_RESUME_CLOCK, CLI_RESUME_CLOCK])):
+            first = self.send_cli_turn(conversation, "first")
+            self.assertIn("event: turn_completed", first.text)
+            self.store = Store(self.ws.home)
+            followup = self.send_cli_turn(conversation, "follow up")
+            self.assertIn("event: turn_completed", followup.text)
+            self.assertIn("Remembered from the vendor thread.", followup.text)
+            vendor_state.unlink()
+            for _ in range(2):
+                lost = self.send_cli_turn(conversation, "lost session")
+                self.assertIn('"error_code": "session_unavailable"', lost.text)
+        self.assertFalse(vendor_state.exists())
+        self.assertEqual(self.store.native_state(conversation, "codex-local")["data"],
+                         {"thread_id": "fixture-thread"})
+        saved = self.store.records(conversation)
+        launches = [r for r in saved if r["type"] == "launch"]
+        self.assertEqual(len(launches), 4)
+        self.assertEqual(launches[0]["argv"][-1], "-")
+        self.assertTrue(all(r["argv"][-3:] == ["resume", "fixture-thread", "-"] for r in launches[1:]))
+        self.assertFalse(any(r["type"] == "native_cli_input_accepted" for r in saved))
+
     def test_stopped_ordinary_cli_keeps_observed_text_without_saving_a_reply(self):
         runtime = NativeFixture([])
         runtime.name = "codex-local"
@@ -325,6 +353,23 @@ time.sleep(20)
         self.assertNotIn("reply", records[-1])
         self.assertEqual(public_history(records)[1], {"type": "assistant", "turn": 1, "text": "seen"})
         self.assertEqual([row["role"] for row in messages(records)], ["user"])
+
+        def resume(model, effort, native, context):
+            self.assertEqual(native, {"thread_id": "scripted-thread"})
+            self.assertEqual(context.history, [])
+            return Launch(["-c", """
+import json, sys
+assert sys.stdin.read() == 'new question'
+print(json.dumps({"native": {"thread_id": "scripted-thread"}}))
+print(json.dumps({"text": "new answer"}))
+print(json.dumps({"final": True}))
+"""])
+
+        self.store = Store(self.ws.home)
+        runtime.launch = resume
+        resumed = self.finish(self.turns(lambda _: runtime).start(conversation, "new question"))
+        self.assertEqual(resumed[-1][0], "turn_completed")
+        self.assertFalse(any(r["turn"] == 2 and r["type"] == "tool_call" for r in self.store.records(conversation)))
 
     def test_ordinary_cli_reaps_its_group_before_losing_the_leader(self):
         for disposition, expected in (("normal", "turn_completed"), ("exception", "turn_failed"),
@@ -461,7 +506,7 @@ class ReceiptFixture(NativeFixture):
         if self.fault == "changed_stdin":
             request["message"]["content"] = "different"
         child = f"""
-import json, sys, time
+import json, signal, sys, time
 message = json.loads(sys.stdin.read())
 assert message['message']['content'] == {self.expected!r}
 session = message['session_id'] or 'scripted-receipt'
@@ -477,6 +522,21 @@ if {self.fault != "missing"!r}:
 emit({{'native': {{'session_id': session}}}})
 if {self.fault == "duplicate"!r}:
     emit(echo)
+if {self.fault == "fail_after_receipt"!r}:
+    emit({{'failed': 'runtime_failed'}})
+    sys.exit(1)
+if {self.fault == "duplicate_on_stop"!r}:
+    def stopped(*_):
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        emit(echo)
+        sys.exit(0)
+    signal.signal(signal.SIGTERM, stopped)
+if {self.fault == "loader_without_observation"!r}:
+    from packages.domain_api.invocation_channel import Client
+    assert Client.from_environment().begin('expand_skill_details', {{'name': 'weather'}}, 'saved-loader').wait()
+if {self.fault == "resume_seed"!r}:
+    from packages.domain_api.invocation_channel import Client
+    assert Client.from_environment().discovery() == ('weather',)
 if {self.fault in ("native_rejected", "wrong_tool_result")!r}:
     registered = {self.fault == "wrong_tool_result"!r}
     name = 'mcp__pa__expand_skill_details' if registered else 'weather'
@@ -490,9 +550,14 @@ if {self.fault in ("native_rejected", "wrong_tool_result")!r}:
            'blocks': [{{'type': 'tool_result', 'tool_use_id': 'attempt',
                        'content': 'different result' if registered else 'No such tool: weather',
                        'is_error': not registered}}]}})
-emit({{'text': 'native answer' + ('' if {self.fault == "partial"!r} else '\\n\\n')}})
-if {self.fault == "partial"!r}:
+emit({{'text': 'native answer' + ('' if {self.fault in ("partial", "late_effect")!r} else '\\n\\n')}})
+if {self.fault in ("partial", "duplicate_on_stop")!r}:
     time.sleep(15)
+elif {self.fault == "late_effect"!r}:
+    from packages.domain_api.invocation_channel import Client
+    Client.from_environment().begin('calendar_write', {{'operation': 'create_event', 'title': 'Once'}}, 'write').wait()
+elif {self.fault in ("loader_without_observation", "resume_seed")!r}:
+    emit({{'final': True}})
 else:
     blocks = [{{'type': 'thinking'}}] if {self.fault == "opaque"!r} else []
     emit({{'observed': session, 'frame_id': 'assistant-source', 'kind': 'assistant',
@@ -505,6 +570,8 @@ else:
         frame = json.loads(line)
         if "receipt" in frame:
             return [NativeInputReceipt(frame["receipt"], frame["session"], frame["text"])]
+        if "failed" in frame:
+            return [Final(False, frame["failed"])]
         if "observed" in frame:
             return [NativeObservation(frame["observed"], frame["frame_id"], frame["kind"],
                                       tuple(frame["blocks"]))]
@@ -541,6 +608,34 @@ class CLIReceiptTests(BindingCase):
         self.assertEqual(self.store.native_state(conversation, runtime.name)["data"],
                          {"session_id": "scripted-receipt"})
 
+    def test_accepted_foreign_input_can_resume_after_failure_or_stop(self):
+        for fault, expected in (("fail_after_receipt", "turn_failed"), ("partial", "turn_cancelled")):
+            with self.subTest(fault=fault):
+                conversation, turns, runtime, text = self.bootstrap(fault=fault)
+                stream = turns.start(conversation, text)
+                if fault == "partial":
+                    self.assertEqual(stream.get(timeout=5)[0], "turn_started")
+                    self.assertEqual(stream.get(timeout=5)[0], "text")
+                    self.assertTrue(turns.cancel(conversation))
+                events = self.finish(stream)
+                self.assertEqual(events[-1][0], expected)
+                if fault == "fail_after_receipt":
+                    self.assertEqual(events[-1][1]["error_code"], "runtime_failed")
+                before = self.store.records(conversation)
+                self.assertNotIn("native_cli_history", before[-1])
+                self.assertNotIn("reply", before[-1])
+                self.assertEqual(self.store.native_state(conversation, runtime.name)[
+                    "input_accepted_through_turn"], 2)
+                self.store = Store(self.ws.home)
+                followup = ReceiptFixture("only the new question", fault="missing")
+                resumed = self.finish(self.turns(lambda _: followup).start(conversation, "only the new question"))
+                self.assertEqual(resumed[-1][0], "turn_completed")
+                after = self.store.records(conversation)
+                self.assertEqual(after[:len(before)], before)
+                self.assertEqual(next(row["native_input"]["resume_session"] for row in after
+                                      if row["type"] == "launch" and row["turn"] == 3), "scripted-receipt")
+                self.assertFalse(any(row["type"] == "tool_call" for row in after))
+
     def test_unverified_echo_or_adapted_input_refuses_handoff(self):
         for fault in ("missing", "foreign", "duplicate", "changed", "changed_stdin"):
             with self.subTest(fault=fault):
@@ -553,8 +648,27 @@ class CLIReceiptTests(BindingCase):
                     "input_accepted_through_turn"], 2)
                 if fault == "changed_stdin":
                     self.assertFalse(any(r["turn"] == 2 and r["type"] == "launch" for r in records))
+                followup = ReceiptFixture("next")
+                refused = self.finish(self.turns(lambda _: followup).start(conversation, "next"))
+                self.assertEqual(refused[-1][1]["error_code"], "session_unavailable")
+                self.assertEqual(followup.contexts, [])
 
-    def test_history_source_mutation_cannot_reuse_the_accepted_session(self):
+    def test_cancelled_handoff_refuses_if_receipt_became_contradictory(self):
+        conversation, turns, runtime, text = self.bootstrap(fault="duplicate_on_stop")
+        stream = turns.start(conversation, text)
+        self.assertEqual(stream.get(timeout=5)[0], "turn_started")
+        self.assertEqual(stream.get(timeout=5)[0], "text")
+        self.assertTrue(turns.cancel(conversation))
+        self.assertEqual(self.finish(stream)[-1][0], "turn_cancelled")
+        rows = self.store.records(conversation)
+        self.assertEqual(len([row for row in rows if row["type"] == "native_cli_input_accepted"]), 1)
+        self.assertNotEqual(self.store.native_state(conversation, runtime.name)["input_accepted_through_turn"], 2)
+        followup = ReceiptFixture("next")
+        refused = self.finish(self.turns(lambda _: followup).start(conversation, "next"))
+        self.assertEqual(refused[-1][1]["error_code"], "session_unavailable")
+        self.assertEqual(followup.contexts, [])
+
+    def test_history_source_mutation_keeps_native_resume_but_refuses_cross_backend_proof(self):
         runtime = ReceiptFixture("first")
         conversation = self.store.create(runtime.name, "fixture", "high")["id"]
         self.assertEqual(self.finish(self.turns(lambda _: runtime).start(conversation, "first"))[-1][0],
@@ -565,7 +679,11 @@ class CLIReceiptTests(BindingCase):
         self.assertEqual(cli_history.plan_input([*records, current], state).input.text, "next")
         changed = copy.deepcopy(records)
         changed[0]["text"] = "not what the process received"
-        for prefix in (changed, list(reversed(records)), records[1:]):
+        self.assertEqual(cli_history.plan_input([*changed, current], state).input.text, "next")
+        self.assertIsNone(cli_history.validated_terminal(changed, changed[-1]))
+        with self.assertRaises(NativeHistoryUnavailable):
+            cli_history.plan_input([*changed, current], {})
+        for prefix in (list(reversed(records)), records[1:]):
             with self.assertRaises(NativeHistoryUnavailable):
                 cli_history.plan_input([*prefix, current], state)
 
@@ -644,14 +762,121 @@ class CLIReceiptTests(BindingCase):
         self.assertTrue(any(r["type"] == "native_cli_input_accepted" for r in records))
         self.assertEqual(next(r["text"] for r in public_history(records) if r["type"] == "assistant"), "native answer")
         self.assertNotIn("native_cli_history", records[-1])
-        self.assertEqual(self.finish(turns.start(conversation, "follow up"))[-1][1]["error_code"],
-                         "session_unavailable")
+        self.store = Store(self.ws.home)
+        reopened = ReceiptFixture("follow up", fault="missing")
+        resumed = self.turns(lambda _: reopened)
+        self.assertEqual(self.finish(resumed.start(conversation, "follow up"))[-1][0], "turn_completed")
+        saved = self.store.records(conversation)
+        launch = next(r for r in saved if r["turn"] == 2 and r["type"] == "launch")
+        self.assertEqual(launch["native_input"]["resume_session"], "scripted-receipt")
+        self.assertFalse(any(r["turn"] == 2 and r["type"] == "tool_call" for r in saved))
+        self.assertNotIn("native_cli_history", saved[-1])  # Missing echo affects evidence, not the native outcome.
+
+    def test_incomplete_cli_observations_do_not_hide_durable_loader_on_reopen(self):
+        initial = ReceiptFixture("load it", fault="loader_without_observation")
+        conversation = self.store.create(initial.name, "fixture", "high")["id"]
+        self.assertEqual(self.finish(self.turns(lambda _: initial).start(conversation, "load it"))[-1][0],
+                         "turn_completed")
+        first = self.store.records(conversation)
+        self.assertNotIn("native_cli_history", first[-1])
+        self.store = Store(self.ws.home)
+        resumed = ReceiptFixture("follow up", fault="resume_seed")
+        self.assertEqual(self.finish(self.turns(lambda _: resumed).start(conversation, "follow up"))[-1][0],
+                         "turn_completed")
+        saved = self.store.records(conversation)
+        calls = [(r["turn"], r["name"]) for r in saved if r["type"] == "tool_call"]
+        self.assertEqual(calls, [(1, "expand_skill_details")])
+        self.assertEqual(self.store.native_state(conversation, initial.name)["data"],
+                         {"session_id": "scripted-receipt"})
+
+    def test_resume_refuses_foreign_suffix_without_dispatching_or_replacing_session(self):
+        runtime = ReceiptFixture("first")
+        conversation = self.store.create(runtime.name, "fixture", "high")["id"]
+        native_turns = self.turns(lambda _: runtime)
+        self.assertEqual(self.finish(native_turns.start(conversation, "first"))[-1][0], "turn_completed")
+
+        class Foreign:
+            def run(self, request, callbacks, cancel):
+                callbacks.event(AssistantMessage("Foreign reply"))
+                return Final(True)
+
+        self.store.set_settings(conversation, "fixture", "high", runtime="openai-api")
+        foreign_turns = self.turns(lambda _: Foreign())
+        self.assertEqual(self.finish(foreign_turns.start(conversation, "foreign question"))[-1][0],
+                         "turn_completed")
+        self.store.set_settings(conversation, "fixture", "high", runtime=runtime.name)
+        refused = self.finish(native_turns.start(conversation, "next"))
+        self.assertEqual(refused[-1][1]["error_code"], "session_unavailable")
         self.assertEqual(len(runtime.contexts), 1)
+        self.assertEqual(self.store.native_state(conversation, runtime.name)["data"],
+                         {"session_id": "scripted-receipt"})
+        self.assertTrue(any(r.get("reply") == "Foreign reply" for r in self.store.records(conversation)))
+
+    def test_late_uncertain_app_effect_remains_saved_and_refuses_an_uninformed_resume(self):
+        cancelled = threading.Event()
+        entered = threading.Event()
+        actual = {"status": "error", "error": "unknown_error", "uncertain": True, "created_id": "maybe"}
+
+        class PendingWrite:
+            def wait(self):
+                entered.set()
+                if not cancelled.wait(5):
+                    raise RuntimeError("fixture did not receive Stop")
+                return actual
+
+            def cancel(self):
+                cancelled.set()
+
+        runtime = ReceiptFixture("do it", fault="late_effect")
+        conversation = self.store.create(runtime.name, "fixture", "high")["id"]
+        turns = self.turns(lambda _: runtime)
+        with patch("packages.domain_api.invoke.Registry.begin", return_value=PendingWrite()) as execute:
+            stream = turns.start(conversation, "do it")
+            self.assertTrue(entered.wait(5))
+            self.assertTrue(turns.cancel(conversation))
+            self.assertEqual(self.finish(stream)[-1][0], "turn_cancelled")
+            refused = self.finish(turns.start(conversation, "what happened?"))
+            self.assertEqual(refused[-1][1]["error_code"], "session_unavailable")
+            execute.assert_called_once()
+        records = self.store.records(conversation)
+        result = next(r for r in records if r["type"] == "tool_result")
+        stop = next(r for r in records if r["type"] == "stop")
+        self.assertGreater(result["seq"], stop["seq"])
+        self.assertEqual((result["outcome"], result["result"]), ("uncertain", actual))
+        self.assertFalse(any(r["turn"] == 2 and r["type"] == "launch" for r in records))
+        self.assertEqual(next(r for r in public_history(records) if r["type"] == "tool_result")["result"], actual)
 
 
 CLI_CLOCK = "Current date and time (UTC): 2026-12-12T19:00:00Z\n"
 CLI_RESUME_CLOCK = "Current date and time (UTC): 2026-12-13T19:00:00Z\n"
 CLI_QUESTION = "Weather for Fixture City?\nUse the place I named."
+SCRIPTED_CODEX_RESUME = f"""
+import json, os, sys
+from pathlib import Path
+state = Path(os.environ['PA_FIXTURE_VENDOR_THREAD'])
+question = sys.stdin.read()
+arguments = sys.argv[1:]
+if question == 'first':
+    assert 'resume' not in arguments and not state.exists()
+    assert {CLI_CLOCK.rstrip()!r} in next(json.loads(arg.partition('=')[2]) for arg in arguments
+                                         if arg.startswith('developer_instructions='))
+    state.write_text('from the vendor thread')
+    answer = 'First answer.'
+else:
+    assert arguments[-3:] == ['resume', 'fixture-thread', '-']
+    if not state.exists():
+        assert question == 'lost session'
+        sys.stderr.write('no rollout found for thread id fixture-thread\\n')
+        sys.exit(1)
+    assert question == 'follow up'
+    policy = next(json.loads(arg.partition('=')[2]) for arg in arguments
+                  if arg.startswith('developer_instructions='))
+    assert {CLI_RESUME_CLOCK.rstrip()!r} in policy and {CLI_CLOCK.rstrip()!r} not in policy
+    answer = 'Remembered ' + state.read_text() + '.'
+print(json.dumps({{'type': 'thread.started', 'thread_id': 'fixture-thread'}}))
+print(json.dumps({{'type': 'item.completed', 'item': {{'type': 'agent_message', 'text': answer}}}}))
+print(json.dumps({{'type': 'turn.completed'}}))
+"""
 SCRIPTED_CLAUDE = f"""
 import json, os, sys, uuid
 from pathlib import Path
