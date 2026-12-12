@@ -9,7 +9,7 @@ import { FlightError } from './errors.js';
 // daemon, password access, or timeout-based eviction of an active owner.
 const localUv = path.join(os.homedir(), '.local', 'bin', 'uv');
 export async function withProfileLock<T>(root: string, source: string, name: string,
-  work: () => Promise<T>): Promise<T> {
+  work: (assertHeld: () => void) => Promise<T>): Promise<T> {
   const directory = path.join(root, '.locks', source);
   for (const item of [root, path.join(root, '.locks'), directory]) {
     const stat = fs.lstatSync(item, {throwIfNoEntry: false});
@@ -28,6 +28,11 @@ export async function withProfileLock<T>(root: string, source: string, name: str
     child.once('error', () => { exited = true; resolve(); });
     child.once('exit', () => { exited = true; lost = true; resolve(); });
   });
+  // Nested lock users must fence a known owner loss before committing their write,
+  // rather than discovering it only when the outer callback eventually returns.
+  const assertHeld = () => {
+    if (exited || lost) throw new FlightError('UNEXPECTED_RESPONSE');
+  };
   try {
     await new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => reject(new FlightError('UNEXPECTED_RESPONSE')), 15_000);
@@ -46,8 +51,9 @@ export async function withProfileLock<T>(root: string, source: string, name: str
       child.stdout.on('data', read);
       void finished.then(() => done(new FlightError('UNEXPECTED_RESPONSE')));
     });
-    const value = await work();
-    if (lost) throw new FlightError('UNEXPECTED_RESPONSE');
+    assertHeld();
+    const value = await work(assertHeld);
+    assertHeld();
     return value;
   } finally {
     if (!exited) child.stdin.end();

@@ -74,7 +74,10 @@ export class Sessions {
     if(!before)throw new HotelError('PROFILE_MISMATCH');
     // The alias-name lock also serializes a concurrent profile creation with this reservation.
     const names=[...new Set([selected.profile,canonicalAlias])].sort();
+    const leases:(()=>void)[]=[];
+    const assertHeld=()=>{for(const lease of leases)lease();};
     const write=async()=>{
+      assertHeld();
       this.assertSelection(selected);
       const claimed=this.select(source,canonicalAlias);
       if(claimed.directoryIdentity&&claimed.profile!==selected.profile)throw new HotelError('PROFILE_MISMATCH');
@@ -89,12 +92,16 @@ export class Sessions {
         try{fs.writeFileSync(fd,bytes);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
         this.assertSelection(selected);
         if(!this.marker(directory,source,selected.profile)?.bytes.equals(before.bytes))throw new HotelError('PROFILE_MISMATCH');
+        assertHeld();
         fs.renameSync(pending,file);
         const fdDirectory=fs.openSync(directory,fs.constants.O_RDONLY);
         try{fs.fsyncSync(fdDirectory);}finally{fs.closeSync(fdDirectory);}
       }finally{fs.rmSync(pending,{force:true});}
     };
-    const lock=(index:number):Promise<void>=>index===names.length?write():withProfileLock(this.root,source,names[index]!,()=>lock(index+1));
+    const lock=(index:number):Promise<void>=>index===names.length?write():withProfileLock(this.root,source,names[index]!,async lease=>{
+      leases.push(lease);
+      try{assertHeld();await lock(index+1);}finally{leases.pop();}
+    });
     try{await lock(0);}catch(error){this.lockError(error);}
   }
   directory(source: string, profile: string): string {

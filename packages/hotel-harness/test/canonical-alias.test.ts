@@ -2,6 +2,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
+import childProcess from 'node:child_process';
+import {EventEmitter} from 'node:events';
+import {syncBuiltinESMExports} from 'node:module';
+import {PassThrough} from 'node:stream';
 import test, {type TestContext} from 'node:test';
 import {Sessions} from '../src/session.js';
 import {runLayer} from '../src/layers/dispatch.js';
@@ -44,6 +48,40 @@ test('duplicate aliases and another physical key refuse without choosing either 
  for(const name of ['public','first','second'])assert.throws(()=>sessions.select('ihg',name),{code:'PROFILE_MISMATCH'});
  alias(sessions,'ihg','second','other');alias(sessions,'ihg','first','second');
  for(const name of ['first','second','other'])assert.throws(()=>sessions.select('ihg',name),{code:'PROFILE_MISMATCH'});
+});
+
+test('known outer lock loss before the inner handshake prevents the alias write and settles both helpers',async t=>{
+ const sessions=store(t),directory=sessions.ensure('ihg','old');
+ const file=marker(sessions,'ihg','old'),before=fs.readFileSync(file);
+ const helpers:{child:EventEmitter;stdin:PassThrough;stdout:PassThrough;exit:()=>void;ended:boolean}[]=[];
+ const spawn=t.mock.method(childProcess,'spawn',((..._args:unknown[])=>{
+  assert.ok(helpers.length<2,'only the two existing lock acquisitions are allowed');
+  const child=new EventEmitter(),stdin=new PassThrough(),stdout=new PassThrough();
+  const helper={child,stdin,stdout,ended:false,exit:()=>{
+   if(!helper.ended){helper.ended=true;child.emit('exit',0,null);}
+  }};
+  Object.assign(child,{stdin,stdout,kill:()=>{helper.exit();return true;}});
+  stdin.once('finish',helper.exit);
+  helpers.push(helper);
+  // Deliver the outer exit event before allowing the second acquisition to complete.
+  // This is a known loss in the real wrapper, not a timeout or an ordering assumption.
+  queueMicrotask(()=>{
+   if(helpers.length===2)helpers[0]!.exit();
+   stdout.write('LOCKED\n');
+  });
+  return child;
+ }) as typeof childProcess.spawn);
+ syncBuiltinESMExports();
+ try{
+  await assert.rejects(sessions.renameAlias('ihg','old','new'),{code:'BROWSER_ERROR'});
+  assert.equal(helpers.length,2);
+  assert.ok(helpers.every(helper=>helper.ended),'both helper lifetimes settled');
+  assert.deepEqual(fs.readFileSync(file),before);
+  assert.deepEqual(fs.readdirSync(directory),['.harness-profile.json'],'no pending marker remains');
+ }finally{
+  spawn.mock.restore();syncBuiltinESMExports();
+  for(const helper of helpers){helper.exit();helper.stdin.destroy();helper.stdout.destroy();}
+ }
 });
 
 test('unsafe markers refuse and a pinned selection refuses a changed alias',async t=>{
