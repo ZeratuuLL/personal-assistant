@@ -36,6 +36,31 @@ class Native:
     history_covered_through_turn: int | None = None
 
 
+@dataclass(frozen=True, repr=False)
+class NativeCLIInput:
+    """Logical input the CLI adapter encodes in its supported input format."""
+    message_id: str
+    text: str
+    history_instruction: str = ""
+
+
+@dataclass(frozen=True, repr=False)
+class NativeInputReceipt:
+    """The CLI's echo of the submitted top-level user message."""
+    message_id: str
+    session_id: str
+    text: str
+
+
+@dataclass(frozen=True, repr=False)
+class NativeObservation:
+    """One full top-level host frame, without transport or private reasoning."""
+    session_id: str
+    message_id: str
+    kind: str
+    blocks: tuple[dict, ...]
+
+
 @dataclass(frozen=True)
 class Final:
     """The runtime's own end-of-turn indication. Exactly one per turn is expected."""
@@ -419,6 +444,7 @@ class TurnContext:
     native_services: InvocationServices | None = field(default=None, repr=False)
     # Trusted app clock for this launch, separate from the user input.
     context_update: str = ""
+    native_input: NativeCLIInput | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -433,6 +459,7 @@ class Launch:
     # including Popen.poll(), which can reap the leader.
     drive: Callable[[Popen, str, Callable[[Text], None], "Cancellation"], Final] | None = field(
         default=None, repr=False, compare=False)
+    stdin: str | None = field(default=None, repr=False)
 
 
 # Reasons a description may give for a model catalog it could not read (``CatalogFailed``,
@@ -520,7 +547,7 @@ class Runtime(Protocol):
         one and never starts a fresh session for an existing conversation.
         """
 
-    def parse(self, line: str) -> list[Text | Native | Final]:
+    def parse(self, line: str) -> list[Text | Native | NativeInputReceipt | NativeObservation | Final]:
         """Meaning of one stdout line, without its newline."""
 
     def exit_error(self, exit_code: int, stderr: str) -> str:

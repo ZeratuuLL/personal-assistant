@@ -53,13 +53,14 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from subprocess import TimeoutExpired
 
-from . import assistant_mode, procs
+from . import assistant_mode, cli_history, procs
 from .api.usage import summarize
 from .context import (NativeHistoryUnavailable, admission_seal_for, build_context, can_continue_native_session,
                       history_digest, history_evidence, native_history, public_entry, public_history)
 from .runtimes.base import (RUNTIME_ERROR_CODES, AssistantMessage, Cancellation, Continuation, Final,
                             InvocationServices, Launch, ManagedCallbacks, ManagedRequest, Native, NativeCapture,
-                            NativeServices, Text, ToolCall, ToolResult, TurnContext, Usage)
+                            NativeInputReceipt, NativeObservation, NativeServices, Text, ToolCall, ToolResult,
+                            TurnContext, Usage)
 from .store import Store, open_turn
 
 STDERR_KEPT_CHARS = 65536
@@ -108,6 +109,11 @@ class _Turn:
         self.native: dict = {}
         self.native_pair: tuple[str, str] | None = None
         self.native_cli = False
+        self.cli_input = None
+        self.cli_receipt: NativeInputReceipt | None = None
+        self.cli_input_accepted = False
+        self.cli_input_refused = False
+        self.cli_observations: set[str] = set()
         self.native_tool_start = None
         self.native_tool_calls: set[str] = set()
         self.invocation_server = None
@@ -528,12 +534,23 @@ class Turns:
                     seal = self._append_admission_seal(turn, records, authority_seal)
                     if seal is not None:
                         records.append(seal)
+                if turn.cli_input_accepted and not turn.cli_input_refused:
+                    try:
+                        self.store.set_native(turn.conversation_id, turn.native, runtime=turn.meta["runtime"],
+                                              input_accepted_through_turn=turn.number)
+                        provisional = {"seq": records[-1]["seq"] + 1, "turn": turn.number, "type": "end", **ending}
+                        proof = cli_history.terminal_evidence(records, turn.number, provisional)
+                        if proof is not None:
+                            ending["native_cli_history"] = proof
+                    except (OSError, KeyError, TypeError, ValueError):
+                        print("Agent CLI history settlement unconfirmed.", file=sys.stderr)
                 ending["history_evidence"] = self._native_history_evidence(turn, ending, records, seal, witness_seq)
             elif self._before_native_entry(turn, records, cleanup_failed):
                 ending["pre_launch"] = True
                 provisional = {"seq": records[-1]["seq"] + 1, "turn": turn.number, "type": "end", **ending}
+                source = [row for row in records if row["turn"] == turn.number] if turn.native_cli else records
                 ending["history_evidence"] = history_evidence(
-                    [*records, provisional], turn=turn.number, source_id="native-preflight:" + turn.launch_id,
+                    [*source, provisional], turn=turn.number, source_id="native-preflight:" + turn.launch_id,
                     complete=True, segment_sequences=())
             else:
                 preflight = self._preflight_evidence(turn, ending, cleanup_failed)
@@ -675,6 +692,7 @@ class Turns:
         records = self.store.records(turn.conversation_id)
         snapshot = None
         prior = []
+        cli_plan = None
         if hasattr(runtime, "history_wire_format"):
             pair = (getattr(runtime, "provider", None), runtime.history_wire_format)
             if not all(isinstance(value, str) for value in pair) or pair not in NATIVE_HISTORY_PAIRS:
@@ -693,10 +711,15 @@ class Turns:
             delegated = False
             history = snapshot.public_history
         elif turn.native_cli:
-            prior = [entry for entry in public_history(records) if entry["turn"] < turn.number]
-            if prior or state["data"]:
-                # The ordinary adapter has no proof it can reconstruct this prefix.
-                raise NativeHistoryUnavailable()
+            try:
+                prior = public_history(records[:-1])
+                if meta["runtime"] == "claude-code-local":
+                    api_covered = self._cli_api_coverage(turn, records[:-1], prior)
+                    cli_plan = cli_history.plan_input(records, state["data"], api_covered=api_covered)
+                elif prior or state["data"]:
+                    raise NativeHistoryUnavailable()  # Codex exec exposes no exact input receipt.
+            except (KeyError, TypeError, ValueError) as error:
+                raise NativeHistoryUnavailable() from error
             delegated = False
             history = []
         else:
@@ -728,7 +751,8 @@ class Turns:
                               max((r["turn"] for r in records if r["type"] == "end"), default=0),
                               input_accepted_through_turn=state["input_accepted_through_turn"],
                               native_services=services, snapshot=snapshot,
-                              context_update=assistant_mode.context_update() if turn.native_cli else "")
+                              context_update=assistant_mode.context_update() if turn.native_cli else "",
+                              native_input=cli_plan.input if cli_plan else None)
         turn.native_context, turn.native = context, dict(state["data"])
         if hasattr(runtime, "launch"):
             launch_with = runtime.launch(meta["model"], meta["effort"], dict(state["data"]), context)
@@ -756,11 +780,16 @@ class Turns:
             launch["native_pair"] = {"provider": provider, "wire_format": wire_format}
         if turn.native_cli:
             launch["native_cli"] = True
+        if cli_plan:
+            launch["native_input"] = turn.cli_input = cli_history.prepared_input(
+                records, cli_plan, launch_with.stdin, context.context_update)
         if turn.scoped_invocations:
             launch["invocation_scope"] = turn.invocation_scope
         with turn.guard:
             if turn.stop:
                 return turn.stop, None
+            if cli_plan and self.store.records(turn.conversation_id) != records:
+                raise NativeHistoryUnavailable()
             proc = procs.spawn(argv, self.cwd, env)
             turn.proc = proc
             if drive is not None or turn.native_cli:
@@ -778,7 +807,7 @@ class Turns:
         if drive is not None:
             return self._drive_native_process(turn, proc, drive, text)
         if turn.native_cli:
-            return self._drive_ordinary_cli(turn, proc, runtime, context, text)
+            return self._drive_ordinary_cli(turn, proc, runtime, context, launch_with.stdin if cli_plan else text)
 
         stderr_tail: list[str] = []
         threads = [threading.Thread(target=_feed, args=(proc, text), daemon=True),
@@ -828,9 +857,15 @@ class Turns:
                             finals.append(item)
                         elif isinstance(item, Native):
                             self._native_event(turn, context, item)
+                        elif isinstance(item, NativeInputReceipt):
+                            self._native_cli_receipt(turn, context, item)
+                        elif isinstance(item, NativeObservation):
+                            self._native_cli_observation(turn, item)
                         else:
                             self._event(turn, item)
                 except Exception as failure:
+                    if isinstance(failure, NativeHistoryUnavailable):
+                        turn.cli_input_refused = True
                     error = failure
 
         def drain():
@@ -874,8 +909,38 @@ class Turns:
         if turn.drive_cleanup_failed:
             return turn.stop or "failed", None if turn.stop else "runtime_failed"
         stderr = pipes.stderr.decode("utf-8", errors="replace")
-        return _outcome(turn.stop, finals, proc.returncode,
-                        lambda: runtime.exit_error(proc.returncode, stderr))
+        outcome = _outcome(turn.stop, finals, proc.returncode, lambda: runtime.exit_error(proc.returncode, stderr))
+        if (outcome[0] == "completed" and turn.cli_input and turn.cli_input["mode"] != "fresh"
+                and not turn.cli_input_accepted):
+            raise NativeHistoryUnavailable()
+        return outcome
+
+    def _cli_api_coverage(self, turn: _Turn, records: list[dict], prior: list[dict]) -> set[int]:
+        """Use existing provider-owned validation for a public-only API handoff."""
+        from .api import wire
+        from .api.transport import ProviderError
+
+        covered = set()
+        private = {r.get("source_turn", r["turn"]) for r in records if r["type"] == "private_segment"}
+        for provider in ("anthropic", "openai"):
+            candidates = {r["turn"] for r in records if r["type"] == "user"
+                          and r.get("runtime") == f"{provider}-api"} - private
+            if not candidates:
+                continue
+            state = self.store.continuation(turn.conversation_id, provider)
+            if not isinstance(state, dict):
+                continue
+            available = {"text", "tool_use"} if provider == "anthropic" else {"message", "function_call"}
+            try:
+                validated = wire.validate_source(provider, prior, state)
+                blocks = [block for response in state["responses"] for block in response["output"]]
+                if (all(block["type"] in available and not block.get("citations") for block in blocks)
+                        and not any(content.get("annotations") for block in blocks if block["type"] == "message"
+                                    for content in block["content"])):
+                    covered.update(candidates.intersection(validated["covered_turns"]))
+            except (KeyError, TypeError, ValueError, ProviderError):
+                continue
+        return covered
 
     def _drive_native_process(self, turn: _Turn, proc, drive, text: str) -> tuple[str, str | None]:
         invalid_event = False
@@ -1192,6 +1257,42 @@ class Turns:
                                   through_turn=covered,
                                   input_accepted_through_turn=context.turn if item.input_accepted else None)
             turn.native = native
+            self._accept_cli_receipt(turn)
+
+    def _native_cli_receipt(self, turn: _Turn, context: TurnContext, item: NativeInputReceipt) -> None:
+        with turn.guard:
+            planned = context.native_input
+            if (turn.settled or turn.driver_done or turn.native_context is not context or not turn.launch_acknowledged
+                    or turn.cli_input is None or planned is None or turn.cli_receipt is not None
+                    or type(item.session_id) is not str or not item.session_id or type(item.message_id) is not str
+                    or type(item.text) is not str
+                    or item.message_id != planned.message_id or item.text != planned.text):
+                raise NativeHistoryUnavailable()
+            turn.cli_receipt = item
+            self._accept_cli_receipt(turn)
+
+    def _accept_cli_receipt(self, turn: _Turn) -> None:
+        """Commit a matching echo only once the same launch has identified its native session."""
+        item, session = turn.cli_receipt, turn.native.get("session_id")
+        if item is None or session is None or turn.cli_input_accepted:
+            return
+        if session != item.session_id:
+            raise NativeHistoryUnavailable()
+        self.store.append(turn.conversation_id, turn.number, "native_cli_input_accepted",
+                          launch_id=turn.launch_id, scope=turn.invocation_scope,
+                          session_id=session, message_id=item.message_id, wire_digest=turn.cli_input["wire_digest"])
+        turn.cli_input_accepted = True
+
+    def _native_cli_observation(self, turn: _Turn, item: NativeObservation) -> None:
+        with turn.guard:
+            if (turn.settled or turn.driver_done or not turn.launch_acknowledged or turn.cli_input is None
+                    or item.session_id != turn.native.get("session_id")
+                    or item.message_id in turn.cli_observations):
+                raise NativeHistoryUnavailable()
+            fields = cli_history.observation_fields(item)
+            self.store.append(turn.conversation_id, turn.number, "native_cli_observation",
+                              launch_id=turn.launch_id, **fields)
+            turn.cli_observations.add(item.message_id)
 
     def _on_child(self, turn: _Turn, child: dict) -> None:
         """Durably own a still-blocked utility before its launch barrier releases."""

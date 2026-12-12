@@ -1,4 +1,5 @@
 """Provider-bound runner fixtures and conservative native history handoff checks."""
+import copy
 import json
 import os
 import signal
@@ -9,12 +10,13 @@ from unittest.mock import Mock, patch
 
 from packages.agent.tests.kit import REPO, Workspace, wait_until
 from packages.agent.tests.test_api_loop import RUNTIMES, Scripted, reply
-from packages.agent import procs, runtimes
-from packages.agent.context import admission_seal_for, public_history
+from packages.agent import cli_history, procs, runtimes
+from packages.agent.context import NativeHistoryUnavailable, admission_seal_for, public_history
 from packages.agent.credentials import ApiKey, ApiKeyRequired
 from packages.agent.model_catalog import Catalogs
 from packages.agent.runner import Turns, recover
-from packages.agent.runtimes.base import Final, InvocationServices, Launch, Native, Text
+from packages.agent.runtimes.base import (Final, InvocationServices, Launch, Native, NativeInputReceipt,
+                                         NativeObservation, Text)
 from packages.agent.store import Store, messages
 from packages.agent.server import Server
 from packages.domain_api import execute
@@ -197,19 +199,12 @@ class OrdinaryCLITests(BindingCase):
     def test_normal_app_claude_launch_uses_mcp_for_the_first_weather_call(self):
         runtime = runtimes.get("claude-code-local")
         conversation = self.store.create("claude-code-local", "synthetic-model", "high")["id"]
-        turns = self.turns(runtimes.get)
         # Only the vendor CLI, its model catalog answer, and the weather utility
         # are fixtures. The app resolver, turn driver, MCP and ledger are real.
         self.executable("claude", SCRIPTED_CLAUDE)
         self.executable("weather", 'import json, sys\n'
                         'assert sys.argv[1:] == ["search", "Fixture City"]\n'
                         'print(json.dumps({"locations": [{"name": "Fixture City"}]}))\n')
-        server = Server(0, self.store, turns)
-        worker = threading.Thread(target=server.serve_forever, daemon=True)
-        worker.start()
-        self.addCleanup(worker.join)
-        self.addCleanup(server.server_close)
-        self.addCleanup(server.shutdown)
         launch_utility = execute.start
         utility_calls = []
 
@@ -224,29 +219,38 @@ class OrdinaryCLITests(BindingCase):
         with (patch.dict(os.environ, environment),
               patch.object(runtime, "_expected_model", return_value="synthetic-model"),
               patch.object(execute, "start", side_effect=weather_only),
-              patch("packages.agent.runner.assistant_mode.context_update", return_value=CLI_CLOCK),
-              httpx.Client(base_url=f"http://127.0.0.1:{server.server_port}", trust_env=False, timeout=15) as http):
-            url = f"/v1/conversations/{conversation}/turns"
-            response = http.post(url, json={"text": CLI_QUESTION})
+              patch("packages.agent.runner.assistant_mode.context_update", side_effect=[CLI_CLOCK, CLI_RESUME_CLOCK])):
+            response = self.send_cli_turn(conversation, CLI_QUESTION)
             self.assertEqual(response.status_code, 200)
             first = self.store.records(conversation)
             self.assertIn("event: turn_completed", response.text, first)
-            response = http.post(url, json={"text": "follow up"})
-            self.assertIn('"error_code": "session_unavailable"', response.text)
+            self.store = Store(self.ws.home)
+            response = self.send_cli_turn(conversation, "follow up")
+            self.assertIn("event: turn_completed", response.text)
         self.assertEqual(len(utility_calls), 1)
-        self.assertEqual([r["turn"] for r in self.store.records(conversation) if r["type"] == "launch"], [1])
+        saved = self.store.records(conversation)
+        launches = [r for r in saved if r["type"] == "launch"]
+        self.assertEqual([r["turn"] for r in launches], [1, 2])
+        self.assertEqual([r["native_input"]["mode"] for r in launches], ["fresh", "resume"])
+        self.assertEqual([r["native_input"]["clock"] for r in launches], [CLI_CLOCK, CLI_RESUME_CLOCK])
+        self.assertFalse(any(r["turn"] == 2 and r["type"] == "tool_call" for r in saved))
         launch = next(r for r in first if r["type"] == "launch")
         self.assertIs(launch["native_cli"], True)
         self.assertNotIn("native_pair", launch)
         self.assertEqual(launch["argv"][0], str(self.ws.bin / "claude"))
         self.assertEqual(self.store.native_state(conversation, runtime.name), {
-            "data": {"session_id": "scripted-cli"}, "through_turn": 0, "input_accepted_through_turn": 0})
+            "data": {"session_id": "scripted-cli"}, "through_turn": 0, "input_accepted_through_turn": 2})
         history = public_history(first)
         self.assertEqual([e["type"] for e in history], [
-            "user", "tool_call", "tool_result", "tool_call", "tool_result", "assistant", "turn_end"])
-        self.assertEqual(history[1]["arguments"], {"operation": "search", "query": "Fixture City"})
-        self.assertEqual(history[2]["result"]["data"]["locations"], [{"name": "Fixture City"}])
-        self.assertEqual(history[1]["call_id"], history[2]["call_id"])
+            "user", "native_tool_attempt", "native_tool_result", "tool_call", "tool_result",
+            "tool_call", "tool_result", "assistant", "turn_end"])
+        self.assertEqual(history[1]["name"], "weather")
+        self.assertEqual(history[2]["content"], "No such tool: weather")
+        self.assertIs(history[2]["is_error"], True)
+        self.assertFalse(any(r.get("call_id") == history[1]["call_id"] for r in first))
+        self.assertEqual(history[3]["arguments"], {"operation": "search", "query": "Fixture City"})
+        self.assertEqual(history[4]["result"]["data"]["locations"], [{"name": "Fixture City"}])
+        self.assertEqual(history[3]["call_id"], history[4]["call_id"])
         self.assertEqual(history[-2]["text"], "A match for Fixture City.\n\n")
         self.assertTrue(all(launch["seq"] < r["seq"] for r in first
                             if r["type"] in ("tool_call", "tool_result", "native_cli_text")))
@@ -256,9 +260,25 @@ class OrdinaryCLITests(BindingCase):
         self.assertIsNone(admission_seal_for(changed, 1, ordinary_cli=True))
         self.assertIsNone(admission_seal_for(first, 1))
         self.assertIs(first[-1]["history_evidence"]["complete"], False)
+        self.assertIsNotNone(cli_history.validated_terminal(first, first[-1]))
+        self.assertIsNotNone(cli_history.validated_terminal(saved, saved[-1]))
         self.assertFalse(any(r["type"] == "private_segment" for r in first))
         self.assertTrue(all(not procs.owned(r["child"]) for r in first if "child" in r))
         self.assertFalse(list((self.store.root / "turns").glob("*.mcp.json")))
+
+    def send_cli_turn(self, conversation, text):
+        turns = self.turns(runtimes.get)
+        with Server(0, self.store, turns) as server:
+            worker = threading.Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            try:
+                with httpx.Client(base_url=f"http://127.0.0.1:{server.server_port}",
+                                  trust_env=False, timeout=15) as http:
+                    return http.post(f"/v1/conversations/{conversation}/turns", json={"text": text})
+            finally:
+                server.shutdown()
+                worker.join()
+                turns.shutdown()
 
     def executable(self, name, script):
         path = self.ws.bin / name
@@ -424,23 +444,251 @@ else:
                 pass
 
 
+class ReceiptFixture(NativeFixture):
+    """Separate ordinary child checks exact logical context before producing an echo."""
+    name = "claude-code-local"
+
+    def __init__(self, expected, *, fault=None):
+        super().__init__([])
+        self.expected, self.fault = expected, fault
+
+    def launch(self, model, effort, native, context):
+        self.contexts.append(context)
+        plan = context.native_input
+        request = {"type": "user", "uuid": plan.message_id, "session_id": native.get("session_id", ""),
+                   "parent_tool_use_id": None, "message": {"role": "user", "content": plan.text}}
+        if self.fault == "changed_stdin":
+            request["message"]["content"] = "different"
+        child = f"""
+import json, sys, time
+message = json.loads(sys.stdin.read())
+assert message['message']['content'] == {self.expected!r}
+session = message['session_id'] or 'scripted-receipt'
+def emit(event):
+    print(json.dumps(event), flush=True)
+echo = {{'receipt': message['uuid'], 'session': session, 'text': message['message']['content']}}
+if {self.fault == "foreign"!r}:
+    echo['session'] = 'foreign-session'
+if {self.fault == "changed"!r}:
+    echo['text'] = 'different'
+if {self.fault != "missing"!r}:
+    emit(echo)  # Exercise the case where the echo precedes init.
+emit({{'native': {{'session_id': session}}}})
+if {self.fault == "duplicate"!r}:
+    emit(echo)
+if {self.fault in ("native_rejected", "wrong_tool_result")!r}:
+    registered = {self.fault == "wrong_tool_result"!r}
+    name = 'mcp__pa__expand_skill_details' if registered else 'weather'
+    tool_args = {{'name': 'weather'}} if registered else {{'operation': 'search', 'query': 'Fixture City'}}
+    emit({{'observed': session, 'frame_id': 'native-call', 'kind': 'assistant',
+           'blocks': [{{'type': 'tool_use', 'id': 'attempt', 'name': name, 'input': tool_args}}]}})
+    if registered:
+        from packages.domain_api.invocation_channel import Client
+        assert Client.from_environment().begin('expand_skill_details', tool_args, 'attempt').wait()
+    emit({{'observed': session, 'frame_id': 'native-result', 'kind': 'tool_results',
+           'blocks': [{{'type': 'tool_result', 'tool_use_id': 'attempt',
+                       'content': 'different result' if registered else 'No such tool: weather',
+                       'is_error': not registered}}]}})
+emit({{'text': 'native answer' + ('' if {self.fault == "partial"!r} else '\\n\\n')}})
+if {self.fault == "partial"!r}:
+    time.sleep(15)
+else:
+    blocks = [{{'type': 'thinking'}}] if {self.fault == "opaque"!r} else []
+    emit({{'observed': session, 'frame_id': 'assistant-source', 'kind': 'assistant',
+           'blocks': blocks + [{{'type': 'text', 'text': 'native answer'}}]}})
+    emit({{'final': True}})
+"""
+        return Launch(["-c", child], stdin=json.dumps(request, ensure_ascii=False) + "\n")
+
+    def parse(self, line):
+        frame = json.loads(line)
+        if "receipt" in frame:
+            return [NativeInputReceipt(frame["receipt"], frame["session"], frame["text"])]
+        if "observed" in frame:
+            return [NativeObservation(frame["observed"], frame["frame_id"], frame["kind"],
+                                      tuple(frame["blocks"]))]
+        return super().parse(line)
+
+
+class CLIReceiptTests(BindingCase):
+    def bootstrap(self, *, fault=None):
+        api = self.runtime(RUNTIMES[0], reply("openai", ["already said"]))
+        conversation = self.create(api)
+        turns = self.turns(lambda _: api)
+        self.assertEqual(self.finish(turns.start(conversation, "earlier question"))[-1][0], "turn_completed")
+        self.store.set_settings(conversation, "fixture", "high", runtime=ReceiptFixture.name)
+        text = "new question\nwith a separate line"
+        previous = [
+            {"turn": 1, "type": "user", "text": "earlier question"},
+            {"turn": 1, "type": "assistant", "text": "already said"},
+            {"turn": 1, "type": "turn_end", "status": "completed"},
+        ]
+        expected = {"version": 1, "history": previous, "current_user": {"turn": 2, "type": "user", "text": text}}
+        runtime = ReceiptFixture(json.dumps(expected, ensure_ascii=False, separators=(",", ":")), fault=fault)
+        return conversation, self.turns(lambda _: runtime), runtime, text
+
+    def test_api_public_history_bootstraps_and_reopens_a_claude_session(self):
+        conversation, turns, runtime, text = self.bootstrap()
+        self.assertEqual(self.finish(turns.start(conversation, text))[-1][0], "turn_completed")
+        records = self.store.records(conversation)
+        self.assertTrue(runtime.contexts[0].native_input.history_instruction)
+        self.assertIsNotNone(cli_history.validated_terminal(records, records[-1]))
+        reopened = ReceiptFixture("remember the old messages?")
+        self.assertEqual(self.finish(self.turns(lambda _: reopened).start(
+            conversation, "remember the old messages?"))[-1][0], "turn_completed")
+        self.assertEqual(reopened.contexts[0].native_input.history_instruction, "")
+        self.assertEqual(self.store.native_state(conversation, runtime.name)["data"],
+                         {"session_id": "scripted-receipt"})
+
+    def test_unverified_echo_or_adapted_input_refuses_handoff(self):
+        for fault in ("missing", "foreign", "duplicate", "changed", "changed_stdin"):
+            with self.subTest(fault=fault):
+                conversation, turns, runtime, text = self.bootstrap(fault=fault)
+                events = self.finish(turns.start(conversation, text))
+                self.assertEqual(events[-1][1]["error_code"], "session_unavailable")
+                records = self.store.records(conversation)
+                self.assertNotIn("native_cli_history", records[-1])
+                self.assertNotEqual(self.store.native_state(conversation, runtime.name)[
+                    "input_accepted_through_turn"], 2)
+                if fault == "changed_stdin":
+                    self.assertFalse(any(r["turn"] == 2 and r["type"] == "launch" for r in records))
+
+    def test_history_source_mutation_cannot_reuse_the_accepted_session(self):
+        runtime = ReceiptFixture("first")
+        conversation = self.store.create(runtime.name, "fixture", "high")["id"]
+        self.assertEqual(self.finish(self.turns(lambda _: runtime).start(conversation, "first"))[-1][0],
+                         "turn_completed")
+        records = self.store.records(conversation)
+        current = {"seq": records[-1]["seq"] + 1, "turn": 2, "type": "user", "text": "next"}
+        state = self.store.native_state(conversation, runtime.name)["data"]
+        self.assertEqual(cli_history.plan_input([*records, current], state).input.text, "next")
+        changed = copy.deepcopy(records)
+        changed[0]["text"] = "not what the process received"
+        for prefix in (changed, list(reversed(records)), records[1:]):
+            with self.assertRaises(NativeHistoryUnavailable):
+                cli_history.plan_input([*prefix, current], state)
+
+    def test_native_opaque_state_stays_with_its_verified_session(self):
+        runtime = ReceiptFixture("first", fault="opaque")
+        conversation = self.store.create(runtime.name, "fixture", "high")["id"]
+        self.assertEqual(self.finish(self.turns(lambda _: runtime).start(conversation, "first"))[-1][0],
+                         "turn_completed")
+        records = self.store.records(conversation)
+        self.assertIs(cli_history.validated_terminal(records, records[-1])["opaque"], True)
+        current = {"seq": records[-1]["seq"] + 1, "turn": 2, "type": "user", "text": "next"}
+        with self.assertRaises(NativeHistoryUnavailable):
+            cli_history.plan_input([*records, current], {})
+        native = self.store.native_state(conversation, runtime.name)["data"]
+        self.assertEqual(cli_history.plan_input([*records, current], native).input.text, "next")
+
+    def test_uncertain_effect_is_context_for_the_new_session_without_another_execution(self):
+        arguments = {"operation": "create_event", "title": "Once"}
+        result = {"status": "error", "error": "unknown_error", "uncertain": True, "created_id": "maybe"}
+        registry = Mock()
+        registry.begin.return_value.wait.return_value = result
+        api = self.runtime(RUNTIMES[0], reply("openai", [("write", "calendar_write", arguments)]),
+                           reply("openai", ["Outcome is uncertain."]), registry=registry)
+        conversation = self.create(api)
+        self.assertEqual(self.finish(self.turns(lambda _: api).start(conversation, "make one"))[-1][0],
+                         "turn_completed")
+        prior = [
+            {"turn": 1, "type": "user", "text": "make one"},
+            {"turn": 1, "type": "tool_call", "call_id": "write", "name": "calendar_write", "arguments": arguments},
+            {"turn": 1, "type": "tool_result", "call_id": "write", "result": result, "outcome": "uncertain"},
+            {"turn": 1, "type": "assistant", "text": "Outcome is uncertain."},
+            {"turn": 1, "type": "turn_end", "status": "completed"},
+        ]
+        current = {"turn": 2, "type": "user", "text": "what happened?"}
+        self.store.set_settings(conversation, "fixture", "high", runtime=ReceiptFixture.name)
+        runtime = ReceiptFixture(json.dumps({"version": 1, "history": prior, "current_user": current},
+                                            ensure_ascii=False, separators=(",", ":")))
+        self.assertEqual(self.finish(self.turns(lambda _: runtime).start(conversation, current["text"]))[-1][0],
+                         "turn_completed")
+        self.assertEqual(registry.begin.call_count, 1)
+        self.assertEqual(len([r for r in self.store.records(conversation) if r["type"] == "tool_call"]), 1)
+
+    def test_cli_rejections_are_observations_and_mismatches_keep_actual_tool_results(self):
+        for fault in ("native_rejected", "wrong_tool_result"):
+            with self.subTest(fault=fault):
+                runtime = ReceiptFixture("first", fault=fault)
+                conversation = self.store.create(runtime.name, "fixture", "high")["id"]
+                self.assertEqual(self.finish(self.turns(lambda _: runtime).start(conversation, "first"))[-1][0],
+                                 "turn_completed")
+                records = self.store.records(conversation)
+                history = public_history(records)
+                observation = next(entry for entry in history if entry["type"] == "native_tool_result")
+                actual = [entry for entry in history if entry["type"] == "tool_result"]
+                if fault == "native_rejected":
+                    self.assertTrue(observation["is_error"])
+                    self.assertEqual(next(entry["name"] for entry in history
+                                          if entry["type"] == "native_tool_attempt"), "weather")
+                    self.assertEqual(actual, [])
+                    self.assertIsNotNone(cli_history.validated_terminal(records, records[-1]))
+                else:
+                    self.assertEqual(observation["content"], "different result")
+                    self.assertEqual(actual[0]["outcome"], "completed")
+                    self.assertIn("weather", actual[0]["result"].lower())
+                    self.assertIsNone(cli_history.validated_terminal(records, records[-1]))
+
+    def test_interrupted_cli_keeps_visible_text_and_input_receipt_without_claiming_history(self):
+        runtime = ReceiptFixture("first", fault="partial")
+        conversation = self.store.create(runtime.name, "fixture", "high")["id"]
+        turns = self.turns(lambda _: runtime)
+        stream = turns.start(conversation, "first")
+        self.assertEqual(stream.get(timeout=5)[0], "turn_started")
+        self.assertEqual(stream.get(timeout=5)[0], "text")
+        self.assertTrue(turns.cancel(conversation))
+        self.assertEqual(self.finish(stream)[-1][0], "turn_cancelled")
+        records = self.store.records(conversation)
+        self.assertTrue(any(r["type"] == "native_cli_input_accepted" for r in records))
+        self.assertEqual(next(r["text"] for r in public_history(records) if r["type"] == "assistant"), "native answer")
+        self.assertNotIn("native_cli_history", records[-1])
+        self.assertEqual(self.finish(turns.start(conversation, "follow up"))[-1][1]["error_code"],
+                         "session_unavailable")
+        self.assertEqual(len(runtime.contexts), 1)
+
+
 CLI_CLOCK = "Current date and time (UTC): 2026-12-12T19:00:00Z\n"
+CLI_RESUME_CLOCK = "Current date and time (UTC): 2026-12-13T19:00:00Z\n"
 CLI_QUESTION = "Weather for Fixture City?\nUse the place I named."
 SCRIPTED_CLAUDE = f"""
-import json, os, sys
+import json, os, sys, uuid
 from pathlib import Path
 import anyio
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-assert sys.stdin.read() == {CLI_QUESTION!r}
 arguments = sys.argv[1:]
-assert {CLI_CLOCK.rstrip()!r} in arguments[arguments.index('--system-prompt') + 1]
+request = json.loads(sys.stdin.read())
+question = request['message']['content']
+resuming = '--resume' in arguments
+assert question == ('follow up' if resuming else {CLI_QUESTION!r})
+if resuming:
+    assert arguments[arguments.index('--resume') + 1] == request['session_id'] == 'scripted-cli'
+assert '--replay-user-messages' in arguments
+clock = {CLI_RESUME_CLOCK.rstrip()!r} if resuming else {CLI_CLOCK.rstrip()!r}
+assert clock in arguments[arguments.index('--system-prompt') + 1]
 config = json.loads(Path(arguments[arguments.index('--mcp-config') + 1]).read_text())
 assert tuple(config['mcpServers']) == ('pa',)
 server = config['mcpServers']['pa']
 assert server['args'] == ['--require-invocation-channel', '--app-discovery']
 print(json.dumps({{'type': 'system', 'subtype': 'init', 'session_id': 'scripted-cli'}}), flush=True)
+print(json.dumps({{**request, 'session_id': 'scripted-cli', 'isReplay': True}}), flush=True)
+
+def frame(kind, blocks):
+    identity = str(uuid.uuid4())
+    print(json.dumps({{'type': kind, 'session_id': 'scripted-cli', 'uuid': identity,
+                       'parent_tool_use_id': None, 'message': {{'id': identity, 'role': kind,
+                       'content': blocks}}}}), flush=True)
+
+def use(identity, name, arguments):
+    frame('assistant', [{{'type': 'tool_use', 'id': identity, 'name': name, 'input': arguments}}])
+
+def result(identity, content, *, error=False):
+    block = {{'type': 'tool_result', 'tool_use_id': identity, 'content': content}}
+    if error:
+        block['is_error'] = True
+    frame('user', [block])
 
 async def run():
     parameters = StdioServerParameters(command=server['command'], args=server['args'],
@@ -449,19 +697,27 @@ async def run():
         async with stdio_client(parameters) as (read, write):
             async with ClientSession(read, write) as session:
                 await session.initialize()
+                if resuming:
+                    assert 'weather' in {{tool.name for tool in (await session.list_tools()).tools}}
+                    return
                 assert 'weather' not in {{tool.name for tool in (await session.list_tools()).tools}}
-                request = {{'operation': 'search', 'query': 'Fixture City'}}
-                answer = await session.call_tool('weather', request, meta={{'claudecode/toolUseId': 'weather-call'}})
+                arguments = {{'operation': 'search', 'query': 'Fixture City'}}
+                use('unknown-call', 'weather', arguments)
+                result('unknown-call', 'No such tool: weather', error=True)
+                use('weather-call', 'mcp__pa__weather', arguments)
+                answer = await session.call_tool('weather', arguments, meta={{'claudecode/toolUseId': 'weather-call'}})
                 assert not answer.isError
                 assert json.loads(answer.content[0].text)['data']['locations'] == [{{'name': 'Fixture City'}}]
+                result('weather-call', [{{'type': 'text', 'text': answer.content[0].text}}])
+                use('weather-skill', 'mcp__pa__expand_skill_details', {{'name': 'weather'}})
                 loaded = await session.call_tool('expand_skill_details', {{'name': 'weather'}},
                                                  meta={{'claudecode/toolUseId': 'weather-skill'}})
                 assert not loaded.isError
+                result('weather-skill', [{{'type': 'text', 'text': loaded.content[0].text}}])
                 assert 'weather' in {{tool.name for tool in (await session.list_tools()).tools}}
 
 anyio.run(run)
-print(json.dumps({{'type': 'assistant', 'message': {{'id': 'one', 'content': [
-    {{'type': 'text', 'text': 'A match for Fixture City.'}}]}}}}), flush=True)
+frame('assistant', [{{'type': 'text', 'text': 'Still here.' if resuming else 'A match for Fixture City.'}}])
 print(json.dumps({{'type': 'result', 'subtype': 'success', 'is_error': False,
                   'terminal_reason': 'completed'}}), flush=True)
 """
