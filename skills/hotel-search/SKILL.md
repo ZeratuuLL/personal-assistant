@@ -18,9 +18,11 @@ inventing a missing rate.
 Expedia supports cash hotel searches with booking links; it does not support
 the chain sources' details, room-rate or points operations. The tool does not book.
 
-For Expedia, show a full-stay price only when a positive inclusive stay total
-is returned. Otherwise preserve the booking link and report the price as
-unavailable. Do not substitute a different total or a nightly amount.
+For each Expedia hotel you list, include its supplied booking link in the
+answer. Copy the entire URL unchanged, including all query parameters.
+Show a full-stay price only when a positive inclusive stay total is returned.
+Otherwise report the price as unavailable and still include the link.
+Do not substitute a different total or a nightly amount.
 
 Expedia supports a hotel-name substring filter, not brand filtering. Radius
 requests must be whole kilometres from 1 to 200; mile or fractional values that
