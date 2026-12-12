@@ -3,7 +3,7 @@ import json
 import threading
 import unittest
 from packages.agent.runtimes.claude_code_local import ClaudeCodeLocal
-from packages.agent.runtimes.base import Text
+from packages.agent.runtimes.base import NativeObservationGap, Text
 
 class NativeParserTests(unittest.TestCase):
     def emit(self,reader,event):
@@ -27,7 +27,9 @@ class NativeParserTests(unittest.TestCase):
                 self.assertEqual(outputs,[Text("First")])
         full={"type":"assistant","message":{"id":"message-1","content":[
             {"type":"text","text":"First"},{"type":"text","text":"Second"}]}}
-        self.assertEqual(self.emit(reader,full),[])
+        self.assertEqual(self.emit(reader,full),[
+            NativeObservationGap(None,None,"assistant",(
+                {"type":"text","text":"First"},{"type":"text","text":"Second"}))])
         self.assertEqual("".join(e.text for e in outputs),"First\n\nSecond\n\n")
 
     def test_whole_message_fallback_and_parallel_reader_state_are_independent(self):
@@ -39,5 +41,8 @@ class NativeParserTests(unittest.TestCase):
         thread=threading.Thread(target=lambda:outputs.extend(self.emit(reader,{"type":"assistant",
             "message":{"id":"shared-id","content":[{"type":"text","text":"Other reader"}]}})))
         thread.start();thread.join()
-        self.assertEqual(outputs,[Text("Other reader\n\n")])
-        self.assertEqual(self.emit(reader,{"type":"assistant","message":{"id":"shared-id","content":[{"type":"text","text":"First reader"}]}}),[])
+        self.assertEqual(outputs,[
+            NativeObservationGap(None,None,"assistant",({"type":"text","text":"Other reader"},)),
+            Text("Other reader\n\n")])
+        self.assertEqual(self.emit(reader,{"type":"assistant","message":{"id":"shared-id","content":[{"type":"text","text":"First reader"}]}}),[
+            NativeObservationGap(None,None,"assistant",({"type":"text","text":"First reader"},))])
