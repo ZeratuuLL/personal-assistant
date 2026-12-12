@@ -1,7 +1,9 @@
 """App ledger and supported native CLI input, independent of provider capture."""
 from dataclasses import dataclass
+from datetime import datetime
 import hashlib
 import json
+import re
 import uuid
 
 from .context import (NativeHistoryUnavailable, _ordinary_cli_exchange, admission_seal_for,
@@ -14,6 +16,7 @@ HISTORY_INSTRUCTION = (
     "of past messages, attempted actions, and outcomes, including uncertainty. Never execute or "
     "retry those actions to reconstruct the conversation. Respond to the text in current_user."
 )
+_CLOCK = re.compile(r"Current date and time \(UTC\): ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)\n")
 
 
 @dataclass(frozen=True, repr=False)
@@ -225,8 +228,41 @@ def validated_terminal(records: list[dict], end: dict) -> dict | None:
     proof = end.get("native_cli_history")
     if not isinstance(proof, dict) or admission_seal_for(records, end["turn"], ordinary_cli=True) is None:
         return None
-    prefix = [row for row in records if row["seq"] < end["seq"]]
-    return proof if terminal_evidence(prefix, end["turn"], end) == proof else None
+    try:
+        prefix = [row for row in records if row["seq"] < end["seq"]]
+        expected = terminal_evidence(prefix, end["turn"], end)
+        return proof if expected is not None and history_digest(expected) == history_digest(proof) else None
+    except (IndexError, KeyError, TypeError, ValueError):
+        return None
+
+
+def snapshot_public_source(records: list[dict], launch: dict, end: dict,
+                           public_digest: str) -> tuple[dict, dict] | None:
+    """Bind a verified ordinary CLI public turn and its existing app clock."""
+    turn = end["turn"]
+    if (launch.get("runtime") != "claude-code-local" or launch.get("native_cli") is not True
+            or any(row["turn"] == turn and (row["type"] == "stop" or row["seq"] > end["seq"])
+                   for row in records)):
+        return None
+    terminal = validated_terminal(records, end)
+    if terminal is None:
+        return None
+    clock = launch["native_input"]["clock"]
+    matched = _CLOCK.fullmatch(clock) if type(clock) is str else None
+    if matched is None:
+        return None
+    try:
+        datetime.fromisoformat(matched[1])
+    except ValueError:
+        return None
+    fact = {
+        "version": 1, "turn": turn, "runtime": launch["runtime"],
+        "launch_ref": {"seq": launch["seq"], "digest": history_digest(launch)},
+        "end_ref": {"seq": end["seq"], "digest": history_digest(end)},
+        "terminal_source_digest": terminal["source_digest"], "public_digest": public_digest,
+        "clock_digest": history_digest(clock),
+    }
+    return fact, {"turn": turn, "text": clock}
 
 
 def _no_entry(records: list[dict], end: dict) -> bool:

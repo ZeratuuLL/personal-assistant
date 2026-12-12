@@ -74,7 +74,7 @@ def history_input(provider, history):
         kind = entry["type"]
         if kind in ("user", "assistant"):
             item = {"role": kind, "content": entry["text"]}
-        elif kind in ("turn_end", "assistant_observation"):
+        elif kind in ("turn_end", "assistant_observation", "native_tool_attempt", "native_tool_result"):
             # Engine-owned history data, not an actual user submission or reply.
             item = {"role": "user", "content": encoded(entry)}
         elif provider == "openai":
@@ -183,6 +183,7 @@ def snapshot_context(snapshot, history, *, provider, continuation):
     native_starts = {entry["turn"] for entry in snapshot.source_records if entry["type"] == "native_tool_start"}
     allowed = {f"continuation:{origin}:source_not_established" for origin in sources}
     allowed.update(f"turn:{turn}:capture_evidence_missing" for turn in covered - native_starts)
+    allowed.update(f"turn:{turn}:capture_incomplete" for turn in _cli_public_turns(snapshot, history))
     if any(issue not in allowed for issue in snapshot.issues):
         _unavailable()
     selected = snapshot.source_continuations.get(provider)
@@ -195,6 +196,59 @@ def snapshot_context(snapshot, history, *, provider, continuation):
         # silently present public text while dropping a required signed block.
         _unavailable()
     return snapshot.owned_context_updates
+
+
+def _cli_public_turns(snapshot, history):
+    """Consume Store-validated CLI facts, without promoting snapshot completeness.
+
+    The producer alone validates the native receipt, observations and terminal
+    seal against raw records. Here each fact must still bind the exact selected
+    source references, ordered public history and original owned clock.
+    """
+    try:
+        facts = getattr(snapshot, "cli_public_sources", [])
+        if not isinstance(facts, list):
+            _unavailable()
+        if not facts:
+            return set()
+        if history_digest(json.loads(snapshot.payload)) != snapshot.digest:
+            _unavailable()
+        fields = {"version", "turn", "runtime", "launch_ref", "end_ref",
+                  "terminal_source_digest", "public_digest", "clock_digest"}
+        turns = set()
+        for fact in facts:
+            if (not isinstance(fact, dict) or set(fact) != fields
+                    or type(fact["version"]) is not int or fact["version"] != 1
+                    or type(fact["turn"]) is not int or not 0 < fact["turn"] <= snapshot.history_through_turn
+                    or fact["turn"] in turns or fact["runtime"] != "claude-code-local"):
+                _unavailable()
+            turn = fact["turn"]
+            for key in ("terminal_source_digest", "public_digest", "clock_digest"):
+                value = fact[key]
+                if (not isinstance(value, str) or len(value) != 64
+                        or any(c not in "0123456789abcdef" for c in value)):
+                    _unavailable()
+            for key, kind in (("launch_ref", "launch"), ("end_ref", "end")):
+                ref = fact[key]
+                if (not isinstance(ref, dict) or set(ref) != {"seq", "digest"}
+                        or type(ref["seq"]) is not int):
+                    _unavailable()
+                matches = [entry for entry in snapshot.source_records
+                           if entry["turn"] == turn and entry["type"] == kind]
+                if (len(matches) != 1 or ref != {k: matches[0][k] for k in ("seq", "digest")}):
+                    _unavailable()
+            selected = [entry for entry in history if entry.get("turn") == turn]
+            clocks = [entry for entry in snapshot.owned_context_updates if entry["turn"] == turn]
+            if (fact["launch_ref"]["seq"] >= fact["end_ref"]["seq"] or not selected
+                    or history_digest(selected) != fact["public_digest"]
+                    or history_digest([entry for entry in snapshot.public_history if entry["turn"] == turn])
+                    != fact["public_digest"]
+                    or len(clocks) != 1 or history_digest(clocks[0]["text"]) != fact["clock_digest"]):
+                _unavailable()
+            turns.add(turn)
+        return turns
+    except (KeyError, TypeError, ValueError, AttributeError):
+        _unavailable()
 
 
 def initial(provider, history, continuation, *, target, bootstrap, turn, context_update,

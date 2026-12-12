@@ -11,7 +11,8 @@ from unittest.mock import Mock, patch
 from packages.agent.tests.kit import REPO, Workspace, wait_until
 from packages.agent.tests.test_api_loop import RUNTIMES, Scripted, reply
 from packages.agent import cli_history, procs, runtimes
-from packages.agent.context import NativeHistoryUnavailable, admission_seal_for, public_history
+from packages.agent.context import (NativeHistoryUnavailable, admission_seal_for, build_history_snapshot,
+                                    history_digest, history_evidence, public_history)
 from packages.agent.credentials import ApiKey, ApiKeyRequired
 from packages.agent.model_catalog import Catalogs
 from packages.agent.runner import Turns, recover
@@ -721,6 +722,131 @@ frame('assistant', [{{'type': 'text', 'text': 'Still here.' if resuming else 'A 
 print(json.dumps({{'type': 'result', 'subtype': 'success', 'is_error': False,
                   'terminal_reason': 'completed'}}), flush=True)
 """
+
+
+class CLIPublicSnapshotTests(BindingCase):
+    target = {"provider": "openai", "runtime": "openai-api", "wire_format": "responses-v1"}
+
+    def complete_cli(self, *, clock=CLI_CLOCK, fault="native_rejected"):
+        runtime = ReceiptFixture("first", fault=fault)
+        conversation = self.store.create(runtime.name, "fixture", "high")["id"]
+        with patch("packages.agent.assistant_mode.context_update", return_value=clock):
+            self.assertEqual(self.finish(self.turns(lambda _: runtime).start(conversation, "first"))[-1][0],
+                             "turn_completed")
+        return conversation, self.store.records(conversation)
+
+    def test_locked_snapshot_binds_fresh_and_resumed_turns_without_exporting_opaque_state(self):
+        conversation, _ = self.complete_cli(fault="opaque")
+        with patch("packages.agent.assistant_mode.context_update", return_value=CLI_RESUME_CLOCK):
+            turns = self.turns(lambda _: ReceiptFixture("next"))
+            self.assertEqual(self.finish(turns.start(conversation, "next"))[-1][0], "turn_completed")
+        saved = self.store.records(conversation)
+        meta = self.store.meta(conversation)
+        snapshot = self.store.snapshot(conversation, **self.target)
+        self.assertEqual(snapshot.issues, ("turn:1:capture_incomplete", "turn:2:capture_incomplete"))
+        self.assertFalse(snapshot.complete)
+        self.assertEqual(snapshot.private_segments, [])
+        self.assertEqual(snapshot.source_private_segments, [])
+        self.assertEqual(snapshot.source_continuations, {})
+        self.assertEqual(snapshot.owned_context_updates, [{"turn": 1, "text": CLI_CLOCK},
+                                                          {"turn": 2, "text": CLI_RESUME_CLOCK}])
+        expected = []
+        for turn, clock in enumerate((CLI_CLOCK, CLI_RESUME_CLOCK), start=1):
+            launch, end = [row for row in saved if row["turn"] == turn and row["type"] in ("launch", "end")]
+            public = [entry for entry in public_history(saved) if entry["turn"] == turn]
+            expected.append({
+                "version": 1, "turn": turn, "runtime": "claude-code-local",
+                "launch_ref": {"seq": launch["seq"], "digest": history_digest(launch)},
+                "end_ref": {"seq": end["seq"], "digest": history_digest(end)},
+                "terminal_source_digest": end["native_cli_history"]["source_digest"],
+                "public_digest": history_digest(public), "clock_digest": history_digest(clock),
+            })
+        self.assertEqual(snapshot.cli_public_sources, expected)
+        self.assertEqual(snapshot.source_records, [
+            {"seq": row["seq"], "turn": row["turn"], "type": row["type"], "digest": history_digest(row)}
+            for row in saved])
+        self.assertNotIn("scripted-receipt", json.dumps(snapshot.cli_public_sources))
+        snapshot.cli_public_sources[0]["launch_ref"]["digest"] = "tampered"
+        snapshot.owned_context_updates[0]["text"] = "tampered"
+        self.assertEqual(snapshot.cli_public_sources, expected)
+        self.assertEqual(snapshot.digest, history_digest(json.loads(snapshot.payload)))
+        self.assertEqual(self.store.records(conversation), saved)
+        self.assertEqual(self.store.meta(conversation), meta)
+
+    def test_tampered_terminal_or_source_never_exports_a_fact(self):
+        _, saved = self.complete_cli()
+        for damage in ("source", "receipt", "seal", "session", "proof_type", "order", "clock"):
+            with self.subTest(damage=damage):
+                records = copy.deepcopy(saved)
+                end = records[-1]
+                launch = next(row for row in records if row["type"] == "launch")
+                receipt = next(row for row in records if row["type"] == "native_cli_input_accepted")
+                seal = next(row for row in records if row["type"] == "admission_seal")
+                if damage == "source":
+                    records[0]["text"] = "Changed user input"
+                elif damage == "receipt":
+                    receipt["message_id"] = "unrelated"
+                elif damage == "seal":
+                    seal["seal"]["drained"] = False
+                elif damage == "session":
+                    receipt["session_id"] = "unrelated"
+                elif damage == "proof_type":
+                    end["native_cli_history"]["version"] = True
+                elif damage == "order":
+                    i, j, _ = [i for i, row in enumerate(records) if row["type"] == "native_cli_observation"]
+                    records[i], records[j] = records[j], records[i]
+                    records[i]["seq"], records[j]["seq"] = records[j]["seq"], records[i]["seq"]
+                else:
+                    launch["native_input"]["clock"] = CLI_RESUME_CLOCK
+                # Consistent legacy manifests cannot replace a validated CLI terminal proof.
+                end["history_evidence"] = history_evidence(records, turn=1, source_id=launch["launch_id"],
+                                                           complete=False, segment_sequences=())
+                snapshot = build_history_snapshot(records, **self.target)
+                self.assertEqual(snapshot.cli_public_sources, [])
+                self.assertEqual(snapshot.owned_context_updates, [])
+                self.assertIn("turn:1:capture_incomplete", snapshot.issues)
+
+    def test_missing_or_unknown_opaque_marker_and_invalid_clock_refuse(self):
+        _, saved = self.complete_cli(fault="opaque")
+        for replacement in ([], [{"type": "unsupported"}]):
+            records = copy.deepcopy(saved)
+            observation = next(row for row in records if row["type"] == "native_cli_observation")
+            observation["blocks"][:1] = replacement
+            snapshot = build_history_snapshot(records, **self.target)
+            self.assertEqual(snapshot.cli_public_sources, [])
+            self.assertEqual(snapshot.public_history, public_history(saved))
+        _, invalid = self.complete_cli(clock="Current date and time (UTC): 2026-02-30T19:00:00Z\n")
+        self.assertIsNotNone(cli_history.validated_terminal(invalid, invalid[-1]))
+        self.assertEqual(build_history_snapshot(invalid, **self.target).cli_public_sources, [])
+
+    def test_conflicting_owned_clock_retains_refusal(self):
+        _, cli = self.complete_cli(fault=None)
+        api = self.runtime(RUNTIMES[0], reply("openai", ["native answer\n\n"]))
+        conversation = self.create(api)
+        with patch("packages.agent.assistant_mode.context_update", return_value=CLI_RESUME_CLOCK):
+            self.assertEqual(self.finish(self.turns(lambda _: api).start(conversation, "first"))[-1][0],
+                             "turn_completed")
+        state = self.store.continuation(conversation, "openai")
+        snapshot = build_history_snapshot(cli, **self.target, continuations={"openai": state})
+        self.assertIn("turn:1:owned_context_conflict", snapshot.issues)
+        self.assertIn("turn:1:capture_incomplete", snapshot.issues)
+        self.assertNotEqual(snapshot.cli_public_sources[0]["clock_digest"],
+                            history_digest(snapshot.owned_context_updates[0]["text"]))
+
+    def test_stopped_cli_keeps_observed_text_without_a_snapshot_fact(self):
+        runtime = ReceiptFixture("first", fault="partial")
+        conversation = self.store.create(runtime.name, "fixture", "high")["id"]
+        turns = self.turns(lambda _: runtime)
+        stream = turns.start(conversation, "first")
+        self.assertEqual(stream.get(timeout=5)[0], "turn_started")
+        self.assertEqual(stream.get(timeout=5)[0], "text")
+        self.assertTrue(turns.cancel(conversation))
+        self.assertEqual(self.finish(stream)[-1][0], "turn_cancelled")
+        snapshot = self.store.snapshot(conversation, **self.target)
+        self.assertEqual(snapshot.cli_public_sources, [])
+        self.assertEqual(snapshot.owned_context_updates, [])
+        self.assertIn("turn:1:capture_incomplete", snapshot.issues)
+        self.assertIn({"turn": 1, "type": "assistant", "text": "native answer"}, snapshot.public_history)
 
 
 class NativeHandoffTests(BindingCase):

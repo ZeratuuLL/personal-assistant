@@ -121,6 +121,11 @@ class HistorySnapshot:
         return json.loads(self.payload)["owned_context_updates"]
 
     @property
+    def cli_public_sources(self) -> list[dict]:
+        """Validated ordinary CLI history facts, independent of provider captures."""
+        return json.loads(self.payload).get("cli_public_sources", [])
+
+    @property
     def continuation(self) -> dict:
         """Exact compatible v3 source or v2 presentation; never a readiness ack."""
         if not self.complete:

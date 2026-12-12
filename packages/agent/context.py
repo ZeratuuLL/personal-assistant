@@ -1125,7 +1125,8 @@ def history_evidence(records: list[dict], *, turn: int, source_id: str, complete
     }
 
 
-def _owned_context(records: list[dict], continuations: dict, public: list[dict]) -> tuple[list[dict], list[str]]:
+def _owned_context(records: list[dict], continuations: dict, public: list[dict],
+                   cli_updates: Iterable[dict] = ()) -> tuple[list[dict], list[str]]:
     """Collect explicit app declarations, never classify arbitrary user text."""
     users = {entry["turn"]: entry["text"] for entry in public if entry["type"] == "user"}
     updates, issues = {}, []
@@ -1183,6 +1184,11 @@ def _owned_context(records: list[dict], continuations: dict, public: list[dict])
                 add(declaration)
         except (KeyError, TypeError, ValueError):
             issues.append(f"continuation:{provider}:owned_context_invalid")
+    for update in cli_updates:
+        try:
+            add(update)
+        except ValueError:
+            issues.append(f"turn:{update['turn']}:owned_context_conflict")
     return [{"turn": turn, "text": text} for turn, text in sorted(updates.items())], issues
 
 
@@ -1461,6 +1467,7 @@ def build_history_snapshot(records: list[dict], *, provider: str, runtime: str,
     including late captures/attestations for earlier logical turns.
     """
     import json
+    from .cli_history import snapshot_public_source
     from .runtimes.base import HistorySnapshot
 
     if not all(isinstance(value, str) and value for value in (provider, runtime, wire_format)):
@@ -1498,6 +1505,7 @@ def build_history_snapshot(records: list[dict], *, provider: str, runtime: str,
 
     declared_private = {}
     private_order = {}
+    cli_public_sources, cli_updates = [], []
     for turn in turns:
         sources = _turn_sources(saved, turn)
         users = [record for record in sources if record["type"] == "user"]
@@ -1524,11 +1532,14 @@ def build_history_snapshot(records: list[dict], *, provider: str, runtime: str,
         if (evidence.get("version") != 1 or not isinstance(evidence.get("source_id"), str)
                 or not evidence["source_id"] or evidence.get("complete") is not True):
             issues.append(f"turn:{turn}:capture_incomplete")
-        expected_public = [entry for entry in public_history(saved) if entry["turn"] == turn]
-        if evidence.get("public_digest") != history_digest(expected_public):
+        expected_public = [entry for entry in public if entry["turn"] == turn]
+        public_digest = history_digest(expected_public)
+        matches_public = evidence.get("public_digest") == public_digest
+        if not matches_public:
             issues.append(f"turn:{turn}:public_source_changed")
-        if evidence.get("source_records") != [_source_ref(record) for record in sources
-                                              if record["type"] != "private_segment"]:
+        source_refs = [_source_ref(record) for record in sources if record["type"] != "private_segment"]
+        matches_sources = _snapshot_bytes(evidence.get("source_records")) == _snapshot_bytes(source_refs)
+        if not matches_sources:
             issues.append(f"turn:{turn}:source_evidence_changed")
         segments = {record["seq"]: record for record in sources if record["type"] == "private_segment"}
         expected = evidence.get("private_segments")
@@ -1541,6 +1552,17 @@ def build_history_snapshot(records: list[dict], *, provider: str, runtime: str,
             continue
         if len(expected) != len({ref["seq"] for ref in expected}):
             issues.append(f"turn:{turn}:private_source_order_ambiguous")
+        launches = [row for row in sources if row["type"] == "launch"]
+        if (len(launches) == 1 and active_seq == end["seq"] and matches_public and matches_sources
+                and type(evidence.get("version")) is int and evidence["version"] == 1
+                and isinstance(evidence.get("source_id"), str) and evidence["source_id"]
+                and evidence["source_id"] == launches[0].get("launch_id")
+                and evidence.get("complete") is False and not expected):
+            established = snapshot_public_source(saved, launches[0], end, public_digest)
+            if established is not None:
+                fact, update = established
+                cli_public_sources.append(fact)
+                cli_updates.append(update)
         for position, ref in enumerate(expected):
             if ref["seq"] in private_order:
                 issues.append(f"turn:{turn}:private_source_order_ambiguous")
@@ -1642,7 +1664,7 @@ def build_history_snapshot(records: list[dict], *, provider: str, runtime: str,
     # v3 output digests bind the source JSON field order. Keep source blobs in
     # that order; the snapshot digest itself still uses canonical JSON.
     continuations = json.loads(json.dumps(continuations or {}, ensure_ascii=False, allow_nan=False))
-    owned_updates, context_issues = _owned_context(saved, continuations, all_public)
+    owned_updates, context_issues = _owned_context(saved, continuations, all_public, cli_updates)
     issues.extend(context_issues)
     selected_continuation = None
     continuation_source_only = False
@@ -1736,5 +1758,7 @@ def build_history_snapshot(records: list[dict], *, provider: str, runtime: str,
                             "digest": history_digest(record)} for record in saved],
         "issues": issues,
     }
+    if cli_public_sources:
+        document["cli_public_sources"] = cli_public_sources
     payload = json.dumps(document, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
     return HistorySnapshot(sequence, history_digest(document), not issues, tuple(issues), payload)
