@@ -26,6 +26,8 @@ ADDRESS_ENV = "PA_INVOCATION_ADDRESS"
 TOKEN_ENV = "PA_INVOCATION_TOKEN"
 SCOPE_ENV = "PA_INVOCATION_SCOPE"
 HOST_CALL_ID = "pa/hostCallId"
+NATIVE_IDENTITY = "native"
+APP_MCP_IDENTITY = "app_mcp"
 
 
 class ChannelError(RuntimeError):
@@ -57,6 +59,12 @@ def binding_for(scope, host_call_id):
 
 def execution_id(binding):
     return hashlib.sha256(_canonical(binding).encode("utf-8")).hexdigest()
+
+
+def _identity_origin(value):
+    if value not in (NATIVE_IDENTITY, APP_MCP_IDENTITY):
+        raise ChannelError("invalid_identity_origin")
+    return value
 
 
 def _loaded_skills(names):
@@ -101,7 +109,7 @@ class Authority:
         self.sink, self.on_child = sink, on_child
         self._lock = threading.RLock()
         self._active = {}
-        self._cancelled = set()
+        self._cancelled = {}
         self._stopping = threading.Event()
         self._admission_closed = threading.Event()
         self._admitted = {}
@@ -147,13 +155,15 @@ class Authority:
         with self._lock:
             return {"loaded_skills": list(_loaded_skills(tuple(self._loaded_skills)))}
 
-    def invoke(self, binding, name, arguments):
+    def invoke(self, binding, name, arguments, *, identity_origin=NATIVE_IDENTITY):
         identity = self._binding(binding)
+        identity_origin = _identity_origin(identity_origin)
         if not isinstance(name, str) or not isinstance(arguments, dict):
             raise ChannelError("invalid_call")
         try:
             fact = _copy({"version": 1, "execution_id": identity, "binding": binding,
-                          "name": name, "arguments": arguments, "phase": "begin"})
+                          "name": name, "arguments": arguments, "phase": "begin",
+                          "identity_origin": identity_origin})
             payload = _canonical({"name": name, "arguments": arguments})
         except (TypeError, ValueError):
             raise ChannelError("invalid_call") from None
@@ -162,11 +172,14 @@ class Authority:
         with self._lock:
             if self._admission_closed.is_set() and identity not in self._admitted:
                 raise ChannelError("admission_closed")
+            if identity in self._cancelled and self._cancelled[identity] != identity_origin:
+                raise ChannelError("conflicting_call_identity")
             prior = self._lookup(identity)
             if prior is not None:
                 if identity not in self._admitted:
                     self._recovered = True
-                if (prior.get("binding") != binding or _canonical({"name": prior.get("name"),
+                if (_identity_origin(prior.get("identity_origin", NATIVE_IDENTITY)) != identity_origin
+                        or prior.get("binding") != binding or _canonical({"name": prior.get("name"),
                         "arguments": prior.get("arguments")}) != payload):
                     raise ChannelError("conflicting_call")
                 if prior.get("phase") == "result":
@@ -174,7 +187,8 @@ class Authority:
                 active = self._active.get(identity)
                 if active is None:
                     # Earlier ownership is lost. Never turn an incomplete begin into permission to retry.
-                    record = {**prior, "phase": "result", "result": _unknown(), "outcome": "uncertain"}
+                    record = {**prior, "phase": "result", "result": _unknown(), "outcome": "uncertain",
+                              "identity_origin": identity_origin}
                     self._commit(record)
                     return self._answer(record)
                 owner = False
@@ -190,7 +204,7 @@ class Authority:
         if not owner:
             active.ended.wait()
             # Re-read durable facts. A missing result after a failed ack is uncertainty, not replay.
-            return self.invoke(binding, name, arguments)
+            return self.invoke(binding, name, arguments, identity_origin=identity_origin)
 
         def child(owned):
             if active.cancelled.is_set() or self._stopping.is_set():
@@ -227,11 +241,19 @@ class Authority:
                 self._active.pop(identity, None)
                 active.ended.set()
 
-    def cancel(self, binding):
+    def cancel(self, binding, *, identity_origin=NATIVE_IDENTITY):
         """Acknowledge cancellation intent, not task settlement. Future delivery cannot start it."""
         identity = self._binding(binding)
+        identity_origin = _identity_origin(identity_origin)
         with self._lock:
-            self._cancelled.add(identity)
+            prior = self._lookup(identity)
+            admitted = self._admitted.get(identity)
+            if ((prior is not None and (prior.get("binding") != binding
+                    or _identity_origin(prior.get("identity_origin", NATIVE_IDENTITY)) != identity_origin))
+                    or (admitted is not None and admitted.get("identity_origin", NATIVE_IDENTITY) != identity_origin)
+                    or (identity in self._cancelled and self._cancelled[identity] != identity_origin)):
+                raise ChannelError("conflicting_call_identity")
+            self._cancelled[identity] = identity_origin
             active = self._active.get(identity)
             if active is not None:
                 active.cancelled.set()
@@ -353,8 +375,9 @@ class Server:
                         return
                     binding = request.get("binding")
                     parent.authority._binding(binding)
+                    identity_origin = _identity_origin(request.get("identity_origin", NATIVE_IDENTITY))
                     if request.get("method") == "cancel":
-                        reply = {"ok": True, **parent.authority.cancel(binding)}
+                        reply = {"ok": True, **parent.authority.cancel(binding, identity_origin=identity_origin)}
                         if not parent._closing.is_set():
                             _send(self.connection, reply)
                         return
@@ -365,7 +388,8 @@ class Server:
                     def work():
                         try:
                             reply.update(ok=True, **parent.authority.invoke(binding, request.get("name"),
-                                                                          request.get("arguments")))
+                                                                          request.get("arguments"),
+                                                                          identity_origin=identity_origin))
                         except ChannelError as error:
                             reply.update(ok=False, error=str(error))
                         except Exception:
@@ -381,7 +405,7 @@ class Server:
                             return
                         if not disconnected and select.select([self.connection], [], [], 0)[0]:
                             # No further bytes belong to this request. EOF or extra input closes its owner.
-                            parent.authority.cancel(binding)
+                            parent.authority.cancel(binding, identity_origin=identity_origin)
                             disconnected = True
                     if not disconnected and not parent._closing.is_set():
                         _send(self.connection, reply)
@@ -475,25 +499,28 @@ class Client:
         """Read runner-authoritative loads, including the seed supplied after restart."""
         return tuple(self.exchange("discovery", None, scope=self.scope)["loaded_skills"])
 
-    def begin(self, name, arguments, host_call_id):
+    def begin(self, name, arguments, host_call_id, *, identity_origin=NATIVE_IDENTITY):
         binding = binding_for(self.scope, host_call_id)
+        identity_origin = _identity_origin(identity_origin)
         try:
             arguments = _copy(arguments)
         except (TypeError, ValueError):
             raise ChannelError("invalid_call") from None
-        return RemoteCall(self, binding, name, arguments)
+        return RemoteCall(self, binding, name, arguments, identity_origin=identity_origin)
 
 
 class RemoteCall:
-    def __init__(self, client, binding, name, arguments):
+    def __init__(self, client, binding, name, arguments, *, identity_origin=NATIVE_IDENTITY):
         self.client, self.binding, self.name, self.arguments = client, binding, name, arguments
+        self.identity_origin = _identity_origin(identity_origin)
         self.call_id = binding["host_call_id"]
         self._answer = None
 
     def wait(self):
         if self._answer is None:
-            self._answer = self.client.exchange("invoke", self.binding, name=self.name, arguments=self.arguments)
+            self._answer = self.client.exchange("invoke", self.binding, name=self.name, arguments=self.arguments,
+                                                identity_origin=self.identity_origin)
         return self._answer["result"]
 
     def cancel(self):
-        return self.client.exchange("cancel", self.binding)
+        return self.client.exchange("cancel", self.binding, identity_origin=self.identity_origin)

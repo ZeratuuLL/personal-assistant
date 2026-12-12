@@ -7,7 +7,7 @@ import re
 import uuid
 
 from .context import (NativeHistoryUnavailable, _ordinary_cli_exchange, admission_seal_for,
-                      history_digest, history_evidence, public_entry, public_history)
+                      history_digest, history_evidence, invocation_identity_origin, public_entry, public_history)
 from .runtimes.base import NativeCLIInput, NativeObservation
 
 
@@ -124,6 +124,10 @@ def reconcile_observations(saved: list[dict], launch: dict, end: dict | None,
         return observed, False, False
     app_calls = {row["call_id"]: row for row in observed if row["type"] == "tool_call"}
     app_results = {row["call_id"]: row for row in observed if row["type"] == "tool_result"}
+    origins = {
+        (row["type"], row["call_id"]): invocation_identity_origin(row["invocation"])
+        for row in saved if row["type"] in ("tool_call", "tool_result") and row.get("invocation") is not None
+    }
     calls, results, messages = set(), set(), set()
     verified_calls, verified_results = set(), set()
     canonical, extras = [], []
@@ -145,7 +149,8 @@ def reconcile_observations(saved: list[dict], launch: dict, end: dict | None,
                 actual = app_calls.get(call_id)
                 consistent &= call_id not in calls
                 calls.add(call_id)
-                if (actual and block["name"] == "mcp__pa__" + actual["name"]
+                if (actual and origins.get(("tool_call", call_id), "native") == "native"
+                        and block["name"] == "mcp__pa__" + actual["name"]
                         and history_digest(block["input"]) == history_digest(actual["arguments"])):
                     canonical.append(actual)
                     verified_calls.add(call_id)
@@ -160,7 +165,8 @@ def reconcile_observations(saved: list[dict], launch: dict, end: dict | None,
                 actual = app_results.get(call_id)
                 consistent &= call_id in calls and call_id not in results
                 results.add(call_id)
-                if actual and call_id in verified_calls and _result_matches(block, actual["result"]):
+                if (actual and call_id in verified_calls and origins.get(("tool_result", call_id), "native") == "native"
+                        and _result_matches(block, actual["result"])):
                     canonical.append(actual)
                     verified_results.add(call_id)
                 else:
@@ -322,12 +328,17 @@ def _check_app_outcomes(saved: list[dict], launch: dict, end: dict, session: str
         result = results.get(call["call_id"])
         if result is None:
             raise NativeHistoryUnavailable()
+        begin, terminal = call.get("invocation"), result.get("invocation")
+        origin = "native" if begin is None else invocation_identity_origin(begin)
+        result_origin = "native" if terminal is None else invocation_identity_origin(terminal)
+        if origin is None or result_origin != origin:
+            raise NativeHistoryUnavailable()
         late = stopped_at is not None and result["seq"] > stopped_at
         unresolved = result["outcome"] == "uncertain"
         interrupted_write = not completed and call["name"].endswith(generate.WRITE_SUFFIX)
         if not (late or unresolved or interrupted_write) or result["result"] == errors.not_started_summary():
             continue
-        observed = any(
+        observed = origin == "native" and any(
             block.get("type") == "tool_result" and block.get("tool_use_id") == call["call_id"]
             and _result_matches(block, result["result"])
             for row in saved if row["type"] == "native_cli_observation" and row["seq"] > result["seq"]

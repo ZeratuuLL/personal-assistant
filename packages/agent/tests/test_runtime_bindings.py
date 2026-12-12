@@ -21,6 +21,7 @@ from packages.agent.runtimes.base import (AssistantMessage, Final, InvocationSer
 from packages.agent.store import Store, messages
 from packages.agent.server import Server
 from packages.domain_api import execute
+from packages.domain_api.invocation_channel import execution_id
 import httpx
 
 
@@ -252,6 +253,8 @@ class OrdinaryCLITests(BindingCase):
         self.assertEqual(history[3]["arguments"], {"operation": "search", "query": "Fixture City"})
         self.assertEqual(history[4]["result"]["data"]["locations"], [{"name": "Fixture City"}])
         self.assertEqual(history[3]["call_id"], history[4]["call_id"])
+        self.assertEqual({r["invocation"]["identity_origin"] for r in first
+                          if r["type"] in ("tool_call", "tool_result")}, {"native"})
         self.assertEqual(history[-2]["text"], "A match for Fixture City.\n\n")
         self.assertTrue(all(launch["seq"] < r["seq"] for r in first
                             if r["type"] in ("tool_call", "tool_result", "native_cli_text")))
@@ -291,7 +294,8 @@ class OrdinaryCLITests(BindingCase):
         vendor_state = self.ws.stub_dir / "vendor-thread"
         self.executable("codex", SCRIPTED_CODEX_RESUME)
         with (patch.dict(os.environ, {"PATH": str(self.ws.bin) + os.pathsep + os.environ["PATH"],
-                                     "PA_FIXTURE_VENDOR_THREAD": str(vendor_state)}),
+                                     "PA_FIXTURE_VENDOR_THREAD": str(vendor_state),
+                                     "UV_OFFLINE": "1", "UV_PROJECT_ENVIRONMENT": sys.prefix}),
               patch("packages.agent.runner.assistant_mode.context_update",
                     side_effect=[CLI_CLOCK, CLI_RESUME_CLOCK, CLI_RESUME_CLOCK, CLI_RESUME_CLOCK])):
             first = self.send_cli_turn(conversation, "first")
@@ -313,6 +317,16 @@ class OrdinaryCLITests(BindingCase):
         self.assertEqual(launches[0]["argv"][-1], "-")
         self.assertTrue(all(r["argv"][-3:] == ["resume", "fixture-thread", "-"] for r in launches[1:]))
         self.assertFalse(any(r["type"] == "native_cli_input_accepted" for r in saved))
+        call, result = [r for r in saved if r["type"] in ("tool_call", "tool_result")]
+        self.assertEqual((call["turn"], result["turn"], call["name"], result["outcome"]),
+                         (1, 1, "expand_skill_details", "completed"))
+        self.assertEqual(call["call_id"], result["call_id"])
+        self.assertTrue(call["call_id"].startswith("app-mcp-"))
+        self.assertEqual({row["invocation"]["identity_origin"] for row in (call, result)}, {"app_mcp"})
+        self.assertEqual(call["invocation"]["execution_id"], execution_id(call["invocation"]["binding"]))
+        self.assertEqual(admission_seal_for(saved, 1, ordinary_cli=True)["admitted"],
+                         [call["invocation"]["execution_id"]])
+        self.assertEqual(self.store.snapshot(conversation, **CLIPublicSnapshotTests.target).cli_public_sources, [])
 
     def test_stopped_ordinary_cli_keeps_observed_text_without_saving_a_reply(self):
         runtime = NativeFixture([])
@@ -537,18 +551,23 @@ if {self.fault == "loader_without_observation"!r}:
 if {self.fault == "resume_seed"!r}:
     from packages.domain_api.invocation_channel import Client
     assert Client.from_environment().discovery() == ('weather',)
-if {self.fault in ("native_rejected", "wrong_tool_result")!r}:
-    registered = {self.fault == "wrong_tool_result"!r}
+if {self.fault in ("native_rejected", "wrong_tool_result", "app_origin_collision")!r}:
+    app_origin = {self.fault == "app_origin_collision"!r}
+    registered = {self.fault != "native_rejected"!r}
     name = 'mcp__pa__expand_skill_details' if registered else 'weather'
     tool_args = {{'name': 'weather'}} if registered else {{'operation': 'search', 'query': 'Fixture City'}}
+    tool_id = 'app-mcp-00000000000000000000000000000001' if app_origin else 'attempt'
     emit({{'observed': session, 'frame_id': 'native-call', 'kind': 'assistant',
-           'blocks': [{{'type': 'tool_use', 'id': 'attempt', 'name': name, 'input': tool_args}}]}})
+           'blocks': [{{'type': 'tool_use', 'id': tool_id, 'name': name, 'input': tool_args}}]}})
     if registered:
         from packages.domain_api.invocation_channel import Client
-        assert Client.from_environment().begin('expand_skill_details', tool_args, 'attempt').wait()
+        content = Client.from_environment().begin(
+            'expand_skill_details', tool_args, tool_id, identity_origin='app_mcp' if app_origin else 'native').wait()
+        assert content
+    if not app_origin:
+        content = 'different result' if registered else 'No such tool: weather'
     emit({{'observed': session, 'frame_id': 'native-result', 'kind': 'tool_results',
-           'blocks': [{{'type': 'tool_result', 'tool_use_id': 'attempt',
-                       'content': 'different result' if registered else 'No such tool: weather',
+           'blocks': [{{'type': 'tool_result', 'tool_use_id': tool_id, 'content': content,
                        'is_error': not registered}}]}})
 emit({{'text': 'native answer' + ('' if {self.fault in ("partial", "late_effect")!r} else '\\n\\n')}})
 if {self.fault in ("partial", "duplicate_on_stop")!r}:
@@ -749,6 +768,53 @@ class CLIReceiptTests(BindingCase):
                     self.assertIn("weather", actual[0]["result"].lower())
                     self.assertIsNone(cli_history.validated_terminal(records, records[-1]))
 
+    def test_app_origin_collision_keeps_effects_but_proves_neither_history_nor_delivery(self):
+        runtime = ReceiptFixture("first", fault="app_origin_collision")
+        conversation = self.store.create(runtime.name, "fixture", "high")["id"]
+        self.assertEqual(self.finish(self.turns(lambda _: runtime).start(conversation, "first"))[-1][0],
+                         "turn_completed")
+        saved = self.store.records(conversation)
+        result = next(row for row in saved if row["type"] == "tool_result")
+        history = public_history(saved)
+        observed = next(row for row in history if row["type"] == "native_tool_result")
+        self.assertEqual((result["call_id"], result["result"]), (observed["call_id"], observed["content"]))
+        self.assertIsNotNone(admission_seal_for(saved, 1, ordinary_cli=True))
+        self.assertIsNone(cli_history.validated_terminal(saved, saved[-1]))
+        self.assertEqual(self.store.snapshot(conversation, **CLIPublicSnapshotTests.target).cli_public_sources, [])
+        self.assertFalse(any("identity_origin" in row or "invocation" in row for row in history))
+
+        # Reuse the exact source observations in a stopped-ledger counterexample.
+        # For app-origin, even a matching frame after the ledger result cannot
+        # establish vendor delivery of that result.
+        stopped = copy.deepcopy(saved)
+        stopped.insert(result["seq"] - 1, {"turn": 1, "type": "stop", "status": "cancelled"})
+        for sequence, row in enumerate(stopped, 1):
+            row["seq"] = sequence
+        stopped[-1].update(status="cancelled", next_actor="agent")
+        stopped[-1].pop("reply")
+        current = {"seq": len(stopped) + 1, "turn": 2, "type": "user", "text": "next"}
+        state = {"session_id": "scripted-receipt"}
+        with self.assertRaises(NativeHistoryUnavailable):
+            cli_history.resume_session([*stopped, current], state, runtime.name, runtime.name)
+        for row in stopped:
+            if "invocation" in row:
+                row["invocation"].pop("identity_origin")  # Old native records retain their meaning.
+        self.assertEqual(cli_history.resume_session([*stopped, current], state, runtime.name, runtime.name),
+                         state["session_id"])
+
+        for replacement in ("native", "unknown", None):
+            with self.subTest(replacement=replacement):
+                changed = copy.deepcopy(saved)
+                changed[result["seq"] - 1]["invocation"]["identity_origin"] = replacement
+                self.assertIsNone(admission_seal_for(changed, 1, ordinary_cli=True))
+        legacy = copy.deepcopy(saved)
+        for row in legacy:
+            if row["type"] == "tool_call":
+                row["invocation"].pop("identity_origin")
+            elif row["type"] == "tool_result":
+                row["invocation"]["identity_origin"] = "native"
+        self.assertIsNotNone(admission_seal_for(legacy, 1, ordinary_cli=True))
+
     def test_interrupted_cli_keeps_visible_text_and_input_receipt_without_claiming_history(self):
         runtime = ReceiptFixture("first", fault="partial")
         conversation = self.store.create(runtime.name, "fixture", "high")["id"]
@@ -853,6 +919,30 @@ CLI_QUESTION = "Weather for Fixture City?\nUse the place I named."
 SCRIPTED_CODEX_RESUME = f"""
 import json, os, sys
 from pathlib import Path
+import anyio
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+
+def configured(name):
+    return next(json.loads(arg.partition('=')[2]) for arg in arguments
+                if arg.startswith('mcp_servers.pa.' + name + '='))
+
+async def tool_session(load):
+    env = {{key: os.environ[key] for key in configured('env_vars') if key in os.environ}}
+    env.update({{key: os.environ[key] for key in ('UV_OFFLINE', 'UV_PROJECT_ENVIRONMENT')}})
+    parameters = StdioServerParameters(command=configured('command'), args=configured('args'), env=env)
+    with anyio.fail_after(12):
+        async with stdio_client(parameters) as (read, write):
+            async with ClientSession(read, write) as session:
+                await session.initialize()
+                visible = {{tool.name for tool in (await session.list_tools()).tools}}
+                if load:
+                    assert 'weather' not in visible
+                    learned = await session.call_tool('expand_skill_details', {{'name': 'weather'}})
+                    assert not learned.isError and learned.content
+                else:
+                    assert 'weather' in visible
+
 state = Path(os.environ['PA_FIXTURE_VENDOR_THREAD'])
 question = sys.stdin.read()
 arguments = sys.argv[1:]
@@ -860,6 +950,7 @@ if question == 'first':
     assert 'resume' not in arguments and not state.exists()
     assert {CLI_CLOCK.rstrip()!r} in next(json.loads(arg.partition('=')[2]) for arg in arguments
                                          if arg.startswith('developer_instructions='))
+    anyio.run(tool_session, True)
     state.write_text('from the vendor thread')
     answer = 'First answer.'
 else:
@@ -872,6 +963,7 @@ else:
     policy = next(json.loads(arg.partition('=')[2]) for arg in arguments
                   if arg.startswith('developer_instructions='))
     assert {CLI_RESUME_CLOCK.rstrip()!r} in policy and {CLI_CLOCK.rstrip()!r} not in policy
+    anyio.run(tool_session, False)
     answer = 'Remembered ' + state.read_text() + '.'
 print(json.dumps({{'type': 'thread.started', 'thread_id': 'fixture-thread'}}))
 print(json.dumps({{'type': 'item.completed', 'item': {{'type': 'agent_message', 'text': answer}}}}))

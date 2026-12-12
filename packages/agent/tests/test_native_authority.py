@@ -94,8 +94,13 @@ class NativeAuthorityTests(DispatchCase):
         ledger.commit(record)
         self.assertTrue(self.call("orphan")["uncertain"])
         self.assertEqual(self.launches(), [])
-        self.assertEqual(self.store.records(self.cid)[-1]["outcome"], "uncertain")
-        self.assertEqual(ledger.lookup(record["execution_id"])["phase"], "result")
+        saved = self.store.records(self.cid)
+        self.assertEqual(saved[-2]["invocation"], record)
+        self.assertNotIn("identity_origin", saved[-2]["invocation"])
+        self.assertEqual(saved[-1]["outcome"], "uncertain")
+        terminal = ledger.lookup(record["execution_id"])
+        self.assertEqual((terminal["phase"], terminal["identity_origin"]), ("result", "native"))
+        self.assertIsNone(self.channel.authority.seal(1), "a recovered orphan cannot certify admission")
 
     def test_recovery_retains_durable_stop_and_orphan_identity(self):
         binding = binding_for(self.client.scope, "orphan")

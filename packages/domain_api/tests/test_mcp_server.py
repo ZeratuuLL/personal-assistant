@@ -341,24 +341,30 @@ class AppDiscoveryTest(DispatchCase):
         async def work(session):
             self.assertEqual(await self.names(session), ["expand_skill_details"])
             arguments = {"operation": "search", "query": "Cambridge", "country": "US"}
-            # The MCP request ID exists in all three calls. Only trusted native
-            # metadata establishes execution identity; it is never synthesized.
-            missing = await session.call_tool("weather", arguments)
-            self.assertTrue(missing.isError)
+            # Present-but-malformed native metadata must never fall back to an app ID.
+            invalid_identity = await session.call_tool("weather", arguments, meta={"claudecode/toolUseId": ""})
+            self.assertTrue(invalid_identity.isError)
             self.assertEqual(self.ledger.records(), [])
             bad = await self.call(session, "weather", {**arguments, "query": 3}, "native:weather/bad")
             self.assertTrue(bad.isError)
             self.assertEqual(self.launches(), [])
+            ordinary = await session.call_tool("weather", arguments)
+            self.assertFalse(ordinary.isError)
             called = await self.call(session, "weather", arguments, "native:weather/1")
             repeated = await self.call(session, "weather", arguments, "native:weather/1")
             self.assertEqual(called.content, repeated.content)
+            self.assertEqual(called.content, ordinary.content)
             self.assertFalse(called.isError)
             self.assertEqual(json.loads(called.content[0].text), {
                 "status": "ok", "data": {"candidates": [{"name": "Cambridge"}]}})
             self.assertEqual(await self.names(session), ["expand_skill_details"])
         self.run_client(work)
-        self.assertEqual(len(self.launches()), 1)
-        self.assertEqual([record["binding"]["host_call_id"] for record in self.ledger.records()],
+        self.assertEqual(len(self.launches()), 2)
+        records = self.ledger.records()
+        self.assertEqual([record["identity_origin"] for record in records], ["native"] * 2 + ["app_mcp"] * 2 + ["native"] * 2)
+        self.assertEqual(records[2]["binding"], records[3]["binding"])
+        self.assertTrue(records[2]["binding"]["host_call_id"].startswith("app-mcp-"))
+        self.assertEqual([record["binding"]["host_call_id"] for record in records[:2] + records[4:]],
                          ["native:weather/bad"] * 2 + ["native:weather/1"] * 2)
 
     def test_restart_uses_authoritative_paired_loads_and_survives_skill_revision_changes(self):
@@ -415,8 +421,9 @@ class AppDiscoveryTest(DispatchCase):
                     initialized = await session.initialize()
                     self.assertTrue(initialized.capabilities.tools.listChanged)
                     self.assertEqual(await self.names(session), ["expand_skill_details"])
-                    result = await self.call(session, "expand_skill_details", {"name": "weather"}, "stdio-load")
+                    result = await session.call_tool("expand_skill_details", {"name": "weather"})
                     self.assertFalse(result.isError)
                     self.assertEqual(await self.names(session), ["expand_skill_details", "weather"])
         anyio.run(run)
         self.assertEqual(notifications, ["notifications/tools/list_changed"])
+        self.assertEqual([record["identity_origin"] for record in self.ledger.records()], ["app_mcp", "app_mcp"])

@@ -33,6 +33,14 @@ _FIELDS = {
 }
 
 
+def invocation_identity_origin(invocation: dict) -> str | None:
+    """Recognize the private invocation origin, with native for older facts."""
+    if not isinstance(invocation, dict):
+        return None
+    origin = invocation.get("identity_origin", "native")
+    return origin if type(origin) is str and origin in ("native", "app_mcp") else None
+
+
 def public_entry(entry: dict) -> dict:
     """Copy an explicit public envelope; private sibling fields never cross.
 
@@ -282,10 +290,13 @@ def admission_seal_for(records: list[dict], turn: int, *, ordinary_cli: bool = F
             identity = execution_id(binding)
             invocation = fact.get("invocation")
             if fact["type"] == "tool_call":
-                if not ordinary_cli and (host_id not in captured
-                                         or _snapshot_bytes(public_entry(fact)) != _snapshot_bytes(captured[host_id])):
+                origin = invocation_identity_origin(invocation)
+                if origin is None or (not ordinary_cli and origin != "native"):
                     return None
-                if (host_id in calls or not isinstance(invocation, dict)
+                if not ordinary_cli and (host_id not in captured or
+                                         _snapshot_bytes(public_entry(fact)) != _snapshot_bytes(captured[host_id])):
+                    return None
+                if (host_id in calls
                         or invocation.get("version") != 1 or type(invocation.get("version")) is not int
                         or invocation.get("phase") != "begin"
                         or _snapshot_bytes(invocation.get("binding")) != _snapshot_bytes(binding)
@@ -299,9 +310,12 @@ def admission_seal_for(records: list[dict], turn: int, *, ordinary_cli: bool = F
                         or fact.get("outcome") not in ("completed", "failed", "cancelled", "uncertain")):
                     return None
                 if invocation is not None:
+                    origin = invocation_identity_origin(invocation)
+                    if origin is None or origin != invocation_identity_origin(calls[host_id][1]):
+                        return None
                     expected = {**calls[host_id][1], "phase": "result",
-                                "result": fact["result"], "outcome": fact["outcome"]}
-                    if _snapshot_bytes(invocation) != _snapshot_bytes(expected):
+                                "result": fact["result"], "outcome": fact["outcome"], "identity_origin": origin}
+                    if _snapshot_bytes({**invocation, "identity_origin": origin}) != _snapshot_bytes(expected):
                         return None
                 elif ordinary_cli:
                     return None

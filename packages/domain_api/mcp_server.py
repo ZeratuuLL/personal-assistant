@@ -13,6 +13,7 @@ import socket
 import sys
 import threading
 import time
+import uuid
 
 import anyio
 import anyio.to_thread
@@ -131,9 +132,17 @@ class ToolServer:
             # model arguments or a transport request counter as execution identity.
             bridge_id = extra.get(invocation_channel.HOST_CALL_ID)
             try:
-                if host_id is not None and bridge_id is not None and host_id != bridge_id:
+                supplied = [extra[key] for key in (HOST_CALL_ID, invocation_channel.HOST_CALL_ID) if key in extra]
+                if any(not isinstance(value, str) or not value.strip() for value in supplied):
+                    raise invocation_channel.ChannelError("invalid_call_identity")
+                if len(supplied) == 2 and host_id != bridge_id:
                     raise invocation_channel.ChannelError("conflicting_call_identity")
-                call = self._channel.begin(name, arguments, host_id if host_id is not None else bridge_id)
+                # A missing vendor ID is ordinary MCP. Allocate once for this
+                # request, independently of JSON-RPC counters or model arguments.
+                # This ID proves local effect identity, never native delivery.
+                identity = supplied[0] if supplied else "app-mcp-" + uuid.uuid4().hex
+                origin = invocation_channel.NATIVE_IDENTITY if supplied else invocation_channel.APP_MCP_IDENTITY
+                call = self._channel.begin(name, arguments, identity, identity_origin=origin)
             except invocation_channel.ChannelError:
                 raise RuntimeError("The request could not be acknowledged; it was not started.") from None
         else:

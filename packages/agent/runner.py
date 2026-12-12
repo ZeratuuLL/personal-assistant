@@ -56,7 +56,8 @@ from subprocess import TimeoutExpired
 from . import assistant_mode, cli_history, procs
 from .api.usage import summarize
 from .context import (NativeHistoryUnavailable, admission_seal_for, build_context, can_continue_native_session,
-                      history_digest, history_evidence, native_history, public_entry, public_history)
+                      history_digest, history_evidence, invocation_identity_origin, native_history, public_entry,
+                      public_history)
 from .runtimes.base import (RUNTIME_ERROR_CODES, AssistantMessage, Cancellation, Continuation, Final,
                             InvocationServices, Launch, ManagedCallbacks, ManagedRequest, Native, NativeCapture,
                             NativeInputReceipt, NativeObservation, NativeServices, Text, ToolCall, ToolResult,
@@ -193,6 +194,9 @@ class _InvocationLedger:
         with turn.guard:
             if turn.settled or (turn.driver_done and record["phase"] != "result"):
                 raise RuntimeError("invocation owner ended")
+            origin = invocation_identity_origin(record)
+            if origin is None:
+                raise ValueError("invalid invocation identity origin")
             prior = self._lookup(record["execution_id"])
             if prior == record:
                 return
@@ -208,6 +212,8 @@ class _InvocationLedger:
             elif record["phase"] == "result":
                 if prior is None or prior["phase"] != "begin":
                     raise RuntimeError("invocation result refused")
+                if invocation_identity_origin(prior) != origin:
+                    raise ValueError("invocation identity origin changed")
                 fields = {"call_id": call_id, "result": record["result"], "outcome": record["outcome"]}
                 kind = "tool_result"
             else:
@@ -622,17 +628,23 @@ class Turns:
                 or any(launches[0].get(key) != value for key, value in launch_kind.items())
                 or receipt["scope"] != scope or receipt["drained"] is not True):
             return None
-        admitted = set()
+        admitted = {}
         for record in records:
-            if record["turn"] == turn.number and record["type"] == "tool_call":
-                begin = record.get("invocation")
-                if not isinstance(begin, dict) or begin.get("phase") != "begin":
+            if record["turn"] != turn.number or record["type"] not in ("tool_call", "tool_result"):
+                continue
+            invocation = record.get("invocation")
+            origin = invocation_identity_origin(invocation)
+            if record["type"] == "tool_call":
+                if origin is None or (not turn.native_cli and origin != "native") or invocation.get("phase") != "begin":
                     return None
-                identity = begin.get("execution_id")
+                identity = invocation.get("execution_id")
                 if (not isinstance(identity, str) or identity in admitted
-                        or begin.get("binding") != {**scope, "host_call_id": record["call_id"]}):
+                        or invocation.get("binding") != {**scope, "host_call_id": record["call_id"]}):
                     return None
-                admitted.add(identity)
+                admitted[identity] = origin
+            elif ((invocation is not None or turn.native_cli)
+                  and (origin is None or admitted.get(invocation.get("execution_id")) != origin)):
+                return None
         if sorted(admitted) != receipt["admitted"]:
             return None
         return self.store.append(turn.conversation_id, turn.number, "admission_seal",

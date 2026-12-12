@@ -5,6 +5,7 @@ from pathlib import Path
 import socket
 import threading
 import time
+import uuid
 from unittest.mock import patch
 
 import anyio
@@ -89,6 +90,254 @@ class InvocationChannelTest(DispatchCase):
         server = Server(authority or self.authority, TOKEN)
         self.addCleanup(server.close)
         return Client(server.address, TOKEN, SCOPE), server
+
+    def test_ordinary_mcp_request_keeps_one_app_identity_through_durable_boundaries(self):
+        client, _ = self.server()
+        tools = ToolServer(channel=client, definitions=self.definitions, app_discovery=True)
+        at_begin, at_result = threading.Event(), threading.Event()
+        release_begin, release_result = threading.Event(), threading.Event()
+        self.addCleanup(release_begin.set)
+        self.addCleanup(release_result.set)
+        calls = []
+        original_begin = client.begin
+        def begin(*args, **options):
+            call = original_begin(*args, **options)
+            calls.append(call)
+            return call
+        def before(record):
+            at, release = (at_begin, release_begin) if record["phase"] == "begin" else (at_result, release_result)
+            at.set()
+            if not release.wait(5):
+                raise AssertionError("durability gate was not released")
+        self.ledger.before = before
+        async def run():
+            async with create_connected_server_and_client_session(tools.server) as session:
+                return await session.call_tool("probe", ARGS)
+        with patch.object(client, "begin", side_effect=begin):
+            work = Background(lambda: anyio.run(run))
+            self.assertTrue(at_begin.wait(5))
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0].identity_origin, "app_mcp")
+            self.assertEqual(self.launches(), [])
+            release_begin.set()
+            self.assertTrue(at_result.wait(5))
+            self.assertEqual(len(self.launches()), 1)
+            self.assertFalse(work.ended.is_set())
+            release_result.set()
+            answer = work.result()
+        self.assertFalse(answer.isError)
+        self.assertEqual(json.loads(answer.content[0].text), {"status": "ok", "data": {"facts": [1, 2]}})
+        self.assertEqual([record["identity_origin"] for record in self.ledger.records()], ["app_mcp"] * 2)
+        self.assertTrue(all(record["binding"] == calls[0].binding for record in self.ledger.records()))
+        self.assertEqual(calls[0].wait(), json.loads(answer.content[0].text))
+        self.assertEqual(len(self.launches()), 1)
+
+    def test_parallel_identical_mcp_requests_are_distinct_app_operations(self):
+        client, _ = self.server()
+        tools = ToolServer(channel=client, definitions=self.definitions, app_discovery=True)
+        async def run():
+            async with create_connected_server_and_client_session(tools.server) as session:
+                loaded = await session.call_tool("expand_skill_details", {"name": "weather"})
+                self.assertFalse(loaded.isError)
+                async def call():
+                    self.assertFalse((await session.call_tool("probe", ARGS)).isError)
+                async with anyio.create_task_group() as group:
+                    group.start_soon(call)
+                    group.start_soon(call)
+        anyio.run(run)
+        begins = [record for record in self.ledger.records() if record["phase"] == "begin"]
+        self.assertEqual(len(begins), 3)
+        self.assertEqual(len({record["binding"]["host_call_id"] for record in begins}), 3)
+        self.assertTrue(all(record["identity_origin"] == "app_mcp" for record in self.ledger.records()))
+        self.assertEqual(len(self.launches()), 2)
+        self.assertEqual(client.discovery(), ("weather",))
+
+    def test_present_malformed_or_conflicting_native_metadata_never_gets_an_app_identity(self):
+        client, _ = self.server()
+        tools = ToolServer(channel=client, definitions=self.definitions)
+        async def run():
+            async with create_connected_server_and_client_session(tools.server) as session:
+                send = session._write_stream.send
+                for key in ("claudecode/toolUseId", "pa/hostCallId"):
+                    for value in (None, "", "  ", 42, [], {}):
+                        # ClientSession normally drops null-valued metadata during
+                        # serialization. Put the malformed value on the actual wire.
+                        async def raw_metadata(message):
+                            if getattr(message.message.root, "method", None) == "tools/call":
+                                message.message.root.params["_meta"] = {key: value}
+                            await send(message)
+                        with patch.object(session._write_stream, "send", side_effect=raw_metadata):
+                            reply = await session.call_tool("probe", ARGS)
+                        self.assertTrue(reply.isError, (key, value))
+                reply = await session.call_tool("probe", ARGS,
+                                               meta={"claudecode/toolUseId": "native-a", "pa/hostCallId": "native-b"})
+                self.assertTrue(reply.isError)
+        with patch("packages.domain_api.mcp_server.uuid.uuid4", wraps=uuid.uuid4) as allocate:
+            anyio.run(run)
+            allocate.assert_not_called()
+        self.assertEqual(self.ledger.records(), [])
+        self.assertEqual(self.launches(), [])
+
+    def test_app_identity_retry_after_lost_ack_reuses_result_and_rejects_provenance_payload_scope_conflicts(self):
+        client, server = self.server()
+        call = client.begin("probe", ARGS, "app-mcp-fixture", identity_origin="app_mcp")
+        exchange = client.exchange
+        requests = []
+        def lose_first_ack(method, binding, **fields):
+            requests.append((method, binding, fields))
+            answer = exchange(method, binding, **fields)
+            if len(requests) == 1:
+                raise ChannelError("synthetic_lost_ack")
+            return answer
+        with patch.object(client, "exchange", side_effect=lose_first_ack):
+            with self.assertRaises(ChannelError):
+                call.wait()
+            result = call.wait()
+            self.assertEqual(call.wait(), result)
+        self.assertEqual(requests[0], requests[1])
+        self.assertEqual(len(self.launches()), 1)
+        original = self.ledger.records()
+        for origin, name, arguments in (("native", "probe", ARGS), ("app_mcp", "probe_write", ARGS),
+                                       ("app_mcp", "probe", {**ARGS, "exit_code": 1})):
+            with self.assertRaises(ChannelError):
+                client.begin(name, arguments, call.call_id, identity_origin=origin).wait()
+        for scope in ({**SCOPE, "turn": 2}, {**SCOPE, "launch_id": "other"}, {**SCOPE, "conversation_id": "other"}):
+            with self.assertRaises(ChannelError):
+                Client(server.address, TOKEN, scope).begin("probe", ARGS, call.call_id, identity_origin="app_mcp").wait()
+        with self.assertRaises(ChannelError):
+            Client(server.address, "wrong-token", SCOPE).begin("probe", ARGS, call.call_id, identity_origin="app_mcp").wait()
+        for origin in (None, "unknown", {}, 1):
+            with self.assertRaises(ChannelError):
+                client.begin("probe", ARGS, call.call_id, identity_origin=origin)
+            with self.assertRaises(ChannelError):
+                client.exchange("invoke", call.binding, name="probe", arguments=ARGS, identity_origin=origin)
+        with self.assertRaises(ChannelError):
+            client.begin("probe", ARGS, call.call_id).cancel()
+        self.assertEqual(self.ledger.records(), original)
+        self.assertEqual(len(self.launches()), 1)
+
+    def test_mcp_cancel_preserves_app_origin_and_actual_write_uncertainty(self):
+        ready = threading.Event()
+        authority = self.authority_for(self.ledger, sink=lambda event: ready.set() if event["kind"] == "readiness" else None)
+        client, _ = self.server(authority)
+        tools = ToolServer(channel=client, definitions=self.definitions)
+        async def run():
+            async with create_connected_server_and_client_session(tools.server) as session:
+                async with anyio.create_task_group() as group:
+                    group.start_soon(session.call_tool, "probe_write", {"operation": "slow_write", "seconds": 30})
+                    self.assertTrue(await anyio.to_thread.run_sync(ready.wait, 5))
+                    group.cancel_scope.cancel()
+        anyio.run(run)
+        self.assertTrue(authority.wait(5))
+        begin, result = self.ledger.records()
+        self.assertEqual(begin["identity_origin"], "app_mcp")
+        self.assertEqual(result["identity_origin"], "app_mcp")
+        self.assertEqual(begin["binding"], result["binding"])
+        self.assertEqual(result["outcome"], "uncertain")
+        self.assertEqual(result["result"]["error"], "cancelled")
+        self.assertEqual(len(self.launches()), 1)
+
+    def test_app_cancel_before_begin_and_orphan_begin_never_execute(self):
+        client, _ = self.server()
+        call = client.begin("probe", ARGS, "app-mcp-cancelled", identity_origin="app_mcp")
+        self.assertTrue(call.cancel()["cancel_requested"])
+        with self.assertRaises(ChannelError):
+            client.begin("probe", ARGS, call.call_id).wait()
+        self.assertEqual(call.wait(), errors.not_started_summary())
+        self.assertEqual(self.launches(), [])
+        begin = {"version": 1, "phase": "begin", "binding": self.binding("app-mcp-orphan"),
+                 "execution_id": execution_id(self.binding("app-mcp-orphan")), "identity_origin": "app_mcp",
+                 "name": "probe", "arguments": ARGS}
+        self.ledger.commit(begin)
+        result = client.begin("probe", ARGS, "app-mcp-orphan", identity_origin="app_mcp").wait()
+        self.assertTrue(result["uncertain"])
+        self.assertEqual(self.ledger.records()[-1]["identity_origin"], "app_mcp")
+        self.assertEqual(self.launches(), [])
+
+    def test_legacy_records_without_origin_are_native_and_keep_exact_result_reuse(self):
+        answer = self.call()
+        ledger = Ledger(self.scratch / "legacy-native.jsonl")
+        for record in self.ledger.records():
+            ledger.commit({key: value for key, value in record.items() if key != "identity_origin"})
+        recovered = self.authority_for(ledger)
+        self.assertEqual(self.call(authority=recovered), answer)
+        with self.assertRaisesRegex(ChannelError, "conflicting_call"):
+            recovered.invoke(self.binding(), "probe", ARGS, identity_origin="app_mcp")
+        self.assertEqual(len(self.launches()), 1)
+
+    def test_recovered_cancel_checks_durable_origin_before_recording_intent(self):
+        saved_result = {"status": "ok", "data": {"previous": "recorded result"}}
+        for origin in ("app_mcp", None):
+            for phase in ("begin", "result"):
+                with self.subTest(origin=origin, phase=phase):
+                    ledger = Ledger(self.scratch / f"recovered-cancel-{origin}-{phase}.jsonl")
+                    binding = self.binding(f"saved-{origin}-{phase}")
+                    begin = {"version": 1, "phase": "begin", "binding": binding,
+                             "execution_id": execution_id(binding), "name": "probe", "arguments": ARGS}
+                    if origin is not None:
+                        begin["identity_origin"] = origin
+                    ledger.commit(begin)
+                    if phase == "result":
+                        ledger.commit({**begin, "phase": "result", "result": saved_result, "outcome": "completed"})
+                    original = ledger.records()
+                    recovered = self.authority_for(Ledger(ledger.path))
+                    client, _ = self.server(recovered)
+                    correct = origin or "native"
+                    wrong = "native" if correct == "app_mcp" else "app_mcp"
+                    with self.assertRaises(ChannelError):
+                        client.begin("probe", ARGS, binding["host_call_id"], identity_origin=wrong).cancel()
+                    self.assertEqual(recovered._cancelled, {})
+                    self.assertEqual(ledger.records(), original)
+                    call = client.begin("probe", ARGS, binding["host_call_id"], identity_origin=correct)
+                    self.assertTrue(call.cancel()["cancel_requested"])
+                    self.assertEqual(ledger.records(), original)
+                    result = call.wait()
+                    if phase == "result":
+                        self.assertEqual(result, saved_result)
+                        self.assertEqual(ledger.records(), original)
+                    else:
+                        self.assertTrue(result["uncertain"])
+                        self.assertEqual(ledger.records()[-1]["identity_origin"], correct)
+                    self.assertEqual(ledger.records()[0], begin)  # never rewrite legacy raw facts
+        self.assertEqual(self.launches(), [])
+
+    def test_cancel_with_no_durable_fact_still_prevents_native_or_app_begin(self):
+        client, _ = self.server()
+        for origin in ("native", "app_mcp"):
+            call = client.begin("probe", ARGS, "cancel-before-" + origin, identity_origin=origin)
+            prior_count = len(self.ledger.records())
+            self.assertTrue(call.cancel()["cancel_requested"])
+            self.assertEqual(len(self.ledger.records()), prior_count)
+            self.assertEqual(call.wait(), errors.not_started_summary())
+        self.assertEqual(self.launches(), [])
+
+    def test_cancel_lookup_failure_cannot_poison_recovered_identity(self):
+        self.authority.invoke(self.binding(), "probe", ARGS, identity_origin="app_mcp")
+        recovered = self.authority_for(self.ledger)
+        with patch.object(self.ledger, "lookup", side_effect=OSError("synthetic lookup failure")):
+            with self.assertRaisesRegex(ChannelError, "acknowledgment_failed"):
+                recovered.cancel(self.binding())
+        self.assertEqual(recovered._cancelled, {})
+        result = recovered.invoke(self.binding(), "probe", ARGS, identity_origin="app_mcp")
+        self.assertEqual(result["outcome"], "completed")
+        self.assertEqual(len(self.launches()), 1)
+
+    def test_real_native_metadata_is_preserved_without_allocating_an_app_identity(self):
+        client, _ = self.server()
+        tools = ToolServer(channel=client, definitions=self.definitions)
+        async def run():
+            async with create_connected_server_and_client_session(tools.server) as session:
+                for meta in ({"claudecode/toolUseId": "native:one/1"},
+                             {"pa/hostCallId": "native:two/2"},
+                             {"claudecode/toolUseId": "native:one/1", "pa/hostCallId": "native:one/1"}):
+                    self.assertFalse((await session.call_tool("probe", ARGS, meta=meta)).isError)
+        with patch("packages.domain_api.mcp_server.uuid.uuid4", wraps=uuid.uuid4) as allocate:
+            anyio.run(run)
+            allocate.assert_not_called()
+        self.assertEqual([record["binding"]["host_call_id"] for record in self.ledger.records()],
+                         ["native:one/1"] * 2 + ["native:two/2"] * 2)
+        self.assertTrue(all(record["identity_origin"] == "native" for record in self.ledger.records()))
+        self.assertEqual(len(self.launches()), 2)
 
     def test_private_discovery_requires_exact_scope_and_token_without_touching_ledger(self):
         client, server = self.server()
@@ -333,9 +582,9 @@ class InvocationChannelTest(DispatchCase):
                 if not release.wait(5):
                     raise AssertionError("authority lock was not released")
         original_cancel = self.authority.cancel
-        def cancel(binding):
+        def cancel(binding, **options):
             cancel_entered.set()
-            return original_cancel(binding)
+            return original_cancel(binding, **options)
         holder = Background(hold)
         self.assertTrue(locked.wait(5))
         client, server = self.server()
@@ -706,17 +955,21 @@ class InvocationChannelTest(DispatchCase):
         async def work():
             async with create_connected_server_and_client_session(tools.server) as session:
                 no_id = await session.call_tool("probe", ARGS)
-                self.assertTrue(no_id.isError)
-                self.assertEqual(self.launches(), [])
+                self.assertFalse(no_id.isError)
+                self.assertEqual(len(self.launches()), 1)
                 loaded = await session.call_tool("expand_skill_details", {"name": "weather"},
                                                 meta={"claudecode/toolUseId": "load"})
                 self.assertEqual(loaded.content[0].text, generate.skill_text("weather"))
                 called = await session.call_tool("probe", ARGS, meta={"claudecode/toolUseId": "task"})
                 return json.loads(called.content[0].text)
         self.assertEqual(anyio.run(work), {"status": "ok", "data": {"facts": [1, 2]}})
-        self.assertEqual([record["binding"]["host_call_id"] for record in self.ledger.records()],
+        records = self.ledger.records()
+        self.assertTrue(records[0]["binding"]["host_call_id"].startswith("app-mcp-"))
+        self.assertEqual(records[0]["binding"], records[1]["binding"])
+        self.assertEqual([record["identity_origin"] for record in records], ["app_mcp"] * 2 + ["native"] * 4)
+        self.assertEqual([record["binding"]["host_call_id"] for record in records[2:]],
                          ["load", "load", "task", "task"])
-        self.assertEqual(len(self.launches()), 1)
+        self.assertEqual(len(self.launches()), 2)
 
 
     def test_stop_during_child_ownership_persistence_keeps_launch_barrier_closed(self):

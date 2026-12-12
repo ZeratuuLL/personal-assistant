@@ -121,9 +121,17 @@ expansion, subject to ordinary operation, parameter and read/write authorization
 Ordinary native app launches use `bin/pa-tools --app-discovery` with the private
 invocation channel required. Discovery comes from the authority's durable loaded
 skill set; successful loader results grow it and trigger a tool-list-change
-notification attempt. Local calls and results retain the native call ID and are drained
-before settlement. These records preserve app-side effects and loaded skills;
-they are not a complete copy of native provider HTTP or vendor session history.
+notification attempt. Local calls and results preserve a supplied vendor call ID.
+When the vendor supplies none, the app allocates an MCP request ID for its local
+execution records. Private records distinguish `native` and `app_mcp` origins;
+older records without an origin retain their native interpretation. IDs are not
+inferred by matching tool arguments. Scope, call binding and execution identity
+remain stable for begin/result records, duplicate detection and cancellation.
+Those records are drained before settlement and preserve app-side effects and
+loaded skills. App-owned IDs do not prove model consumption, native history or
+cross-backend coverage. The vendor CLI still owns its normal protocol correlation,
+session history, authentication and provider requests. A vendor call ID is not a
+prerequisite for ordinary MCP execution or same-vendor session resume.
 Same-runtime resume uses the saved vendor session independently of exhaustive
 native tool-history coverage. Known undelivered app outcomes and foreign-history
 handoffs have separate checks. A native client's actual tool-list refresh and

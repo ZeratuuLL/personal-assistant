@@ -297,7 +297,10 @@ installed login, while enrolled API keys belong only to the app-owned API loops.
 
 The MCP server's app-discovery mode initially lists direct tools and grows the
 list after successful skill loads. The private invocation authority records
-native call IDs, validated calls and terminal results in the app's local ledger.
+validated calls and terminal results in the app's local ledger, preserving a
+vendor call ID when supplied or using an app-owned MCP request ID when absent.
+These local execution identities do not prove native history or model consumption;
+see the [tool identity contract](../domain_api/README.md#hosts-events-and-private-evidence).
 Successful loader results durably retain the loaded skill set. The server
 attempts a tool-list-change notification and refreshes discovery on later list requests.
 This mechanism does not prove that every native client refreshes its model's
