@@ -149,8 +149,15 @@ default is the existing sibling `pa-worktrees/run/debug` or `run/debug` director
 when available under the user's home, otherwise `runs/debug` beside the profile
 root. Logs use 0600 files in a directory created with 0700 permissions; the default
 never uses the OS temporary directory. Failures write timestamp-prefixed `*-diagnostic.json` files there and
-print its location before the debug-log location. Without `--debug`, no debug log
-is created and connector execution is unchanged.
+print its location before the debug-log location. Without `--debug`, the JSONL
+log stays off.
+
+If a Hilton request fails and the page supplied an unsupported configuration,
+the harness can save one private `hilton-*-configuration.json` file in the
+default diagnostic directory even without `--debug`. It records validated
+configuration facts and, when available, the failure code and step. It excludes
+account data and page contents. This diagnostic does not change sign-in
+decisions or the result returned to the assistant.
 
 ## Device state and setup
 
