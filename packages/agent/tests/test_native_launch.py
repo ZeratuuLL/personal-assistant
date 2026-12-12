@@ -1,69 +1,86 @@
-"""Production adapter ownership and private launch capability checks."""
+"""Ordinary native launch configuration and the required MCP channel."""
+import io
 import json
-from types import SimpleNamespace
-from urllib.parse import urlsplit
+import os
 import unittest
-from unittest.mock import Mock,patch
-from packages.agent.runtimes import claude_code_local,codex_local,native_gateway
-from packages.agent.runtimes.base import CatalogModel, TurnContext
-from packages.agent.runtimes.native_protocol import NativeNames
-from packages.agent.tests import test_native_journal as fixture
+from contextlib import redirect_stderr
+from dataclasses import replace
+from unittest.mock import patch
+
+from kit import REPO, Workspace
+from packages.agent.runtimes import claude_code_local, codex_local
+from packages.agent.runtimes.base import CatalogModel, InvocationServices, TurnContext
+from packages.domain_api import mcp_server
+
 
 class NativeLaunchTests(unittest.TestCase):
     def setUp(self):
-        fixture.NativeJournalTests.setUp(self)
-    snapshot=fixture.NativeJournalTests.snapshot
-    append_segment=fixture.NativeJournalTests.append_segment
+        self.ws = Workspace()
+        self.addCleanup(self.ws.remove)
+        self.invocation_env = {"PA_INVOCATION_ADDRESS": "127.0.0.1:1", "PA_INVOCATION_TOKEN": "fixture-token",
+                               "PA_INVOCATION_SCOPE": json.dumps({"conversation_id": "c", "turn": 1,
+                                                                  "launch_id": "launch"})}
+        self.context = TurnContext("c", 1, REPO, self.ws.home / "turns", "event-address", "event-token",
+                                   native_services=InvocationServices(invocation_env=self.invocation_env))
+        self.claude = claude_code_local.ClaudeCodeLocal()
+        self.claude.catalog_refresh_end(self.claude.catalog_refresh_begin(),
+                                        (CatalogModel("selected-model", resolved_id="resolved-wire"),))
 
-    def test_claude_launch_binds_model_resume_plugin_and_private_services(self):
-        context=TurnContext(self.cid,1,self.root,self.root/"private","event-address","event-token",
-                            native_services=self.services)
-        gateway=SimpleNamespace(endpoint=urlsplit("https://api.anthropic.com"),plugin=self.root/"plugin",names=NativeNames(),address="http://127.0.0.1:1",close=Mock())
-        runtime = claude_code_local.ClaudeCodeLocal()
-        runtime.catalog_refresh_end(runtime.catalog_refresh_begin(),
-                                    (CatalogModel('selected-model', resolved_id='resolved-wire'),))
-        for native in ({},{"session_id":"retained"}):
-            with self.subTest(native=native),patch.object(native_gateway,"NativeGateway",return_value=gateway) as bridge,patch.object(claude_code_local,"command_prefix",return_value=("wrapper","policy")):
-                launch=runtime.launch("selected-model","high",native,context)
-                self.assertEqual(launch.command_prefix,("wrapper","policy"))
-                self.assertEqual(bridge.call_args.kwargs["expected_model"],"resolved-wire")
-                self.assertEqual(launch.argv[launch.argv.index("--model")+1],"selected-model")
-                self.assertEqual(launch.argv[launch.argv.index("--effort")+1],"high")
-                self.assertEqual("--resume" in launch.argv,bool(native))
-                if native:self.assertEqual(launch.argv[launch.argv.index("--resume")+1],"retained")
-                self.assertIn("--include-partial-messages",launch.argv)
-                self.assertEqual(launch.env["ANTHROPIC_BASE_URL"],gateway.address)
-                registered=launch.argv[launch.argv.index("--tools")+1].split(",")
-                self.assertIn("mcp__pa_native__weather",registered)
-                self.assertIn("mcp__pa_native__expand_skill_details",registered)
-                self.assertNotIn("Bash",registered)
-                self.assertNotIn("mcp__pa__weather",registered)
-                self.assertIn("--strict-mcp-config",launch.argv)
-                self.assertEqual(launch.argv[launch.argv.index("--setting-sources")+1],"")
-                config=json.loads(launch.files[0].read_text())["mcpServers"]["pa"]
-                self.assertEqual(config["args"],["--require-invocation-channel"])
-                for name,value in self.services.invocation_env.items():
-                    self.assertEqual(config["env"][name],value)
-                    self.assertNotIn(value,launch.argv)
-                self.assertEqual(launch.files[0].stat().st_mode&0o777,0o600)
-                launch.close()
-        self.assertEqual(gateway.close.call_count,2)
+    def test_claude_launch_binds_model_resume_and_private_mcp(self):
+        for session in (None, "retained"):
+            with self.subTest(session=session):
+                launch = self.claude.launch("selected-model", "high", {"session_id": session} if session else {},
+                                            self.context)
+                self.assertEqual(launch.command_prefix, ())
+                self.assertIsNone(launch.close)
+                self.assertIsNone(launch.drive)
+                self.assertEqual(launch.argv[launch.argv.index("--model") + 1], "selected-model")
+                self.assertEqual(launch.argv[launch.argv.index("--effort") + 1], "high")
+                self.assertEqual("--resume" in launch.argv, bool(session))
+                if session:
+                    self.assertEqual(launch.argv[launch.argv.index("--resume") + 1], session)
+                self.assertIn("--include-partial-messages", launch.argv)
+                self.assertNotIn("ANTHROPIC_BASE_URL", launch.env)
+                self.assertNotIn("--plugin-dir", launch.argv)
+                self.assertEqual(launch.argv[launch.argv.index("--tools") + 1], "")
+                allowed = launch.argv[launch.argv.index("--allowedTools") + 1:launch.argv.index("--disallowedTools")]
+                self.assertIn("mcp__pa__weather", allowed)
+                self.assertIn("mcp__pa__expand_skill_details", allowed)
+                self.assertNotIn("Bash", allowed)
+                self.assertIn("--strict-mcp-config", launch.argv)
+                self.assertEqual(launch.argv[launch.argv.index("--setting-sources") + 1], "")
+                [path] = launch.files
+                self.assertEqual(launch.argv[launch.argv.index("--mcp-config") + 1], str(path))
+                config = json.loads(path.read_text())["mcpServers"]
+                self.assertEqual(set(config), {"pa"})
+                self.assertEqual(config["pa"]["args"], ["--require-invocation-channel", "--app-discovery"])
+                self.assertEqual(config["pa"]["env"], {"PA_EVENT_SINK": "event-address",
+                                                       "PA_EVENT_TOKEN": "event-token", **self.invocation_env})
+                self.assertNotIn(self.invocation_env["PA_INVOCATION_TOKEN"], " ".join(launch.argv))
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+                path.unlink()
 
-    def test_setup_failure_closes_gateway_before_launch_ownership_transfer(self):
-        context=TurnContext(self.cid,1,self.root,self.root/"private","sink","token",native_services=self.services)
-        gateway=SimpleNamespace(endpoint=urlsplit("https://api.anthropic.com"),close=Mock())
-        runtime = claude_code_local.ClaudeCodeLocal()
-        runtime.catalog_refresh_end(runtime.catalog_refresh_begin(), (CatalogModel('model'),))
-        with patch.object(native_gateway,"NativeGateway",return_value=gateway),patch.object(claude_code_local,"command_prefix",return_value=("wrapper",)),patch.object(claude_code_local.assistant_mode,"write_config",side_effect=OSError):
-            with self.assertRaises(OSError):
-                runtime.launch("model","high",{},context)
-        gateway.close.assert_called_once_with()
+    def test_claude_configuration_failure_refuses_launch(self):
+        with patch.object(claude_code_local.assistant_mode, "write_config", side_effect=OSError("fixture")) as write:
+            with self.assertRaisesRegex(OSError, "fixture"):
+                self.claude.launch("selected-model", "high", {}, self.context)
+        write.assert_called_once()
+        self.assertFalse(self.context.private_dir.exists())
 
     def test_codex_channel_is_required_even_without_private_env(self):
-        context=TurnContext(self.cid,1,self.root,self.root/"private","sink","token")
-        launch=codex_local.CodexLocal().launch("model","high",{},context)
-        self.assertIn('mcp_servers.pa.args=["--require-invocation-channel"]',launch.argv)
-        self.assertEqual(launch.env,{})
-        self.assertFalse(hasattr(codex_local.CodexLocal(),"history_wire_format"))
+        launch = codex_local.CodexLocal().launch("model", "high", {}, replace(self.context, native_services=None))
+        args = next(arg for arg in launch.argv if arg.startswith("mcp_servers.pa.args="))
+        flags = json.loads(args.split("=", 1)[1])
+        self.assertEqual(flags, ["--require-invocation-channel", "--app-discovery"])
+        self.assertEqual(launch.env, {})
+        self.assertFalse(hasattr(codex_local.CodexLocal(), "history_wire_format"))
+        error = io.StringIO()
+        with (patch.dict(os.environ, {}, clear=True), redirect_stderr(error),
+              patch.object(mcp_server.invoke, "Registry") as registry):
+            self.assertEqual(mcp_server.main(flags), 1)
+        self.assertEqual(error.getvalue(), "Task invocation is unavailable.\n")
+        registry.assert_not_called()
 
-if __name__=="__main__":unittest.main()
+
+if __name__ == "__main__":
+    unittest.main()

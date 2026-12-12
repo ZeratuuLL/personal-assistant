@@ -11,7 +11,7 @@ from unittest.mock import patch
 from kit import REPO, Workspace
 from packages.agent import assistant_mode, procs
 from packages.agent.context import NativeHistoryUnavailable
-from packages.agent.runtimes.base import CatalogModel, Final, Native, Text, TurnContext
+from packages.agent.runtimes.base import CatalogModel, Final, Native, NativeObservationGap, Text, TurnContext
 from packages.agent.runtimes.claude_code_local import ClaudeCodeLocal
 from packages.agent.runtimes.codex_local import CodexLocal, RUNTIME
 from packages.domain_api import generate
@@ -150,7 +150,9 @@ for event in [
                                 text=True, capture_output=True, env=env, cwd=self.ws.home, timeout=5)
         self.assertEqual(result.returncode, 0, result.stderr)
         events = [item for line in result.stdout.splitlines() for item in self.claude.parse(line)]
-        self.assertEqual(events, [Native({"session_id": "native-owned-id"}), Text("answer"), Text("\n\n"), Final(True)])
+        self.assertEqual(events, [Native({"session_id": "native-owned-id"}), Text("answer"), Text("\n\n"),
+                                  NativeObservationGap(None, None, "assistant", ({"type": "text", "text": "answer"},)),
+                                  Final(True)])
         self.assertFalse(events[0].input_accepted)
         self.assertIsNone(events[0].history_covered_through_turn)
 
@@ -174,7 +176,8 @@ for event in [
         for native_error, code in (("authentication_failed", "runtime_not_logged_in"),
                                    ("model_not_found", "model_or_effort_rejected")):
             self.assertEqual(self.claude.parse(json.dumps({"type": "assistant", "error": native_error,
-                              "message": {"content": []}})), [Final(False, code)])
+                              "message": {"content": []}})), [
+                NativeObservationGap(None, None, "assistant", ({"type": "unsupported"},)), Final(False, code)])
         self.assertEqual(self.claude.exit_error(1, "No conversation found with session ID:x"), "session_unavailable")
         self.assertEqual(self.claude.parse('{"type":"result","subtype":"success","is_error":false}'), [])
 

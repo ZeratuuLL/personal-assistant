@@ -151,9 +151,10 @@ def said(*messages: str) -> str:
     return "".join(message + "\n\n" for message in messages)
 
 
-def launch_line(model: str, effort: str, thread: str | None = None) -> list[str]:
+def launch_line(model: str, effort: str, thread: str | None = None, *, clock: str = "") -> list[str]:
     """The arguments Codex must be given, after the executable itself."""
     session = ["resume", thread] if thread else []
+    policy = MODE_TEXT + ("\n" + clock if clock else "")
     return ["exec", "--json", "--model", model, "-c", f'model_reasoning_effort="{effort}"',
             "--ignore-user-config", "--ignore-rules",
             "-c", f'mcp_servers.pa.command="{REPO}/bin/pa-tools"',
@@ -167,7 +168,7 @@ def launch_line(model: str, effort: str, thread: str | None = None) -> list[str]
             "-c", 'web_search="disabled"',
             "-c", 'features.code_mode.direct_only_tool_namespaces=["mcp__pa", "mcp__pa__", "pa"]',
             "-s", "read-only",
-            "-c", "developer_instructions=" + json.dumps(MODE_TEXT),
+            "-c", "developer_instructions=" + json.dumps(policy), "--enable", "mcp_tool_list_changed",
             "--disable", "shell_tool", "--disable", "unified_exec", "--disable", "apps", "--disable", "plugins",
             "--disable", "code_mode_host", "--disable", "multi_agent", "--disable", "image_generation",
             "--disable", "goals", "--disable", "view_image", "--disable", "sleep_tool",
@@ -200,6 +201,14 @@ class CodexCase(unittest.TestCase):
 
     def launches(self, conversation):
         return [record for record in self.ws.records(conversation) if record["type"] == "launch"]
+
+    def assert_turn_argv(self, argv, model, effort, thread=None):
+        [instructions] = [arg for arg in argv if arg.startswith("developer_instructions=")]
+        policy = json.loads(instructions.split("=", 1)[1])
+        self.assertTrue(policy.startswith(MODE_TEXT + "\n"))
+        clock = policy[len(MODE_TEXT) + 1:]
+        self.assertRegex(clock, r"\ACurrent date and time \(UTC\): \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\n\Z")
+        self.assertEqual(argv, launch_line(model, effort, thread, clock=clock))
 
     def native(self, conversation) -> dict:
         return json.loads((self.ws.home / "conversations" / conversation / "meta.json").read_text())["native"]
@@ -267,17 +276,23 @@ class LaunchTests(CodexCase):
             first = server.turn(conversation, "say:hello final")
             self.assertEqual((first.names(), first.text()), (["turn_started", "text", "turn_completed"], said("hello")))
             [launch] = self.launches(conversation)
-            self.assertEqual(launch["argv"], [str(self.codex), *launch_line(model, effort)])
+            self.assertEqual(launch["argv"][0], str(self.codex))
+            self.assert_turn_argv(launch["argv"][1:], model, effort)
             self.assertEqual((launch["model"], launch["effort"]), (model, effort))
             invocation = self.ws.invocations()[-1]
-            self.assertEqual((invocation["argv"], Path(invocation["cwd"])), (launch_line(model, effort), REPO))
+            self.assertEqual((invocation["argv"], Path(invocation["cwd"])), (launch["argv"][1:], REPO))
+            self.assertEqual(invocation["prompt"], "say:hello final")
 
             thread = self.native(conversation)["thread_id"]
             threads.append(thread)
             second = server.turn(conversation, "count say:again final")
             self.assertEqual((second.names()[-1], second.text()), ("turn_completed", said("turns=1", "again")))
-            self.assertEqual(self.launches(conversation)[1]["argv"][1:], launch_line(model, effort, thread))
-            self.assertEqual(self.ws.invocations()[-1]["argv"], launch_line(model, effort, thread))
+            resumed = self.launches(conversation)[1]["argv"]
+            self.assertEqual(resumed[0], str(self.codex))
+            self.assert_turn_argv(resumed[1:], model, effort, thread)
+            invocation = self.ws.invocations()[-1]
+            self.assertEqual(invocation["argv"], resumed[1:])
+            self.assertEqual(invocation["prompt"], "count say:again final")
             self.assertEqual(self.native(conversation), {"thread_id": thread})
         self.assertEqual(self.threads(), sorted(threads))  # one session per conversation, none started by a resume
 
@@ -348,13 +363,17 @@ class SessionTests(CodexCase):
         shutil.rmtree(self.ws.stub_dir / "sessions")  # Codex's own record of the thread is gone
         server = self.serve()
         self.assertEqual(server.read(conversation), read_before)
-        for _ in range(2):  # the first failure does not turn the next send into a fresh session either
+        invocation_count = len(self.ws.invocations())
+        launch_count = len(self.launches(conversation))
+        for offset in (1, 2):  # Each explicit send attempts the same saved session exactly once.
             lost = server.turn(conversation, "say:fabricated final")
             self.assertEqual(lost.names(), ["turn_started", "turn_failed"])
             failure = lost.events[-1][1]
             self.assertEqual((failure["error_code"], failure["reason"], failure["next_actor"]),
                              ("session_unavailable", "runtime session unavailable", "agent"))
-            self.assertEqual(self.ws.invocations()[-1]["argv"], launch_line("model-x", "high", thread))
+            self.assertEqual(len(self.ws.invocations()), invocation_count + offset)
+            self.assertEqual(len(self.launches(conversation)), launch_count + offset)
+            self.assert_turn_argv(self.ws.invocations()[-1]["argv"], "model-x", "high", thread)
         self.assertEqual(self.threads(), [])
         self.assertEqual(self.native(conversation), {"thread_id": thread})
         read = server.read(conversation)  # the earlier messages, then two unanswered ones and no reply
@@ -396,15 +415,22 @@ class OutcomeTests(CodexCase):
                 self.assertEqual((stream.names()[-1], stream.events[-1][1].get("error_code")), (final, code))
                 self.assertEqual(stream.text(), text)
                 read = server.read(conversation)
+                raw = self.ws.records(conversation)
+                [launch] = self.launches(conversation)
+                fragments = [row for row in raw if row["type"] == "native_cli_text"]
+                self.assertEqual("".join(row["text"] for row in fragments), text)
+                self.assertTrue(all(row["launch_id"] == launch["launch_id"]
+                                    and launch["seq"] < row["seq"] < raw[-1]["seq"] for row in fragments))
+                outcome_log = [row for row in self.ws.turn_log(conversation, 1) if row["type"] != "native_cli_text"]
                 if final == "turn_completed":
                     self.assertEqual((read["messages"], read["next_actor"]),
                                      ([asked(1, prompt), replied(1, text)], "user"))
-                    self.assertEqual(self.ws.turn_log(conversation, 1), saved_turn(prompt, reply=text))
+                    self.assertEqual(outcome_log, saved_turn(prompt, reply=text))
                 else:  # whatever was delivered before the failure is not saved as a reply
                     self.assertEqual(stream.events[-1][1]["reason"], REASONS[code])
                     self.assertEqual((read["messages"], read["next_actor"]),
                                      ([asked(1, prompt, "failed", code)], "agent"))
-                    self.assertEqual(self.ws.turn_log(conversation, 1), saved_turn(prompt, "failed", code))
+                    self.assertEqual(outcome_log, saved_turn(prompt, "failed", code))
                 self.assertEqual(len(self.launches(conversation)), 1)
         self.assertEqual(len(self.ws.invocations()), len(cases))  # one launch per request, none retried
 
@@ -439,7 +465,7 @@ class LifecycleTests(CodexCase):
         thread = self.native(c)["thread_id"]  # saved from Codex's first line, before the turn was cancelled
         after = server.turn(c, "count say:d final")
         self.assertEqual((after.names()[-1], after.text()), ("turn_completed", said("turns=1", "d")))
-        self.assertEqual(self.ws.invocations()[-1]["argv"], launch_line("model-x", "low", thread))
+        self.assert_turn_argv(self.ws.invocations()[-1]["argv"], "model-x", "low", thread)
 
 
 if __name__ == "__main__":
