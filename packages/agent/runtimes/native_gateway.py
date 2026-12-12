@@ -328,6 +328,11 @@ class NativeGateway:
                 payload = response.read()
                 handler.send_response(response.status)
                 handler.send_header("Content-Type", response.getheader("Content-Type", "application/json"))
+                # Error bytes are relayed unchanged; the client needs their
+                # original content coding to decode the provider's explanation.
+                encoding = response.getheader("Content-Encoding")
+                if encoding is not None:
+                    handler.send_header("Content-Encoding", encoding)
                 handler.send_header("Content-Length", str(len(payload)))
                 handler.end_headers()
                 handler.response_started = True

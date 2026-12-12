@@ -1,11 +1,15 @@
 """Real gateway, capture store and acknowledged invocation channel; loopback only."""
 import copy
+import gzip
 import http.client
 import http.server
 import json
 import threading
 import time
 import unittest
+import zlib
+
+import httpx
 from unittest.mock import Mock, patch
 from urllib.parse import urlsplit
 
@@ -61,6 +65,8 @@ class GatewayTests(unittest.TestCase):
             attest_history=lambda **k:None,finish_capture=lambda **k:self.finishes.append(k))
         self.payload=b"".join(events())
         self.upstream_status=200
+        self.upstream_headers={}
+        self.upstream_content_type="text/event-stream"
         self.seen=[]
         self.release=threading.Event()
         self.streaming=False
@@ -71,7 +77,9 @@ class GatewayTests(unittest.TestCase):
                 body=json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 owner.seen.append((self.path,body,self.headers.get("Authorization")))
                 self.send_response(owner.upstream_status)
-                self.send_header("Content-Type","text/event-stream")
+                self.send_header("Content-Type",owner.upstream_content_type)
+                for key,value in owner.upstream_headers.items():
+                    self.send_header(key,value)
                 if owner.upstream_status==302:
                     self.send_header("Location","http://127.0.0.1:1/forbidden")
                 self.end_headers()
@@ -84,6 +92,8 @@ class GatewayTests(unittest.TestCase):
                         self.wfile.write(prefix);self.wfile.flush()
                         owner.release.wait(5)
                         self.wfile.write(frame("content_block_stop",index=0)+frame("message_delta",delta={"stop_reason":"end_turn","stop_sequence":None})+frame("message_stop"))
+                    elif owner.upstream_headers.get("Transfer-Encoding")=="chunked":
+                        self.wfile.write(f"{len(owner.payload):x}\r\n".encode()+owner.payload+b"\r\n0\r\n\r\n")
                     else:
                         self.wfile.write(owner.payload)
                 except OSError:
@@ -124,6 +134,70 @@ class GatewayTests(unittest.TestCase):
                          "raw":self.native("First /Users/example/user")},authorized=True)
         self.assertEqual(status,200)
         return json.loads(payload)["body"].encode()
+
+    def error_response(self,encoding,*,auto_decode):
+        expected={"type":"error","error":{"type":"rate_limit_error","message":"Synthetic limit — retry later."}}
+        plain=json.dumps(expected,ensure_ascii=False).encode()
+        self.upstream_status=429
+        self.upstream_content_type="application/json"
+        self.payload={None:lambda x:x,"gzip":gzip.compress,"deflate":zlib.compress}[encoding](plain)
+        self.upstream_headers={"Connection":"close","x-pa-bridge":"private-error-canary"}
+        if encoding is not None:
+            # Mixed case tests HTTP header-name handling, not just one spelling.
+            self.upstream_headers["cOnTeNt-EnCoDiNg"]=encoding
+            self.upstream_headers["Transfer-Encoding"]="chunked"
+        else:
+            self.upstream_headers["Content-Length"]=str(len(self.payload))
+        body=self.assembled()
+        if auto_decode:
+            with httpx.Client(trust_env=False,timeout=3) as client:
+                response=client.post(self.gateway.address+"/v1/messages?beta=true",content=body,
+                                     headers={"Content-Type":"application/json","Authorization":"synthetic-auth"})
+            self.assertEqual(response.status_code,429)
+            self.assertEqual(response.json(),expected)
+            self.assertEqual(response.content,plain)
+            headers=response.headers
+            self.assertEqual(headers.get_list("content-length"),[str(len(self.payload))])
+        else:
+            connection,response=self.request("/v1/messages?beta=true",body,read=False,
+                                              headers={"Authorization":"synthetic-auth"})
+            try:
+                self.assertEqual(response.status,429)
+                self.assertEqual(response.read(),self.payload)
+                self.assertEqual(response.headers.get_all("Content-Length"),[str(len(self.payload))])
+                headers=response.headers
+            finally:
+                connection.close()
+        self.assertEqual(headers.get("Content-Encoding"),encoding)
+        self.assertEqual(headers.get("Content-Type"),"application/json")
+        for name in ("Transfer-Encoding","Connection","x-pa-bridge"):
+            self.assertIsNone(headers.get(name))
+        self.gateway.close()
+        self.assertTrue(self.gateway.failed)
+        self.assertEqual(self.seen,[("/v1/messages?beta=true",json.loads(body),"synthetic-auth")])
+        self.assertEqual(self.executions,[])
+        self.assertFalse(any(r["segment"]["complete"] for r in self.store.records(self.cid)
+                             if r["type"]=="private_segment"))
+        self.assertEqual(list(self.gateway._fragments.iterdir()),[])
+        self.assertFalse(self.finishes[-1]["complete"])
+
+    def test_uncompressed_error_wire_bytes_and_headers(self):
+        self.error_response(None,auto_decode=False)
+
+    def test_gzip_error_wire_bytes_and_headers(self):
+        self.error_response("gzip",auto_decode=False)
+
+    def test_deflate_error_wire_bytes_and_headers(self):
+        self.error_response("deflate",auto_decode=False)
+
+    def test_uncompressed_error_reaches_auto_decoding_http_client(self):
+        self.error_response(None,auto_decode=True)
+
+    def test_gzip_error_reaches_auto_decoding_http_client(self):
+        self.error_response("gzip",auto_decode=True)
+
+    def test_deflate_error_reaches_auto_decoding_http_client(self):
+        self.error_response("deflate",auto_decode=True)
 
     def test_valid_preload_call_is_captured_then_executed_through_shared_channel_once(self):
         body=self.assembled()
