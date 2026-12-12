@@ -33,7 +33,9 @@ API provider-private continuation state and local tool-effect evidence. Ordinary
 native CLIs own their session history and model-provider authentication; the app
 uses the saved ID to resume directly, without requiring an exhaustive local
 copy of native tool history. Cross-backend reconstruction has separate coverage
-checks, including validated public sources from completed Claude exchanges.
+checks, including validated app-public sources from completed Claude or Codex
+turns and their original clocks. Codex input-transport records describe the app's
+completed write and settled thread; they are not vendor receipts or transcripts.
 The app does not intercept native HTTP or create native response captures. Older
 `agent/turns/native-captures/` files may remain for saved-state compatibility.
 Treat them as private conversation data: they can contain instructions, service

@@ -47,7 +47,7 @@ import json
 
 from .. import assistant_mode
 from ..context import NativeHistoryUnavailable
-from .base import CatalogFailed, CatalogModel, Final, Launch, Native, Text, TurnContext
+from .base import CatalogFailed, CatalogModel, Final, Launch, Native, NativeCLIInput, Text, TurnContext
 
 # Codex's own tools that run commands, and the sources of other tools and skills.
 DISABLED_FEATURES = ("shell_tool", "unified_exec", "apps", "plugins", "code_mode_host", "multi_agent",
@@ -98,6 +98,17 @@ class CodexLocal:
     def launch(self, model: str, effort: str, native: dict, context: TurnContext) -> Launch:
         if context.history:
             raise NativeHistoryUnavailable()
+        policy = assistant_mode.text_for_turn(getattr(context, "context_update", ""))
+        supplied = context.native_input
+        stdin = None
+        if supplied is not None:
+            if (not isinstance(supplied, NativeCLIInput) or type(supplied.message_id) is not str
+                    or supplied.message_id != "" or type(supplied.text) is not str
+                    or type(supplied.history_instruction) is not str):
+                raise NativeHistoryUnavailable()
+            stdin = supplied.text
+            if supplied.history_instruction:
+                policy += ("\n" if policy.endswith("\n") else "\n\n") + supplied.history_instruction
         server = f"mcp_servers.{assistant_mode.SERVER_NAME}"
         settings = {
             f"{server}.command": assistant_mode.server_command(context.checkout),
@@ -118,10 +129,11 @@ class CodexLocal:
         argv = ["exec", "--json", "--model", model, "-c", f'model_reasoning_effort="{effort}"',
                 "--ignore-user-config", "--ignore-rules", *overrides, "-s", "read-only",
                 # JSON text is also a TOML string, so the instructions pass through whole.
-                "-c", f"developer_instructions={json.dumps(assistant_mode.text_for_turn(getattr(context, 'context_update', '')))}",
+                "-c", f"developer_instructions={json.dumps(policy)}",
                 *(word for feature in DISABLED_FEATURES for word in ("--disable", feature)),
                 "-C", str(context.checkout), *session, "-"]
-        return Launch(argv, context.native_services.invocation_env if context.native_services is not None else {})
+        return Launch(argv, context.native_services.invocation_env if context.native_services is not None else {},
+                      stdin=stdin)
 
     def parse(self, line: str) -> list[Text | Native | Final]:
         event = json.loads(line)

@@ -221,9 +221,10 @@ next turn; earlier turns retain their own settings and conversation history.
 Changing the selected backend does not establish that it can consume the saved
 history. Continuing on the same native runtime uses its saved vendor session;
 cross-backend reconstruction separately checks the available public history,
-private state and tool outcomes. Validated completed Claude exchanges can supply
-public history to an API runtime. Missing required evidence still refuses the
-handoff. See [native runtime boundaries](#native-runtime-boundaries); the app
+private state and tool outcomes. Validated app-public sources from completed
+Claude or Codex turns can supply history to an API runtime. Missing required
+evidence still refuses the handoff. See
+[native runtime boundaries](#native-runtime-boundaries); the app
 does not replace a failed vendor session or replay actions to rebuild context.
 
 Settings cannot change while a turn is running. Invalid or busy requests save
@@ -326,13 +327,30 @@ prove that the session received later turns from another backend. Such a foreign
 suffix is refused unless its input handoff is established. A separately
 validated Claude bootstrap can establish that a foreign prefix was accepted;
 the subsequent generation need not succeed for that acceptance to remain valid.
-Codex does not currently support this foreign-history bootstrap.
+Codex can receive validated ordered public history as inert input alongside the
+current question, through ordinary `exec` for a new thread or `resume` for a
+foreign suffix. Past tool actions and outcomes are records to preserve, not
+instructions to execute again.
 
-For API reconstruction, completed Claude exchanges can provide validated public
-sources: observed text, correlated tool calls/results and their original app
-clock. Each source covers only its own turn; it does not make unrelated or
-incomplete history valid. Rejected native tool attempts remain inert history,
-separate from actual app executions, and are not retried during reconstruction.
+Codex handoff progress is recorded only after the app's exact prepared input has
+been fully written, a valid actual thread is reported (matching the saved thread
+on resume), the turn completes successfully, and local execution drain and
+settlement validate. This is app transport evidence, not a native echo, a vendor
+input receipt, proof of
+provider consumption or a copy of the vendor transcript. Claude's actual input
+echo is a separate contract. Ordinary same-native resume continues to use its
+saved session independently of exhaustive public-history coverage.
+
+For API reconstruction, completed Claude and Codex turns can provide validated
+app-public sources: observed text, recorded tool calls/results and their original
+app clock. Source references and digests bind the ordered history and clock;
+missing clocks are not filled in later. Each source discharges only its own
+incomplete-capture issue, without making the whole snapshot complete or relaxing
+checks on API continuation state. Older Codex turns without this evidence,
+partial or failed turns, uncertain outcomes and unknown sources cannot establish
+foreign-handoff coverage; their public records and effects remain saved.
+Rejected native tool attempts remain inert history, separate from actual app
+executions, and are not retried during reconstruction.
 Native private thinking remains vendor-owned and unknown to the app. Public
 coverage is not proof of complete provider HTTP or private-state capture;
 missing required foreign evidence or private continuation state still refuses
@@ -418,8 +436,8 @@ text, even if some text was shown while it ran. An attempted or uncertain action
 is not made safe to repeat by the absence of a saved reply. App-owned API records
 retain complete skill expansions and ordered call/result exchanges. Ordinary
 native turns retain observed text, vendor session identifiers, Registry calls/results
-and local settlement evidence. Completed Claude exchanges may additionally have
-validated public-history sources for cross-backend reconstruction. This local
+and local settlement evidence. Completed Claude or Codex turns may additionally
+have validated app-public sources for cross-backend reconstruction. This local
 copy is distinct from the vendor-owned session used for native resume. Retained
 older source captures may include partial output from failed or cancelled turns;
 compatibility readers do not make them new ordinary CLI captures. These records

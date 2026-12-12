@@ -326,7 +326,96 @@ class OrdinaryCLITests(BindingCase):
         self.assertEqual(call["invocation"]["execution_id"], execution_id(call["invocation"]["binding"]))
         self.assertEqual(admission_seal_for(saved, 1, ordinary_cli=True)["admitted"],
                          [call["invocation"]["execution_id"]])
-        self.assertEqual(self.store.snapshot(conversation, **CLIPublicSnapshotTests.target).cli_public_sources, [])
+        snapshot = self.store.snapshot(conversation, **CLIPublicSnapshotTests.target)
+        self.assertFalse(snapshot.complete)
+        self.assertEqual([(fact["turn"], fact["runtime"]) for fact in snapshot.cli_public_sources],
+                         [(1, "codex-local"), (2, "codex-local")])
+        self.assertEqual(snapshot.owned_context_updates, [{"turn": 1, "text": CLI_CLOCK},
+                                                          {"turn": 2, "text": CLI_RESUME_CLOCK}])
+        self.assertEqual(["codex_input_transport" in row for row in saved if row["type"] == "end"],
+                         [True, True, False, False])
+        for key in ("clock", "transport", "seal", "text", "call", "result", "source"):
+            with self.subTest(damage=key):
+                mutated = copy.deepcopy(saved)
+                launch = next(row for row in mutated if row["type"] == "launch")
+                end = next(row for row in mutated if row["type"] == "end")
+                if key == "clock":
+                    launch["codex_input"].pop("clock")
+                elif key == "transport":
+                    end["codex_input_transport"]["wire_digest"] = "0" * 64
+                elif key == "seal":
+                    next(row for row in mutated if row["type"] == "admission_seal")["seal"]["drained"] = False
+                elif key == "text":
+                    text_row = next(row for row in mutated if row["type"] == "native_cli_text")
+                    text_row["launch_id"] = "other launch"
+                elif key == "call":
+                    next(row for row in mutated if row["type"] == "tool_call")["arguments"] = {"name": "calendar"}
+                elif key == "result":
+                    next(row for row in mutated if row["type"] == "tool_result")["outcome"] = "uncertain"
+                elif key == "source":
+                    mutated[0]["text"] = "changed earlier user line"
+                self.assertIsNone(cli_history.snapshot_public_source(mutated, launch, end,
+                                                                      snapshot.cli_public_sources[0]["public_digest"]))
+
+    def test_registered_codex_bootstraps_exact_api_history_then_resumes_only_current_input(self):
+        api = self.runtime(RUNTIMES[0], reply("openai", [("load", "expand_skill_details", {"name": "weather"})]),
+                           reply("openai", ["Earlier answer."]))
+        conversation = self.create(api)
+        self.assertEqual(self.finish(self.turns(lambda _: api).start(conversation, "earlier question"))[-1][0],
+                         "turn_completed")
+        original = self.store.records(conversation)
+        prior = public_history(original)
+        self.assertEqual([row["type"] for row in prior], ["user", "tool_call", "tool_result", "assistant", "turn_end"])
+        self.store.set_settings(conversation, "synthetic-model", "high", runtime="codex-local")
+        consumed = self.ws.stub_dir / "codex-inputs.jsonl"
+        self.executable("codex", SCRIPTED_CODEX_HANDOFF)
+        with (patch.dict(os.environ, {"PATH": str(self.ws.bin) + os.pathsep + os.environ["PATH"],
+                                     "PA_FIXTURE_CODEX_INPUTS": str(consumed)}),
+              patch("packages.agent.runner.assistant_mode.context_update", side_effect=[CLI_CLOCK, CLI_RESUME_CLOCK])):
+            response = self.send_cli_turn(conversation, "new question")
+            self.assertIn("event: turn_completed", response.text)
+            self.store = Store(self.ws.home)
+            response = self.send_cli_turn(conversation, "only next question")
+            self.assertIn("event: turn_completed", response.text)
+        first, resumed = [json.loads(line) for line in consumed.read_text().splitlines()]
+        envelope = {"version": 1, "history": prior, "current_user": {"turn": 2, "type": "user", "text": "new question"}}
+        self.assertEqual(json.loads(first["stdin"]), envelope)
+        self.assertIn(cli_history.HISTORY_INSTRUCTION, first["policy"])
+        self.assertIn(CLI_CLOCK, first["policy"])
+        self.assertEqual(resumed["resume"], ["resume", "handoff-thread", "-"])
+        self.assertEqual(resumed["stdin"], "only next question")
+        self.assertIn(CLI_RESUME_CLOCK, resumed["policy"])
+        self.assertNotIn(cli_history.HISTORY_INSTRUCTION, resumed["policy"])
+        saved = self.store.records(conversation)
+        self.assertEqual(saved[:len(original)], original)
+        self.assertFalse(any(row["type"] in ("tool_call", "tool_result", "native_cli_input_accepted")
+                             for row in saved[len(original):]))
+        launch = next(row for row in saved if row["turn"] == 2 and row["type"] == "launch")
+        end = next(row for row in saved if row["turn"] == 2 and row["type"] == "end")
+        self.assertEqual(end["codex_input_transport"], {"version": 1, "launch_id": launch["launch_id"],
+                     "thread_id": "handoff-thread", "wire_digest": cli_history.wire_digest(first["stdin"])})
+        self.assertEqual(self.store.native_state(conversation, "codex-local")["data"], {"thread_id": "handoff-thread"})
+
+    def test_codex_partial_stdin_does_not_create_a_cursor_or_retry_a_handoff(self):
+        api = self.runtime(RUNTIMES[0], reply("openai", ["earlier reply"]))
+        conversation = self.create(api)
+        self.assertEqual(self.finish(self.turns(lambda _: api).start(conversation, "earlier question"))[-1][0],
+                         "turn_completed")
+        self.store.set_settings(conversation, "synthetic-model", "high", runtime="codex-local")
+        self.executable("codex", '''import json, sys
+assert sys.stdin.buffer.read(1) == b'{'
+print(json.dumps({"type": "thread.started", "thread_id": "partial-thread"}), flush=True)
+print(json.dumps({"type": "turn.completed"}), flush=True)
+''')
+        with patch.dict(os.environ, {"PATH": str(self.ws.bin) + os.pathsep + os.environ["PATH"]}):
+            turns = self.turns(runtimes.get)
+            failed = self.finish(turns.start(conversation, "large input " + "x" * (256 * 1024)))
+            self.assertEqual(failed[-1][1]["error_code"], "session_unavailable")
+            self.assertEqual(self.finish(turns.start(conversation, "next question"))[-1][1]["error_code"],
+                             "session_unavailable")
+        saved = self.store.records(conversation)
+        self.assertEqual([row["turn"] for row in saved if row["type"] == "launch"], [1, 2])
+        self.assertFalse(any("codex_input_transport" in row for row in saved))
 
     def test_stopped_ordinary_cli_keeps_observed_text_without_saving_a_reply(self):
         runtime = NativeFixture([])
@@ -1106,6 +1195,24 @@ else:
 print(json.dumps({{'type': 'thread.started', 'thread_id': 'fixture-thread'}}))
 print(json.dumps({{'type': 'item.completed', 'item': {{'type': 'agent_message', 'text': answer}}}}))
 print(json.dumps({{'type': 'turn.completed'}}))
+"""
+SCRIPTED_CODEX_HANDOFF = """
+import json, os, sys
+from pathlib import Path
+
+state = Path(os.environ['PA_FIXTURE_CODEX_INPUTS'])
+stdin = sys.stdin.read()
+argv = sys.argv[1:]
+policy = next(json.loads(arg.partition('=')[2]) for arg in argv if arg.startswith('developer_instructions='))
+if state.exists():
+    assert argv[-3:] == ['resume', 'handoff-thread', '-'] and stdin == 'only next question'
+else:
+    assert 'resume' not in argv and json.loads(stdin)['current_user']['text'] == 'new question'
+with state.open('a') as handle:
+    handle.write(json.dumps({'stdin': stdin, 'policy': policy, 'resume': argv[-3:]}) + '\\n')
+print(json.dumps({'type': 'thread.started', 'thread_id': 'handoff-thread'}))
+print(json.dumps({'type': 'item.completed', 'item': {'type': 'agent_message', 'text': 'Codex answer.'}}))
+print(json.dumps({'type': 'turn.completed'}))
 """
 SCRIPTED_CLAUDE = f"""
 import json, os, sys, uuid

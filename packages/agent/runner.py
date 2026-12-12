@@ -115,6 +115,9 @@ class _Turn:
         self.cli_input_accepted = False
         self.cli_input_refused = False
         self.cli_observations: set[str] = set()
+        self.codex_input = None
+        self.codex_thread = None
+        self.codex_transport = None
         self.native_tool_start = None
         self.native_tool_calls: set[str] = set()
         self.invocation_server = None
@@ -550,7 +553,19 @@ class Turns:
                             ending["native_cli_history"] = proof
                     except (OSError, KeyError, TypeError, ValueError):
                         print("Agent CLI history settlement unconfirmed.", file=sys.stderr)
+                if seal is not None and status == "completed" and turn.codex_transport is not None:
+                    ending["codex_input_transport"] = turn.codex_transport
                 ending["history_evidence"] = self._native_history_evidence(turn, ending, records, seal, witness_seq)
+                if "codex_input_transport" in ending:
+                    provisional = {"seq": records[-1]["seq"] + 1, "turn": turn.number, "type": "end", **ending}
+                    if admission_seal_for([*records, provisional], turn.number, ordinary_cli=True) is None:
+                        ending.pop("codex_input_transport")
+                        ending["history_evidence"] = self._native_history_evidence(turn, ending, records, seal)
+                if (status == "completed" and turn.codex_input and turn.codex_input["mode"] in ("bootstrap", "handoff")
+                        and "codex_input_transport" not in ending):
+                    status, error_code = "failed", "session_unavailable"
+                    ending = _ending(status, error_code)
+                    ending["history_evidence"] = self._native_history_evidence(turn, ending, records, seal)
             elif self._before_native_entry(turn, records, cleanup_failed):
                 ending["pre_launch"] = True
                 provisional = {"seq": records[-1]["seq"] + 1, "turn": turn.number, "type": "end", **ending}
@@ -731,10 +746,13 @@ class Turns:
                     cli_plan = cli_history.plan_input(
                         records, native, api_covered=api_covered, original_runtime=original_runtime,
                         input_accepted_through_turn=state["input_accepted_through_turn"])
-                elif native:
-                    cli_history.resume_session(records, native, meta["runtime"], original_runtime)
-                elif records[:-1]:
-                    raise NativeHistoryUnavailable()  # Codex has no supported cross-backend input handoff here.
+                else:
+                    prior = records[:-1]
+                    api_covered = self._cli_api_coverage(turn, prior, public_history(prior)) if any(
+                        row["type"] == "user" and row.get("runtime", original_runtime) in ("openai-api", "anthropic-api")
+                        for row in prior) else ()
+                    cli_plan = cli_history.plan_codex_input(
+                        records, native, api_covered=api_covered, original_runtime=original_runtime)
             except (KeyError, TypeError, ValueError) as error:
                 raise NativeHistoryUnavailable() from error
             delegated = False
@@ -795,9 +813,15 @@ class Turns:
             launch["native_pair"] = {"provider": provider, "wire_format": wire_format}
         if turn.native_cli:
             launch["native_cli"] = True
-        if cli_plan:
+        stdin = launch_with.stdin if cli_plan else text
+        if cli_plan and meta["runtime"] == cli_history.CODEX:
+            if stdin is None and not cli_plan.input.history_instruction:
+                stdin = text  # Plain current-question transport does not need adapter serialization.
+            launch["codex_input"] = turn.codex_input = cli_history.prepared_codex_input(
+                records, cli_plan, stdin, context.context_update)
+        elif cli_plan:
             launch["native_input"] = turn.cli_input = cli_history.prepared_input(
-                records, cli_plan, launch_with.stdin, context.context_update)
+                records, cli_plan, stdin, context.context_update)
         if turn.scoped_invocations:
             launch["invocation_scope"] = turn.invocation_scope
         with turn.guard:
@@ -822,7 +846,7 @@ class Turns:
         if drive is not None:
             return self._drive_native_process(turn, proc, drive, text)
         if turn.native_cli:
-            return self._drive_ordinary_cli(turn, proc, runtime, context, launch_with.stdin if cli_plan else text)
+            return self._drive_ordinary_cli(turn, proc, runtime, context, stdin)
 
         stderr_tail: list[str] = []
         threads = [threading.Thread(target=_feed, args=(proc, text), daemon=True),
@@ -928,6 +952,9 @@ class Turns:
         if (outcome[0] == "completed" and turn.cli_input and turn.cli_input["mode"] == "bootstrap"
                 and not turn.cli_input_accepted):
             raise NativeHistoryUnavailable()
+        if outcome[0] == "completed" and turn.codex_input is not None and pipes.input_written:
+            turn.codex_transport = cli_history.codex_input_transport(
+                turn.codex_input, turn.launch_id, turn.codex_thread)
         return outcome
 
     def _cli_api_coverage(self, turn: _Turn, records: list[dict], prior: list[dict]) -> set[int]:
@@ -1271,6 +1298,8 @@ class Turns:
                                   through_turn=covered,
                                   input_accepted_through_turn=context.turn if item.input_accepted else None)
             turn.native = native
+            if turn.codex_input is not None:
+                turn.codex_thread = item.data.get("thread_id", turn.codex_thread)
             self._accept_cli_receipt(turn)
 
     def _native_cli_receipt(self, turn: _Turn, context: TurnContext, item: NativeInputReceipt) -> None:
@@ -1369,6 +1398,7 @@ class _OrdinaryCLIPipes:
         self.stdout_fd, self.stderr_fd = proc.stdout.fileno(), proc.stderr.fileno()
         self.output_fds = {self.stdout_fd, self.stderr_fd}
         self.prompt = memoryview(text.encode("utf-8"))
+        self.input_written = False
         self.stdout = bytearray()
         self.stderr = bytearray()
         for fd in self.output_fds:
@@ -1398,6 +1428,7 @@ class _OrdinaryCLIPipes:
                 else:
                     if not self.prompt:
                         self.close_input()
+                        self.input_written = True
                 continue
             try:
                 chunk = os.read(fd, 65536)

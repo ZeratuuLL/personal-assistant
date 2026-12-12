@@ -31,6 +31,7 @@ a conversation select only a model that listing offers, with one of that model's
 efforts; the profile's models are ``model-low`` (low, medium), ``model-high``
 (medium, high) and ``model-x`` (low, medium, high, xhigh), and a hidden one.
 """
+import hashlib
 import json
 import os
 import shutil
@@ -422,7 +423,16 @@ class OutcomeTests(CodexCase):
                 self.assertEqual("".join(row["text"] for row in fragments), text)
                 self.assertTrue(all(row["launch_id"] == launch["launch_id"]
                                     and launch["seq"] < row["seq"] < raw[-1]["seq"] for row in fragments))
+                if final == "turn_completed":
+                    self.assertEqual(raw[-1]["codex_input_transport"], {
+                        "version": 1, "launch_id": launch["launch_id"],
+                        "thread_id": self.native(conversation)["thread_id"],
+                        "wire_digest": hashlib.sha256(prompt.encode("utf-8")).hexdigest()})
+                else:
+                    self.assertNotIn("codex_input_transport", raw[-1])
                 outcome_log = [row for row in self.ws.turn_log(conversation, 1) if row["type"] != "native_cli_text"]
+                outcome_log = [{key: value for key, value in row.items() if key != "codex_input_transport"}
+                               if row["type"] == "end" else row for row in outcome_log]
                 if final == "turn_completed":
                     self.assertEqual((read["messages"], read["next_actor"]),
                                      ([asked(1, prompt), replied(1, text)], "user"))

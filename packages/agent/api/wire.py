@@ -201,9 +201,9 @@ def snapshot_context(snapshot, history, *, provider, continuation):
 def _cli_public_turns(snapshot, history):
     """Consume Store-validated CLI facts, without promoting snapshot completeness.
 
-    The producer alone validates the native receipt, observations and terminal
-    seal against raw records. Here each fact must still bind the exact selected
-    source references, ordered public history and original owned clock.
+    The shared producer validates each runtime's app-public source and terminal
+    seal against raw records; a Codex fact is not a vendor receipt. Here each
+    fact still binds selected source references, ordered history and owned clock.
     """
     try:
         facts = getattr(snapshot, "cli_public_sources", [])
@@ -220,7 +220,8 @@ def _cli_public_turns(snapshot, history):
             if (not isinstance(fact, dict) or set(fact) != fields
                     or type(fact["version"]) is not int or fact["version"] != 1
                     or type(fact["turn"]) is not int or not 0 < fact["turn"] <= snapshot.history_through_turn
-                    or fact["turn"] in turns or fact["runtime"] != "claude-code-local"):
+                    or fact["turn"] in turns
+                    or fact["runtime"] not in ("claude-code-local", "codex-local")):
                 _unavailable()
             turn = fact["turn"]
             for key in ("terminal_source_digest", "public_digest", "clock_digest"):

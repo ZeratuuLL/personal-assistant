@@ -18,6 +18,7 @@ HISTORY_INSTRUCTION = (
 )
 _CLOCK = re.compile(r"Current date and time \(UTC\): ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)\n")
 _SESSION_FIELDS = {"claude-code-local": "session_id", "codex-local": "thread_id"}
+CODEX = "codex-local"
 
 
 @dataclass(frozen=True, repr=False)
@@ -63,6 +64,56 @@ def prepared_input(records: list[dict], plan: InputPlan, stdin: str, clock: str)
         "clock": clock,
         "policy_digest": history_digest([clock, plan.input.history_instruction]),
     }
+
+
+def _clock_valid(clock: str) -> bool:
+    matched = _CLOCK.fullmatch(clock) if type(clock) is str else None
+    if matched is None:
+        return False
+    try:
+        datetime.fromisoformat(matched[1])
+    except ValueError:
+        return False
+    return True
+
+
+def _session_valid(session) -> bool:
+    return (type(session) is str and bool(session) and not session.startswith("-")
+            and not any(char.isspace() for char in session))
+
+
+def prepared_codex_input(records: list[dict], plan: InputPlan, stdin: str, clock: str) -> dict:
+    """Bind the exact app-owned stdin and clock before spawning Codex."""
+    current = records[-1]
+    prior = public_history(records[:-1])
+    suffix = plan.after_turn
+    if (current["type"] != "user" or type(suffix) is not int or not 0 <= suffix < current["turn"]
+            or not _clock_valid(clock) or type(stdin) is not str or stdin != plan.input.text):
+        raise NativeHistoryUnavailable()
+    text, instruction = _input_text({"turn": current["turn"], **public_entry(current)}, prior, suffix)
+    if (stdin != text or plan.input.history_instruction != instruction
+            or (plan.session_id is not None and not _session_valid(plan.session_id))):
+        raise NativeHistoryUnavailable()
+    if plan.session_id is None:
+        mode = "bootstrap" if instruction else "fresh"
+        valid = suffix == 0
+    else:
+        mode = "handoff" if instruction else "resume"
+        valid = bool(instruction) or suffix == current["turn"] - 1
+    if not valid or plan.mode != mode:
+        raise NativeHistoryUnavailable()
+    return {"version": 1, "mode": mode, "after_turn": suffix, "resume_thread": plan.session_id,
+            "through_seq": current["seq"], "source_digest": history_digest(records),
+            "public_digest": history_digest(prior), "wire_digest": wire_digest(stdin),
+            "clock": clock, "policy_digest": history_digest([clock, instruction])}
+
+
+def codex_input_transport(prepared: dict, launch_id: str, thread_id: str) -> dict | None:
+    """Describe app transport completion, independent of a vendor receipt."""
+    if (not _session_valid(thread_id)
+            or (prepared["resume_thread"] is not None and thread_id != prepared["resume_thread"])):
+        return None
+    return {"version": 1, "launch_id": launch_id, "thread_id": thread_id, "wire_digest": prepared["wire_digest"]}
 
 
 def observation_fields(item: NativeObservation | NativeObservationGap) -> dict:
@@ -258,30 +309,75 @@ def validated_terminal(records: list[dict], end: dict) -> dict | None:
         return None
 
 
+def _codex_completed_source(records: list[dict], launch: dict, end: dict) -> tuple[dict, str] | None:
+    """Validate one finalized Codex app-public turn and its completed input transport."""
+    try:
+        turn = end["turn"]
+        saved = [row for row in records if row["turn"] == turn]
+        if (launch.get("runtime") != CODEX or launch.get("native_cli") is not True
+                or end["status"] != "completed" or end.get("next_actor") != "user"
+                or "history" in end or "error_code" in end
+                or [row for row in saved if row["type"] in ("user", "launch", "end")] != [saved[0], launch, end]
+                or saved[0]["type"] != "user" or saved[-1] != end or saved[0].get("runtime", CODEX) != CODEX
+                or any(row["type"] not in {"user", "launch", "native_cli_text", "tool_call", "tool_result",
+                                           "child", "usage", "admission_seal", "end"} for row in saved)
+                or any(row["type"] == "tool_result" and row["outcome"] == "uncertain" for row in saved)
+                or admission_seal_for(records, turn, ordinary_cli=True) is None):
+            return None
+        prepared = launch["codex_input"]
+        transport = end["codex_input_transport"]
+        if (not isinstance(prepared, dict) or not isinstance(transport, dict)
+                or type(prepared.get("version")) is not int or type(transport.get("version")) is not int):
+            return None
+        prefix = [row for row in records if row["seq"] < launch["seq"]]
+        if prefix[-1] != saved[0] or saved[0]["seq"] + 1 != launch["seq"]:
+            return None
+        text, instruction = _input_text({"turn": turn, **public_entry(saved[0])}, public_history(prefix[:-1]),
+                                        prepared["after_turn"])
+        plan = InputPlan(NativeCLIInput("", text, instruction), prepared["mode"],
+                         prepared["after_turn"], prepared["resume_thread"])
+        if (history_digest(prepared) != history_digest(prepared_codex_input(prefix, plan, text, prepared["clock"]))
+                or history_digest(transport) != history_digest(codex_input_transport(
+                    prepared, launch["launch_id"], transport["thread_id"]))):
+            return None
+        evidence = history_evidence(records, turn=turn, source_id=launch["launch_id"], complete=False,
+                                    segment_sequences=())
+        if history_digest(end["history_evidence"]) != history_digest(evidence):
+            return None
+        return transport, history_digest(saved[:-1])
+    except (IndexError, KeyError, TypeError, ValueError, NativeHistoryUnavailable):
+        return None
+
+
 def snapshot_public_source(records: list[dict], launch: dict, end: dict,
                            public_digest: str) -> tuple[dict, dict] | None:
     """Bind a verified ordinary CLI public turn and its existing app clock."""
     turn = end["turn"]
-    if (launch.get("runtime") != "claude-code-local" or launch.get("native_cli") is not True
+    if (launch.get("native_cli") is not True
             or any(row["turn"] == turn and (row["type"] == "stop" or row["seq"] > end["seq"])
                    for row in records)):
         return None
-    terminal = validated_terminal(records, end)
-    if terminal is None:
-        return None
-    clock = launch["native_input"]["clock"]
-    matched = _CLOCK.fullmatch(clock) if type(clock) is str else None
-    if matched is None:
-        return None
-    try:
-        datetime.fromisoformat(matched[1])
-    except ValueError:
+    if launch.get("runtime") == CODEX:
+        completed = _codex_completed_source(records, launch, end)
+        if completed is None or public_digest != end["history_evidence"]["public_digest"]:
+            return None
+        _, source_digest = completed
+        clock = launch["codex_input"]["clock"]
+    elif launch.get("runtime") == "claude-code-local":
+        terminal = validated_terminal(records, end)
+        if terminal is None:
+            return None
+        source_digest = terminal["source_digest"]
+        clock = launch["native_input"]["clock"]
+        if not _clock_valid(clock):
+            return None
+    else:
         return None
     fact = {
         "version": 1, "turn": turn, "runtime": launch["runtime"],
         "launch_ref": {"seq": launch["seq"], "digest": history_digest(launch)},
         "end_ref": {"seq": end["seq"], "digest": history_digest(end)},
-        "terminal_source_digest": terminal["source_digest"], "public_digest": public_digest,
+        "terminal_source_digest": source_digest, "public_digest": public_digest,
         "clock_digest": history_digest(clock),
     }
     return fact, {"turn": turn, "text": clock}
@@ -358,8 +454,7 @@ def resume_session(records: list[dict], native: dict, runtime: str, original_run
     """Select the app's saved native ID without reconstructing the vendor's history."""
     key = _SESSION_FIELDS[runtime]
     session = native.get(key)
-    if (set(native) != {key} or type(session) is not str or not session
-            or session.startswith("-") or any(char.isspace() for char in session)):
+    if set(native) != {key} or not _session_valid(session):
         raise NativeHistoryUnavailable()
     grouped = _settled_turns(records)
     foreign, native_turns = set(), {}
@@ -422,3 +517,58 @@ def plan_input(records: list[dict], native: dict, *, api_covered=(),
     prior = public_history(earlier)
     text, instruction = _input_text({"turn": current["turn"], **public_entry(current)}, prior, 0)
     return InputPlan(NativeCLIInput(str(uuid.uuid4()), text, instruction), "bootstrap" if prior else "fresh", 0, None)
+
+
+def plan_codex_input(records: list[dict], native: dict, *, api_covered=(), original_runtime=CODEX) -> InputPlan:
+    """Continue the saved thread, supplying only a verified foreign suffix if needed."""
+    current = records[-1]
+    earlier = records[:-1]
+    session = native.get("thread_id")
+    if native and (set(native) != {"thread_id"} or not _session_valid(session)):
+        raise NativeHistoryUnavailable()
+    grouped = _settled_turns(records)
+    pending_foreign = False
+    last_native = 0
+    for number, saved in grouped.items():
+        owner = saved[0].get("runtime", original_runtime)
+        launches = [row for row in saved if row["type"] == "launch"]
+        if len(launches) > 1 or (launches and launches[0].get("runtime", owner) != owner):
+            raise NativeHistoryUnavailable()
+        if owner != CODEX:
+            pending_foreign = True
+            continue
+        if not launches:
+            if any(row["type"] in ("tool_call", "tool_result") for row in saved):
+                raise NativeHistoryUnavailable()
+            continue
+        if not session:
+            raise NativeHistoryUnavailable()
+        launch = launches[0]
+        end = next(row for row in saved if row["type"] == "end")
+        _check_app_outcomes(saved, launch, end, session)
+        if pending_foreign:
+            completed = _codex_completed_source(earlier, launch, end)
+            if (completed is None or completed[0]["thread_id"] != session
+                    or launch["codex_input"]["after_turn"] != last_native
+                    or launch["codex_input"]["mode"] not in ("bootstrap", "handoff")):
+                raise NativeHistoryUnavailable()
+            pending_foreign = False
+        last_native = number
+
+    if session:
+        after_turn = last_native if pending_foreign else current["turn"] - 1
+        mode = "handoff" if pending_foreign else "resume"
+    else:
+        after_turn = 0
+        mode = "bootstrap" if earlier else "fresh"
+    for number, saved in grouped.items():
+        if number <= after_turn:
+            continue
+        if any(row["type"] == "tool_result" and row["outcome"] == "uncertain" for row in saved):
+            raise NativeHistoryUnavailable()
+        end = next(row for row in saved if row["type"] == "end")
+        proof = validated_terminal(earlier, end)
+        if not ((proof and not proof["opaque"]) or number in api_covered or _no_entry(earlier, end)):
+            raise NativeHistoryUnavailable()
+    text, instruction = _input_text({"turn": current["turn"], **public_entry(current)}, public_history(earlier), after_turn)
+    return InputPlan(NativeCLIInput("", text, instruction), mode, after_turn, session)

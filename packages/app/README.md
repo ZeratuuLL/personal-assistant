@@ -28,8 +28,9 @@ server; the browser does not rebuild or replay a refused handoff. See the
 [native runtime boundaries](../agent/README.md#native-runtime-boundaries). Saved
 history is the app-visible copy; native continuation uses the saved vendor
 session. Cross-backend reconstruction separately requires sufficient history
-and effect evidence. Validated completed Claude exchanges can supply public
-history to an API runtime, while unsupported handoffs remain explicit failures.
+and effect evidence. Validated app-public sources from completed Claude or Codex
+turns can supply history to an API runtime, while unsupported handoffs remain
+explicit failures. This does not establish complete vendor transcript coverage.
 
 ## Run
 
