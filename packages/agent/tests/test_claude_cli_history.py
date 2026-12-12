@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from kit import REPO, Workspace
 from packages.agent import assistant_mode
+from packages.agent.cli_history import observation_fields, reconcile_observations
 from packages.agent.context import NativeHistoryUnavailable
 from packages.agent.runtimes.base import (CatalogModel, Final, InvocationServices, NativeCLIInput,
                                           NativeInputReceipt, NativeObservation, Text, TurnContext)
@@ -116,6 +117,46 @@ class ClaudeCLIHistoryTests(unittest.TestCase):
             NativeObservation("native-session", "outer-event-id", "tool_results", tuple(expected))])
         self.assertEqual(blocks[0]["content"], expected[0]["content"])
         self.assertNotIn("is_error", blocks[1])
+
+    def test_direct_caller_typed_call_reconciles_without_changing_source(self):
+        call = {"type":"tool_use", "id":"native-call", "name":"mcp__pa__weather",
+                "input":{"operation":"history", "latitude":47.6, "hours":[15], "flag":True,
+                         "nested":{"value":None, "count":1}}}
+        actual_call = {"type":"tool_call", "call_id":"native-call", "name":"weather",
+                       "arguments":copy.deepcopy(call["input"])}
+        actual_result = {"type":"tool_result", "call_id":"native-call",
+                         "result":{"status":"ok", "data":{"temperature":70.5}}}
+        for extra in ({}, {"caller":{"type":"direct"}}):
+            with self.subTest(caller=bool(extra)):
+                source = {**copy.deepcopy(call), **extra}
+                original = copy.deepcopy(source)
+                observation = self.parse(self.frame("assistant", [source]))[0]
+                self.assertEqual(observation.blocks, (call,))
+                fields = observation_fields(observation)
+                result = self.parse(self.frame("user", [{"type":"tool_result", "tool_use_id":"native-call",
+                    "content":[{"type":"text", "text":json.dumps(actual_result["result"])}]}], uuid="result-event"))[0]
+                frames = [dict(type="native_cli_observation", seq=2, launch_id="launch", **fields),
+                          dict(type="native_cli_observation", seq=3, launch_id="launch", **observation_fields(result))]
+                canonical, complete, opaque = reconcile_observations(frames, {"seq":1,"launch_id":"launch"},
+                    {"seq":4,"status":"completed"}, [actual_call, actual_result])
+                self.assertEqual((canonical, complete, opaque), ([actual_call, actual_result], True, False))
+                self.assertEqual(source, original)
+                self.assertIs(type(observation.blocks[0]["input"]["nested"]["count"]), int)
+                self.assertIs(type(observation.blocks[0]["input"]["flag"]), bool)
+                observation.blocks[0]["input"]["hours"].append(16)
+                self.assertEqual(source, original, "projection must not alias the original arguments")
+
+    def test_unrecognized_caller_or_extra_fields_remain_unsupported(self):
+        call = {"type":"tool_use", "id":"native-call", "name":"weather", "input":{"operation":"history"}}
+        for caller in (None, "direct", {}, {"type":"direct","extra":True},
+                       {"type":"code_execution_20250825","tool_id":"server-call"}, {"type":True}):
+            with self.subTest(caller=caller):
+                self.assertEqual(self.parse(self.frame("assistant", [{**call, "caller":caller}]))[0].blocks,
+                                 ({"type":"unsupported"},))
+        for mutation in ({"unknown":True}, {"id":""}, {"name":""}, {"input":[]}):
+            self.assertEqual(self.parse(self.frame("assistant", [{**call, "caller":{"type":"direct"},
+                                                                     **mutation}]))[0].blocks,
+                             ({"type":"unsupported"},))
 
     def test_unsupported_shapes_are_closed_markers_and_missing_ids_never_fabricated(self):
         for content in ([{"type":"tool_use","id":"x","name":"weather","input":[]}],

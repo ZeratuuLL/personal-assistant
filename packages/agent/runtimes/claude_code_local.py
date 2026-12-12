@@ -80,10 +80,16 @@ def _observation(event):
                 elif (assistant and tag == "text" and set(block) == {"type", "text"}
                       and type(block["text"]) is str):
                     value = copy.deepcopy(block)
-                elif (assistant and tag == "tool_use" and set(block) == {"type", "id", "name", "input"}
+                elif (assistant and tag == "tool_use"
+                      and (set(block) == {"type", "id", "name", "input"}
+                           or (set(block) == {"type", "id", "name", "input", "caller"}
+                               and block["caller"] == {"type": "direct"}))
                       and type(block["id"]) is str and block["id"]
                       and type(block["name"]) is str and block["name"] and isinstance(block["input"], dict)):
-                    value = copy.deepcopy(block)
+                    # The documented direct caller denotes the same model-issued
+                    # call. Other caller variants need their own provenance; do
+                    # not treat server-issued calls as ordinary CLI tool calls.
+                    value = {key: copy.deepcopy(block[key]) for key in ("type", "id", "name", "input")}
                 elif (not assistant and tag == "tool_result"
                       and not set(block) - {"type", "tool_use_id", "content", "is_error"}
                       and type(block.get("tool_use_id")) is str and block["tool_use_id"]
