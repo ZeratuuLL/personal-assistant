@@ -14,7 +14,6 @@ Launch (the driver prepends the resolved ``codex``; the prompt arrives on stdin)
          -c approval_policy="never" -c web_search="disabled" -s read-only
          -c features.code_mode.direct_only_tool_namespaces=["mcp__pa","mcp__pa__","pa"]
          -c developer_instructions=TEXT --ignore-rules
-         --enable mcp_tool_list_changed
          --disable shell_tool --disable unified_exec --disable apps --disable plugins
          --disable code_mode_host --disable multi_agent --disable image_generation
          --disable goals --disable view_image --disable sleep_tool
@@ -27,9 +26,9 @@ project's is the only tool server, with an exact tool list. Codex's shell tools,
 code host, apps, plugins and other native tools are switched off; with the code
 host off, ``direct_only_tool_namespaces`` is what offers the project tools to the
 model (three spellings are passed; which one Codex matches was not isolated).
-``TEXT`` is ``assistant-mode.md`` and the skill catalog. The app MCP server owns
-progressive definition disclosure; enabled_tools contains every callable binding,
-so loading a skill is not permission to execute its tools. Observed with the older
+``TEXT`` is ``assistant-mode.md`` and the skill catalog. The app MCP server exposes
+every public task definition from startup; enabled_tools contains every callable
+binding. Skills provide usage guidance, not execution permission. Observed with the older
 codex-cli 0.153.4 on one model: a forecast called the skill loader and weather directly, and
 a request to run a command was declined with nothing run or written. A turn Codex
 denies or fails is reported as it ended.
@@ -120,7 +119,6 @@ class CodexLocal:
                 "--ignore-user-config", "--ignore-rules", *overrides, "-s", "read-only",
                 # JSON text is also a TOML string, so the instructions pass through whole.
                 "-c", f"developer_instructions={json.dumps(assistant_mode.text_for_turn(getattr(context, 'context_update', '')))}",
-                "--enable", "mcp_tool_list_changed",
                 *(word for feature in DISABLED_FEATURES for word in ("--disable", feature)),
                 "-C", str(context.checkout), *session, "-"]
         return Launch(argv, context.native_services.invocation_env if context.native_services is not None else {})

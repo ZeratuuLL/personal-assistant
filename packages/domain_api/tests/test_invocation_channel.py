@@ -93,7 +93,7 @@ class InvocationChannelTest(DispatchCase):
 
     def test_ordinary_mcp_request_keeps_one_app_identity_through_durable_boundaries(self):
         client, _ = self.server()
-        tools = ToolServer(channel=client, definitions=self.definitions, app_discovery=True)
+        tools = ToolServer(channel=client, definitions=self.definitions, require_invocation_channel=True)
         at_begin, at_result = threading.Event(), threading.Event()
         release_begin, release_result = threading.Event(), threading.Event()
         self.addCleanup(release_begin.set)
@@ -134,7 +134,7 @@ class InvocationChannelTest(DispatchCase):
 
     def test_parallel_identical_mcp_requests_are_distinct_app_operations(self):
         client, _ = self.server()
-        tools = ToolServer(channel=client, definitions=self.definitions, app_discovery=True)
+        tools = ToolServer(channel=client, definitions=self.definitions, require_invocation_channel=True)
         async def run():
             async with create_connected_server_and_client_session(tools.server) as session:
                 loaded = await session.call_tool("expand_skill_details", {"name": "weather"})
@@ -150,7 +150,10 @@ class InvocationChannelTest(DispatchCase):
         self.assertEqual(len({record["binding"]["host_call_id"] for record in begins}), 3)
         self.assertTrue(all(record["identity_origin"] == "app_mcp" for record in self.ledger.records()))
         self.assertEqual(len(self.launches()), 2)
-        self.assertEqual(client.discovery(), ("weather",))
+        loaded = next(record for record in self.ledger.records()
+                      if record["name"] == "expand_skill_details" and record["phase"] == "result")
+        self.assertEqual(loaded["outcome"], "completed")
+        self.assertIsInstance(loaded["result"], str)
 
     def test_present_malformed_or_conflicting_native_metadata_never_gets_an_app_identity(self):
         client, _ = self.server()
@@ -338,29 +341,6 @@ class InvocationChannelTest(DispatchCase):
                          ["native:one/1"] * 2 + ["native:two/2"] * 2)
         self.assertTrue(all(record["identity_origin"] == "native" for record in self.ledger.records()))
         self.assertEqual(len(self.launches()), 2)
-
-    def test_private_discovery_requires_exact_scope_and_token_without_touching_ledger(self):
-        client, server = self.server()
-        with patch.object(self.ledger, "lookup", side_effect=AssertionError("discovery is not a call")), \
-             patch.object(self.ledger, "commit", side_effect=AssertionError("discovery is not a call")):
-            self.assertEqual(client.discovery(), ())
-            for other in (Client(server.address, "wrong-token", SCOPE),
-                          Client(server.address, TOKEN, {**SCOPE, "turn": 2})):
-                with self.assertRaises(ChannelError):
-                    other.discovery()
-        self.assertEqual(self.launches(), [])
-
-    def test_discovery_rejects_unknown_or_malformed_authoritative_seed_and_reply(self):
-        for names in (["unknown"], ["weather", "weather"], "weather", [None], [{"name": "weather"}]):
-            with self.subTest(names=names):
-                with self.assertRaises(ChannelError):
-                    self.authority_for(self.ledger, loaded_skills=names)
-        authority = self.authority_for(self.ledger, loaded_skills=("weather", "meeting-scheduling"))
-        client, _ = self.server(authority)
-        self.assertEqual(client.discovery(), ("meeting-scheduling", "weather"))
-        with patch.object(authority, "discovery", return_value={"loaded_skills": ["not-a-skill"]}):
-            with self.assertRaises(ChannelError):
-                client.discovery()
 
     def test_durable_begin_precedes_effect_and_exact_result_precedes_return(self):
         at_begin, at_result = threading.Event(), threading.Event()

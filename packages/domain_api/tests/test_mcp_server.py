@@ -15,7 +15,6 @@ import anyio
 import mcp.types as types
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
-from mcp.server.session import ServerSession
 from mcp.shared.memory import create_connected_server_and_client_session
 
 from packages.domain_api import definition, execute, generate, invoke, results, trace
@@ -235,18 +234,18 @@ class ToolServerTest(ServerCase):
         self.assertTrue(self.wait_until(lambda: not _alive(stubborn)), "the member left behind was killed")
 
 
-class AppDiscoveryTest(DispatchCase):
-    """Local MCP evidence only; no claim that a vendor refreshes its model tools."""
+class AppInventoryTest(DispatchCase):
+    """Full native inventory over local MCP; no vendor or provider process is used."""
 
     def setUp(self):
         super().setUp()
-        self.ledger = Ledger(self.scratch / "discovery-ledger.jsonl")
+        self.ledger = Ledger(self.scratch / "inventory-ledger.jsonl")
         self.authority = Authority(scope=SCOPE, ledger=self.ledger,
                                    registry=invoke.Registry(root=self.scratch), on_child=lambda child: None)
         self.channel_server = Server(self.authority, TOKEN)
         self.addCleanup(self.channel_server.close)
         self.channel = Client(self.channel_server.address, TOKEN, SCOPE)
-        self.tools = ToolServer(channel=self.channel, app_discovery=True, sink=Sink(None))
+        self.tools = ToolServer(channel=self.channel, require_invocation_channel=True, sink=Sink(None))
 
     def run_client(self, work, tools=None):
         self.notifications = []
@@ -259,6 +258,19 @@ class AppDiscoveryTest(DispatchCase):
                 return await work(session)
         return anyio.run(run)
 
+    def expected_definitions(self):
+        return [*generate.tools_document()["tools"], invoke.loader_definition()]
+
+    def expected_names(self):
+        return [entry["name"] for entry in self.expected_definitions()]
+
+    async def assert_inventory(self, session):
+        actual = (await session.list_tools()).tools
+        self.assertEqual([(tool.name, tool.description, tool.inputSchema, tool.annotations.readOnlyHint)
+                          for tool in actual],
+                         [(entry["name"], entry["description"], entry["input_schema"],
+                           entry.get("effect", "read") == "read") for entry in self.expected_definitions()])
+
     async def names(self, session):
         return [tool.name for tool in (await session.list_tools()).tools]
 
@@ -270,12 +282,12 @@ class AppDiscoveryTest(DispatchCase):
                                      if not key.startswith("PA_INVOCATION_")}, clear=True):
             with patch.object(invoke, "Registry") as registry:
                 with self.assertRaises(ChannelError):
-                    ToolServer(app_discovery=True)
+                    ToolServer(require_invocation_channel=True)
                 registry.assert_not_called()
-        direct = ToolServer(definitions=self.definitions, channel=self.channel, app_discovery=True, sink=Sink(None))
-        self.assertEqual(self.run_client(self.names, direct), ["expand_skill_details", "probe", "probe_write"])
+        direct = ToolServer(definitions=self.definitions, channel=self.channel, require_invocation_channel=True, sink=Sink(None))
+        self.assertEqual(self.run_client(self.names, direct), ["probe", "probe_write", "expand_skill_details"])
 
-    def test_lost_loader_acknowledgment_does_not_grow_discovery(self):
+    def test_lost_loader_acknowledgment_preserves_inventory_but_prevents_seal(self):
         def fail(record):
             if record["phase"] == "result":
                 raise OSError("synthetic result acknowledgment failure")
@@ -283,54 +295,41 @@ class AppDiscoveryTest(DispatchCase):
         async def work(session):
             result = await self.call(session, "expand_skill_details", {"name": "weather"}, "lost-ack")
             self.assertTrue(result.isError)
-            self.assertEqual(await self.names(session), ["expand_skill_details"])
+            self.assertEqual(await self.names(session), self.expected_names())
             self.assertEqual(self.notifications, [])
         self.run_client(work)
         self.assertEqual([record["phase"] for record in self.ledger.records()], ["begin", "result"])
         self.assertIsNone(self.authority.seal(0))
 
-    def test_older_authoritative_discovery_reply_cannot_remove_a_loaded_skill(self):
+    def test_initial_full_inventory_is_unchanged_by_two_skills_and_duplicate_load(self):
         async def work(session):
-            await self.call(session, "expand_skill_details", {"name": "weather"}, "load")
-            with patch.object(self.channel, "discovery", return_value=()):
-                self.assertEqual(await self.names(session), ["expand_skill_details", "weather"])
+            await self.assert_inventory(session)
+            for skill in ("weather", "meeting-scheduling", "weather"):
+                result = await self.call(session, "expand_skill_details", {"name": skill}, "load-" + skill)
+                self.assertFalse(result.isError)
+                self.assertEqual(result.content[0].text, generate.skill_text(skill))
+                await self.assert_inventory(session)
         self.run_client(work)
-
-    def test_initial_loader_then_two_skills_accumulate_normal_definitions_and_notifications(self):
-        async def work(session):
-            self.assertEqual(await self.names(session), ["expand_skill_details"])
-            first = await self.call(session, "expand_skill_details", {"name": "weather"}, "load-weather")
-            self.assertEqual(first.content[0].text, generate.skill_text("weather"))
-            self.assertEqual(await self.names(session), ["expand_skill_details", "weather"])
-            second = await self.call(session, "expand_skill_details", {"name": "meeting-scheduling"}, "load-meeting")
-            self.assertEqual(second.content[0].text, generate.skill_text("meeting-scheduling"))
-            self.assertEqual(await self.names(session), ["expand_skill_details", "calendar", "calendar_write", "gmail", "weather"])
-            actual = (await session.list_tools()).tools
-            expected = invoke.visible_definitions(["weather", "meeting-scheduling"])
-            self.assertEqual([(tool.name, tool.description, tool.inputSchema) for tool in actual],
-                             [(item["name"], item["description"], item["input_schema"]) for item in expected])
-            await self.call(session, "expand_skill_details", {"name": "weather"}, "load-weather")
-        self.run_client(work)
-        self.assertEqual(self.notifications, ["notifications/tools/list_changed"] * 2)
+        self.assertEqual(self.notifications, [])
         self.assertEqual([record["phase"] for record in self.ledger.records()], ["begin", "result"] * 2)
         self.assertEqual(self.launches(), [])
 
-    def test_failed_loader_does_not_grow_discovery_and_correction_can_succeed(self):
+    def test_failed_loader_keeps_inventory_and_correction_can_succeed(self):
         async def work(session):
             invalid = await self.call(session, "expand_skill_details", {"name": "weather", "extra": True}, "invalid")
             self.assertTrue(invalid.isError)
             with patch.object(generate, "skill_text", side_effect=OSError("synthetic unavailable skill")):
                 failed = await self.call(session, "expand_skill_details", {"name": "weather"}, "failed")
             self.assertTrue(failed.isError)
-            self.assertEqual(await self.names(session), ["expand_skill_details"])
+            self.assertEqual(await self.names(session), self.expected_names())
             self.assertEqual(self.notifications, [])
             corrected = await self.call(session, "expand_skill_details", {"name": "weather"}, "corrected")
             self.assertFalse(corrected.isError)
-            self.assertEqual(await self.names(session), ["expand_skill_details", "weather"])
+            self.assertEqual(await self.names(session), self.expected_names())
         self.run_client(work)
-        self.assertEqual(self.notifications, ["notifications/tools/list_changed"])
+        self.assertEqual(self.notifications, [])
 
-    def test_unlisted_valid_weather_call_executes_once_with_real_identity_and_malformed_correction(self):
+    def test_weather_executes_before_any_loader_with_identity_dedup_and_malformed_correction(self):
         launcher = self.scratch / "bin" / "weather"
         launcher.parent.mkdir()
         launcher.write_text("#!/usr/bin/env python3\nimport json, os, sys\nfrom pathlib import Path\n"
@@ -339,7 +338,7 @@ class AppDiscoveryTest(DispatchCase):
                             "print(json.dumps({'candidates':[{'name':'Cambridge'}]}))\n")
         launcher.chmod(0o700)
         async def work(session):
-            self.assertEqual(await self.names(session), ["expand_skill_details"])
+            self.assertEqual(await self.names(session), self.expected_names())
             arguments = {"operation": "search", "query": "Cambridge", "country": "US"}
             # Present-but-malformed native metadata must never fall back to an app ID.
             invalid_identity = await session.call_tool("weather", arguments, meta={"claudecode/toolUseId": ""})
@@ -357,7 +356,7 @@ class AppDiscoveryTest(DispatchCase):
             self.assertFalse(called.isError)
             self.assertEqual(json.loads(called.content[0].text), {
                 "status": "ok", "data": {"candidates": [{"name": "Cambridge"}]}})
-            self.assertEqual(await self.names(session), ["expand_skill_details"])
+            self.assertEqual(await self.names(session), self.expected_names())
         self.run_client(work)
         self.assertEqual(len(self.launches()), 2)
         records = self.ledger.records()
@@ -367,44 +366,20 @@ class AppDiscoveryTest(DispatchCase):
         self.assertEqual([record["binding"]["host_call_id"] for record in records[:2] + records[4:]],
                          ["native:weather/bad"] * 2 + ["native:weather/1"] * 2)
 
-    def test_restart_uses_authoritative_paired_loads_and_survives_skill_revision_changes(self):
-        from packages.agent.api.wire import loaded_skills
-        history = [
-            {"type": "tool_call", "call_id": "a", "name": "expand_skill_details", "arguments": {"name": "weather"}},
-            {"type": "tool_result", "call_id": "a", "outcome": "completed", "result": "previous authored revision"},
-            {"type": "tool_call", "call_id": "b", "name": "expand_skill_details", "arguments": {"name": "slack"}},
-            {"type": "tool_result", "call_id": "b", "outcome": "failed", "result": {"status": "error"}},
-            {"type": "tool_result", "call_id": "unpaired", "outcome": "completed", "result": "not an expansion"},
-        ]
-        authority = Authority(scope=SCOPE, ledger=Ledger(self.scratch / "restart-ledger.jsonl"),
-                              loaded_skills=loaded_skills(history))
+    def test_restart_has_complete_inventory_without_replaying_loader(self):
+        async def load(session):
+            await self.call(session, "expand_skill_details", {"name": "weather"}, "load-weather")
+        self.run_client(load)
+        records = self.ledger.records()
+        authority = Authority(scope=SCOPE, ledger=self.ledger)
         server = Server(authority, TOKEN)
         self.addCleanup(server.close)
         channel = Client(server.address, TOKEN, SCOPE)
-        tools = ToolServer(channel=channel, app_discovery=True, sink=Sink(None))
-        async def work(session):
-            self.assertEqual(await self.names(session), ["expand_skill_details", "weather"])
-            await self.call(session, "expand_skill_details", {"name": "place-info"}, "next-load")
-            self.assertEqual(await self.names(session), ["expand_skill_details", "map", "weather"])
-        self.run_client(work, tools)
-        restarted_mcp = ToolServer(channel=channel, app_discovery=True, sink=Sink(None))
-        self.assertEqual(self.run_client(self.names, restarted_mcp), ["expand_skill_details", "map", "weather"])
+        restarted = ToolServer(channel=channel, require_invocation_channel=True, sink=Sink(None))
+        self.run_client(self.assert_inventory, restarted)
+        self.assertEqual(self.ledger.records(), records)
 
-    def test_notification_or_discovery_failure_keeps_acknowledged_result(self):
-        async def work(session):
-            with patch.object(ServerSession, "send_tool_list_changed", side_effect=anyio.BrokenResourceError):
-                answer = await self.call(session, "expand_skill_details", {"name": "weather"}, "first")
-            self.assertFalse(answer.isError)
-            self.assertEqual(answer.content[0].text, generate.skill_text("weather"))
-            with patch.object(self.channel, "discovery", side_effect=ChannelError("channel_unavailable")):
-                answer = await self.call(session, "expand_skill_details", {"name": "place-info"}, "second")
-            self.assertFalse(answer.isError)
-            self.assertEqual(answer.content[0].text, generate.skill_text("place-info"))
-            self.assertEqual(await self.names(session), ["expand_skill_details", "map", "weather"])
-        self.run_client(work)
-        self.assertEqual([record["phase"] for record in self.ledger.records()], ["begin", "result"] * 2)
-
-    def test_stdio_app_flag_advertises_list_changes_and_initial_discovery(self):
+    def test_stdio_required_channel_exposes_full_stable_inventory(self):
         home = self.scratch / "empty-home"
         home.mkdir()
         env = {"HOME": str(home), "PATH": os.defpath, ADDRESS_ENV: self.channel_server.address,
@@ -415,15 +390,15 @@ class AppDiscoveryTest(DispatchCase):
                 notifications.append(item.root.method)
         async def run():
             params = StdioServerParameters(command=sys.executable,
-                args=["-m", "packages.domain_api.mcp_server", "--app-discovery"], env=env)
+                args=["-m", "packages.domain_api.mcp_server", "--require-invocation-channel"], env=env)
             async with stdio_client(params) as (read, write):
                 async with ClientSession(read, write, message_handler=message) as session:
                     initialized = await session.initialize()
-                    self.assertTrue(initialized.capabilities.tools.listChanged)
-                    self.assertEqual(await self.names(session), ["expand_skill_details"])
+                    self.assertFalse(initialized.capabilities.tools.listChanged)
+                    await self.assert_inventory(session)
                     result = await session.call_tool("expand_skill_details", {"name": "weather"})
                     self.assertFalse(result.isError)
-                    self.assertEqual(await self.names(session), ["expand_skill_details", "weather"])
+                    await self.assert_inventory(session)
         anyio.run(run)
-        self.assertEqual(notifications, ["notifications/tools/list_changed"])
+        self.assertEqual(notifications, [])
         self.assertEqual([record["identity_origin"] for record in self.ledger.records()], ["app_mcp", "app_mcp"])

@@ -755,7 +755,7 @@ class Turns:
                 turn.conversation_id, turn.number, "native_tool_start", call_id=call_id)
         turn.token = self.sink.open(turn)
         if turn.native_cli:
-            invocation_env = self._open_invocations(turn, loaded_skills=cli_history.saved_loaded_skills(records[:-1]))
+            invocation_env = self._open_invocations(turn)
             services = InvocationServices(invocation_env=invocation_env)
         else:
             invocation_env = self._open_invocations(turn)
@@ -1021,15 +1021,14 @@ class Turns:
         return signalled
 
 
-    def _open_invocations(self, turn: _Turn, *, registry=None, loaded_skills=None) -> dict[str, str]:
+    def _open_invocations(self, turn: _Turn, *, registry=None) -> dict[str, str]:
         """Open one private native channel; cancellation permanently closes admission."""
         from ..domain_api.invocation_channel import (ADDRESS_ENV, SCOPE_ENV, TOKEN_ENV as INVOCATION_TOKEN_ENV,
                                                      Authority, Server as InvocationServer)
 
         scope = turn.invocation_scope
-        discovery = {} if loaded_skills is None else {"loaded_skills": loaded_skills}
         authority = Authority(scope=scope, ledger=_InvocationLedger(self.store, turn), registry=registry,
-                              sink=turn.tool_event, on_child=lambda child: self._on_child(turn, child), **discovery)
+                              sink=turn.tool_event, on_child=lambda child: self._on_child(turn, child))
         token = secrets.token_hex(32)
         server = InvocationServer(authority, token)
         turn.invocation_server = server

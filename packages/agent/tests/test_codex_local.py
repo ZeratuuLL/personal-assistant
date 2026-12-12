@@ -158,7 +158,7 @@ def launch_line(model: str, effort: str, thread: str | None = None, *, clock: st
     return ["exec", "--json", "--model", model, "-c", f'model_reasoning_effort="{effort}"',
             "--ignore-user-config", "--ignore-rules",
             "-c", f'mcp_servers.pa.command="{REPO}/bin/pa-tools"',
-            "-c", 'mcp_servers.pa.args=["--require-invocation-channel", "--app-discovery"]',
+            "-c", 'mcp_servers.pa.args=["--require-invocation-channel"]',
             "-c", 'mcp_servers.pa.env_vars=["PA_EVENT_SINK", "PA_EVENT_TOKEN", "PA_INVOCATION_ADDRESS", "PA_INVOCATION_TOKEN", "PA_INVOCATION_SCOPE"]',
             "-c", "mcp_servers.pa.enabled_tools=" + json.dumps(BINDINGS),
             "-c", f"mcp_servers.pa.tool_timeout_sec={CALL_LIMIT_SECONDS}",
@@ -168,7 +168,7 @@ def launch_line(model: str, effort: str, thread: str | None = None, *, clock: st
             "-c", 'web_search="disabled"',
             "-c", 'features.code_mode.direct_only_tool_namespaces=["mcp__pa", "mcp__pa__", "pa"]',
             "-s", "read-only",
-            "-c", "developer_instructions=" + json.dumps(policy), "--enable", "mcp_tool_list_changed",
+            "-c", "developer_instructions=" + json.dumps(policy),
             "--disable", "shell_tool", "--disable", "unified_exec", "--disable", "apps", "--disable", "plugins",
             "--disable", "code_mode_host", "--disable", "multi_agent", "--disable", "image_generation",
             "--disable", "goals", "--disable", "view_image", "--disable", "sleep_tool",
@@ -209,6 +209,7 @@ class CodexCase(unittest.TestCase):
         clock = policy[len(MODE_TEXT) + 1:]
         self.assertRegex(clock, r"\ACurrent date and time \(UTC\): \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\n\Z")
         self.assertEqual(argv, launch_line(model, effort, thread, clock=clock))
+        self.assertFalse(any("mcp_tool_list_changed" in arg or "--app-discovery" in arg for arg in argv))
 
     def native(self, conversation) -> dict:
         return json.loads((self.ws.home / "conversations" / conversation / "meta.json").read_text())["native"]

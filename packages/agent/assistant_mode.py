@@ -28,7 +28,7 @@ def text() -> str:
 
 
 def bindings() -> list[str]:
-    """All callable bindings; the MCP server owns model-facing disclosure."""
+    """All public bindings exposed by the native MCP server from startup."""
     return [SKILL_TEXT, *(tool["name"] for tool in _generate().tools_document()["tools"])]
 
 
@@ -62,7 +62,7 @@ def server_command(checkout: Path) -> str:
 def server_arguments() -> list[str]:
     """Arguments required for every app-managed native task server launch."""
     from ..domain_api.invocation_channel import REQUIRE_CHANNEL_ARGUMENT
-    return [REQUIRE_CHANNEL_ARGUMENT, "--app-discovery"]
+    return [REQUIRE_CHANNEL_ARGUMENT]
 
 
 def write_config(path: Path, document: dict) -> Path:

@@ -549,9 +549,14 @@ if {self.fault == "duplicate_on_stop"!r}:
 if {self.fault == "loader_without_observation"!r}:
     from packages.domain_api.invocation_channel import Client
     assert Client.from_environment().begin('expand_skill_details', {{'name': 'weather'}}, 'saved-loader').wait()
-if {self.fault == "resume_seed"!r}:
-    from packages.domain_api.invocation_channel import Client
-    assert Client.from_environment().discovery() == ('weather',)
+if {self.fault == "resume_inventory"!r}:
+    from packages.domain_api import generate, invoke
+    from packages.domain_api.mcp_server import ToolServer
+    inventory = ToolServer(require_invocation_channel=True).tools()
+    expected = [*generate.tools_document()['tools'], invoke.loader_definition()]
+    assert [(tool.name, tool.description, tool.inputSchema, tool.annotations.readOnlyHint) for tool in inventory] == [
+        (entry['name'], entry['description'], entry['input_schema'], entry.get('effect', 'read') == 'read')
+        for entry in expected]
 if {self.fault in ("native_rejected", "wrong_tool_result", "app_origin_collision")!r}:
     app_origin = {self.fault == "app_origin_collision"!r}
     registered = {self.fault != "native_rejected"!r}
@@ -578,7 +583,7 @@ if {self.fault in ("partial", "duplicate_on_stop")!r}:
 elif {self.fault == "late_effect"!r}:
     from packages.domain_api.invocation_channel import Client
     Client.from_environment().begin('calendar_write', {{'operation': 'create_event', 'title': 'Once'}}, 'write').wait()
-elif {self.fault in ("loader_without_observation", "resume_seed")!r}:
+elif {self.fault in ("loader_without_observation", "resume_inventory")!r}:
     emit({{'final': True}})
 else:
     blocks = [{{'type': 'thinking'}}] if {self.fault == "opaque"!r} else []
@@ -979,7 +984,7 @@ class CLIReceiptTests(BindingCase):
         first = self.store.records(conversation)
         self.assertNotIn("native_cli_history", first[-1])
         self.store = Store(self.ws.home)
-        resumed = ReceiptFixture("follow up", fault="resume_seed")
+        resumed = ReceiptFixture("follow up", fault="resume_inventory")
         self.assertEqual(self.finish(self.turns(lambda _: resumed).start(conversation, "follow up"))[-1][0],
                          "turn_completed")
         saved = self.store.records(conversation)
@@ -1055,6 +1060,7 @@ from pathlib import Path
 import anyio
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
+from packages.domain_api import generate
 
 def configured(name):
     return next(json.loads(arg.partition('=')[2]) for arg in arguments
@@ -1068,13 +1074,12 @@ async def tool_session(load):
         async with stdio_client(parameters) as (read, write):
             async with ClientSession(read, write) as session:
                 await session.initialize()
-                visible = {{tool.name for tool in (await session.list_tools()).tools}}
+                visible = [tool.name for tool in (await session.list_tools()).tools]
+                assert visible == [entry['name'] for entry in generate.tools_document()['tools']] + ['expand_skill_details']
                 if load:
-                    assert 'weather' not in visible
                     learned = await session.call_tool('expand_skill_details', {{'name': 'weather'}})
                     assert not learned.isError and learned.content
-                else:
-                    assert 'weather' in visible
+                assert [tool.name for tool in (await session.list_tools()).tools] == visible
 
 state = Path(os.environ['PA_FIXTURE_VENDOR_THREAD'])
 question = sys.stdin.read()
@@ -1108,6 +1113,7 @@ from pathlib import Path
 import anyio
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
+from packages.domain_api import generate, invoke
 
 arguments = sys.argv[1:]
 request = json.loads(sys.stdin.read())
@@ -1122,7 +1128,7 @@ assert clock in arguments[arguments.index('--system-prompt') + 1]
 config = json.loads(Path(arguments[arguments.index('--mcp-config') + 1]).read_text())
 assert tuple(config['mcpServers']) == ('pa',)
 server = config['mcpServers']['pa']
-assert server['args'] == ['--require-invocation-channel', '--app-discovery']
+assert server['args'] == ['--require-invocation-channel']
 print(json.dumps({{'type': 'system', 'subtype': 'init', 'session_id': 'scripted-cli'}}), flush=True)
 print(json.dumps({{**request, 'session_id': 'scripted-cli', 'isReplay': True}}), flush=True)
 
@@ -1148,10 +1154,10 @@ async def run():
         async with stdio_client(parameters) as (read, write):
             async with ClientSession(read, write) as session:
                 await session.initialize()
+                visible = [tool.name for tool in (await session.list_tools()).tools]
+                assert visible == [entry['name'] for entry in generate.tools_document()['tools']] + ['expand_skill_details']
                 if resuming:
-                    assert 'weather' in {{tool.name for tool in (await session.list_tools()).tools}}
                     return
-                assert 'weather' not in {{tool.name for tool in (await session.list_tools()).tools}}
                 arguments = {{'operation': 'search', 'query': 'Fixture City'}}
                 use('unknown-call', 'weather', arguments)
                 result('unknown-call', 'No such tool: weather', error=True)
@@ -1165,7 +1171,7 @@ async def run():
                                                  meta={{'claudecode/toolUseId': 'weather-skill'}})
                 assert not loaded.isError
                 result('weather-skill', [{{'type': 'text', 'text': loaded.content[0].text}}])
-                assert 'weather' in {{tool.name for tool in (await session.list_tools()).tools}}
+                assert [tool.name for tool in (await session.list_tools()).tools] == visible
 
 anyio.run(run)
 frame('assistant', [{{'type': 'text', 'text': 'Still here.' if resuming else 'A match for Fixture City.'}}])

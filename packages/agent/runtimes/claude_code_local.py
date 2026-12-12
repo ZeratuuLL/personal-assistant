@@ -1,7 +1,8 @@
 """Ordinary Claude Code CLI delegation with the app's shared MCP task server.
 
 Claude owns provider HTTP, authentication and the model loop. The app supplies
-policy and tool configuration and preserves native session IDs and streamed text.
+policy and the full public task-tool inventory from startup, and preserves native
+session IDs and streamed text.
 History preparation and process cleanup belong to the shared turn driver.
 """
 import copy

@@ -1,16 +1,17 @@
 """Ordinary native launch configuration and the required MCP channel."""
+import asyncio
 import io
 import json
 import os
 import unittest
 from contextlib import redirect_stderr
 from dataclasses import replace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from kit import REPO, Workspace
 from packages.agent.runtimes import claude_code_local, codex_local
 from packages.agent.runtimes.base import CatalogModel, InvocationServices, TurnContext
-from packages.domain_api import mcp_server
+from packages.domain_api import generate, invoke, mcp_server
 
 
 class NativeLaunchTests(unittest.TestCase):
@@ -53,7 +54,7 @@ class NativeLaunchTests(unittest.TestCase):
                 self.assertEqual(launch.argv[launch.argv.index("--mcp-config") + 1], str(path))
                 config = json.loads(path.read_text())["mcpServers"]
                 self.assertEqual(set(config), {"pa"})
-                self.assertEqual(config["pa"]["args"], ["--require-invocation-channel", "--app-discovery"])
+                self.assertEqual(config["pa"]["args"], ["--require-invocation-channel"])
                 self.assertEqual(config["pa"]["env"], {"PA_EVENT_SINK": "event-address",
                                                        "PA_EVENT_TOKEN": "event-token", **self.invocation_env})
                 self.assertNotIn(self.invocation_env["PA_INVOCATION_TOKEN"], " ".join(launch.argv))
@@ -67,11 +68,24 @@ class NativeLaunchTests(unittest.TestCase):
         write.assert_called_once()
         self.assertFalse(self.context.private_dir.exists())
 
+    def test_native_startup_lists_every_full_public_schema_without_skill_discovery(self):
+        channel = Mock()
+        channel.discovery.side_effect = AssertionError("native tools do not wait for skill discovery")
+        server = mcp_server.ToolServer(channel=channel, require_invocation_channel=True)
+        tools = asyncio.run(server._list())
+        expected = [*generate.tools_document()["tools"], invoke.loader_definition()]
+        self.assertEqual({tool.name: (tool.description, tool.inputSchema) for tool in tools},
+                         {tool["name"]: (tool["description"], tool["input_schema"]) for tool in expected})
+        self.assertEqual(len(tools), len(expected))
+        self.assertIn("weather", {tool.name for tool in tools})
+        channel.discovery.assert_not_called()
+        channel.begin.assert_not_called()
+
     def test_codex_channel_is_required_even_without_private_env(self):
         launch = codex_local.CodexLocal().launch("model", "high", {}, replace(self.context, native_services=None))
         args = next(arg for arg in launch.argv if arg.startswith("mcp_servers.pa.args="))
         flags = json.loads(args.split("=", 1)[1])
-        self.assertEqual(flags, ["--require-invocation-channel", "--app-discovery"])
+        self.assertEqual(flags, ["--require-invocation-channel"])
         self.assertEqual(launch.env, {})
         self.assertFalse(hasattr(codex_local.CodexLocal(), "history_wire_format"))
         error = io.StringIO()

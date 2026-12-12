@@ -19,7 +19,7 @@ import socketserver
 import threading
 import time
 
-from . import errors, generate, invoke
+from . import errors, invoke
 
 REQUIRE_CHANNEL_ARGUMENT = "--require-invocation-channel"
 ADDRESS_ENV = "PA_INVOCATION_ADDRESS"
@@ -67,13 +67,6 @@ def _identity_origin(value):
     return value
 
 
-def _loaded_skills(names):
-    if (not isinstance(names, (list, tuple)) or any(not isinstance(name, str) or name not in generate.SKILLS
-                                                 for name in names) or len(set(names)) != len(names)):
-        raise ChannelError("invalid_discovery")
-    return tuple(name for name in generate.SKILLS if name in names)
-
-
 def _outcome(result):
     if isinstance(result, dict):
         if result.get("uncertain"):
@@ -102,7 +95,7 @@ class _Active:
 class Authority:
     """Serialize durable facts and reuse the existing invocation/child/cancel path."""
 
-    def __init__(self, *, scope, ledger, registry=None, sink=None, on_child=None, loaded_skills=()):
+    def __init__(self, *, scope, ledger, registry=None, sink=None, on_child=None):
         self.scope = checked_scope(scope)
         self.ledger = ledger
         self.registry = registry if registry is not None else invoke.Registry()
@@ -115,9 +108,6 @@ class Authority:
         self._admitted = {}
         self._ack_failed = threading.Event()
         self._recovered = False
-        # The runner derives this seed from authoritative paired history, never
-        # native prompt text. New loads enter only through acknowledged results.
-        self._loaded_skills = set(_loaded_skills(loaded_skills))
 
     def _binding(self, binding):
         if not isinstance(binding, dict) or binding != binding_for(self.scope, binding.get("host_call_id")):
@@ -139,21 +129,7 @@ class Authority:
             raise ChannelError("acknowledgment_failed") from None
 
     def _answer(self, record):
-        arguments = record.get("arguments")
-        if (record.get("name") == invoke.EXPAND_SKILL_DETAILS and isinstance(arguments, dict)
-                and set(arguments) == {"name"} and isinstance(arguments["name"], str)
-                and arguments["name"] in generate.SKILLS and record.get("outcome") == "completed"
-                and isinstance(record.get("result"), str)):
-            with self._lock:
-                self._loaded_skills.add(arguments["name"])
         return {"result": _copy(record["result"]), "outcome": record["outcome"]}
-
-    def discovery(self, scope):
-        """Private conversation disclosure state; never permission to execute."""
-        if checked_scope(scope) != self.scope:
-            raise ChannelError("invalid_binding")
-        with self._lock:
-            return {"loaded_skills": list(_loaded_skills(tuple(self._loaded_skills)))}
 
     def invoke(self, binding, name, arguments, *, identity_origin=NATIVE_IDENTITY):
         identity = self._binding(binding)
@@ -368,11 +344,6 @@ class Server:
                     if (request.get("version") != 1 or not isinstance(supplied, str)
                             or not hmac.compare_digest(supplied, parent.token)):
                         raise ChannelError("unauthorized")
-                    if request.get("method") == "discovery":
-                        reply = {"ok": True, **parent.authority.discovery(request.get("scope"))}
-                        if not parent._closing.is_set():
-                            _send(self.connection, reply)
-                        return
                     binding = request.get("binding")
                     parent.authority._binding(binding)
                     identity_origin = _identity_origin(request.get("identity_origin", NATIVE_IDENTITY))
@@ -491,13 +462,7 @@ class Client:
             raise ChannelError("invocation_not_acknowledged")
         if method == "cancel" and reply.get("cancel_requested") is not True:
             raise ChannelError("invocation_not_acknowledged")
-        if method == "discovery":
-            _loaded_skills(reply.get("loaded_skills"))
         return reply
-
-    def discovery(self):
-        """Read runner-authoritative loads, including the seed supplied after restart."""
-        return tuple(self.exchange("discovery", None, scope=self.scope)["loaded_skills"])
 
     def begin(self, name, arguments, host_call_id, *, identity_origin=NATIVE_IDENTITY):
         binding = binding_for(self.scope, host_call_id)

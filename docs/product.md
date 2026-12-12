@@ -55,14 +55,19 @@ the vendor must not be silently omitted on resume. Missing required foreign
 history or private state must produce an explicit handoff limitation, rather
 than silent context loss, session replacement or repeated actions.
 
-Standalone native clients retain all registered task tools from the start, along
-with their normal built-in tools. Inside the app, both native delegation and the
-app-managed runtime expose direct tools initially and add skill-associated
-definitions after loading each skill. Those definitions accumulate: loading a
-second skill retains the first skill's tools, including across later turns and
-restart.
+Ordinary Claude Code and Codex clients expose all public task definitions from
+startup, both standalone and when delegated by the app. Skills teach usage;
+loading a skill does not change native tool availability. Standalone clients
+retain their normal built-in tools; the app's generic execution restrictions
+still apply to app-delegated sessions.
 
-Skill loading controls disclosure, not execution permission. Complete valid
+Only the app-managed OpenAI and Anthropic API runtimes expose direct tools
+initially and add skill-associated definitions after loading each skill. Those
+definitions accumulate: loading a second skill retains the first skill's tools,
+including across later turns and restart. The future, unimplemented local-model
+backend follows this same app-managed policy.
+
+Skill loading is not execution permission in any backend. Complete valid
 calls to registered tools remain allowed before loading, subject to the ordinary
 operation, parameter and read/write authorization rules. Task tools own service
 authentication and recovery. Follow the shared

@@ -241,11 +241,14 @@ backend. Native development sessions retain their coding tools separately.
 Bootstrap context contains the canonical skill names/descriptions and
 `expand_skill_details(name)`. The loader accepts a canonical name and returns
 that skill's exact complete authored instructions as its correlated tool result.
-Direct tools are visible initially; at present that is the loader only. After a
-skill expands, its associated normal tool definitions join the model's tool list
-and remain for that conversation, including after restart. Further expansions
-add definitions without removing earlier ones. Unexpanded skills expose no
-functional names, schemas or deferred inventories. A valid complete registered
+Ordinary native CLIs receive all public task definitions from startup, whether
+standalone or delegated by the app; skills teach usage. In the app-owned API
+runtimes, only direct tools are visible initially; at present that is the loader.
+After a skill expands, its associated normal tool definitions join the API
+model's tool list and remain for that conversation, including after restart.
+Further expansions add definitions without removing earlier ones. Unexpanded
+skills expose no functional names, schemas or deferred inventories to these API
+runtimes. A valid complete registered
 call can execute before expansion; disclosure is not an execution permission.
 Read/write bindings still retain their declared effects. Generic runners,
 commands, code/file tools and machine details do not belong in product-model
@@ -295,17 +298,15 @@ change standalone clients' normal tools or saved preferences. `OPENAI_API_KEY`
 and `ANTHROPIC_API_KEY` are removed from native child environments; clients use their
 installed login, while enrolled API keys belong only to the app-owned API loops.
 
-The MCP server's app-discovery mode initially lists direct tools and grows the
-list after successful skill loads. The private invocation authority records
+The native MCP server lists all public task definitions from startup; skill
+loading does not gate that list. The private invocation authority records
 validated calls and terminal results in the app's local ledger, preserving a
 vendor call ID when supplied or using an app-owned MCP request ID when absent.
 These local execution identities do not prove native history or model consumption;
 see the [tool identity contract](../domain_api/README.md#hosts-events-and-private-evidence).
-Successful loader results durably retain the loaded skill set. The server
-attempts a tool-list-change notification and refreshes discovery on later list requests.
-This mechanism does not prove that every native client refreshes its model's
-list correctly: actual two-skill refresh, calls to valid tools absent from the
-current list, and complete model-context contents still require verification.
+Loader results remain part of the app's saved task history. Neither MCP
+registration nor local execution records prove the complete contents of a native
+model's context or a successful live task.
 
 The vendor owns native session history. The app saves Claude's session ID or
 Codex's thread ID and uses it to resume directly with the new user message.

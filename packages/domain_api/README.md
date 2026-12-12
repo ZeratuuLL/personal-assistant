@@ -105,37 +105,38 @@ an app adapter applies its visibility policy correctly.
   they do not unlock registration. The native client keeps its normal built-in
   tools, environment and authentication.
 - **Repository app with a native backend:** the vendor's client owns its loop and
-  login. The app exposes direct tools initially, then adds normal definitions for
-  tools associated with each expanded skill.
+  login. All public task definitions are available from startup, just as in
+  standalone clients. Skills teach usage; app-specific generic execution
+  restrictions still apply.
 - **Repository app with its own API loop:** the app owns model requests and
-  context, using the same direct-versus-skill visibility policy. This change
-  supports OpenAI and Anthropic APIs.
+  context. OpenAI and Anthropic API runtimes expose direct tools initially and
+  add definitions associated with loaded skills. The future local-model runtime
+  would use this same managed loop; it is unimplemented and out of scope.
 
-The app's initial direct tool is the skill loader. Skill-associated definitions
+For app-owned API runtimes, the initial direct tool is the skill loader. Skill-associated definitions
 accumulate for the conversation, including after later turns and restart; loading
 two skills retains both sets. Unloaded skills do not expose their tool names,
 schemas or deferred inventories. This policy changes model visibility, not the
 registry's callable set: complete valid registered calls can execute before
 expansion, subject to ordinary operation, parameter and read/write authorization.
 
-Ordinary native app launches use `bin/pa-tools --app-discovery` with the private
-invocation channel required. Discovery comes from the authority's durable loaded
-skill set; successful loader results grow it and trigger a tool-list-change
-notification attempt. Local calls and results preserve a supplied vendor call ID.
+Ordinary native app launches use `bin/pa-tools --require-invocation-channel`.
+The MCP server publishes all public task definitions from startup, independently
+of skill loading. Local calls and results preserve a supplied vendor call ID.
 When the vendor supplies none, the app allocates an MCP request ID for its local
 execution records. Private records distinguish `native` and `app_mcp` origins;
 older records without an origin retain their native interpretation. IDs are not
 inferred by matching tool arguments. Scope, call binding and execution identity
 remain stable for begin/result records, duplicate detection and cancellation.
 Those records are drained before settlement and preserve app-side effects and
-loaded skills. App-owned IDs do not prove model consumption, native history or
+loader results. App-owned IDs do not prove model consumption, native history or
 cross-backend coverage. The vendor CLI still owns its normal protocol correlation,
 session history, authentication and provider requests. A vendor call ID is not a
 prerequisite for ordinary MCP execution or same-vendor session resume.
 Same-runtime resume uses the saved vendor session independently of exhaustive
 native tool-history coverage. Known undelivered app outcomes and foreign-history
-handoffs have separate checks. A native client's actual tool-list refresh and
-model-context contents require separate verification. See
+handoffs have separate checks. A native client's actual model-context contents
+and live task behavior require separate verification. See
 [native runtime boundaries](../agent/README.md#native-runtime-boundaries) for
 resume and cross-backend coverage limits, and [Product design and scope](../../docs/product.md)
 for the authoritative backend boundaries.
@@ -145,9 +146,11 @@ for the authoritative backend boundaries.
 App bootstrap contains canonical skill names/descriptions and the direct loader
 `expand_skill_details`, whose arguments are `{"name":"weather"}` for that
 skill. The name is canonical, not a file path or opaque ID. Its result is the
-complete authored skill text with nothing appended. After that result, associated
-normal tool definitions join the app model's tool list. Definitions for tools
-associated only with unexpanded skills remain absent.
+complete authored skill text with nothing appended. In app-owned API runtimes,
+associated normal tool definitions then join the model's tool list; definitions
+associated only with unexpanded skills remain absent. Ordinary native CLIs
+already have all public task definitions, and loading a skill only supplies its
+usage instructions.
 
 Provider adapters assemble complete structured calls, validate their arguments
 through the shared registry and return the public result using the provider's

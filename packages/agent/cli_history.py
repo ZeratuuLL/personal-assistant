@@ -422,14 +422,3 @@ def plan_input(records: list[dict], native: dict, *, api_covered=(),
     prior = public_history(earlier)
     text, instruction = _input_text({"turn": current["turn"], **public_entry(current)}, prior, 0)
     return InputPlan(NativeCLIInput(str(uuid.uuid4()), text, instruction), "bootstrap" if prior else "fresh", 0, None)
-
-
-def saved_loaded_skills(records: list[dict]) -> tuple[str, ...]:
-    """Use the durable app tool pairs, independent of native transcript coverage."""
-    from .api.wire import loaded_skills
-
-    calls_by_turn = {}
-    for row in records:
-        if row["type"] in ("tool_call", "tool_result"):
-            calls_by_turn.setdefault(row["turn"], []).append(row)
-    return tuple(sorted({name for calls in calls_by_turn.values() for name in loaded_skills(calls)}))

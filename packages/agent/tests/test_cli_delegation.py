@@ -64,12 +64,12 @@ class DelegationTests(unittest.TestCase):
                 server = json.loads(config.read_text())["mcpServers"]
                 self.assertEqual(set(server), {"pa"})
                 self.assertEqual(server["pa"]["command"], str(REPO / "bin" / "pa-tools"))
-                self.assertEqual(server["pa"]["args"], ["--require-invocation-channel", "--app-discovery"])
+                self.assertEqual(server["pa"]["args"], ["--require-invocation-channel"])
                 self.assertEqual(server["pa"]["env"], {"PA_EVENT_SINK": "sink", "PA_EVENT_TOKEN": "event-token", **self.env})
                 self.assertNotIn("synthetic-private-token", " ".join(argv))
                 config.unlink()  # The runner owns launch-file cleanup.
 
-    def test_all_registered_calls_are_permitted_independently_of_disclosure(self):
+    def test_all_public_native_bindings_are_available_without_loading_skills(self):
         expected = {tool["name"] for tool in generate.tools_document()["tools"]} | {"expand_skill_details"}
         self.assertEqual(set(assistant_mode.bindings()), expected)
         argv = self.launch().argv
@@ -80,7 +80,7 @@ class DelegationTests(unittest.TestCase):
         codex = CodexLocal().launch("model", "high", {}, self.context)
         setting = next(arg for arg in codex.argv if arg.startswith("mcp_servers.pa.enabled_tools="))
         self.assertEqual(set(json.loads(setting.split("=", 1)[1])), expected)
-        self.assertIn('mcp_servers.pa.args=["--require-invocation-channel", "--app-discovery"]', codex.argv)
+        self.assertIn('mcp_servers.pa.args=["--require-invocation-channel"]', codex.argv)
         self.assertIs(type(RUNTIME), CodexLocal)
         self.assertIsNone(codex.drive)
         self.assertNotIn("app-server", codex.argv)
@@ -95,13 +95,13 @@ class DelegationTests(unittest.TestCase):
                     runtime.launch("model", "high", {}, self.context)
                 write.assert_not_called()
 
-    def test_codex_refreshes_skill_definitions_on_fresh_and_resumed_launches(self):
+    def test_codex_full_startup_inventory_preserves_fresh_and_resumed_controls(self):
         for native in ({}, {"thread_id": "saved-session"}):
             with self.subTest(resume=bool(native)):
                 launch = CodexLocal().launch("model", "low", native, self.context)
                 argv = launch.argv
-                self.assertEqual([argv[i + 1] for i, word in enumerate(argv) if word == "--enable"],
-                                 ["mcp_tool_list_changed"])
+                self.assertNotIn("--enable", argv)
+                self.assertFalse(any("mcp_tool_list_changed" in arg or "--app-discovery" in arg for arg in argv))
                 self.assertEqual([argv[i + 1] for i, word in enumerate(argv) if word == "--disable"],
                     ["shell_tool", "unified_exec", "apps", "plugins", "code_mode_host", "multi_agent",
                      "image_generation", "goals", "view_image", "sleep_tool"])
@@ -116,7 +116,7 @@ class DelegationTests(unittest.TestCase):
                 settings = dict(arg.split("=", 1) for i, arg in enumerate(argv) if i and argv[i - 1] == "-c")
                 self.assertEqual(json.loads(settings["mcp_servers.pa.enabled_tools"]), assistant_mode.bindings())
                 self.assertEqual(json.loads(settings["mcp_servers.pa.args"]),
-                                 ["--require-invocation-channel", "--app-discovery"])
+                                 ["--require-invocation-channel"])
                 self.assertEqual(json.loads(settings["developer_instructions"]), assistant_mode.text_with_skills())
 
     def test_scripted_cli_stdin_events_and_environment_without_interception(self):

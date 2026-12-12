@@ -294,7 +294,7 @@ class AssistantModeTests(ClaudeCase):
             self.assertEqual(call["config_mode"], "0o600")
             self.assertEqual(call["config"], {"mcpServers": {"pa": {
                 "command": str(REPO / "bin" / "pa-tools"),
-                "args": ["--require-invocation-channel", "--app-discovery"],
+                "args": ["--require-invocation-channel"],
                 "timeout": CALL_LIMIT_MS, "env": config}}})
         for number, config in enumerate(configs, 1):
             self.assertEqual(set(config), {"PA_EVENT_SINK", "PA_EVENT_TOKEN", "PA_INVOCATION_ADDRESS",

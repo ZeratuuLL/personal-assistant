@@ -68,8 +68,10 @@ verifies Google API access and configuration.
 The [repository app guide](../packages/agent/README.md) covers starting the local
 app with OpenAI or Anthropic APIs, or a logged-in Codex or Claude Code runtime.
 API runtimes need a separately [enrolled provider key](../packages/agent/README.md#api-key-enrollment),
-not a native CLI installation. The app manages direct tools and tools added by
-loading skills through its [shared tool contract](../packages/domain_api/README.md#tool-visibility-by-mode).
+not a native CLI installation. Ordinary native CLIs expose all public task tools
+from startup, both standalone and inside the app. Only app-owned API runtimes add
+skill-associated definitions after loading skills; see the
+[shared tool contract](../packages/domain_api/README.md#tool-visibility-by-mode).
 
 For standalone Codex and Claude Code, `npm run setup` also registers this
 checkout's `bin/pa-tools` server with installed clients. Codex uses the trusted

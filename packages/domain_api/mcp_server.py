@@ -1,7 +1,7 @@
 """Native stdio connector to the private invocation registry.
 
 Standalone discovery lists every maintained task binding and the skill loader.
-App-only discovery follows successful skill loads acknowledged by the runner.
+App-delegated discovery exposes the same complete inventory.
 Functional calls use the same registry as the API loop. App readiness uses the private sink;
 no intermediate progress is sent to the host/model protocol.
 """
@@ -18,7 +18,7 @@ import uuid
 import anyio
 import anyio.to_thread
 import mcp.types as types
-from mcp.server.lowlevel import NotificationOptions, Server
+from mcp.server.lowlevel import Server
 from mcp.server.stdio import stdio_server
 
 from . import events, execute, generate, invocation_channel, invoke, results
@@ -27,7 +27,6 @@ SERVER_NAME = "pa"
 SINK_ENV, TOKEN_ENV = "PA_EVENT_SINK", "PA_EVENT_TOKEN"
 HOST_CALL_ID = "claudecode/toolUseId"
 SKILL_TEXT = invoke.EXPAND_SKILL_DETAILS
-APP_DISCOVERY_ARGUMENT = "--app-discovery"
 # How long a stopping server stays for its commands to end: past the executor's last escalation step.
 STOP_SECONDS = execute.KILL_AFTER_SECONDS + 5
 
@@ -61,12 +60,10 @@ class ToolServer:
     """
 
     def __init__(self, *, definitions: dict | None = None, root=None, sink=None, channel=None,
-                 require_invocation_channel: bool = False, app_discovery: bool = False):
+                 require_invocation_channel: bool = False):
         self._channel = channel if channel is not None else invocation_channel.Client.from_environment()
-        if (require_invocation_channel or app_discovery) and self._channel is None:
+        if require_invocation_channel and self._channel is None:
             raise invocation_channel.ChannelError("channel_unavailable")
-        self._app_discovery = app_discovery
-        self._loaded_skills = self._channel.discovery() if app_discovery else ()
         self.registry = invoke.Registry(definitions=definitions, root=root)
         self._sink = sink if sink is not None else Sink(os.environ.get(SINK_ENV), os.environ.get(TOKEN_ENV))
         self._active: dict = {}     # each call in progress -> an event set when its command has ended
@@ -90,10 +87,7 @@ class ToolServer:
             ended.wait(max(0.0, deadline - time.monotonic()))
 
     def tools(self) -> list[types.Tool]:
-        if self._app_discovery:
-            definitions = invoke.visible_definitions(self._loaded_skills, definitions=self.registry.definitions)
-        else:
-            definitions = [*generate.tools_document(self.registry.definitions)["tools"], invoke.loader_definition()]
+        definitions = [*generate.tools_document(self.registry.definitions)["tools"], invoke.loader_definition()]
         return [types.Tool(name=entry["name"], description=entry["description"],
                            inputSchema=entry["input_schema"],
                            annotations=types.ToolAnnotations(readOnlyHint=entry.get("effect", "read") == "read"))
@@ -107,21 +101,7 @@ class ToolServer:
         return server
 
     async def _list(self) -> list[types.Tool]:
-        if self._app_discovery:
-            try:
-                await self._refresh_discovery()
-            except invocation_channel.ChannelError:
-                raise RuntimeError("Task definitions could not be confirmed.") from None
         return self.tools()
-
-    async def _refresh_discovery(self):
-        loaded = await anyio.to_thread.run_sync(self._channel.discovery)
-        # Concurrent replies for the same immutable launch scope may arrive out
-        # of order. Every name here was authoritative; visibility only grows.
-        combined = tuple(name for name in generate.SKILLS if name in loaded or name in self._loaded_skills)
-        changed = combined != self._loaded_skills
-        self._loaded_skills = combined
-        return changed
 
     async def _call(self, name: str, arguments: dict) -> types.CallToolResult:
         meta = self.server.request_context.meta
@@ -163,14 +143,6 @@ class ToolServer:
 
         try:
             result = await anyio.to_thread.run_sync(wait, abandon_on_cancel=True)
-            if self._app_discovery and name == SKILL_TEXT and isinstance(result, str):
-                try:
-                    if await self._refresh_discovery():
-                        await self.server.request_context.session.send_tool_list_changed()
-                except (invocation_channel.ChannelError, anyio.BrokenResourceError, anyio.ClosedResourceError, OSError):
-                    # The actual call already has an acknowledged terminal result.
-                    # Notification failure must not turn it into an unknown outcome.
-                    pass
             return _result(result)
         except anyio.get_cancelled_exc_class():
             try:
@@ -193,8 +165,7 @@ def _result(result: dict | str) -> types.CallToolResult:
 async def serve(tool_server: ToolServer) -> None:
     try:
         async with stdio_server() as (read, write):
-            options = tool_server.server.create_initialization_options(
-                notification_options=NotificationOptions(tools_changed=tool_server._app_discovery))
+            options = tool_server.server.create_initialization_options()
             await tool_server.server.run(read, write, options)
     finally:
         tool_server.cancel_all(STOP_SECONDS)  # the input closed: the caller is gone
@@ -204,12 +175,9 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Registered task tool server.")
     parser.add_argument(invocation_channel.REQUIRE_CHANNEL_ARGUMENT, action="store_true",
                         help="Require the private app invocation channel; never execute locally.")
-    parser.add_argument(APP_DISCOVERY_ARGUMENT, action="store_true",
-                        help="Expose direct tools and acknowledged skill-associated definitions for an app launch.")
     arguments = parser.parse_args(argv)
     try:
-        tool_server = ToolServer(require_invocation_channel=arguments.require_invocation_channel,
-                                 app_discovery=arguments.app_discovery)
+        tool_server = ToolServer(require_invocation_channel=arguments.require_invocation_channel)
     except invocation_channel.ChannelError:
         print("Task invocation is unavailable.", file=sys.stderr)
         return 1
