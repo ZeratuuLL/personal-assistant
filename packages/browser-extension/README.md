@@ -108,9 +108,7 @@ After updating the repository, rebuild and repeat device setup. Its folder,
 connection token, port and extension ID remain stable. Setup
 reports whether extension code changed and updates the Chrome extension only.
 Activate changed Chrome code using the Flights update page below or Reload in
-`chrome://extensions`. Ordinary repeated commands need no Reload. Existing Firefox
-applications, profiles and former managed-browser data are preserved; no Firefox
-installation or update is run.
+`chrome://extensions`. Ordinary repeated commands need no Reload.
 
 The Flights package includes its own update page:
 `chrome-extension://EXTENSION_ID/reload.html?version=TARGET_VERSION`, using that
@@ -144,12 +142,6 @@ For isolated tests or a custom private location, all commands accept
 This setting never changes Chrome session storage. There is no default source or
 profile for operations; resource checks and authorization probes currently
 support Delta only. Device setup is source-independent.
-
-A profile previously bound through Firefox still needs its saved identity proof.
-Flight account checks read that binding and the connection identity in the former
-`firefox-browser` folder to detect conflicting accounts. These checks do not
-launch Firefox or write the legacy data. Keep that folder when a profile still
-references it; removing it causes the identity check to refuse the operation.
 
 Alaska profiles keep their former managed-browser account proof and session
 folder as read-only identity evidence. The new Chrome binding must match that

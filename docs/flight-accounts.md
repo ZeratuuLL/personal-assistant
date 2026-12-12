@@ -46,12 +46,11 @@ Keep the command active until it exits. No credential value is printed.
 
 A normal login request verifies a reusable session, then attempts saved credentials
 once if recovery is needed, followed by a separate account check. All three
-airlines use the extension in ordinary Chrome. The tool still validates a profile's
-previously verified identity when its saved binding was established through
-Firefox or Alaska's former managed browser; those saved proofs are read without
-opening the old browser. Delta also permits this
-one attempt from its recognized homepage login entry when the existing session
-cannot be verified. Generic unknown pages and network failures are not sign-out.
+airlines use the extension in ordinary Chrome. For Alaska, the tool also checks
+any retained managed-browser account proof without opening the old browser.
+If the session cannot be verified, Delta also permits one saved-credential
+attempt from its recognized homepage login entry. Generic unknown pages and
+network failures are not sign-out.
 Only the verified provider identity can establish or match the selected alias.
 
 Recognized airline verification, login errors and stalled login forms may

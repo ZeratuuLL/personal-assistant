@@ -84,8 +84,8 @@ the worker's exact-ticket gate
 sealed delivery, one submission and receipt/fresh-proof semantics. The accessor
 never reads `.hotel-auth-attempt.json`.
 
-The accessor is not provider-policy-free. These retained surfaces are unchanged
-and are not used by the three supported hotel paths:
+The accessor also enforces provider policies outside the three supported hotel
+paths.
 
 - Hyatt: the same shared connection as the other hotel sources, bound recovery
   requiring `.hyatt-account-binding.json` that names that connection
@@ -98,8 +98,8 @@ and are not used by the three supported hotel paths:
   `Operations.swift:204–210`). Hyatt is absent from the worker's declared
   sources (`packages/credential-worker/build.mjs:13`), so its recovery is
   `unsupported` with the current worker.
-- Delta and United: the `--browser chrome|firefox --human-policy
-  allow|after-password` route pair, Firefox only for Delta
+- Delta and United use the `--browser chrome --human-policy
+  allow|after-password` route pair
   (`A/Sources/Core/RecoveryRoute.swift`).
 
 ### Commands
@@ -109,7 +109,7 @@ PersonalAssistantKeychainAccessor enroll SOURCE PROFILE
 PersonalAssistantKeychainAccessor status SOURCE PROFILE [--verify-access]
 PersonalAssistantKeychainAccessor migrate SOURCE PROFILE
 PersonalAssistantKeychainAccessor recover SOURCE PROFILE
-PersonalAssistantKeychainAccessor recover delta|united PROFILE --browser BROWSER --human-policy POLICY
+PersonalAssistantKeychainAccessor recover delta|united PROFILE --browser chrome --human-policy POLICY
 PersonalAssistantKeychainAccessor recover hyatt PROFILE [--hyatt-account bootstrap]
 ```
 
@@ -352,17 +352,17 @@ scripts, and the worker are outside the freeze.
 <!-- accessor-source-freeze:begin -->
 ```json
 {
-  "sourceRevision": "da140d839a2e72357cd20de03e12a5c3705eab3a",
+  "sourceRevision": "a4d7ddba9b8b4445c10ea998aa63f8026db9b56a",
   "protocol": 4,
-  "justification": "The user requested the canonical profile alias lifeng.wei on 2026-12-09. This reviewed profile-only syntax extension adds a separate isValidProfile predicate in Naming.swift and uses it for the profile component in CredentialNamespace.swift. It permits single internal dots within the existing 1-32-byte ASCII limit and rejects leading, trailing or consecutive dots and controls. Source-name syntax, command shapes, credential payloads, Keychain service and SOURCE/PROFILE account structure, recipient-signature checks, locks and sealed delivery remain unchanged. The compatibility change does not create or rename profiles, change account identities or rewrite saved credentials. A separately reviewed installer preflight probes the exact staged worker Node runtime with an empty environment and a bounded timeout before either signing path. It rejects copied runtimes that cannot start before accessor compilation or signing, preserving existing installed bundles and trust. The existing --node option can select the device's verified self-contained ARM runtime without changing the host environment or signing identity. This installer-only change leaves native commands, credential handling, recipient validation and runtime protocol unchanged.",
-  "compatibility": "Backward-compatible profile syntax extension: existing aliases remain valid, runtime protocol 4 and worker range 4..4 are unchanged. An installed accessor that rejects dots requires a deliberate build-install.sh --install --upgrade-accessor upgrade before using dotted profiles; routine setup must not rebuild or re-sign it. Preserve the existing device signing identity. macOS may require normal reauthorization after an upgrade; use migrate and fresh-process status --verify-access for the affected source/profile. Profile renaming is a separate authorized maintenance action and must preserve the existing connection, credentials and bindings. Installer preflight rejects a staged Node executable that cannot start in a clean environment. Use the existing --node PATH option to select a self-contained runtime, including the verified runtime in the current worker installation. A rejected runtime leaves installed bundles and Keychain authorization unchanged; no host runtime replacement or protocol migration is required.",
+  "justification": "Limit Delta and United recovery to Chrome, the only browser supported by the credential worker. Reject unsupported browser arguments during route validation and advertise only Chrome in command usage. Credential storage, recipient checks, signing and sealed delivery are unchanged.",
+  "compatibility": "Protocol 4 and worker range 4..4 remain compatible. All supported requests use the same arguments and payloads. Older accessors can forward an unsupported route that the worker rejects. Routine setup preserves the installed accessor. To enforce rejection in the native helper itself, use build-install.sh --install --upgrade-accessor with the existing signing identity. If macOS requires reauthorization, use migrate and verify access in a fresh process with status --verify-access.",
   "files": [
     {"path": "ImportSigningIdentity.swift", "sha256": "f763b6a612b449460ab32bc360d2a3a4a295500c77bcb02c51504d77849fcd91"},
     {"path": "Info.plist.template", "sha256": "d65a6ff10db95f23b4fe7cbde02f8ed42b1a1998d0ceb8cf2277d0aad101614f"},
     {"path": "Sources/App/EnrollUI.swift", "sha256": "c3ce3e17772bbb64ae763dc68ad285387d93319e0f4b14237b340e91af6e8feb"},
     {"path": "Sources/App/main.swift", "sha256": "6494a182f557d57bf7aa9b8d04f70799e351942a4a0acb77d319001edb2255c7"},
     {"path": "Sources/Core/BundleCheck.swift", "sha256": "8fdbddbe6958d3dd27e4bd486a319799b2d6d7c752be08bdb49cd7f067553e91"},
-    {"path": "Sources/Core/CommandParser.swift", "sha256": "abbf8dec3b9064c4aab6e6f141e9ffc60a08fc4d311a54f74fadc642cedb0372"},
+    {"path": "Sources/Core/CommandParser.swift", "sha256": "495ad6e6ce86bfd4d736e8866fe0a5b2f9fdac40a33eb5bd1ddaa258856978f8"},
     {"path": "Sources/Core/Credential.swift", "sha256": "e6f97ed76a7f6b727cb4715d6a4415d7bdf54a0d3e6dda061b0ae376db4f4436"},
     {"path": "Sources/Core/CredentialNamespace.swift", "sha256": "913bc53901a844761f36540b26ecf5aeb7fa57c908a1627fe13e29424b169121"},
     {"path": "Sources/Core/HotelBridge.swift", "sha256": "8f9c4c0d45beeba281c1e1b151b1f365d275c01d02343b23d3c5da7a49eb453d"},
@@ -372,7 +372,7 @@ scripts, and the worker are outside the freeze.
     {"path": "Sources/Core/Migration.swift", "sha256": "3b08aba44e72e890a27cc150a8fda82dad62ed266a7a7a2d73d08d1ee5e73d14"},
     {"path": "Sources/Core/Naming.swift", "sha256": "bb3319a865f37266ed819876c6d7c9acc8a8604268d93be742f292699b5b964a"},
     {"path": "Sources/Core/Operations.swift", "sha256": "b85c385fc0079ec3b3b2ce4691e0b09daa6cfaab36ef7c0f2fa59f7527cf115a"},
-    {"path": "Sources/Core/RecoveryRoute.swift", "sha256": "5b75e428d8f9619320450dd07efd456544904bb9cac48c0ef443e174fab0709d"},
+    {"path": "Sources/Core/RecoveryRoute.swift", "sha256": "2c429076f22746d741fa4c9071015ab94b674474fcf1ffd09183b84b2f50588f"},
     {"path": "Sources/Core/Status.swift", "sha256": "62c813f45d3a65cd760029641391afbad9924638d6f589ec9aa2f4e0cd0633ca"},
     {"path": "Sources/Core/Worker.swift", "sha256": "035a3815c05900d4dc75284fd03bb0e2381888bdc22b82801344a923f8930e43"},
     {"path": "Worker-Info.plist.template", "sha256": "10b2ddc0ea921a4044b0f8bfbda70f6b382bca3b0264fa66eb73002319ca3146"},
