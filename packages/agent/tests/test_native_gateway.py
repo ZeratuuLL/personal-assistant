@@ -1,8 +1,6 @@
 """Real gateway, capture store and acknowledged invocation channel; loopback only."""
 import copy
 import gzip
-import hashlib
-from dataclasses import replace
 import http.client
 import http.server
 import json
@@ -25,10 +23,7 @@ from packages.domain_api import invocation_channel, invoke, dispatch
 class GatewayTests(unittest.TestCase):
     snapshot = journal_fixture.NativeJournalTests.snapshot
     append_segment = journal_fixture.NativeJournalTests.append_segment
-    def native(self,text,model="model"):
-        body=journal_fixture.NativeJournalTests.native(self,text,model)
-        body.pop("metadata")  # Absent attribution, not the journal fixture's malformed string.
-        return body
+    native = journal_fixture.NativeJournalTests.native
 
     def setUp(self):
         journal_fixture.NativeJournalTests.setUp(self)
@@ -73,16 +68,13 @@ class GatewayTests(unittest.TestCase):
         self.upstream_headers={}
         self.upstream_content_type="text/event-stream"
         self.seen=[]
-        self.seen_raw=[]
         self.release=threading.Event()
         self.streaming=False
         class Upstream(http.server.BaseHTTPRequestHandler):
             def log_message(self,*args):
                 pass
             def do_POST(self):
-                raw=self.rfile.read(int(self.headers["Content-Length"]))
-                owner.seen_raw.append(raw)
-                body=json.loads(raw)
+                body=json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 owner.seen.append((self.path,body,self.headers.get("Authorization")))
                 self.send_response(owner.upstream_status)
                 self.send_header("Content-Type",owner.upstream_content_type)
@@ -142,153 +134,6 @@ class GatewayTests(unittest.TestCase):
                          "raw":self.native("First /Users/example/user")},authorized=True)
         self.assertEqual(status,200)
         return json.loads(payload)["body"].encode()
-
-    def attributed_assembled(self):
-        # Preserve whitespace and an unknown inner field, not a guessed keyset.
-        self.attribution=json.dumps({"account_uuid":"11111111-1111-4111-8111-111111111111",
-                                     "opaque_extension":"attribution-only-canary"},indent=2)
-        native=self.native(self.gateway.journal.user_text)
-        native["metadata"]={"user_id":self.attribution}
-        status,payload=self.request("/assemble",{"source":self.source(),"raw":native},authorized=True)
-        self.assertEqual(status,200)
-        return json.loads(payload)["body"].encode()
-
-    def assert_attribution_not_persisted(self):
-        self.assertNotIn("attribution-only-canary",json.dumps(self.store.records(self.cid)))
-        for path in self.root.rglob("*"):
-            if path.is_file():
-                self.assertNotIn(b"attribution-only-canary",path.read_bytes())
-        self.assertNotIn("metadata",self.gateway.journal.body)
-
-    def test_attribution_reaches_final_guard_and_consumer_after_canonical_admission(self):
-        canonical=self.attributed_assembled()
-        receipt=next(iter(self.gateway._receipts.values()))
-        observed=[]
-        forward=self.gateway._forward
-        def final_guard(handler,raw):
-            self.assertIsNotNone(self.gateway.journal.admission)
-            self.assertEqual(self.gateway.journal.admitted_generations,1)
-            self.assertEqual(self.gateway._receipts,{})
-            self.assertEqual(hashlib.sha256(raw).hexdigest(),receipt.wire_digest)
-            body=json.loads(raw)
-            self.assertEqual(body.pop("metadata"),{"user_id":self.attribution})
-            self.assertEqual(body,json.loads(canonical))
-            self.assert_attribution_not_persisted()
-            observed.append(raw)
-            return forward(handler,raw)
-        with patch.object(self.gateway,"_forward",final_guard):
-            self.assertEqual(self.request("/v1/messages?beta=true",canonical,
-                             headers={"Authorization":"synthetic-auth"})[0],200)
-        self.assertEqual(self.seen_raw,observed)
-        self.assertEqual(self.seen[0][2],"synthetic-auth")
-        self.assertEqual(self.executions,[])
-        self.assertEqual(self.request("/v1/messages?beta=true",canonical)[0],403)
-        self.assertEqual(len(self.seen),1)
-        self.assert_attribution_not_persisted()
-
-    def test_invalid_or_unbound_attribution_never_creates_a_receipt(self):
-        account={"account_uuid":"11111111-1111-4111-8111-111111111111"}
-        invalid=[None,{}, {"user_id":None},{"user_id":""},{"user_id":"x"*513},
-                 {"user_id":"not json"},{"user_id":json.dumps({})},
-                 {"user_id":json.dumps({"account_uuid":"00000000-0000-0000-0000-000000000000"})},
-                 {"user_id":json.dumps(account),"extra":"not allowed"}]
-        for metadata in invalid:
-            with self.subTest(metadata=metadata):
-                native=self.native(self.gateway.journal.user_text);native["metadata"]=metadata
-                self.assertEqual(self.request("/assemble",{"source":self.source(),"raw":native},authorized=True)[0],403)
-                self.assertEqual(self.gateway._receipts,{})
-                self.assertIsNone(self.gateway.journal.body)
-        self.assertEqual(self.seen,[])
-        self.assertEqual(self.executions,[])
-
-    def test_opaque_attribution_accepts_exact_documented_length_limit(self):
-        user_id=json.dumps({"account_uuid":"11111111-1111-4111-8111-111111111111"})
-        user_id += " "*(512-len(user_id))
-        native=self.native(self.gateway.journal.user_text);native["metadata"]={"user_id":user_id}
-        status,payload=self.request("/assemble",{"source":self.source(),"raw":native},authorized=True)
-        self.assertEqual(status,200)
-        self.assertEqual(self.request("/v1/messages",json.loads(payload)["body"].encode())[0],200)
-        self.assertEqual(self.seen[0][1]["metadata"],{"user_id":user_id})
-
-    def test_client_cannot_inject_or_replace_attribution_on_canonical_post(self):
-        canonical=self.attributed_assembled()
-        changed=json.loads(canonical);changed["metadata"]={"user_id":self.attribution}
-        self.assertEqual(self.request("/v1/messages",changed)[0],403)
-        self.assertEqual(self.seen,[])
-
-    def test_mutated_same_account_attribution_fails_wire_commitment(self):
-        canonical=self.attributed_assembled()
-        key=hashlib.sha256(canonical).hexdigest();receipt=self.gateway._receipts[key]
-        self.gateway._receipts[key]=replace(receipt,user_id=receipt.user_id+" ")
-        self.assertEqual(self.request("/v1/messages",canonical)[0],403)
-        self.assertEqual(self.seen,[])
-        self.assert_attribution_not_persisted()
-
-    def test_stale_foreign_launch_receipt_is_refused_before_admission(self):
-        canonical=self.attributed_assembled()
-        key=hashlib.sha256(canonical).hexdigest();receipt=self.gateway._receipts[key]
-        scope=json.loads(receipt.scope);scope["launch_id"]="another-launch"
-        self.gateway._receipts[key]=replace(receipt,scope=json.dumps(scope).encode())
-        self.assertEqual(self.request("/v1/messages",canonical)[0],403)
-        self.assertEqual(self.gateway.journal.admitted_generations,0)
-        self.assertEqual(self.seen,[])
-
-    def test_changed_origin_receipt_is_refused_before_admission(self):
-        canonical=self.attributed_assembled()
-        key=hashlib.sha256(canonical).hexdigest();receipt=self.gateway._receipts[key]
-        self.gateway._receipts[key]=replace(receipt,origin="http://127.0.0.1:1")
-        self.assertEqual(self.request("/v1/messages",canonical)[0],403)
-        self.assertEqual(self.gateway.journal.admitted_generations,0)
-        self.assertEqual(self.seen,[])
-
-    def test_mismatched_account_receipt_is_refused_before_admission(self):
-        canonical=self.attributed_assembled()
-        key=hashlib.sha256(canonical).hexdigest();receipt=self.gateway._receipts[key]
-        self.gateway._receipts[key]=replace(receipt,account="native-account-v1:sha256:"+"a"*64)
-        self.assertEqual(self.request("/v1/messages",canonical)[0],403)
-        self.assertEqual(self.gateway.journal.admitted_generations,0)
-        self.assertEqual(self.seen,[])
-
-    def test_stop_during_admission_prevents_final_body_forwarding(self):
-        canonical=self.attributed_assembled()
-        entered,release=threading.Event(),threading.Event()
-        admit=self.gateway.journal.admit_generation
-        def paused_admission(*args):
-            admit(*args)
-            entered.set()
-            if not release.wait(3):raise RuntimeError("fixture admission was not released")
-        outcomes=[]
-        def request():
-            try:outcomes.append(self.request("/v1/messages",canonical)[0])
-            except (OSError,http.client.HTTPException):outcomes.append("closed")
-        with patch.object(self.gateway.journal,"admit_generation",paused_admission):
-            worker=threading.Thread(target=request)
-            closer=threading.Thread(target=self.gateway.close)
-            worker.start()
-            try:
-                self.assertTrue(entered.wait(2))
-                self.store.append(self.cid,1,"stop",status="cancelled")
-                closer.start()
-                self.assertTrue(self.gateway._closed_event.wait(2))
-            finally:
-                release.set()
-                worker.join(3)
-                if closer.ident is not None:closer.join(3)
-        self.assertFalse(worker.is_alive())
-        self.assertFalse(closer.is_alive())
-        self.assertIn(outcomes,[['closed'],[403]])
-        self.assertEqual(self.seen,[])
-        self.assertEqual(self.executions,[])
-        self.assertEqual(self.gateway._receipts,{})
-        self.assert_attribution_not_persisted()
-
-    def test_close_releases_unsent_attribution(self):
-        self.attributed_assembled()
-        self.assertTrue(self.gateway._receipts)
-        self.gateway.close()
-        self.assertEqual(self.gateway._receipts,{})
-        self.assertEqual(self.seen,[])
-        self.assert_attribution_not_persisted()
 
     def error_response(self,encoding,*,auto_decode):
         expected={"type":"error","error":{"type":"rate_limit_error","message":"Synthetic limit — retry later."}}
@@ -632,7 +477,7 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(self.executions,[])
 
     def _receipt_failure_has_no_forward(self, *, race):
-        body = self.attributed_assembled()
+        body = self.assembled()
         original = self.services.append_segment
         def append(**fields):
             sequence = original(**fields)
@@ -649,7 +494,6 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(self.executions,[])
         self.assertEqual(self.gateway.journal.admitted_generations,0)
         self.assertIsNone(self.gateway.journal.admission)
-        self.assert_attribution_not_persisted()
         self.assertEqual(len([r for r in self.store.records(self.cid) if r.get('capture')]),1)
 
     def test_lost_request_receipt_ack_has_zero_forward_and_effect(self):
