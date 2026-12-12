@@ -36,7 +36,8 @@ function fixture(source:AccountSource,options:FixtureOptions={}) {
  let generation=0,coordinatorRecords=0;
  const store:Pick<ProfileStore,'require'|'withLock'>={require:()=>'/synthetic/not-a-real-profile',withLock:async(_source,_profile,work)=>{events.push('lock');try{return await work('/synthetic/not-a-real-profile');}finally{events.push('unlock');}}};
  const connection=(route:Route):AccountConnection=>({version:2,token:'0'.repeat(64),port:12345,publicKey:'synthetic-public-key',extensionId:'a'.repeat(32),extensionDirectory:'/synthetic/not-installed'});
- const proofs=(route:Route):AccountProofs=>({expected:primary,secondaryExpected:options.secondary??secondary,
+ // Only Alaska has a second expected identity: its managed-browser proof.
+ const proofs=(route:Route):AccountProofs=>({expected:primary,...(source==='alaska'?{secondaryExpected:options.secondary??secondary}:{}),
   binding:{...primary,version:2,transport:'extension',source,profile:'synthetic',extensionId:'a'.repeat(32),establishedAt:1},cacheProvenance:route+':'+generation});
  const session=routedSession(source,store,{
   connection:(_directory,route)=>{const error=options.connectionError?.(route);if(error)throw error;return connection(route);},
@@ -72,19 +73,19 @@ for(const source of ['delta','united'] as const)for(const action of ['check','lo
  assert.deepEqual(f.modes.map(m=>m.options),[{routed:true}]);
  assert.deepEqual(f.steps,['account-verified','saved-session-reused']);assert.equal(f.coordinatorRecords(),1);
 });
-for(const source of ['delta','united'] as const)test(`${source} explicit manual is headed, verifies both proofs before and after, and does not claim session reuse`,async()=>{
+for(const source of ['alaska','delta','united'] as const)test(`${source} explicit manual is headed, verifies its proofs before and after, and does not claim session reuse`,async()=>{
  const f=fixture(source,{identity:null});let ready=0;
  await f.session.login('synthetic',{interactive:true,onVerificationReady:()=>ready++});
  const route='chrome';assert.deepEqual(f.requests.map(r=>[r.route,r.request.action]),[[route,'check'],[route,'manual'],[route,'check']]);
- for(const {request}of f.requests)if(request.action==='check')assert.deepEqual(request.secondaryExpected,secondary);
+ for(const {request}of f.requests)if(request.action==='check')assert.deepEqual(request.secondaryExpected,source==='alaska'?secondary:undefined);
  assert.equal(ready,1);assert.deepEqual(f.steps,['manual-browser-ready','account-verified','manual-login-confirmed']);assert.equal(f.coordinatorRecords(),0);
 });
-for(const identity of [intended,other])test(`manual conflict stops before readiness when only one proof matches ${identity}`,async()=>{
- const f=fixture('delta',{identity,secondary:proof(other,'c')});let ready=0;
+for(const identity of [intended,other])test(`Alaska manual conflict stops before readiness when only one proof matches ${identity}`,async()=>{
+ const f=fixture('alaska',{identity,secondary:proof(other,'c')});let ready=0;
  await assert.rejects(f.session.login('synthetic',{interactive:true,onVerificationReady:()=>ready++}),{code:'IDENTITY_MISMATCH'});
  assert.deepEqual(f.requests.map(r=>[r.route,r.request.action]),[['chrome','check']]);assert.equal(ready,0);assert.equal(f.events.filter(e=>e==='chrome:host').length,1);
 });
-test('a current identity matching neither proof permits deliberate manual correction',async()=>{
+test('a different current identity permits deliberate manual correction',async()=>{
  const f=fixture('delta',{identity:other});await f.session.login('synthetic',{interactive:true,onVerificationReady:()=>{}});
  assert.deepEqual(f.requests.map(r=>r.request.action),['check','manual','check']);
 });
@@ -110,9 +111,9 @@ for(const status of ['network-error','permission-required','cancelled'] as const
  await assert.rejects(f.session.login('synthetic',{interactive:true,onVerificationReady:()=>assert.fail('Unexpected handoff')}));
  assert.deepEqual(f.requests.map(r=>[r.route,r.request.action]),[['chrome','check']]);
 });
-test('manual completion still requires the final dual check and unchanged provenance',async()=>{
+test('Alaska manual completion still requires the final dual check and unchanged provenance',async()=>{
  for(const mode of ['conflict','provenance'] as const){
-  const f=fixture('delta',{identity:null,check:(_route,ordinal)=>ordinal===2&&mode==='conflict'?failure('binding-conflict'):undefined});
+  const f=fixture('alaska',{identity:null,check:(_route,ordinal)=>ordinal===2&&mode==='conflict'?failure('binding-conflict'):undefined});
   await assert.rejects(f.session.login('synthetic',{interactive:true,onVerificationReady:()=>{if(mode==='provenance')f.rotate();}}),{code:mode==='conflict'?'IDENTITY_MISMATCH':'ACCOUNT_BINDING_INVALID'});
   assert.equal(f.events.filter(e=>e==='chrome:host').length,1);assert.equal(f.steps.includes('manual-login-confirmed'),false);
  }

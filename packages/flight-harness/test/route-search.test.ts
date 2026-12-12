@@ -23,12 +23,6 @@ function fixture(t:{after(fn:()=>void):void}){
  const dependencies={record:(value:readonly Attempt[])=>{attempts=[...value];},recover:async()=>{throw Error('Unexpected credential access');}};
  return {directory,events,requests,adapter,dependencies,rotate:()=>{proof='synthetic-b';},attempts:()=>attempts};
 }
-function snapshot(root:string):unknown[] {
- return fs.readdirSync(root).sort().map(name=>{
-  const file=path.join(root,name),stat=fs.lstatSync(file);
-  return [name,stat.mode,stat.mtimeMs,stat.isDirectory()?snapshot(file):fs.readFileSync(file,'utf8')];
- });
-}
 test('every source has the one Chrome route',()=>{
  assert.deepEqual(adapterFor('delta').routeAdapters?.().map(a=>a.route),['chrome']);
  assert.deepEqual(adapterFor('united').routeAdapters?.().map(a=>a.route),['chrome']);
@@ -39,9 +33,9 @@ test('a Delta search plans exactly the Chrome route and returns valid empty resu
  assert.deepEqual(f.events,['chrome']);assert.equal(result.accessRoute,'chrome');assert.equal(result.cache?.source,'live');assert.deepEqual(result.outbound,[]);
  assert.deepEqual(f.attempts().map(a=>[a.route,a.operation,a.outcome]),[['chrome','session-search','success']]);
 });
-test('a Firefox route is refused before any search',async t=>{
- const f=fixture(t),former={...f.adapter(),route:'firefox'} as unknown as RoutedSearchAdapter;
- for(const adapters of [[former,f.adapter()],[former]])await assert.rejects(routedSearch('delta',f.directory,q,{},adapters,f.dependencies),(e:unknown)=>e instanceof FlightError&&e.code==='UNEXPECTED_RESPONSE');
+test('an unsupported route is refused before any search',async t=>{
+ const f=fixture(t),unsupported={...f.adapter(),route:'webkit'} as unknown as RoutedSearchAdapter;
+ for(const adapters of [[unsupported,f.adapter()],[unsupported]])await assert.rejects(routedSearch('delta',f.directory,q,{},adapters,f.dependencies),(e:unknown)=>e instanceof FlightError&&e.code==='UNEXPECTED_RESPONSE');
  assert.deepEqual(f.events,[]);
 });
 test('the search keeps the exact selected flight/fare and hard scope; saved results stay in the Chrome partition',async t=>{
@@ -54,15 +48,6 @@ test('the search keeps the exact selected flight/fare and hard scope; saved resu
  const second=await routedSearch('delta',f.directory,q,options,[f.adapter()],f.dependencies);
  assert.equal(second.cache?.source,'cache');assert.deepEqual(f.events,['chrome']);
  assert.ok(fs.readdirSync(path.join(f.directory,'.flight-cache','chrome')).length);
-});
-test('Delta results saved under the former Firefox route are left on disk, unused and unmigrated',async t=>{
- const f=fixture(t),former=path.join(f.directory,'.flight-cache','firefox');
- const old={...capture(),warnings:['SAVED-UNDER-THE-FORMER-ROUTE']};
- new SearchCache(former,Date.now,()=> 'synthetic-a').write(old);
- const before=snapshot(former);assert.ok(before.length);
- const result=await routedSearch('delta',f.directory,q,{},[f.adapter()],f.dependencies);
- assert.equal(result.cache?.source,'live');assert.doesNotMatch(JSON.stringify(result),/SAVED-UNDER-THE-FORMER-ROUTE/);assert.deepEqual(f.events,['chrome']);
- assert.deepEqual(snapshot(former),before);
 });
 test('provenance changes during capture stop before writing',async t=>{
  const f=fixture(t);const adapters=[f.adapter(async(query)=>{f.rotate();return capture(query);})];

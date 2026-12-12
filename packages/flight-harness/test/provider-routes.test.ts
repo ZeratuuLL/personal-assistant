@@ -105,9 +105,9 @@ test('malformed enums and extra secret fields are discarded rather than logged',
   assert.equal(r.reason,'invalid-evidence');assert.equal(f.events.length,1);assert.doesNotMatch(JSON.stringify(r),/PRIVATE/);
  }
 });
-test('a Firefox route, a duplicate or a second route fails before any operation',async()=>{
- const former='firefox' as Route;
- for(const [source,routes] of [['delta',[former,'chrome']],['delta',[former]],['delta',['chrome','chrome']],['united',[former]],['united',['chrome',former]],['delta',[]]] as const){
+test('an unsupported route, a duplicate or a second route fails before any operation',async()=>{
+ const unsupported='webkit' as Route;
+ for(const [source,routes] of [['delta',[unsupported,'chrome']],['delta',[unsupported]],['delta',['chrome','chrome']],['united',[unsupported]],['united',['chrome',unsupported]],['delta',[]]] as const){
   const events:string[]=[],cs=routes.map(r=>fixture(r,[good()],[],events));const result=await coordinateRoutes(source,cs,options());
   assert.equal(result.ok,false);if(result.ok)throw Error('expected failure');assert.equal(result.reason,'invalid-route-policy');assert.deepEqual(events,[]);
  }

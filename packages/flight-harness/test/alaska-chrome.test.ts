@@ -117,6 +117,14 @@ test('a profile holding only the managed-era binding: check, search and recovery
  }
 });
 
+test('with both bindings, the Chrome proof is expected and the managed-era proof is the second expected identity',async()=>{
+ const f=fixture({managed:true,chrome:true}),before=f.artifacts();
+ await f.operations.check();
+ assert.equal(f.requests.length,1);
+ assert.deepEqual(f.requests[0]!.expected,proofOf(f.chrome!));assert.deepEqual(f.requests[0]!.secondaryExpected,proofOf(f.managed!));
+ assert.deepEqual(f.artifacts(),before);
+});
+
 // Through the real classifier and the real coordinator: only the account host and
 // the recovery call are doubles, and the recovery double counts its invocations.
 test('another account signed in to the everyday Chrome is refused: no recovery, no data, no binding change',async()=>{

@@ -2,7 +2,7 @@ import {AccountTab,AccountTabError,pause,type TabsApi} from './account-tabs.js';
 import {alaskaAccountPage,alaskaIdentity} from './alaska-account-page.js';
 import {accountPage,airlineIdentity,unitedAccountMenu,deltaLoginEntryUnavailable,type PageAction,type PageState,type PageInspection} from './account-page.js';
 import {diagnoseUnitedSummary,observeUnitedSummary,unitedAccountSummaryIdentity} from './united-account-summary.js';
-import {classifyAccountProofs,type AccountProof,type AccountDiagnostic,type AccountObservation,type FormShape,type LastPageState,type AccountFailure,type AccountStage,type AccountRequest,type AccountResult,type LegacyAccountResult,type AccountRecoveryMetadata,type AccountCheck,type LoginCredential} from './account-protocol.js';
+import {classifyAccountProofs,matchesAccount,type AccountProof,type AccountDiagnostic,type AccountObservation,type FormShape,type LastPageState,type AccountFailure,type AccountStage,type AccountRequest,type AccountResult,type LegacyAccountResult,type AccountRecoveryMetadata,type AccountCheck,type LoginCredential} from './account-protocol.js';
 class AccountProofConflictError extends Error {readonly reason='binding-conflict';constructor(){super('binding-conflict');}}
 const accountFailure=(error:unknown):AccountFailure=>error instanceof AccountTabError||error instanceof AccountProofConflictError?error.reason:'injection-failed';
 export interface AccountDriver {
@@ -80,7 +80,7 @@ async function runAccountFlowTracked(request:Exclude<AccountRequest,{action:'dia
     const restored=await driver.observeIdentity();
     if(restored.state==='authenticated'){
      if(!request.expected)return fail('account-unbound');
-     const proof=await classifyAccountProofs(request.expected,secondaryExpected,restored.identity);if(proof!=='match')return fail(proof);
+     if(!await matchesAccount(request.expected,restored.identity))return fail('identity-mismatch');
      return measured({status:'authenticated',identity:restored.identity,passwordAttempted:false});
     }
     if(restored.state==='signed-out')return fail('signed-out');
@@ -242,7 +242,7 @@ export async function performAccount(request:AccountRequest,api:TabsApi,signal:A
    result=request.action==='diagnose'?await diagnoseAccount(driver,signal):await runAccountFlowTracked(request,driver,signal,45000,false,progress);
   }
   else if(observeDeltaSession&&request.source==='delta'&&request.action==='check'){
-   result=await checkDeltaSession(tab,request.profile,request.expected,signal,true,request.secondaryExpected);
+   result=await checkDeltaSession(tab,request.profile,request.expected,signal,true);
   }else {
   const owned=tab;let initialIdentityRead=true;
   // Delta and United only: Alaska took its own driver above.
@@ -305,7 +305,7 @@ export async function performAccount(request:AccountRequest,api:TabsApi,signal:A
       return readAccountIdentity(owned,wireSource);
      },
      wait:()=>pause(1000,signal),
-    },signal,humanLoginWindowMs,expected??undefined,request.action==='recover'?request.secondaryExpected:undefined);
+    },signal,humanLoginWindowMs,expected??undefined);
    }:undefined,
    wait:async()=>{await pause(400,signal);await owned.ready(10000);},
   };
@@ -451,9 +451,9 @@ export async function restoreDeltaAccountEntry(owned:AccountTab,identity:Awaited
 
 // Session checks share the same proof observation before and after a search.
 // Timed observation never turns an empty login shell into credential permission.
-export async function checkDeltaSession(owned:AccountTab,profile:string,expected:AccountProof|null,signal:AbortSignal,observeTiming=false,secondaryExpected?:AccountProof):Promise<AccountResult> {
+export async function checkDeltaSession(owned:AccountTab,profile:string,expected:AccountProof|null,signal:AbortSignal,observeTiming=false):Promise<AccountResult> {
  owned.observeSearchTiming(observeTiming);let loginOpened=false;
- try{return await runAccountFlow({action:'check',source:'delta',profile,expected,...(secondaryExpected?{secondaryExpected}:{})},{
+ try{return await runAccountFlow({action:'check',source:'delta',profile,expected},{
   observeIdentity:()=>owned.run('MAIN',airlineIdentity,'delta','observe'),
   recoveryEntryUnavailable:()=>owned.run('ISOLATED',deltaLoginEntryUnavailable),
   identity:()=>initialAccountIdentity(owned,'delta',signal),

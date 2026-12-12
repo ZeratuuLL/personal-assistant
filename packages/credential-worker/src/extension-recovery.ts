@@ -1,4 +1,4 @@
-import {readAccountConnection,readAccountBinding,readAccountIdentityAnchor} from '../../flight-harness/src/browser-transport.js';
+import {readAccountConnection,readAccountBinding} from '../../flight-harness/src/browser-transport.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import {createAccountHost,AccountHostError} from './extension-host.js';
@@ -9,19 +9,17 @@ export async function recoverExtensionAccount(directory:string,source:AccountSou
  signal:AbortSignal,emit:(event:RecoveryEvent)=>void,onVerificationReady?:()=>void):Promise<RecoveryResult> {
  const connection=readAccountConnection(directory);
  const saved=readAccountBinding(directory,source,profile,connection);
- const anchor=readAccountIdentityAnchor(directory,source,profile);
- const expected=saved??anchor;
  const host=await createAccountHost(connection);
  try {
   await host.wait(signal);
-  const result=await host.run({action:'recover',source,profile,credential,expected:expected?{salt:expected.salt,identityDigest:expected.identityDigest}:null},signal,undefined,onVerificationReady?()=>{emit('verification-ready');onVerificationReady();}:undefined);
+  const result=await host.run({action:'recover',source,profile,credential,expected:saved?{salt:saved.salt,identityDigest:saved.identityDigest}:null},signal,undefined,onVerificationReady?()=>{emit('verification-ready');onVerificationReady();}:undefined);
   if(!('passwordAttempted' in result))return 'failed';
   if(result.passwordAttempted)emit('password-form-action');
   if(result.status==='authenticated'&&'identity' in result){
-   if(expected&&!extensionAccountMatches(expected,result.identity)){emit('account-mismatch');return 'failed';}
+   if(saved&&!extensionAccountMatches(saved,result.identity)){emit('account-mismatch');return 'failed';}
    if(!saved){
-    if(!result.passwordAttempted&&!anchor){emit('unknown-page');return 'unknown-page';}
-    establishExtensionBinding(directory,source,profile,connection.extensionId,result.identity,{passwordAttempted:result.passwordAttempted,identityAnchor:anchor?{salt:anchor.salt,identityDigest:anchor.identityDigest}:undefined});emit('account-bound');
+    if(!result.passwordAttempted){emit('unknown-page');return 'unknown-page';}
+    establishExtensionBinding(directory,source,profile,connection.extensionId,result.identity,{passwordAttempted:result.passwordAttempted});emit('account-bound');
    }
    emit('account-verified');emit('session-authenticated');
    fs.rmSync(path.join(directory,'.flight-cache'),{recursive:true,force:true});return 'authenticated';

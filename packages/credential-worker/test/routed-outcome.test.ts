@@ -12,8 +12,8 @@ test('routed outcome is strict and does not infer absent submission evidence',()
  for(const submission of [false,true,'unknown'])assert.equal(validOutcome({...value,passwordSubmission:submission}),true);
  const {passwordSubmission,...missing}=value;
  for(const bad of [missing,{...value,passwordSubmission:null},{...value,cleanup:null},{...value,human:['none']},
-  {...value,route:{browser:'chrome'}},{...value,route:{browser:'chrome',humanPolicy:'allow',secret:'PRIVATE'}},{...value,route:{browser:'firefox',humanPolicy:'allow'}},
-  {...value,source:'alaska'},{...value,source:'united',route:{browser:'firefox',humanPolicy:'allow'}},{...value,disposition:'invented'},{...value,password:'PRIVATE'},
+  {...value,route:{browser:'chrome'}},{...value,route:{browser:'chrome',humanPolicy:'allow',secret:'PRIVATE'}},{...value,route:{browser:'webkit',humanPolicy:'allow'}},
+  {...value,source:'alaska'},{...value,source:'united',route:{browser:'webkit',humanPolicy:'allow'}},{...value,disposition:'invented'},{...value,password:'PRIVATE'},
   {...value,human:'completed'},{...value,human:'incomplete'},
   {...value,result:'authenticated',events:['worker-started','session-authenticated']},
   {...value,result:'credential-rejected'},
@@ -30,7 +30,7 @@ test('an Alaska receipt is routed too, on its one implied route only',()=>{
  const value={...receipt(),source:'alaska' as const,route:{browser:'chrome' as const,humanPolicy:'allow' as const}};
  assert.equal(validOutcome(value),true);
  assert.equal(validOutcome({...value,passwordSubmission:'unknown',human:'incomplete',disposition:'human-incomplete'}),true);
- for(const bad of [{...value,route:{browser:'chrome',humanPolicy:'after-password'}},{...value,route:{browser:'firefox',humanPolicy:'allow'}}])assert.equal(validOutcome(bad),false);
+ for(const bad of [{...value,route:{browser:'chrome',humanPolicy:'after-password'}},{...value,route:{browser:'webkit',humanPolicy:'allow'}}])assert.equal(validOutcome(bad),false);
  // A scratch folder under the checkout's ignored .dev folder.
  const root=path.join(import.meta.dirname,'..','..','..','.dev','test-scratch',`routed-outcome-alaska-${process.pid}`);
  fs.mkdirSync(root,{recursive:true,mode:0o700});

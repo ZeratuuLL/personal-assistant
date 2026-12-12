@@ -23,7 +23,7 @@ test('Alaska has one implied route, the everyday Chrome with hand-off allowed, a
   assert.deepEqual(recoveryRouteArguments('alaska', implied as never), []);
   assert.equal(validRecoveryRoute('alaska', implied), true);
   assert.equal(validRecoveryRoute('alaska', {browser: 'chrome', humanPolicy: 'after-password'}), false);
-  assert.equal(validRecoveryRoute('alaska', {browser: 'firefox', humanPolicy: 'allow'}), false);
+  assert.equal(validRecoveryRoute('alaska', {browser: 'webkit', humanPolicy: 'allow'}), false);
   assert.throws(() => recoveryRouteArguments('alaska', {browser: 'chrome', humanPolicy: 'after-password'}));
 });
 
@@ -32,7 +32,6 @@ test('partial, repeated, malformed and wrong-source flags cannot select a route'
     assert.throws(() => parseRecoveryRoute(source, ['--browser', 'chrome', '--human-policy', 'allow']));
   }
   for (const args of [
-    ['--browser', 'firefox', '--human-policy', 'allow'],
     ['--browser', 'chrome'], ['--human-policy', 'allow'],
     ['--browser', 'chrome', '--browser', 'chrome'],
     ['--browser', 'chrome', '--human-policy', 'allow', 'extra'],
@@ -40,10 +39,10 @@ test('partial, repeated, malformed and wrong-source flags cannot select a route'
     ['--browser', 'chrome', '--human-policy', 'never'],
     ['--browser', 'chrome', '--profile', 'other'],
   ]) for (const source of ['united', 'delta']) assert.throws(() => parseRecoveryRoute(source, args));
-  assert.equal(validRecoveryRoute('delta', {browser: 'firefox', humanPolicy: 'allow'}), false);
-  assert.throws(() => recoveryRouteArguments('delta', {browser: 'firefox', humanPolicy: 'allow'} as never));
-  assert.equal(validRecoveryRoute('delta', {browser: ['firefox'], humanPolicy: 'allow'}), false);
-  assert.equal(validRecoveryRoute('delta', {browser: 'firefox', humanPolicy: 'allow', extra: true}), false);
+  assert.equal(validRecoveryRoute('delta', {browser: 'webkit', humanPolicy: 'allow'}), false);
+  assert.throws(() => recoveryRouteArguments('delta', {browser: 'webkit', humanPolicy: 'allow'} as never));
+  assert.equal(validRecoveryRoute('delta', {browser: ['chrome'], humanPolicy: 'allow'}), false);
+  assert.equal(validRecoveryRoute('delta', {browser: 'chrome', humanPolicy: 'allow', extra: true}), false);
 });
 
 test('submission uncertainty is explicit and cannot be coerced into no attempt', () => {

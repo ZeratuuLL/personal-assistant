@@ -52,8 +52,9 @@ export function validProof(v:unknown):v is AccountProof {
 export function validAccountRequest(v:unknown):v is AccountRequest {
  if(!v || typeof v!=='object')return false;
  const r=v as Record<string,unknown>;
+ // Only Alaska has a second expected identity: its managed-browser proof.
  const secondary=Object.hasOwn(r,'secondaryExpected');
- if(secondary&&(!(r.action==='check'||r.action==='recover'&&Object.hasOwn(r,'humanPolicy'))||!validProof(r.expected)||!validProof(r.secondaryExpected)))return false;
+ if(secondary&&(r.source!=='alaska'||!(r.action==='check'||r.action==='recover'&&Object.hasOwn(r,'humanPolicy'))||!validProof(r.expected)||!validProof(r.secondaryExpected)))return false;
  if(!exactKeys(r,[...(r.action==='recover'?['action','source','profile','credential','expected',...(Object.hasOwn(r,'humanPolicy')?['humanPolicy']:[])]:r.action==='diagnose'?['action','source','profile']:['action','source','profile','expected']),...(secondary?['secondaryExpected']:[])]) || !validScope(r) || (r.action!=='diagnose'&&r.expected!==null&&!validProof(r.expected)))return false;
  if(Object.hasOwn(r,'humanPolicy')&&r.humanPolicy!=='allow'&&r.humanPolicy!=='after-password')return false;
  if(r.action==='manual')return validProof(r.expected);

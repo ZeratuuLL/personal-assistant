@@ -1,4 +1,4 @@
-import {readAccountConnection,readAccountBinding,readAccountProofs} from '../browser-transport.js';
+import {readAccountConnection,readAccountBinding} from '../browser-transport.js';
 import {accountRouteFailure,classifyRouteError,RouteSearchError} from '../route-errors.js';
 import {validCaptureScope,serializeCaptureScope,effectiveCaptureScope,type CaptureScope} from '../../../browser-extension/src/capture-scope.js';
 import {profiles,type ProfileStore} from '../profile.js';
@@ -19,8 +19,7 @@ export async function searchDeltaDom(query:FlightSearch,store:ProfileStore=profi
  try{return await store.withLock('delta',query.profile,async directory=>{
   if(dependencies.signal?.aborted)throw new FlightError('LOGIN_CANCELLED');
   const connection=(dependencies.connection??(()=>readAccountConnection(directory)))();
-  const proofs=dependencies.routed?readAccountProofs(directory,'delta',query.profile,connection):undefined;
-  const binding=proofs?.expected??readAccountBinding(directory,'delta',query.profile,connection);
+  const binding=readAccountBinding(directory,'delta',query.profile,connection);
   if(!binding)throw new IdentityRequiredError();
   const controller=new AbortController(),cancel=()=>controller.abort();process.once('SIGINT',cancel);process.once('SIGTERM',cancel);
   dependencies.signal?.addEventListener('abort',cancel,{once:true});if(dependencies.signal?.aborted)controller.abort();
@@ -28,7 +27,7 @@ export async function searchDeltaDom(query:FlightSearch,store:ProfileStore=profi
   try{
    host=await(dependencies.host??createAccountHost)(connection,dependencies.routed?{routed:true as const}:{});await host.wait(controller.signal);
    commandStarted=true;
-   const result=await host.run({action:'delta-dom-search',source:'delta',profile:query.profile,expected:{salt:binding.salt,identityDigest:binding.identityDigest},...(proofs?.secondaryExpected?{secondaryExpected:proofs.secondaryExpected}:{}),query:criteria,...(scope?{captureFilters:scope}:{})},controller.signal,150000);
+   const result=await host.run({action:'delta-dom-search',source:'delta',profile:query.profile,expected:{salt:binding.salt,identityDigest:binding.identityDigest},query:criteria,...(scope?{captureFilters:scope}:{})},controller.signal,150000);
    diagnosticDeltaTimings(result.timings);
    if(result.status==='account-required'){if(dependencies.routed)throw accountRouteFailure(result.account);requireVerifiedAccount(result.account);throw new FlightError('UNEXPECTED_RESPONSE');}
    if(result.status==='search-error'){

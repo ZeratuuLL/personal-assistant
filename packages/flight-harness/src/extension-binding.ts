@@ -16,10 +16,10 @@ export function validExtensionBinding(v:unknown,source:AccountSource,profile:str
   v.version===2&&v.transport==='extension'&&v.source===source&&v.profile===profile&&/^(?=.{1,32}$)[a-z0-9_-]+(?:\.[a-z0-9_-]+)*$/.test(profile)&&
   v.extensionId===extensionId&&/^[a-p]{32}$/.test(extensionId)&&validProof({salt:v.salt,identityDigest:v.identityDigest})&&Number.isSafeInteger(v.establishedAt)&&Number(v.establishedAt)>0;
 }
-export function readExtensionBinding(directory:string,source:AccountSource,profile:string,extensionId:string,fileName=bindingFile):ExtensionBinding|undefined {
+export function readExtensionBinding(directory:string,source:AccountSource,profile:string,extensionId:string):ExtensionBinding|undefined {
  let fd:number|undefined;
  try {
-  try{fd=fs.openSync(path.join(directory,fileName),fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);}
+  try{fd=fs.openSync(path.join(directory,bindingFile),fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);}
   catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return;throw error;}
   const stat=fs.fstatSync(fd);
   if(!stat.isFile()||stat.uid!==process.getuid?.()||(stat.mode&0o777)!==0o600||stat.size>4096||stat.size===0)return invalid();
@@ -35,7 +35,6 @@ export function extensionAccountMatches(proof:AccountProof,identity:string):bool
 // directory. Caller holds the profile lock; only the signed worker establishes it.
 export function establishExtensionBinding(directory:string,source:AccountSource,profile:string,extensionId:string,identity:string,
  proof:{passwordAttempted:boolean;identityAnchor?:AccountProof},expected?:ExtensionBinding):ExtensionBinding {
- const fileName=bindingFile;
  if((!proof.passwordAttempted&&!proof.identityAnchor)||!identity.trim()||identity.length>256||/[\u0000-\u001f\u007f]/.test(identity))return invalid();
  if(proof.identityAnchor&&(!validProof(proof.identityAnchor)||!extensionAccountMatches(proof.identityAnchor,identity)))throw new FlightError('IDENTITY_MISMATCH');
  const existing=readExtensionBinding(directory,source,profile,extensionId);
@@ -45,8 +44,8 @@ export function establishExtensionBinding(directory:string,source:AccountSource,
  const salt=randomBytes(32).toString('hex');
  const value:ExtensionBinding={version:2,transport:'extension',source,profile,extensionId,salt,identityDigest:identityDigest(salt,identity),establishedAt:Date.now()};
  if(!validExtensionBinding(value,source,profile,extensionId))return invalid();
- const temporary=path.join(directory,fileName+'.'+randomUUID());
- try {fs.writeFileSync(temporary,JSON.stringify(value)+'\n',{mode:0o600,flag:'wx'});fs.linkSync(temporary,path.join(directory,fileName));}
+ const temporary=path.join(directory,bindingFile+'.'+randomUUID());
+ try {fs.writeFileSync(temporary,JSON.stringify(value)+'\n',{mode:0o600,flag:'wx'});fs.linkSync(temporary,path.join(directory,bindingFile));}
  finally {fs.rmSync(temporary,{force:true});}
  return value;
 }

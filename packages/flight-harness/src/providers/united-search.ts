@@ -1,4 +1,4 @@
-import {readAccountConnection,readAccountBinding,readAccountProofs} from '../browser-transport.js';
+import {readAccountConnection,readAccountBinding} from '../browser-transport.js';
 import {accountRouteFailure,classifyRouteError,RouteSearchError} from '../route-errors.js';
 import {validCaptureScope,serializeCaptureScope,effectiveCaptureScope,type CaptureScope} from '../../../browser-extension/src/capture-scope.js';
 import {profiles,type ProfileStore} from '../profile.js';
@@ -22,8 +22,7 @@ export async function searchUnited(query:FlightSearch,store:ProfileStore=profile
   if(dependencies.signal?.aborted)throw new FlightError('LOGIN_CANCELLED');
   diagnosticStep('united-lock-acquired');
   const connection=(dependencies.connection??(()=>readAccountConnection(directory)))();
-  const proofs=dependencies.routed?readAccountProofs(directory,'united',query.profile,connection):undefined;
-  const binding=proofs?.expected??readAccountBinding(directory,'united',query.profile,connection);
+  const binding=readAccountBinding(directory,'united',query.profile,connection);
   if(!binding)throw new IdentityRequiredError();
   const controller=new AbortController(),cancel=()=>controller.abort();process.once('SIGINT',cancel);process.once('SIGTERM',cancel);
   dependencies.signal?.addEventListener('abort',cancel,{once:true});if(dependencies.signal?.aborted)controller.abort();
@@ -31,7 +30,7 @@ export async function searchUnited(query:FlightSearch,store:ProfileStore=profile
   try{
    diagnosticStep('united-connect-start');host=await(dependencies.host??createAccountHost)(connection,dependencies.routed?{routed:true as const}:{});await host.wait(controller.signal);diagnosticStep('united-connected');
    commandStarted=true;
-   const result=await host.run({action:'united-search',source:'united',profile:query.profile,expected:{salt:binding.salt,identityDigest:binding.identityDigest},...(proofs?.secondaryExpected?{secondaryExpected:proofs.secondaryExpected}:{}),query:criteria,...(scope?{captureFilters:scope}:{})},controller.signal,150000);
+   const result=await host.run({action:'united-search',source:'united',profile:query.profile,expected:{salt:binding.salt,identityDigest:binding.identityDigest},query:criteria,...(scope?{captureFilters:scope}:{})},controller.signal,150000);
    if(result.status==='captured'||result.status==='search-error'){diagnosticUnitedTimings(result.timings,result.status==='search-error');diagnosticUnitedCost(result.cost);diagnosticUnitedResponseComparison(result.responseComparison);}
    diagnosticStep('united-browser-result');
    if(result.status==='account-required'){if(dependencies.routed)throw accountRouteFailure(result.account);requireVerifiedAccount(result.account);throw new FlightError('UNEXPECTED_RESPONSE');}

@@ -5,7 +5,7 @@ import {deltaResponseSegments} from './delta-response-segments.js';
 import {deltaCurrencyRows,deltaCurrencyIdentities} from './delta-currency-proof.js';
 import {deltaSearchForm,deltaSearchObserver,deltaSearchFormDiagnostic} from './delta-search-page.js';
 import {validDeltaCapture,deltaCaptureMatches} from './delta-search-protocol.js';
-import {classifyAccountProofs} from './account-protocol.js';
+import {matchesAccount} from './account-protocol.js';
 import {AccountTab,AccountTabError,pause,type TabsApi} from './account-tabs.js';
 import {airlineIdentity} from './account-page.js';
 import {initialAccountIdentity,checkDeltaSession} from './account-flow.js';
@@ -54,7 +54,7 @@ export async function performDeltaDomSearch(request:DeltaDomSearchRequest,api:Ta
  let injection:DeltaInjectionDiagnostic|undefined;
  try{
   tab=await AccountTab.open(api,'delta',controller.signal,[airlineIdentity,deltaSearchObserver]);const owned=tab;
-  const check=await checkDeltaSession(owned,request.profile,request.expected,controller.signal,observeTiming,request.secondaryExpected);
+  const check=await checkDeltaSession(owned,request.profile,request.expected,controller.signal,observeTiming);
   if(check.status!=='authenticated')return measured({status:'account-required',account:{status:check.status,stage:check.stage,lastPageState:check.lastPageState}});
   mark('account-before');
   const formQuery={origin:request.query.origin,destination:request.query.destination,depart:request.query.depart,returnDate:request.query.returnDate,adults:1};
@@ -225,13 +225,12 @@ export async function performDeltaDomSearch(request:DeltaDomSearchRequest,api:Ta
   if(!validDeltaDomCapture(data))throw new SearchFailure('invalid-response');
   executionStage='account-after';owned.observeSearchTiming(false);await owned.openHome();
   if(observeTiming){
-   const final=await checkDeltaSession(owned,request.profile,request.expected,controller.signal,true,request.secondaryExpected);
+   const final=await checkDeltaSession(owned,request.profile,request.expected,controller.signal,true);
    if(final.status!=='authenticated')return measured({status:'account-required',account:{status:final.status,stage:final.stage,lastPageState:final.lastPageState}});
   }else{
    const identity=await initialAccountIdentity(owned,'delta',controller.signal);
    if(identity.state!=='authenticated')return measured({status:'account-required',account:{status:identity.state==='signed-out'?'signed-out':'contract-unobserved',stage:'identity',lastPageState:'unobserved'}});
-   const proof=await classifyAccountProofs(request.expected,request.secondaryExpected,identity.identity);
-   if(proof!=='match')return measured({status:'account-required',account:{status:proof,stage:'identity',lastPageState:'unobserved'}});
+   if(!await matchesAccount(request.expected,identity.identity))return measured({status:'account-required',account:{status:'identity-mismatch',stage:'identity',lastPageState:'unobserved'}});
   }
   mark('account-after');return measured({status:'captured',data});
  }catch(error){
@@ -239,7 +238,7 @@ export async function performDeltaDomSearch(request:DeltaDomSearchRequest,api:Ta
   // account before releasing that response, just as for a nonempty capture.
   if(error instanceof SearchFailure&&error.reason==='no-results'&&tab&&!controller.signal.aborted){
    tab.observeSearchTiming(false);await tab.openHome();
-   const final=await checkDeltaSession(tab,request.profile,request.expected,controller.signal,observeTiming,request.secondaryExpected);
+   const final=await checkDeltaSession(tab,request.profile,request.expected,controller.signal,observeTiming);
    if(final.status!=='authenticated')return measured({status:'account-required',account:{status:final.status,stage:final.stage,lastPageState:final.lastPageState}});
   }
   if(error instanceof SearchFailure&&error.currency&&tab&&!controller.signal.aborted){

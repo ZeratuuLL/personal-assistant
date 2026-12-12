@@ -39,7 +39,7 @@ export function deltaCabinProducts(cabin:DeltaDomCabin,phase:'outbound'|'return'
  return (Object.keys(deltaDomProducts) as DeltaDomProduct[]).filter(product=>phase==='return'?deltaDomProducts[product]===cabin:deltaDomProducts[product].slice(1)===cabin.slice(1));
 }
 export interface DeltaDomSearchQuery {origin:string;destination:string;depart:string;returnDate:string|null;outboundFlight:string|null;outboundFare:DeltaDomProduct|null}
-export interface DeltaDomSearchRequest {action:'delta-dom-search';source:'delta';profile:string;expected:AccountProof;secondaryExpected?:AccountProof;query:DeltaDomSearchQuery;captureFilters?:CaptureScope}
+export interface DeltaDomSearchRequest {action:'delta-dom-search';source:'delta';profile:string;expected:AccountProof;query:DeltaDomSearchQuery;captureFilters?:CaptureScope}
 export interface DeltaDomRow {key:string;origin:string;destination:string;departureTime:string;arrivalTime:string;arrivalDate:string;durationMinutes:number;stops:number;flightNumbers:string[];cabins:DeltaDomCabin[];mixedCabins?:Partial<Record<DeltaDomCabin,DeltaCabinFamily[]>>}
 export interface DeltaDomSegment {origin:string;destination:string;departureTime:string;arrivalTime:string;departureDate:string;arrivalDate:string;durationMinutes:number;connectionMinutes:number|null;flightNumber:string;operatingAirline:string|null}
 export interface DeltaDomFare {product:DeltaDomProduct;available:boolean;amount:number|null;from:boolean;mixedCabins?:DeltaCabinFamily[]}
@@ -149,8 +149,7 @@ function scopedKeys(v:unknown,required:string[]):v is Record<string,unknown> {
  return exactKeys(v,[...required,...(scoped?['captureFilters']:[])])&&(!scoped||validCaptureScope(v.captureFilters));
 }
 export function validDeltaDomSearchRequest(v:unknown):v is DeltaDomSearchRequest {
- const secondary=!!v&&typeof v==='object'&&Object.hasOwn(v,'secondaryExpected');
- return scopedKeys(v,['action','source','profile','expected','query',...(secondary?['secondaryExpected']:[])])&&(!secondary||validProof(v.secondaryExpected))&&v.action==='delta-dom-search'&&v.source==='delta'&&validScope(v)&&validProof(v.expected)&&validDeltaDomQuery(v.query);
+ return scopedKeys(v,['action','source','profile','expected','query'])&&v.action==='delta-dom-search'&&v.source==='delta'&&validScope(v)&&validProof(v.expected)&&validDeltaDomQuery(v.query);
 }
 const rowKeys=['key','origin','destination','departureTime','arrivalTime','arrivalDate','durationMinutes','stops','flightNumbers','cabins'];
 function validMix(v:unknown,family:DeltaCabinFamily,max=4):v is DeltaCabinFamily[] {

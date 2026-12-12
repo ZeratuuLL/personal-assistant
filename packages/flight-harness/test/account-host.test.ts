@@ -87,7 +87,7 @@ test('the account channel accepts only the Chrome extension origin',async()=>{
  const connection={port:await port(),token:'e'.repeat(64),extensionId:'e'.repeat(32)};
  const host=await createAccountHost(connection);let ws:WebSocket|undefined;
  try{
-  for(const origin of ['moz-extension://11111111-2222-3333-4444-555555555555','chrome-extension://'+'f'.repeat(32)]){
+  for(const origin of ['https://example.invalid','chrome-extension://'+'f'.repeat(32)]){
    const rejected=new WebSocket(`ws://127.0.0.1:${connection.port}/browser`,{origin});
    await new Promise<void>((resolve,reject)=>{rejected.once('error',()=>resolve());rejected.once('open',()=>{rejected.terminate();reject(Error('wrong origin accepted'));});});
   }

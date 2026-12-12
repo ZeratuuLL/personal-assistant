@@ -9,8 +9,7 @@ import {createAccountHost,AccountHostError,type AccountHost} from './extension-h
 import {validRecoveryRoute,type RecoveryRoute} from './recovery-route.js';
 import type {RecoveryEvent,RecoveryResult,RecoveryDisposition,RoutedRecoveryEvidence} from './outcome.js';
 
-// This path is deliberately separate from legacy recovery until both browser
-// sessions have been considered by the coordinator. No selector is written.
+// Routed recovery, separate from the unrouted path in extension-recovery.ts.
 export async function recoverRoutedExtensionAccount(directory:string,source:'alaska'|WireSource,profile:string,credential:LoginCredential,
  signal:AbortSignal,route:RecoveryRoute,emit:(event:RecoveryEvent)=>void,onVerificationReady?:()=>void,
  dependencies:{host?:typeof createAccountHost;connection?:typeof readAccountConnection;proofs?:typeof readAccountProofs}={}):Promise<{result:RecoveryResult;evidence:RoutedRecoveryEvidence}> {

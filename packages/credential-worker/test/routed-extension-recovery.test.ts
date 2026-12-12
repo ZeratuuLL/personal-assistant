@@ -15,7 +15,9 @@ const proof={salt,identityDigest:createHash('sha256').update(salt+'\0'+identity)
 const saved:ExtensionBinding={...proof,version:2,transport:'extension',source:'delta',profile:'fixture',extensionId,establishedAt:1};
 const route={browser:'chrome',humanPolicy:'allow'} as const;
 const response=(changes:Partial<RoutedAccountResult>={}):RoutedAccountResult=>({status:'site-error',stage:'session',passwordAttempted:false,lastPageState:'site-error',passwordSubmission:false,cleanup:'confirmed',human:'none',...changes} as RoutedAccountResult);
+// The anchor and second proof exist only for Alaska: its managed-browser proof.
 async function run(options:{response?:unknown;error?:Error;ready?:boolean;anchor?:boolean;secondary?:boolean;preflight?:Error;closeError?:boolean}={}){
+ const source=options.anchor||options.secondary?'alaska' as const:'delta' as const;
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'routed-worker-'));let calls=0;const events:RecoveryEvent[]=[];
  const host={wait:async()=>{},close:async()=>{if(options.closeError)throw Error('PRIVATE');},run:async(request:unknown,_signal:AbortSignal,_timeout:unknown,ready?:()=>void)=>{
   calls++;assert.equal((request as {humanPolicy:string}).humanPolicy,'allow');
@@ -23,12 +25,12 @@ async function run(options:{response?:unknown;error?:Error;ready?:boolean;anchor
   if(options.ready)ready?.();if(options.error)throw options.error;return options.response??response();
  }} as unknown as AccountHost;
  try{
-  const result=await recoverRoutedExtensionAccount(root,'delta','fixture',{username:'SYNTHETIC',password:'SYNTHETIC'},new AbortController().signal,route,event=>events.push(event),undefined,{
+  const result=await recoverRoutedExtensionAccount(root,source,'fixture',{username:'SYNTHETIC',password:'SYNTHETIC'},new AbortController().signal,route,event=>events.push(event),undefined,{
    connection:()=>{if(options.preflight)throw options.preflight;return {version:2,port:19211,extensionId,token:'c'.repeat(64),publicKey:'synthetic',extensionDirectory:'/synthetic'};},
    proofs:()=>options.anchor?{anchor:saved,expected:proof}:{binding:saved,expected:proof,...(options.secondary?{anchor:saved,secondaryExpected:proof}:{})},host:async()=>host,
   });
   const file=path.join(root,'.extension-account-binding.json'),created=fs.existsSync(file)?JSON.parse(fs.readFileSync(file,'utf8')) as ExtensionBinding:undefined;
-  return {...result,calls,events,bindingCreated:!!created,created,formerWritten:fs.existsSync(path.join(root,'.firefox-account-binding.json'))};
+  return {...result,calls,events,bindingCreated:!!created,created};
  }finally{fs.rmSync(root,{recursive:true,force:true});}
 }
 test('validated pre-password failure can advance only with explicit cleanup',async()=>{
@@ -58,12 +60,12 @@ test('pre-dispatch bridge failure preserves reason and positive no-command evide
   assert.equal(r.evidence.passwordSubmission,false);assert.equal(r.evidence.cleanup,'confirmed');
  }
 });
-test('anchor-backed recovery uses strict proof projection when establishing own binding',async()=>{
+test('Alaska anchor-backed recovery uses strict proof projection when establishing own binding',async()=>{
  const r=await run({anchor:true,response:{status:'authenticated',identity,passwordAttempted:false,passwordSubmission:false,cleanup:'confirmed',human:'none'}});
  assert.equal(r.result,'authenticated');assert.equal(r.bindingCreated,true);assert.equal(r.evidence.disposition,'authenticated');
- // The new Chrome binding records the identity the Firefox-era proof vouched for.
+ // The new Chrome binding records the identity the anchor proof vouched for.
  assert.equal(r.created!.identityDigest,createHash('sha256').update(r.created!.salt+'\0'+identity).digest('hex'));assert.equal(r.created!.extensionId,extensionId);
- assert.equal(r.formerWritten,false);assert.ok(r.events.includes('account-bound'));
+ assert.ok(r.events.includes('account-bound'));
  const other=await run({anchor:true,response:{status:'authenticated',identity:'SYNTHETIC_OTHER',passwordAttempted:true,passwordSubmission:true,cleanup:'confirmed',human:'none'}});
  assert.equal(other.result,'failed');assert.equal(other.bindingCreated,false);assert.ok(other.events.includes('account-mismatch'));
 });
@@ -72,7 +74,7 @@ test('missing or partial routed metadata cannot authorize a secondary password',
   const result=await run({response:r});assert.equal(result.evidence.passwordSubmission,'unknown');assert.equal(result.evidence.cleanup,'unknown');
  }
 });
-test('worker forwards secondary proof and preserves binding conflict before incomplete human status',async()=>{
+test('Alaska worker forwards secondary proof and preserves binding conflict before incomplete human status',async()=>{
  for(const human of ['none','incomplete']as const){
   const r=await run({secondary:true,ready:human==='incomplete',response:response({status:'binding-conflict',stage:'identity',human,passwordSubmission:human==='incomplete',passwordAttempted:human==='incomplete'})});
   assert.equal(r.evidence.disposition,'identity-conflict');assert.equal(r.evidence.human,human);assert.equal(r.calls,1);

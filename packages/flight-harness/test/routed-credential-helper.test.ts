@@ -16,7 +16,7 @@ test('only matching valid v2 receipts authorize the next credential route',async
  const good=await attempt(receipt());assert.equal(good.evidence,'validated-v2');assert.equal(good.passwordSubmission,false);assert.equal(good.eligibility,'next-route');
  const r=receipt();
  for(const value of [undefined,{version:1,helperPid:r.helperPid,startedAt:r.startedAt,result:r.result,events:r.events},
-  {...r,route:{browser:'chrome',humanPolicy:'after-password'}},{...r,route:{browser:'firefox',humanPolicy:'allow'}},{...r,source:'united'},
+  {...r,route:{browser:'chrome',humanPolicy:'after-password'}},{...r,route:{browser:'webkit',humanPolicy:'allow'}},{...r,source:'united'},
   {...r,events:['worker-started','password-form-action']},{...r,events:['worker-started','password-submitted']},
   {...r,events:['worker-started','verification-ready']},{...r,passwordSubmission:undefined},
  ]){

@@ -264,14 +264,10 @@ test('Alaska search refuses a different account without touching the form',{time
  assert.ok(site.requests.every(r=>r.path==='/search/__data.json'));assert.equal(b.removed(),1);
 });
 
-// A stale extension (one without Alaska) neither opens a tab nor replies to an
-// Alaska request. Today's worker is exercised for an unknown source; setting
-// ALASKA_STALE_WORKER to a checkout of the previous source runs every Alaska
-// request kind against that build.
+// An extension that does not know a source neither opens a tab nor replies to
+// its requests. Today's worker is exercised for an unknown source.
 async function staleRun(entry:string,requests:unknown[]){
- const bundle=(await build({entryPoints:[entry],bundle:true,write:false,platform:'browser',format:'iife',target:'chrome120',logLevel:'silent',
-  // Older sources choose their browser at build time; their Chrome build sets this flag false.
-  define:{PA_FIREFOX:'false'}})).outputFiles[0]!.text;
+ const bundle=(await build({entryPoints:[entry],bundle:true,write:false,platform:'browser',format:'iife',target:'chrome120',logLevel:'silent'})).outputFiles[0]!.text;
  const sent:unknown[]=[],calls:string[]=[];let socket!:{onopen():void;onmessage(e:{data:string}):Promise<void>};
  const event={addListener(){},removeListener(){}};
  class Socket{static CONNECTING=0;static OPEN=1;readyState=1;onopen!:()=>void;onmessage!:(e:{data:string})=>Promise<void>;constructor(){socket=this as never;}send(text:string){sent.push(JSON.parse(text));}}
@@ -298,11 +294,6 @@ const staleRequests=(source:string)=>[
 test('an extension that does not know a source opens no tab and sends no result',{timeout:20000},async()=>{
  const current=await staleRun(path.resolve('packages/browser-extension/src/worker.ts'),staleRequests('other'));
  assert.deepEqual(current,{sent:[],calls:[]});
- const stale=process.env.ALASKA_STALE_WORKER;
- if(stale){
-  const before=await staleRun(path.resolve(stale,'packages/browser-extension/src/worker.ts'),staleRequests('alaska'));
-  assert.deepEqual(before,{sent:[],calls:[]});
- }
 });
 
 // Alaska types a password only beside the identifier it submitted in this flow, or
