@@ -1,5 +1,8 @@
 # Capabilities
 
+For the shared frontend and backend boundaries, read
+[Product design and scope](product.md).
+
 ## Flight search
 
 Search and compare flight information across flight sources, including schedules,

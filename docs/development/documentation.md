@@ -24,6 +24,7 @@ history.
 | --- | --- |
 | Agent bootstrap and reading routes | Equivalent root `AGENTS.md` and `CLAUDE.md`; paired local routing only when justified |
 | Human introduction | Root `README.md`, retaining its concise three-link role |
+| Product design, scope and backend boundaries | `docs/product.md` |
 | Initial device installation and connection setup entry point | `docs/setup.md`; integration guides own their detailed credential procedures |
 | Change process, overrides, branches, integration, and PR lifecycle | `docs/development/workflow.md` |
 | Development principles | `docs/development/principles.md` |
