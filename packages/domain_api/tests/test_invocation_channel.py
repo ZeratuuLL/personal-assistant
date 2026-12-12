@@ -90,6 +90,29 @@ class InvocationChannelTest(DispatchCase):
         self.addCleanup(server.close)
         return Client(server.address, TOKEN, SCOPE), server
 
+    def test_private_discovery_requires_exact_scope_and_token_without_touching_ledger(self):
+        client, server = self.server()
+        with patch.object(self.ledger, "lookup", side_effect=AssertionError("discovery is not a call")), \
+             patch.object(self.ledger, "commit", side_effect=AssertionError("discovery is not a call")):
+            self.assertEqual(client.discovery(), ())
+            for other in (Client(server.address, "wrong-token", SCOPE),
+                          Client(server.address, TOKEN, {**SCOPE, "turn": 2})):
+                with self.assertRaises(ChannelError):
+                    other.discovery()
+        self.assertEqual(self.launches(), [])
+
+    def test_discovery_rejects_unknown_or_malformed_authoritative_seed_and_reply(self):
+        for names in (["unknown"], ["weather", "weather"], "weather", [None], [{"name": "weather"}]):
+            with self.subTest(names=names):
+                with self.assertRaises(ChannelError):
+                    self.authority_for(self.ledger, loaded_skills=names)
+        authority = self.authority_for(self.ledger, loaded_skills=("weather", "meeting-scheduling"))
+        client, _ = self.server(authority)
+        self.assertEqual(client.discovery(), ("meeting-scheduling", "weather"))
+        with patch.object(authority, "discovery", return_value={"loaded_skills": ["not-a-skill"]}):
+            with self.assertRaises(ChannelError):
+                client.discovery()
+
     def test_durable_begin_precedes_effect_and_exact_result_precedes_return(self):
         at_begin, at_result = threading.Event(), threading.Event()
         release_begin, release_result = threading.Event(), threading.Event()

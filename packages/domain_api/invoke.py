@@ -19,7 +19,7 @@ def loader_definition() -> dict:
                              "properties": {"name": {"type": "string", "enum": list(generate.SKILLS)}}}}
 
 
-def visible_definitions(loaded_skills: Iterable[str]) -> list[dict]:
+def visible_definitions(loaded_skills: Iterable[str], *, definitions=None) -> list[dict]:
     """Fresh model declarations for authoritative loaded skills, never execution permission.
 
     The loader comes first; functional entries retain tools_document canonical order
@@ -32,7 +32,7 @@ def visible_definitions(loaded_skills: Iterable[str]) -> list[dict]:
             raise generate.UnknownSkill(skill)
     associated = {name for names in generate.SKILL_TOOLS.values() for name in names}
     selected = {name for skill in loaded for name in generate.SKILL_TOOLS[skill]}
-    return [loader_definition(), *(entry for entry in generate.tools_document()["tools"]
+    return [loader_definition(), *(entry for entry in generate.tools_document(definitions)["tools"]
                                    if entry["name"] not in associated or entry["name"] in selected)]
 
 
