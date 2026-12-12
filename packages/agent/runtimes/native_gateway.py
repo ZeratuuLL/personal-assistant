@@ -20,6 +20,7 @@ import threading
 import time
 import uuid
 import zlib
+from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 from ...domain_api import invocation_channel, invoke
@@ -37,6 +38,17 @@ WRITE_TIMEOUT_SECONDS = 60
 
 def _encoded(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
+
+
+@dataclass(frozen=True)
+class _RequestReceipt:
+    canonical: bytes
+    snapshot_digest: str
+    scope: bytes
+    origin: str
+    account: str | None
+    user_id: str | None
+    wire_digest: str
 
 
 class NativeGateway:
@@ -136,13 +148,18 @@ class NativeGateway:
                     with parent._lock:
                         receipt = parent._receipts.pop(hashlib.sha256(raw).hexdigest(), None)
                         if (parent._inflight or receipt is None
-                                or json.loads(raw) != receipt["body"]
-                                or receipt["body"] != parent.journal.body):
+                                or raw != receipt.canonical
+                                or raw != _encoded(parent.journal.body)
+                                or receipt.scope != _encoded(parent.scope)
+                                or receipt.origin != parent.endpoint.geturl()
+                                or receipt.account != parent.journal.request_account_binding):
                             raise NativeProtocolError()
                         parent._inflight = True
                     try:
-                        parent.journal.admit_generation(receipt["snapshot_digest"], parent.scope)
-                        parent._forward(self, raw)
+                        parent.journal.admit_generation(receipt.snapshot_digest, parent.scope)
+                        # Augment only after the canonical request is durably
+                        # admitted. The final guard sees exactly these bytes.
+                        parent._forward(self, parent._outbound(receipt))
                     finally:
                         with parent._lock:
                             parent._inflight = False
@@ -180,12 +197,47 @@ class NativeGateway:
         with self._lock:
             if self._closing or self._partial_pending is not None or self._inflight or self._receipts:
                 raise NativeProtocolError()
-            body = self.journal.assemble(request["raw"], input_receipt=request["source"]["input"],
-                account_binding=account_binding(request["raw"], self.endpoint.geturl()))
+            native = request["raw"]
+            if not isinstance(native, dict):
+                raise NativeProtocolError()
+            user_id = None
+            account = account_binding(native, self.endpoint.geturl())
+            if "metadata" in native:
+                metadata = native["metadata"]
+                if (not isinstance(metadata, dict) or set(metadata) != {"user_id"}
+                        or not isinstance(metadata["user_id"], str)
+                        or not 1 <= len(metadata["user_id"]) <= 512 or account is None):
+                    raise NativeProtocolError()
+                user_id = metadata["user_id"]
+            body = self.journal.assemble(native, input_receipt=request["source"]["input"],
+                account_binding=account)
             raw = _encoded(body)
-            self._receipts[hashlib.sha256(raw).hexdigest()] = {
-                "body": copy.deepcopy(body), "snapshot_digest": self.journal._snapshot().digest}
+            # Only this one-use, in-memory receipt holds native attribution.
+            # Journal admission and captures continue to hold the projection.
+            if user_id is not None:
+                body["metadata"] = {"user_id": user_id}
+            self._receipts[hashlib.sha256(raw).hexdigest()] = _RequestReceipt(
+                canonical=raw, snapshot_digest=self.journal._snapshot().digest,
+                scope=_encoded(self.scope), origin=self.endpoint.geturl(), account=account,
+                user_id=user_id, wire_digest=hashlib.sha256(_encoded(body)).hexdigest())
         return {"body": raw.decode()}
+
+    def _outbound(self, receipt):
+        with self._lock:
+            if (self._closing or _encoded(self.scope) != receipt.scope
+                    or self.endpoint.geturl() != receipt.origin
+                    or self.journal.request_account_binding != receipt.account
+                    or _encoded(self.journal.body) != receipt.canonical):
+                raise NativeProtocolError()
+            body = json.loads(receipt.canonical)
+            if receipt.user_id is not None:
+                body["metadata"] = {"user_id": receipt.user_id}
+                if account_binding(body, receipt.origin) != receipt.account:
+                    raise NativeProtocolError()
+            raw = _encoded(body)
+            if hashlib.sha256(raw).hexdigest() != receipt.wire_digest:
+                raise NativeProtocolError()
+            return raw
 
     def _admit(self, calls):
         with self._lock:
@@ -407,6 +459,7 @@ class NativeGateway:
                 return
             self._closing = True
             self._closed_event.set()
+            self._receipts.clear()
             calls, connections, streams = list(self._calls), list(self._connections), list(self._streams)
             clients = list(self._clients)
         for call in calls:
