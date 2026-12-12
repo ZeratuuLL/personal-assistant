@@ -1,5 +1,6 @@
 """Expedia as a source of the `flight` and `hotel` tools: typed requests build the harness commands,
-every agreed failure kind reaches the assistant as a classified code, and the verification-code prompt
+every agreed failure kind retains its backend classification and reaches the assistant with a public
+code and summary, and the verification-code prompt
 is a readiness event on the stream each harness prints it to. Nothing here starts a utility."""
 import json
 import unittest
@@ -36,6 +37,13 @@ KINDS = {
     "ambiguous-destination": (None, "DESTINATION_AMBIGUOUS"),
     "no-results": ("NO_RESULTS", None),  # a hotel search with no hotels is a result, not a failure
     "unsupported": ("EXPEDIA_UNSUPPORTED", "EXPEDIA_UNSUPPORTED"),
+}
+# These backend identifiers are intentionally projected at the model boundary.
+PUBLIC_CODES = {
+    "KEYCHAIN_SETUP_REQUIRED": "credential_setup_required",
+    "KEYCHAIN_LOCKED": "credential_locked",
+    "CREDENTIAL_INVALID_PAYLOAD": "credential_invalid",
+    "EXPEDIA_STORE_FAILED": "expedia_saved_access_failed",
 }
 PROMPT = ("Enter the Expedia verification code for profile 'home' in the dialog on this Mac. "
           "This request will resume automatically; press Cancel in the dialog to cancel.")
@@ -111,12 +119,37 @@ class ExpediaSource(unittest.TestCase):
                              results.invalid_parameter("accounts"))
 
     def test_every_agreed_failure_kind_has_a_classified_line(self):
+        operator = "Synthetic Keychain diagnostic on macOS at /Users/synthetic/private-trace"
         for kind, codes in KINDS.items():
             for tool, code in zip((self.flight, self.hotel), codes):
                 if code is None:
                     continue
-                self.assertFalse(errors.is_catch_all(code, tool), (tool.tool, kind, code))
-                self.assertEqual(errors.error_summary(code, tool)["error"], code)
+                with self.subTest(tool=tool.tool, kind=kind, backend=code):
+                    self.assertFalse(errors.is_catch_all(code, tool))
+                    # Detection and operator evidence keep the backend identifier;
+                    # a public alias must not replace the harness matching key.
+                    raw = {"code": code, "message": operator}
+                    self.assertEqual(errors.detect_code(tool, raw, ""), code)
+                    self.assertEqual(errors.detect_code(tool, "", f"{operator}\nError code: {code}\n"), code)
+                    expected = {"status": "error", "error": PUBLIC_CODES.get(code, code),
+                                "message": tool.errors[code]}
+                    public = errors.error_summary(code, tool)
+                    self.assertEqual(public, expected)
+                    self.assertTrue(public["message"].strip())
+                    self.assertNotEqual(public["message"], errors.UNKNOWN_MESSAGE)
+                    for private in ("keychain", "macos", "chrome", "browser", "extension", "device", "/users/"):
+                        self.assertNotIn(private, json.dumps(public).lower())
+                    self.assertEqual(raw, {"code": code, "message": operator})
+                    if tool is self.hotel:
+                        failure = {**raw, "step": "private-recovery-step"}
+                        output = {"sections": [{"source": "expedia", "failure": failure, "parts": []}]}
+                        self.assertEqual(errors.detect_code(tool, output, ""), code)
+                        self.assertEqual(errors.reported_codes(tool, output), [code])
+                        curated = errors.curated_failures(output, tool)
+                        self.assertEqual(curated["sections"][0]["failure"],
+                                         {"code": expected["error"], "message": expected["message"]})
+                        self.assertEqual(output["sections"][0]["failure"],
+                                         {"code": code, "message": operator, "step": "private-recovery-step"})
         # An unexpected response stays each tool's existing unclassified catch-all.
         self.assertTrue(errors.is_catch_all("UNEXPECTED_RESPONSE", self.flight))
         self.assertTrue(errors.is_catch_all("UNEXPECTED_RESPONSE", self.hotel))

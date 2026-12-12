@@ -53,13 +53,15 @@ console.log(listSources().join('\\n'));
         start.assert_called_once()
         self.assertEqual(result["status"], "ok")
         data = result["data"]
-        self.assertEqual(len(data.splitlines()), 3)
+        self.assertEqual(len(data.splitlines()), 4)
         for line in raw.splitlines():
             identity, authentication, coverage = line.split(" · ", 2)
             self.assertIn(identity + " · " + coverage, data)
             self.assertNotIn(authentication, data)
-        for identity in ("alaska — Alaska Airlines", "delta — Delta Air Lines", "united — United Airlines"):
+        for identity in ("alaska — Alaska Airlines", "delta — Delta Air Lines", "united — United Airlines",
+                         "expedia — Expedia"):
             self.assertIn(identity, data)
+        self.assertIn("expedia — Expedia · cash-adults-one-way-and-complete-round-trips", data)
         self.assertNotIn("keychain", data.lower())
         self.assertNotIn("fallback", data.lower())
 
