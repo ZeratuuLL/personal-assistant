@@ -8,6 +8,9 @@ export type Cleanup = 'confirmed' | 'not-owned' | 'unknown';
 export type Eligibility = 'next-route' | 'credentials' | 'terminal';
 export type Phase = 'setup' | 'session' | 'search' | 'cache-guard' | 'recovery';
 export const routePolicy = {alaska:['chrome'],delta:['chrome'],united:['chrome']} as const;
+// An airline is searched through its saved account session on a fixed browser route.
+// Expedia is a direct API: it has no route, browser profile, password or account binding.
+export const isAccountSource = (value:unknown):value is AccountSource => typeof value==='string'&&Object.hasOwn(routePolicy,value);
 export const reasons = ['credential-access-denied','credential-setup-required','session-required','browser-unavailable','setup-missing','provider-failure','network-failure','identity-conflict','trust-failure','busy','locked','cancelled','cache-provenance-changed','credential-rejected','human-incomplete','recovery-unavailable','unknown-error','invalid-evidence','login-timeout'] as const;
 export type Reason = typeof reasons[number];
 const terminalReasons = new Set<Reason>(['credential-access-denied','credential-setup-required','identity-conflict','trust-failure','busy','locked','cancelled','cache-provenance-changed','credential-rejected','human-incomplete','recovery-unavailable','unknown-error','invalid-evidence','login-timeout']);

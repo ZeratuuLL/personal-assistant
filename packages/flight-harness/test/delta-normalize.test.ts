@@ -35,5 +35,7 @@ test('Delta experimental scope is enforced by the public registry before profile
  const adapter=adapterFor('delta');assert.equal(adapter.supportsSearch,true);assert.equal(adapter.validateSearch,deltaDomQuery);assert.equal(adapter.flow.roundTrip,'outbound-then-return');
  const store=new class extends ProfileStore {override require():string{throw Error('Must not resolve profile');}}('/tmp/delta-validation-no-profile');
  const search=createSearchService(store);
- for(const change of [{adults:2},{children:1},{points:true}])await assert.rejects(search({...query,...change}),{code:'UNSUPPORTED_SEARCH'});
+ // Validation refuses a past date before the source's scope check, so this case searches dates relative to today.
+ const day=(ahead:number)=>new Date(Date.now()+ahead*86400000).toISOString().slice(0,10),upcoming={...query,depart:day(30),returnDate:day(32)};
+ for(const change of [{adults:2},{children:1},{points:true}])await assert.rejects(search({...upcoming,...change}),{code:'UNSUPPORTED_SEARCH'});
 });

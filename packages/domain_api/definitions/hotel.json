@@ -1,6 +1,6 @@
 {
   "tool": "hotel",
-  "description": "Browse hotels with the person's saved IHG, Hilton and Marriott accounts, in layers: hotels in an area, then chosen hotels' details and room types, then chosen rooms' rates; and read points balances. One to three chains per request, each reported on its own. Nothing is booked.",
+  "description": "Browse hotels with the person's saved IHG, Hilton, Marriott and Expedia accounts, in layers: hotels in an area, then chosen hotels' details and room types, then chosen rooms' rates; and read points balances. Expedia offers only the hotels view, with cash prices. One to three sources per request, each reported on its own. Nothing is booked.",
   "selector": "view",
   "launcher": ["npm", "run", "hotel", "--"],
   "command": ["$words", "$fields", "--json"],
@@ -8,13 +8,13 @@
   "fields": {
     "accounts": {
       "type": "array",
-      "description": "The saved accounts to use: one to three, at most one per chain. Each chain is read and reported separately.",
+      "description": "The saved accounts to use: one to three, at most one per source. Each source is read and reported separately.",
       "minItems": 1, "maxItems": 3,
       "items": {
         "type": "object",
         "properties": {
-          "source": {"type": "string", "description": "The hotel chain.", "enum": ["ihg", "hilton", "marriott"]},
-          "profile": {"type": "string", "description": "Name of the saved account for that chain.", "pattern": "^(?![\\s\\S]{33})[a-z0-9_-]+(\\.[a-z0-9_-]+)*(?![\\s\\S])"}
+          "source": {"type": "string", "description": "The hotel chain, or Expedia.", "enum": ["ihg", "hilton", "marriott", "expedia"]},
+          "profile": {"type": "string", "description": "Name of the saved account for that source.", "pattern": "^(?![\\s\\S]{33})[a-z0-9_-]+(\\.[a-z0-9_-]+)*(?![\\s\\S])"}
         },
         "required": ["source", "profile"]
       },
@@ -30,15 +30,15 @@
     "adults": {"type": "integer", "description": "Number of adults in the one room. Children are not supported.", "minimum": 1, "maximum": 3},
     "payments": {
       "type": "array",
-      "description": "Which prices to read: cash, points, or points plus cash (cash_points, IHG and Hilton only). Cash and points when omitted. Prices are in USD.",
+      "description": "Which prices to read: cash, points, or points plus cash (cash_points, IHG and Hilton only). Cash and points when omitted. Prices are in USD. Expedia reads cash only.",
       "minItems": 1, "uniqueItems": true,
       "items": {"type": "string", "enum": ["cash", "points", "cash_points"]},
       "part": {"option": "--payments", "field": "payments", "join": ","}
     },
-    "max_distance": {"type": "number", "description": "Keep only hotels within this distance of the destination. Give it together with distance_unit."},
+    "max_distance": {"type": "number", "description": "Keep only hotels within this distance of the destination. Give it together with distance_unit. Expedia takes whole kilometres from 1 to 200."},
     "distance_unit": {"type": "string", "description": "Unit of max_distance.", "enum": ["mi", "km"]},
-    "name": {"type": "string", "description": "Keep only hotels whose name contains this text.", "minLength": 1, "maxLength": 128},
-    "brand": {"type": "string", "description": "Keep only hotels of this brand within the chain.", "minLength": 1, "maxLength": 128},
+    "name": {"type": "string", "description": "Keep only hotels whose name contains this text. Expedia takes up to 100 characters.", "minLength": 1, "maxLength": 128},
+    "brand": {"type": "string", "description": "Keep only hotels of this brand within the chain. Not available for Expedia.", "minLength": 1, "maxLength": 128},
     "query": {
       "type": "object",
       "description": "The stay being browsed: the `query` object exactly as the hotels view returned it for that stay. Copy it unchanged; a new place or new dates start again at the hotels view.",
@@ -58,12 +58,12 @@
     },
     "hotels": {
       "type": "array",
-      "description": "The hotels to open: at least one for every chain in accounts, and none for a chain that is not. Use each hotel name exactly as the hotels view returned it.",
+      "description": "The hotels to open: at least one for every hotel chain in accounts, and none for a source that is not in accounts. Expedia has no details view and needs no entry. Use each hotel name exactly as the hotels view returned it.",
       "minItems": 1,
       "items": {
         "type": "object",
         "properties": {
-          "source": {"type": "string", "enum": ["ihg", "hilton", "marriott"]},
+          "source": {"type": "string", "enum": ["ihg", "hilton", "marriott", "expedia"]},
           "hotel": {"type": "string", "minLength": 1}
         },
         "required": ["source", "hotel"]
@@ -72,12 +72,12 @@
     },
     "rooms": {
       "type": "array",
-      "description": "The rooms to read rates for: at least one for every chain in accounts, and none for a chain that is not. Use the hotel and room names exactly as the details view returned them. Add verify with rate labels an earlier rates result returned to read the site's deeper detail for those rates.",
+      "description": "The rooms to read rates for: at least one for every hotel chain in accounts, and none for a source that is not in accounts. Expedia has no rates view and needs no entry. Use the hotel and room names exactly as the details view returned them. Add verify with rate labels an earlier rates result returned to read the site's deeper detail for those rates.",
       "minItems": 1,
       "items": {
         "type": "object",
         "properties": {
-          "source": {"type": "string", "enum": ["ihg", "hilton", "marriott"]},
+          "source": {"type": "string", "enum": ["ihg", "hilton", "marriott", "expedia"]},
           "hotel": {"type": "string", "minLength": 1},
           "room": {"type": "string", "minLength": 1},
           "verify": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}
@@ -86,12 +86,12 @@
       },
       "part": {"option": "--rooms", "field": "rooms", "json": true}
     },
-    "fresh": {"type": "boolean", "description": "Read live even when the same request was answered in the last 60 minutes. Otherwise a repeated request returns the saved result with its saved time.", "default": false, "part": {"flag": "--refresh", "field": "fresh"}},
+    "fresh": {"type": "boolean", "description": "Read a hotel chain live even when the same request was answered in the last 60 minutes. Otherwise a repeated request returns the chain's saved result with its saved time. Expedia keeps no saved result: it is read live every time, whatever this is set to.", "default": false, "part": {"flag": "--refresh", "field": "fresh"}},
     "page_timeout_seconds": {"type": "integer", "description": "How long one provider page may take, 20 seconds when omitted. Raise it only to retry an item that came back as timed out.", "minimum": 1, "maximum": 120, "option": "--page-timeout"}
   },
   "operations": {
     "hotels": {
-      "description": "List the hotels in an area for a stay: name, location, distance and starting price per chain, with the query object the details and rates views take.",
+      "description": "List the hotels in an area for a stay: name, location, distance and starting price per source, with the query object the details and rates views take. Expedia gives the total stay price and a booking link.",
       "effect": "read", "words": ["search"],
       "fields": ["accounts", "destination", "check_in", "check_out", "arrival_from", "arrival_through", "nights", "weekdays_only",
                  "adults", "payments", "max_distance", "distance_unit", "name", "brand", "fresh", "page_timeout_seconds"],
@@ -112,7 +112,7 @@
       ]
     },
     "details": {
-      "description": "Open chosen hotels from a hotels result: address, amenities and policies (parking, breakfast, fees) and the room types of each.",
+      "description": "Open chosen hotels from a hotels result: address, amenities and policies (parking, breakfast, fees) and the room types of each. Not available for Expedia.",
       "effect": "read", "words": ["open"],
       "fields": ["accounts", "query", "hotels", "fresh", "page_timeout_seconds"], "required": ["accounts", "query", "hotels"],
       "rules": [{"unique_by": ["accounts", "source"]}],
@@ -123,7 +123,7 @@
       ]
     },
     "rates": {
-      "description": "Read chosen rooms from a details result: the room's features and every rate with its label, amount and unit, cancellation and payment options.",
+      "description": "Read chosen rooms from a details result: the room's features and every rate with its label, amount and unit, cancellation and payment options. Not available for Expedia.",
       "effect": "read", "words": ["rooms"],
       "fields": ["accounts", "query", "rooms", "fresh", "page_timeout_seconds"], "required": ["accounts", "query", "rooms"],
       "rules": [{"unique_by": ["accounts", "source"]}],
@@ -134,7 +134,7 @@
       ]
     },
     "points": {
-      "description": "Read the points balance of each named account, live.", "effect": "read",
+      "description": "Read the points balance of each named account, live. Not available for Expedia.", "effect": "read",
       "fields": ["accounts", "page_timeout_seconds"], "required": ["accounts"],
       "rules": [{"unique_by": ["accounts", "source"]}],
       "examples": [{"view": "points", "accounts": [{"source": "ihg", "profile": "personal"}, {"source": "hilton", "profile": "personal"}, {"source": "marriott", "profile": "personal"}]}]
@@ -185,17 +185,26 @@
     "INVALID_SEARCH": "The stay could not be used: check-in must be today or later with a later check-out, and filters must be complete.",
     "SITE_CHANGED": "The hotel site's search controls or results did not look as expected. No results are claimed.",
     "INVALID_INPUT": "The request could not be used as given.",
-    "PROFILE_MISMATCH": "The saved account or browser connection does not match the requested chain and account.",
+    "PROFILE_MISMATCH": "The saved account or browser connection does not match the requested source and account.",
     "PROFILE_BUSY": "This saved account is already in use by another hotel request.",
     "ACCESS_DENIED": "The hotel site denied browser access. This does not show whether the sign-in expired. Do not retry automatically.",
     "NETWORK_ERROR": "The hotel site could not be reached.",
     "SIGNED_OUT": "The hotel account was signed out during the request. No results are claimed.",
     "SESSION_UNKNOWN": "The hotel site's sign-in state could not be read reliably. No results are claimed.",
-    "BROWSER_ERROR": "The browser operation failed. Google Chrome must be installed and available."
+    "BROWSER_ERROR": "The browser operation failed. Google Chrome must be installed and available.",
+    "EXPEDIA_UNSUPPORTED": "Expedia cannot take this request: it offers only the hotels view with cash prices, without a brand filter, a name filter over 100 characters or a distance other than 1 to 200 whole kilometres. Nothing was requested from Expedia; other sources are reported separately.",
+    "EXPEDIA_STORE_FAILED": "The saved Expedia access on this device could not be read or updated reliably. No results are claimed.",
+    "EXPEDIA_VERIFICATION_FAILED": "Expedia verification did not succeed. No new access was saved and no results are claimed.",
+    "EXPEDIA_RATE_LIMITED": "Expedia's request limit or quota was reached. Nothing was retried.",
+    "EXPEDIA_ACCESS_REFUSED": "Expedia refused the request. This does not show expired access. Do not retry automatically.",
+    "EXPEDIA_UNAVAILABLE": "The Expedia service is temporarily unavailable. Nothing was retried.",
+    "EXPEDIA_NETWORK_ERROR": "Expedia could not be reached or did not respond in time. Nothing was retried."
   },
   "readiness": [
     {"marker": "the user needs to sign in in the Chrome tab this command opened", "streams": ["stderr"],
-     "message": "Sign in to the hotel site in the Chrome tab that just opened. The request continues once you are signed in."}
+     "message": "Sign in to the hotel site in the Chrome tab that just opened. The request continues once you are signed in."},
+    {"marker": "Enter the Expedia verification code", "streams": ["stderr"],
+     "message": "Enter the verification code from Expedia in the dialog that just opened on this Mac. The request continues by itself afterwards; press Cancel in the dialog to cancel."}
   ],
   "failure_paths": ["sections.failure.code"]
 }

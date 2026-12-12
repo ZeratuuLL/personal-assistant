@@ -13,7 +13,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from packages.google_workspace._keychain_helper import perform
-from packages.google_workspace._keychain_process import MAX_PROTOCOL_BYTES, run_helper, _command, _environment
+from packages.google_workspace._keychain_process import MAX_PROTOCOL_BYTES, run_helper, _command, _environment, _kill_and_reap
 from packages.google_workspace.credentials import CredentialStore
 from packages.google_workspace.errors import GoogleError
 from packages.google_workspace.session import _CandidateCleanup, _cleanup, _dependencies, profile_action
@@ -213,6 +213,41 @@ class KeychainCleanupTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, "KEYCHAIN_CANCELLED")
         self.assertEqual(calls, ["write"])
         self.assertIsNotNone(handles[0].poll())
+        self.assertEqual(self.store.require("alpha"), first)
+        self.assertEqual(len(list((self.manifest().parent / "candidates").iterdir())), 1)
+
+    @unittest.skipIf(os.name == "nt", "POSIX session ownership of the inherited pipes")
+    def test_first_interrupt_during_pipe_drain_is_cancellation_without_native_cleanup(self):
+        first = self.establish()
+        calls = []
+        real_sleep = time.sleep
+        draining = signalled = False
+        # The write fails on oversized stderr while a descendant outside the helper's process group
+        # still holds both pipes, so the drain is waiting when the only interrupt arrives.
+        program = ("import os,subprocess,sys,time\n"
+                   "subprocess.Popen([sys.executable,'-c','import time; time.sleep(.3)'], start_new_session=True)\n"
+                   "os.write(2,b'x'*9000)\ntime.sleep(30)\n")
+        def reap(process, ends):
+            nonlocal draining
+            draining = True
+            return _kill_and_reap(process, ends)
+        def interrupt_drain_once(seconds):
+            nonlocal signalled
+            if draining and not signalled:
+                signalled = True
+                raise KeyboardInterrupt
+            return real_sleep(seconds)
+        def runner(value, deadline):
+            calls.append(value["operation"])
+            with patch("packages.google_workspace._keychain_process._command", return_value=[sys.executable, "-I", "-c", program]), patch("packages.google_workspace._keychain_process._kill_and_reap", side_effect=reap), patch("packages.google_workspace._keychain_process.time.sleep", side_effect=interrupt_drain_once):
+                return run_helper(value, deadline)
+        kwargs = self.kwargs()
+        kwargs["credentials"] = CredentialStore(runner=runner)
+        with self.assertRaises(GoogleError) as caught:
+            profile_action("login", source="google", profile="alpha", **kwargs)
+        self.assertTrue(signalled)
+        self.assertEqual(caught.exception.code, "KEYCHAIN_CANCELLED")
+        self.assertEqual(calls, ["write"])
         self.assertEqual(self.store.require("alpha"), first)
         self.assertEqual(len(list((self.manifest().parent / "candidates").iterdir())), 1)
 

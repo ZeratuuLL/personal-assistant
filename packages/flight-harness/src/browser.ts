@@ -1,7 +1,7 @@
 import {readAccountBinding, accountBrowserDirectory} from './account-binding.js';
 import { observeNetwork } from './network-diagnostics.js';
 import { diagnosticStep, diagnosticBrowserProcess } from './diagnostics.js';
-import type { SourceName } from "./sources.js";
+import type { AccountSource } from "./provider-routes.js";
 import { chromium, webkit, type Page } from "playwright-core";
 import fs from "node:fs";
 import path from "node:path";
@@ -9,7 +9,7 @@ import { chromeExecutable, projectRoot } from "./config.js";
 import { FlightError } from "./errors.js";
 import { profiles, type ProfileStore } from "./profile.js";
 export type BrowserEngine = "chrome" | "chrome-standard" | "webkit";
-export async function withBrowser<T>(source: SourceName, profile: string, headless: boolean, work: (page: Page) => Promise<T>, store: ProfileStore = profiles, engine: BrowserEngine = "chrome"): Promise<T> {
+export async function withBrowser<T>(source: AccountSource, profile: string, headless: boolean, work: (page: Page) => Promise<T>, store: ProfileStore = profiles, engine: BrowserEngine = "chrome"): Promise<T> {
   diagnosticStep("profile-lock");
   return store.withLock(source, profile, async rootDirectory => {
     const binding=readAccountBinding(rootDirectory,source,profile);

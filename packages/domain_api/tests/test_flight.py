@@ -81,7 +81,8 @@ class FlightTest(unittest.TestCase):
 
     def test_the_readiness_marker_is_the_line_the_harness_prints_when_a_person_must_sign_in(self):
         self.assertEqual([(item["marker"], item["streams"]) for item in self.flight.readiness],
-                         [("Complete login or verification for profile", ["stdout"])])
+                         [("Complete login or verification for profile", ["stdout"]),
+                          ("Enter the Expedia verification code", ["stdout"])])  # see test_expedia
         marker = self.flight.readiness[0]["marker"]
         for name in ("cli.ts", "credential-accessor.ts", "providers/routed-session.ts"):
             self.assertIn("console.log(`" + marker, (HARNESS / name).read_text(encoding="utf-8"), name)

@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {randomHex} from '../../browser-extension/src/hotel/connector/transport/wire.js';
 import {ConnectorError} from '../src/connector/client.js';
+import {pageSeams} from '../src/connector/page-budget.js';
 import {runLayer} from '../src/layers/dispatch.js';
 import type {LayerReader} from '../src/layers/reader.js';
 import {renderLayer} from '../src/layers/render.js';
@@ -16,10 +17,16 @@ const S = 'Human login is still needed. This attempt timed out after 10 minutes.
 const turn = () => new Promise<void>(resolve => setImmediate(resolve));
 
 test('a sign-in that never completes ends as LOGIN_TIMEOUT 600 s after the prompt, even late in the operation, with one prompt and no retry', async t => {
-    // Simulated time runs four times faster than real time until the prompt, then only as the test moves it.
+    // One simulated clock: Date, setTimeout and the page clock (wall and monotonic alike) all read it, and
+    // no real time is measured. Outside the prompt it moves one millisecond per event-loop turn, so the
+    // command's own pauses and the page model's timers end after as many turns as their milliseconds,
+    // whatever the host's speed. At the prompt it stands still and only the test's steps below move it.
     t.mock.timers.enable({apis: ['setTimeout', 'Date'], now: Date.now()});
-    let held = false, last = performance.now(), stopped = false;
-    const pump = () => { if (stopped) return; const now = performance.now(); if (!held) t.mock.timers.tick(Math.floor((now - last) * 4)); last = now; setImmediate(pump); };
+    const realPageClock = pageSeams.clock;
+    pageSeams.clock = {wall: () => Date.now(), mono: () => Date.now()};
+    t.after(() => { pageSeams.clock = realPageClock; });
+    let held = false, stopped = false;
+    const pump = () => { if (stopped) return; if (!held) t.mock.timers.tick(1); setImmediate(pump); };
     setImmediate(pump); t.after(() => { stopped = true; });
 
     const f = await localFixture(t, 'ihg'), pages = new IhgFixtureOperation({account: 'signed-out'});
@@ -45,7 +52,7 @@ test('a sign-in that never completes ends as LOGIN_TIMEOUT 600 s after the promp
                     await turn();
                     t.mock.timers.tick(599000); for (let i = 0; i < 20; i++) await turn();
                     waitingAt599 = cancelled.length === 0;
-                    t.mock.timers.tick(1000); endedAt = Date.now(); held = false; last = performance.now();
+                    t.mock.timers.tick(1000); endedAt = Date.now(); held = false;
                     return new Promise(() => {}); // the person is still on the page: the connector never answers
                 }
                 const result: any = await (pages.call as any)(method, params, callOptions);

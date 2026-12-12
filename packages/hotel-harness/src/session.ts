@@ -38,15 +38,27 @@ export class Sessions {
     this.safe(directory);
     fs.mkdirSync(directory, {recursive: true, mode: 0o700});
     for (const item of [this.root, path.dirname(directory), directory]) fs.chmodSync(item, 0o700);
-    const binding = path.join(directory, '.harness-profile.json');
-    if (fs.existsSync(binding)) {
-      try {
-        if (fs.lstatSync(binding).isSymbolicLink()) throw Error();
-        const value = JSON.parse(fs.readFileSync(binding, 'utf8'));
-        if (value.source !== source || value.profile !== profile || value.version !== 1) throw Error();
-      } catch { throw new HotelError('PROFILE_MISMATCH'); }
-    } else fs.writeFileSync(binding, JSON.stringify({version: 1, source, profile}), {flag: 'wx', mode: 0o600});
+    if (!this.marked(directory, source, profile)) fs.writeFileSync(path.join(directory, '.harness-profile.json'), JSON.stringify({version: 1, source, profile}), {flag: 'wx', mode: 0o600});
     return directory;
+  }
+  /** Whether the directory holds its profile marker. A marker that is a symlink, unreadable or names
+   * another source or profile is PROFILE_MISMATCH. */
+  private marked(directory: string, source: string, profile: string): boolean {
+    const binding = path.join(directory, '.harness-profile.json');
+    if (!fs.existsSync(binding)) return false;
+    try {
+      if (fs.lstatSync(binding).isSymbolicLink()) throw Error();
+      const value = JSON.parse(fs.readFileSync(binding, 'utf8'));
+      if (value.source !== source || value.profile !== profile || value.version !== 1) throw Error();
+    } catch { throw new HotelError('PROFILE_MISMATCH'); }
+    return true;
+  }
+  /** Read-only: whether this profile was set up, i.e. `<root>/<source>/<profile>` is a real directory
+   * holding its marker. Nothing is created, repaired or locked. */
+  exists(source: string, profile: string): boolean {
+    const directory = this.directory(source, profile);
+    this.safe(directory);
+    return this.marked(directory, source, profile);
   }
   list(source: string): string[] {
     if (!isHotelSource(source)) throw new HotelError('INVALID_INPUT');

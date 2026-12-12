@@ -86,6 +86,7 @@ def _finish_pipes(process, ends):
     # SIGKILL delivery to descendants is asynchronous. EOF on their inherited
     # pipes confirms closure without waiting indefinitely for orphan reaping.
     pending = [stream for stream in (process.stdout, process.stderr) if not stream.closed]
+    interrupted = False
     while pending and time.monotonic() < ends:
         for stream in pending[:]:
             try:
@@ -100,9 +101,13 @@ def _finish_pipes(process, ends):
             try:
                 time.sleep(min(.005, max(0, ends - time.monotonic())))
             except KeyboardInterrupt:
-                pass  # Finish owned-process teardown before returning cancellation.
+                interrupted = True  # Finish owned-process teardown before returning cancellation.
     for stream in (process.stdin, process.stdout, process.stderr):
         stream.close()
+    if interrupted:
+        # The caller must see cancellation, not the error this teardown followed: a cancelled write
+        # must not go on to credential cleanup.
+        raise KeyboardInterrupt
 
 
 def _would_block(error):

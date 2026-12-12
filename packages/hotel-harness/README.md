@@ -7,23 +7,29 @@ The hotel tool maps typed views to this private CLI; it exposes no job,
 diagnostic or installation operation. Provider execution and the utility's result
 contract remain in this component.
 For lifecycle and provider integration work, read the
-[operation framework](src/connector/README.md).
+[operation framework](src/connector/README.md). For Expedia access and recovery,
+read the [shared Expedia component](../expedia/README.md).
 
 ## Scope
 
-IHG, Hilton and Marriott; one room and one to three adults. Browse a provider's
+IHG, Hilton, Marriott and Expedia; one room and one to three adults. For chain
+sources, browse a provider's
 site in three levels as a person does (`search` the area, `open` chosen hotels,
 `rooms` of chosen hotel + room pairs, with `verify` for the site's deeper rate
 read) and read `points` balances, several providers in parallel in one command.
+Expedia supports cash hotel searches and supplied booking links through its
+service; `open`, `rooms`, `verify` and `points` are unsupported for that source.
 There is no booking operation. Hyatt, children and multiroom searches are outside
 scope.
 
 ## Execution
 
-The CLI validates the request and selected profile, then runs the provider-specific
-logic locally and drives ordinary Chrome through the extension, a pass-through. A fresh session proof
+The CLI validates the request and selected profile. Chain sources run the
+provider-specific logic locally and drive ordinary Chrome through the extension,
+a pass-through. A fresh session proof
 surrounds retrieval: any session signed in to the profile's Chrome state is usable, and no provider member
-is named, remembered or compared. Every live call uses the same policy: the current session first, then at
+is named, remembered or compared. Every live chain-source call uses the same
+policy: the current session first, then at
 most one saved-password attempt on fresh positive signed-out evidence, then one bounded owned-tab human
 fallback when needed. There is no separate sign-in or session-check command: agents never check
 sign-in, and the human fallback reaches them only as the command's request that the user sign in in the
@@ -149,7 +155,8 @@ is created and connector execution is unchanged.
 
 Saved state belongs in protected device storage; see
 [device-local state](../../docs/device-local-state.md). A profile selects saved
-credentials and a Chrome state, not a provider account. Every state read validates
+credentials and a Chrome state for chain sources, not a provider account. Every
+chain state read validates
 the neutral connection read-only. Provider transactions lock only their own
 profile; native recovery holds the target lock and then the shared `hotels` profile
 lock, and no provider is privileged.
@@ -218,6 +225,7 @@ page tests remain separate from Node account/state tests. Preserve named auth,
 uncertainty, cleanup, fee and price-arithmetic assertions when consolidating tests.
 
 Real acceptance requires a fresh task agent to search, open hotels and read rooms
-and rates through the ordinary interface for all supported providers. Separately verify saved-session
+and rates through the ordinary interface for supported chain sources, and search
+Expedia through the ordinary hotel interface. Separately verify saved-session
 reuse and the credential recovery boundary. A disconnected extension, skipped live
 test or successful anonymous price read is not authenticated acceptance.

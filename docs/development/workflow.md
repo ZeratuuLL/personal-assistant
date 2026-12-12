@@ -68,6 +68,7 @@ briefs.
 | Airline accounts and browser access | [Flight accounts](../flight-accounts.md), [browser integration](../../packages/browser-extension/README.md) |
 | Experimental United selected-tab connection | [Selected-tab guide](../united-selected-tab.md) |
 | Hotels and connector lifecycle | [Hotel component](../../packages/hotel-harness/README.md), [browser integration](../../packages/browser-extension/README.md#hotels) |
+| Expedia hotel and flight source | [Expedia component](../../packages/expedia/README.md), [credential setup](../flight-accounts.md) |
 | Gmail and Calendar | [Google Workspace](../google-workspace.md) |
 | Notion | [Notion connection](../notion.md) |
 | Slack | [Slack connection](../slack.md) |

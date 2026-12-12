@@ -1,13 +1,14 @@
 ---
 name: flight-search
-description: Search Alaska, Delta and United flights with explicit accounts, local filters and saved results; read saved connection status. Not for booking or general travel planning.
+description: Search Alaska, Delta, United and Expedia flights with explicit accounts; read saved connection status. Not for booking or general travel planning.
 ---
 
 # Flight search
 
 Use the registered `flight` tool and its declared parameter schema.
-The backend owns everyday Chrome, identity checks, credential recovery, parsing,
-filters and saved results. Do not navigate the airline site yourself, inspect
+The backend owns provider access, identity checks, credential recovery, parsing,
+filters and saved results. Airline sources use everyday Chrome; Expedia uses
+its service directly. Do not navigate the provider site yourself, inspect
 browser storage or logs, or call a separate login/setup operation.
 
 Choose `source` and `profile` explicitly from the user or established context.
@@ -16,11 +17,22 @@ There is no default source; `list_sources` reports installed support and
 unresolved. An alias is source-specific and remains bound to its verified account.
 Do not create, migrate, delete or rebind profiles through a task request.
 
-The sources are Alaska, Delta and United. Searches remain experimental; use
-returned support limits and failures. Delta and United support cash one-way and
+The sources are Alaska, Delta, United and Expedia. Searches remain experimental;
+use returned support limits and failures. Delta and United support cash one-way and
 round-trip searches for one adult. Alaska supports cash and points; other
 passenger combinations and points coverage remain subject to its reported limits.
-Alaska's parsed currency is unverified. Expedia and booking are unsupported.
+Alaska's parsed currency is unverified. Expedia supports cash searches with
+booking links, not airline points or account balances. Booking is unsupported.
+
+Expedia supports adult cash searches, one way or a complete round trip, with
+Main or First cabin requests. Children, points, operating-airline restrictions
+and the airlines' chosen-outbound/return-selection flow are unsupported. Its
+round-trip options are complete paired offers; keep each offer's segments and
+price scope together in the existing itinerary/fare presentation.
+
+Preserve booking links unchanged and treat them as opaque. Do not decode or
+interpret their contents to infer fare types or conditions; report those only
+when returned explicitly by the tool.
 
 ## Search choices and filters
 
@@ -51,18 +63,20 @@ mixed offers must satisfy every advertised tier; other unclassified mixed cabins
 are excluded.
 
 Use `operating_airlines` only for Alaska's verified operating-carrier coverage.
-Delta/United do not have verified operator codes for that filter. Do not replace
+The other sources do not support that filter. Do not replace
 an operating-carrier restriction with marketing flight numbers or silently drop
 it. Preferences such as “ideally nonstop” are not hard exclusions unless intended.
 
-Prices are per person or explicitly labeled group averages. Preserve trip scope,
-currency and units. Currency-specific limits exclude amounts whose currency is
+Preserve the returned price basis: per person, party total or explicitly labeled
+group average, with its trip scope, currency and units. Do not convert missing
+prices into zero or infer fee inclusion. Currency-specific limits exclude amounts whose currency is
 unverified. Sum separate-ticket fares only when both currencies are verified and
 equal. Zero local matches is not proof the airline offers no flights.
 
-## Initial quotes and selected returns
+## Airline quotes and selected returns
 
-For round trips, initial outbound amounts are starting-from round-trip quotes.
+For airline-source round trips, initial outbound amounts are starting-from
+round-trip quotes.
 They are not confirmed selected-itinerary totals or exhaustive return availability.
 To obtain actual return choices, provide both `outbound_flight` and
 `outbound_fare`, copied from the selected current result. Connected flight
@@ -105,8 +119,8 @@ Only one flight request can use the shared transport at a time. Wait for its
 pushed completion before starting another. A busy result starts no new work.
 Other domains have their own concurrency limits.
 
-Normalized captures are retained for one week, partitioned by source, profile,
-route/dates, passengers, payment and selected outbound/fare. A full capture can
+Airline-source normalized captures are retained for one week, partitioned by
+source, profile, route/dates, passengers, payment and selected outbound/fare. A full capture can
 serve local filters; a capture narrowed during retrieval can serve only
 compatible equal or narrower hard filters. Broader requests fetch again when
 needed. Price, airline, layover, sort and limit selection remains local to
@@ -116,6 +130,10 @@ captured details.
 return stale data. Report the returned saved/capture time and coverage. A cache
 hit does not verify current authentication. Never invent fares or treat a saved
 result as a new live check.
+
+Expedia has no local result cache; every search contacts its service. Preserve
+any provider-reported cache time or coverage instead of treating a live request
+as proof of newly calculated inventory.
 
 ## Profiles and session checks
 
@@ -130,12 +148,18 @@ their backend's supported account-switching path; Alaska refuses an account
 mismatch. The assistant does not change accounts or bindings itself. Respect
 Remember me preferences; do not change browser/profile settings to repair a task.
 
+Expedia can retrieve verification codes privately from an existing matching
+Gmail connection. Code retrieval and submission remain backend-owned.
+
 Relay actual pushed readiness promptly. The same request verifies the account
 and resumes after human completion; there is no extra finished acknowledgement
-or model-created login loop. Passwords and MFA codes stay in the provider page.
+or model-created login loop. Passwords and verification codes stay in the
+backend-owned login interface; never request them in chat.
 A closed challenge cannot be resumed.
 
-Human login lasts 10 minutes from its first prompt. Relay `LOGIN_TIMEOUT` and
+For airline sources, human login lasts 10 minutes from its first prompt.
+Expedia uses one ten-minute verification window, including automatic mail
+retrieval. Relay `LOGIN_TIMEOUT` and
 wait for renewed human availability before another attempt. Never retry
 automatically, submit alternate credentials or open enrollment.
 

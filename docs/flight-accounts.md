@@ -3,7 +3,10 @@
 The commands here use native development tools. Personal-assistant tasks use the
 registered domain tools and expose no enrollment or login operation.
 
-Each source/profile pair has an independent credential entry under the shared
+## Airline and chain credentials
+
+Each username/password source/profile pair has an independent credential entry
+under the shared
 service `personal-assistant.credential`; its account is `SOURCE/PROFILE`. The
 provider username/password are stored in that record's protected payload.
 Another source or alias never implicitly uses those credentials.
@@ -79,3 +82,57 @@ Chrome binding. A missing binding needs secure initial setup.
 Successful credential access and verified sign-in do not establish successful
 flight retrieval. Follow each source's current scope and limitations in
 [SKILL.md](../skills/flight-search/SKILL.md). Multi-account switching remains unverified live.
+
+## Expedia profiles
+
+Expedia access uses contact verification, with no API key or Expedia password
+entered during configuration.
+
+Expedia uses a separate bearer-token credential adapter shared by flight and
+hotel searches. Its per-profile macOS Keychain service is
+`personal-assistant.expedia`; it does not use the signed username/password
+accessor. Read the [Expedia component guide](../packages/expedia/README.md) when
+working on its storage or recovery.
+
+The device owner configures the intended contact for an explicit profile.
+Ordinary searches do not create profiles or replace their contacts. They first
+verify saved access for the selected profile, recover only when eligible, and
+request necessary verification within the pending search. Successful recovery
+verifies and saves replacement access before resuming that search. Codes and
+tokens never belong in assistant chat.
+
+List the existing aliases first:
+
+```text
+npm run flight -- profiles --source expedia
+```
+
+For initial configuration, only the device owner runs:
+
+```text
+npm run flight -- profile add --source expedia --profile NAME
+npm run flight -- auth enroll --source expedia --profile NAME
+```
+
+Enrollment opens a private email-entry dialog and saves the intended contact;
+it makes no Expedia request. Re-enrolling the same contact preserves saved
+access. Hotel and flight searches share this profile.
+
+The normal search owns provider verification. If recovery is needed, it sends
+one verification email per invocation. It first tries to retrieve the code
+privately through an existing [Google connection](google-workspace.md) whose
+verified Gmail mailbox matches the configured contact. This does not create a
+Google connection or select an account by a similarly named profile. Codes stay
+inside the backend.
+
+Automatic retrieval polls for up to 45 seconds within the same ten-minute
+verification window, which starts when Expedia accepts the code request. If the mailbox or
+message is unavailable, unreadable or ambiguous, the search requests the private
+code dialog through its readiness event, using the remaining window. Successful
+verification checks the returned tenant identity, saves access and resumes that
+search. Valid saved access does not read email or request another code.
+
+The provider's code-expiry rules still apply. Cancellation or timeout ends the
+attempt; a later attempt needing human verification requires renewed human
+availability. A failed or uncertain helper shutdown ends the attempt rather
+than continuing verification.

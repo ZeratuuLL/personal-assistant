@@ -1,14 +1,14 @@
 import {credentialsEnrolled,enrollCredentials} from './credential-accessor.js';
 import {profiles} from './profile.js';
-import {adapterFor} from './providers/registry.js';
+import {adapterFor,type SourceAdapter} from './providers/registry.js';
 import {FlightError} from './errors.js';
 import type {RecoveryEvent} from '../../credential-worker/src/outcome.js';
-import type {SourceName} from './sources.js';
+import type {AccountSource} from './provider-routes.js';
 
 export interface SetupResult {credentials:'stored';session:'authenticated';account:'verified';method:'password-login'|'credential-recovery'|'manual-login'|'session-reused'}
 // Dependencies are test seams only. The CLI accepts no credential or helper path.
-export function createAuthSetup(store=profiles,enrolled=credentialsEnrolled,enroll=enrollCredentials,resolve=adapterFor) {
-  return async(source:SourceName,profile:string,onEnrollmentReady?:()=>void,onVerificationReady?:()=>void):Promise<SetupResult>=>{
+export function createAuthSetup(store=profiles,enrolled=credentialsEnrolled,enroll=enrollCredentials,resolve:(source:AccountSource)=>SourceAdapter=adapterFor) {
+  return async(source:AccountSource,profile:string,onEnrollmentReady?:()=>void,onVerificationReady?:()=>void):Promise<SetupResult>=>{
     const adapter=resolve(source);
     store.create(source,profile);
     const directory=store.require(source,profile);

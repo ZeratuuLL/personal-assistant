@@ -8,7 +8,9 @@ import {ProfileStore} from '../src/profile.js';
 import {adapterFor} from '../src/providers/registry.js';
 import {main} from '../src/cli.js';
 import {exitCodes} from '../src/errors.js';
-const base={profile:'fixture',origin:'SEA',destination:'SFO',depart:'2026-11-09',returnDate:'2026-11-11',adults:1,children:0,points:false};
+// Validation refuses a past date before any filter check, so these searches use dates relative to today.
+const day=(ahead:number)=>new Date(Date.now()+ahead*86400000).toISOString().slice(0,10);
+const base={profile:'fixture',origin:'SEA',destination:'SFO',depart:day(30),returnDate:day(32),adults:1,children:0,points:false};
 
 test('unsupported operating-airline restrictions refuse before profiles, cache or browser in both modes',async()=>{
  const calls:string[]=[];
@@ -37,7 +39,7 @@ test('ordinary CLI names the unsupported filter instead of returning an empty li
  const search=createSearchService(store);
  for(const source of ['delta','united']){
   const output:string[]=[],log=console.log,error=console.error;console.log=(...v)=>output.push(v.join(' '));console.error=(...v)=>output.push(v.join(' '));
-  let code:number;try{code=await main(['search','--source',source,'--profile','fixture','--origin','SEA','--destination','SFO','--depart','2026-11-09','--return','2026-11-11','--airlines',source==='delta'?'DL':'UA','--refresh'],search);}finally{console.log=log;console.error=error;}
+  let code:number;try{code=await main(['search','--source',source,'--profile','fixture','--origin','SEA','--destination','SFO','--depart',base.depart,'--return',base.returnDate,'--airlines',source==='delta'?'DL':'UA','--refresh'],search);}finally{console.log=log;console.error=error;}
   const text=output.join('\n');assert.equal(code,49);assert.match(text,/cannot verify operating-airline restrictions/);assert.match(text,/No search was performed/);assert.doesNotMatch(text,/0 options|No captured options|sign in|login required/);
   const file=text.match(/Logs saved at (.+)/)?.[1]?.trim();assert.ok(file,text);
   try{const saved=JSON.parse(fs.readFileSync(file,'utf8'));assert.equal(saved.code,'OPERATING_AIRLINE_FILTER_UNAVAILABLE');assert.equal(fs.statSync(file).mode&0o777,0o600);}finally{fs.rmSync(path.dirname(file),{recursive:true,force:true});}

@@ -12,6 +12,9 @@ The entry document identifies objective, scope, approved acceptance text and its
 digest/human approval (or explicit waiver), mentor IDs, approach, test-to-work
 mapping, current DAG/status, open issues, evidence and next work. Each node states
 its claim, owner/session, files, inputs/outputs, dependencies and observable checks.
+Keep requirements outside the user-facing acceptance tests in a separate list,
+carried into the PR description for
+[agent review](acceptance-and-review.md#integrated-review).
 
 Update the same plan on assignments, discoveries, decisions and completion, before
 handoff/resumption and before declaring success. Recompute readiness after changes;

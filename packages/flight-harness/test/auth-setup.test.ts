@@ -13,7 +13,7 @@ import {install,readDeviceConnection} from '../../browser-extension/src/install.
 import {FlightError} from '../src/errors.js';
 import {main} from '../src/cli.js';
 import type {RecoveryEvent} from '../../credential-worker/src/outcome.js';
-import type {SourceName} from '../src/sources.js';
+import type {AccountSource} from '../src/provider-routes.js';
 function fixture(t:{after:(fn:()=>void)=>void}) {
  const root=scratch('auth-setup');t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
  const bundle=path.join(root,'bundle');fs.mkdirSync(bundle,{mode:0o700});
@@ -49,7 +49,7 @@ test('unknown source and local extension prerequisites stop before enrollment or
  const setup=createAuthSetup(store,async()=>{statuses++;return false;},async()=>{throw Error('must not enroll');},source=>{
   const base=adapterFor(source);return {...base,...chromeBindingStamp(source as 'delta'|'united',path.join(root,'missing')),login:async()=>{logins++;}};
  });
- await assert.rejects(setup('hilton' as SourceName,'first'),{code:'UNSUPPORTED_SOURCE'});
+ await assert.rejects(setup('hilton' as AccountSource,'first'),{code:'UNSUPPORTED_SOURCE'});
  assert.equal(fs.existsSync(path.join(root,'profiles','hilton','first')),false);
  for(const source of ['delta','united'] as const)await assert.rejects(setup(source,'first'),{code:'EXTENSION_SETUP_REQUIRED'});
  assert.equal(statuses,0);assert.equal(logins,0);
