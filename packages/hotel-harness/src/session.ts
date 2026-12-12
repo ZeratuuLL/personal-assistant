@@ -34,14 +34,17 @@ export class Sessions {
     const directory=path.join(this.root,source);
     this.safe(directory);
     const entries=fs.existsSync(directory)?fs.readdirSync(directory,{withFileTypes:true}).filter(entry=>hotelProfilePattern.test(entry.name)):[];
-    const records=entries.map(entry=>{
+    // Files and symlinks are occupied names, never candidate profiles to inspect.
+    // An unrelated unsafe sibling must not make a healthy account unavailable.
+    if(entries.some(entry=>entry.name===requested&&!entry.isDirectory()))throw new HotelError('PROFILE_MISMATCH');
+    const records=entries.filter(entry=>entry.isDirectory()).map(entry=>{
       const target=this.directory(source,entry.name);
       this.safe(target);
       const stat=fs.lstatSync(target);
       const marker=this.marker(target,source,entry.name);
       return {profile:entry.name,canonicalAlias:marker?.value.canonicalAlias??entry.name,directoryIdentity:`${stat.dev}:${stat.ino}`};
     });
-    const names=new Map<string,string>();
+    const names=new Map(entries.map(entry=>[entry.name,entry.name]));
     for(const record of records)for(const name of new Set([record.profile,record.canonicalAlias])){
       if(names.has(name)&&names.get(name)!==record.profile)throw new HotelError('PROFILE_MISMATCH');
       names.set(name,record.profile);
@@ -138,7 +141,7 @@ export class Sessions {
       const fd=fs.openSync(file,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);
       try{
         const stat=fs.fstatSync(fd);
-        if(!stat.isFile()||stat.uid!==process.getuid?.()||stat.size>4096||(stat.mode&0o077)!==0)throw Error();
+        if(!stat.isFile()||stat.uid!==process.getuid?.()||stat.size>4096)throw Error();
         const bytes=fs.readFileSync(fd),value=JSON.parse(bytes.toString('utf8'));
         if(!value||Array.isArray(value)||value.version!==1||value.source!==source||value.profile!==profile ||
           aliased(source)&&value.canonicalAlias!==undefined&&(typeof value.canonicalAlias!=='string'||!hotelProfilePattern.test(value.canonicalAlias)))throw Error();

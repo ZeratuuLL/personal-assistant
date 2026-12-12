@@ -50,6 +50,36 @@ test('duplicate aliases and another physical key refuse without choosing either 
  for(const name of ['first','second','other'])assert.throws(()=>sessions.select('ihg',name),{code:'PROFILE_MISMATCH'});
 });
 
+test('unrelated files and symlinks do not block healthy profiles but their names remain occupied',t=>{
+ const sessions=store(t),directory=sessions.ensure('ihg','healthy');
+ alias(sessions,'ihg','healthy','public');
+ fs.writeFileSync(sessions.directory('ihg','notes'),'not a profile');
+ fs.symlinkSync(directory,sessions.directory('ihg','linked'));
+ fs.symlinkSync(path.join(sessions.root,'absent'),sessions.directory('ihg','dangling'));
+ assert.equal(sessions.select('ihg','healthy').profile,'healthy');
+ assert.equal(sessions.select('ihg','public').profile,'healthy');
+ assert.deepEqual(sessions.list('ihg'),['public']);
+ for(const name of ['notes','linked','dangling']){
+  assert.throws(()=>sessions.select('ihg',name),{code:'PROFILE_MISMATCH'});
+  alias(sessions,'ihg','healthy',name);
+  assert.throws(()=>sessions.select('ihg','healthy'),{code:'PROFILE_MISMATCH'});
+  assert.throws(()=>sessions.list('ihg'),{code:'PROFILE_MISMATCH'});
+  alias(sessions,'ihg','healthy','public');
+ }
+});
+
+test('valid owned 0644 profile markers remain compatible, while malformed real sibling profiles still refuse',t=>{
+ const sessions=store(t);sessions.ensure('ihg','healthy');alias(sessions,'ihg','healthy','public');
+ const file=marker(sessions,'ihg','healthy');fs.chmodSync(file,0o644);
+ assert.equal(sessions.select('ihg','public').profile,'healthy');
+ assert.deepEqual(sessions.list('ihg'),['public']);
+ assert.equal(sessions.exists('ihg','healthy'),true);
+ assert.equal(fs.statSync(file).mode&0o777,0o644,'reads do not change the marker mode');
+ sessions.ensure('ihg','malformed');fs.writeFileSync(marker(sessions,'ihg','malformed'),'{');
+ assert.throws(()=>sessions.select('ihg','public'),{code:'PROFILE_MISMATCH'});
+ assert.throws(()=>sessions.list('ihg'),{code:'PROFILE_MISMATCH'});
+});
+
 test('known outer lock loss before the inner handshake prevents the alias write and settles both helpers',async t=>{
  const sessions=store(t),directory=sessions.ensure('ihg','old');
  const file=marker(sessions,'ihg','old'),before=fs.readFileSync(file);
@@ -90,8 +120,7 @@ test('unsafe markers refuse and a pinned selection refuses a changed alias',asyn
  alias(sessions,'ihg','old','changed');
  await assert.rejects(pinned.locked('ihg','old',async()=>assert.fail('changed selection admitted')),{code:'PROFILE_MISMATCH'});
  alias(sessions,'ihg','old','../escape');assert.throws(()=>sessions.select('ihg','old'),{code:'PROFILE_MISMATCH'});
- alias(sessions,'ihg','old','public');fs.chmodSync(file,0o644);assert.throws(()=>sessions.select('ihg','old'),{code:'PROFILE_MISMATCH'});
- fs.chmodSync(file,0o600);fs.renameSync(file,file+'.saved');fs.symlinkSync(file+'.saved',file);
+ alias(sessions,'ihg','old','public');fs.renameSync(file,file+'.saved');fs.symlinkSync(file+'.saved',file);
  assert.throws(()=>sessions.select('ihg','public'),{code:'PROFILE_MISMATCH'});
 });
 
