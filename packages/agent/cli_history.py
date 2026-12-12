@@ -8,7 +8,7 @@ import uuid
 
 from .context import (NativeHistoryUnavailable, _ordinary_cli_exchange, admission_seal_for,
                       history_digest, history_evidence, invocation_identity_origin, public_entry, public_history)
-from .runtimes.base import NativeCLIInput, NativeObservation
+from .runtimes.base import NativeCLIInput, NativeObservation, NativeObservationGap
 
 
 HISTORY_INSTRUCTION = (
@@ -65,11 +65,12 @@ def prepared_input(records: list[dict], plan: InputPlan, stdin: str, clock: str)
     }
 
 
-def observation_fields(item: NativeObservation) -> dict:
-    """Validate only the supported top-level frames and their model-visible fields."""
-    if (type(item.session_id) is not str or not item.session_id or type(item.message_id) is not str
-            or not item.message_id or item.kind not in ("assistant", "tool_results")
-            or type(item.blocks) is not tuple):
+def observation_fields(item: NativeObservation | NativeObservationGap) -> dict:
+    """Validate the identifiers and model-visible fields of a top-level frame."""
+    identifiers = (item.session_id, item.message_id)
+    if ((None in identifiers) != isinstance(item, NativeObservationGap)
+            or any(value is not None and (type(value) is not str or not value) for value in identifiers)
+            or item.kind not in ("assistant", "tool_results") or type(item.blocks) is not tuple):
         raise ValueError("invalid CLI observation envelope")
     blocks = []
     for block in item.blocks:
@@ -183,7 +184,7 @@ def reconcile_observations(saved: list[dict], launch: dict, end: dict | None,
     complete = (end is not None and end["status"] == "completed" and assistant_seen and consistent
                 and calls == results and verified_calls == app_calls.keys()
                 and verified_results == app_results.keys() and reported == published)
-    if complete:
+    if complete and not any(row["type"] == "native_cli_observation_gap" for row in saved):
         return canonical, True, opaque
     # Preserve observed partial text, real app facts, and additional native
     # observations even when the complete vendor exchange cannot be proved.
@@ -247,6 +248,9 @@ def validated_terminal(records: list[dict], end: dict) -> dict | None:
     if not isinstance(proof, dict) or admission_seal_for(records, end["turn"], ordinary_cli=True) is None:
         return None
     try:
+        if any(row["type"] == "native_cli_observation_gap" and row["turn"] == end["turn"]
+               and row["seq"] >= end["seq"] for row in records):
+            return None
         prefix = [row for row in records if row["seq"] < end["seq"]]
         expected = terminal_evidence(prefix, end["turn"], end)
         return proof if expected is not None and history_digest(expected) == history_digest(proof) else None

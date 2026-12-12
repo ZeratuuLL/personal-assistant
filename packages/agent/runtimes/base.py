@@ -61,6 +61,15 @@ class NativeObservation:
     blocks: tuple[dict, ...]
 
 
+@dataclass(frozen=True, repr=False)
+class NativeObservationGap:
+    """One top-level host output frame lacking at least one source identifier."""
+    session_id: str | None
+    message_id: str | None
+    kind: str
+    blocks: tuple[dict, ...]
+
+
 @dataclass(frozen=True)
 class Final:
     """The runtime's own end-of-turn indication. Exactly one per turn is expected."""
@@ -552,7 +561,9 @@ class Runtime(Protocol):
         one and never starts a fresh session for an existing conversation.
         """
 
-    def parse(self, line: str) -> list[Text | Native | NativeInputReceipt | NativeObservation | Final]:
+    def parse(
+        self, line: str,
+    ) -> list[Text | Native | NativeInputReceipt | NativeObservation | NativeObservationGap | Final]:
         """Meaning of one stdout line, without its newline."""
 
     def exit_error(self, exit_code: int, stderr: str) -> str:

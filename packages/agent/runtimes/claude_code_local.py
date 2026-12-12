@@ -13,7 +13,7 @@ from types import MappingProxyType
 from .. import assistant_mode
 from ..context import NativeHistoryUnavailable
 from .base import (CatalogFailed, CatalogModel, Final, Launch, Native, NativeCLIInput,
-                   NativeInputReceipt, NativeObservation, Text, TurnContext)
+                   NativeInputReceipt, NativeObservation, NativeObservationGap, Text, TurnContext)
 
 DENIED_TOOLS = ("mcp__claude_ai_*", "Bash", "Read", "Edit", "Write", "NotebookEdit")
 DESCRIPTION_LIMIT = 20_000
@@ -56,15 +56,9 @@ def _observation(event):
     kind = "assistant" if assistant else "tool_results"
     message = event.get("message")
     content = message.get("content") if isinstance(message, dict) else None
-    if (type(event.get("uuid")) is not str or not event["uuid"]
-            or type(event.get("session_id")) is not str or not event["session_id"]):
-        # Older text-only stdout remains usable for display, never history proof.
-        # Dropping an unidentifiable call/result/opaque block could hide an action
-        # or required source state from the runner's completeness check.
-        if assistant and isinstance(content, list) and all(
-                isinstance(block, dict) and set(block) == {"type", "text"}
-                and block["type"] == "text" and type(block["text"]) is str for block in content):
-            return None
+    session_id, message_id = event.get("session_id"), event.get("uuid")
+    if any(value is not None and (type(value) is not str or not value)
+           for value in (session_id, message_id)):
         raise NativeHistoryUnavailable()
     blocks = []
     if (not isinstance(content, list) or not content
@@ -98,7 +92,8 @@ def _observation(event):
                     value = copy.deepcopy(block)
                     value["is_error"] = block.get("is_error", False)
             blocks.append(value)
-    return NativeObservation(event["session_id"], event["uuid"], kind, tuple(blocks))
+    observation = NativeObservationGap if None in (session_id, message_id) else NativeObservation
+    return observation(session_id, message_id, kind, tuple(blocks))
 
 
 class _CatalogAttempt:
@@ -283,7 +278,7 @@ class ClaudeCodeLocal:
                 wait.done.set()
                 self._launch_refresh = None
 
-    def parse(self, line: str) -> list[Text | Native | NativeInputReceipt | NativeObservation | Final]:
+    def parse(self, line: str) -> list[Text | Native | NativeInputReceipt | NativeObservation | NativeObservationGap | Final]:
         event = json.loads(line)
         kind = event.get("type")
         if kind == "system" and event.get("subtype") == "init":

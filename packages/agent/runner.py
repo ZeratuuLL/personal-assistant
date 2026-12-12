@@ -60,8 +60,8 @@ from .context import (NativeHistoryUnavailable, admission_seal_for, build_contex
                       public_history)
 from .runtimes.base import (RUNTIME_ERROR_CODES, AssistantMessage, Cancellation, Continuation, Final,
                             InvocationServices, Launch, ManagedCallbacks, ManagedRequest, Native, NativeCapture,
-                            NativeInputReceipt, NativeObservation, NativeServices, Text, ToolCall, ToolResult,
-                            TurnContext, Usage)
+                            NativeInputReceipt, NativeObservation, NativeObservationGap, NativeServices, Text,
+                            ToolCall, ToolResult, TurnContext, Usage)
 from .store import Store, open_turn
 
 STDERR_KEPT_CHARS = 65536
@@ -874,7 +874,7 @@ class Turns:
                             self._native_event(turn, context, item)
                         elif isinstance(item, NativeInputReceipt):
                             self._native_cli_receipt(turn, context, item)
-                        elif isinstance(item, NativeObservation):
+                        elif isinstance(item, (NativeObservation, NativeObservationGap)):
                             self._native_cli_observation(turn, item)
                         else:
                             self._event(turn, item)
@@ -1298,16 +1298,17 @@ class Turns:
                           session_id=session, message_id=item.message_id, wire_digest=turn.cli_input["wire_digest"])
         turn.cli_input_accepted = True
 
-    def _native_cli_observation(self, turn: _Turn, item: NativeObservation) -> None:
+    def _native_cli_observation(self, turn: _Turn, item: NativeObservation | NativeObservationGap) -> None:
         with turn.guard:
+            fields = cli_history.observation_fields(item)
             if (turn.settled or turn.driver_done or not turn.launch_acknowledged or turn.cli_input is None
-                    or item.session_id != turn.native.get("session_id")
+                    or (item.session_id is not None and item.session_id != turn.native.get("session_id"))
                     or item.message_id in turn.cli_observations):
                 raise NativeHistoryUnavailable()
-            fields = cli_history.observation_fields(item)
-            self.store.append(turn.conversation_id, turn.number, "native_cli_observation",
-                              launch_id=turn.launch_id, **fields)
-            turn.cli_observations.add(item.message_id)
+            kind = "native_cli_observation_gap" if isinstance(item, NativeObservationGap) else "native_cli_observation"
+            self.store.append(turn.conversation_id, turn.number, kind, launch_id=turn.launch_id, **fields)
+            if item.message_id is not None:
+                turn.cli_observations.add(item.message_id)
 
     def _on_child(self, turn: _Turn, child: dict) -> None:
         """Durably own a still-blocked utility before its launch barrier releases."""

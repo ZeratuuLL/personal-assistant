@@ -17,7 +17,7 @@ from packages.agent.credentials import ApiKey, ApiKeyRequired
 from packages.agent.model_catalog import Catalogs
 from packages.agent.runner import Turns, recover
 from packages.agent.runtimes.base import (AssistantMessage, Final, InvocationServices, Launch, Native, NativeInputReceipt,
-                                         NativeObservation, Text)
+                                         NativeObservation, NativeObservationGap, Text)
 from packages.agent.store import Store, messages
 from packages.agent.server import Server
 from packages.domain_api import execute
@@ -508,9 +508,10 @@ class ReceiptFixture(NativeFixture):
     """Separate ordinary child checks exact logical context before producing an echo."""
     name = "claude-code-local"
 
-    def __init__(self, expected, *, fault=None):
+    def __init__(self, expected, *, fault=None, output_gaps=()):
         super().__init__([])
         self.expected, self.fault = expected, fault
+        self.output_gaps = output_gaps
 
     def launch(self, model, effort, native, context):
         self.contexts.append(context)
@@ -569,6 +570,8 @@ if {self.fault in ("native_rejected", "wrong_tool_result", "app_origin_collision
     emit({{'observed': session, 'frame_id': 'native-result', 'kind': 'tool_results',
            'blocks': [{{'type': 'tool_result', 'tool_use_id': tool_id, 'content': content,
                        'is_error': not registered}}]}})
+for output_gap in {self.output_gaps!r}:
+    emit({{'observation_gap': output_gap}})
 emit({{'text': 'native answer' + ('' if {self.fault in ("partial", "late_effect")!r} else '\\n\\n')}})
 if {self.fault in ("partial", "duplicate_on_stop")!r}:
     time.sleep(15)
@@ -591,6 +594,9 @@ else:
             return [NativeInputReceipt(frame["receipt"], frame["session"], frame["text"])]
         if "failed" in frame:
             return [Final(False, frame["failed"])]
+        if "observation_gap" in frame:
+            gap = frame["observation_gap"]
+            return [NativeObservationGap(gap["session_id"], gap["message_id"], gap["kind"], tuple(gap["blocks"]))]
         if "observed" in frame:
             return [NativeObservation(frame["observed"], frame["frame_id"], frame["kind"],
                                       tuple(frame["blocks"]))]
@@ -801,6 +807,11 @@ class CLIReceiptTests(BindingCase):
                 row["invocation"].pop("identity_origin")  # Old native records retain their meaning.
         self.assertEqual(cli_history.resume_session([*stopped, current], state, runtime.name, runtime.name),
                          state["session_id"])
+        delivery = next(row for row in stopped if row["type"] == "native_cli_observation"
+                        and row["kind"] == "tool_results")
+        delivery.update(type="native_cli_observation_gap", message_id=None)
+        with self.assertRaises(NativeHistoryUnavailable):
+            cli_history.resume_session([*stopped, current], state, runtime.name, runtime.name)
 
         for replacement in ("native", "unknown", None):
             with self.subTest(replacement=replacement):
@@ -815,8 +826,129 @@ class CLIReceiptTests(BindingCase):
                 row["invocation"]["identity_origin"] = "native"
         self.assertIsNotNone(admission_seal_for(legacy, 1, ordinary_cli=True))
 
+    def test_cli_observation_gaps_keep_reply_and_resume_without_handoff(self):
+        assistant = {"session_id": "scripted-receipt", "message_id": None, "kind": "assistant", "blocks": [
+            {"type": "text", "text": "native answer"}, {"type": "thinking"}, {"type": "redacted_thinking"},
+            {"type": "tool_use", "id": "attempt", "name": "mcp__pa__weather", "input": {"query": "Fixture City"}},
+            {"type": "unsupported"},
+        ]}
+        result = {"session_id": None, "message_id": "native-error", "kind": "tool_results", "blocks": [
+            {"type": "tool_result", "tool_use_id": "attempt", "content": "No such tool", "is_error": True},
+        ]}
+        runtime = ReceiptFixture("first", output_gaps=(assistant, result))
+        conversation = self.store.create(runtime.name, "fixture", "high")["id"]
+        with patch("packages.domain_api.invoke.Registry.begin") as execute:
+            events = self.finish(self.turns(lambda _: runtime).start(conversation, "first"))
+            self.assertEqual(events[-1][0], "turn_completed")
+            self.assertEqual([event[1]["text"] for event in events if event[0] == "text"], ["native answer\n\n"])
+            saved = self.store.records(conversation)
+            launch = next(row for row in saved if row["type"] == "launch")
+            gaps = [row for row in saved if row["type"] == "native_cli_observation_gap"]
+            self.assertEqual(gaps, [
+                {"seq": gaps[0]["seq"] + index, "turn": 1, "type": "native_cli_observation_gap",
+                 "launch_id": launch["launch_id"], **gap}
+                for index, gap in enumerate((assistant, result))
+            ])
+            text = next(row for row in saved if row["type"] == "native_cli_text")
+            self.assertEqual(gaps[-1]["seq"] + 1, text["seq"])
+            self.assertEqual(saved[-1]["reply"], "native answer\n\n")
+            self.assertEqual([row for row in public_history(saved) if row["type"] == "assistant"],
+                             [{"turn": 1, "type": "assistant", "text": "native answer\n\n"}])
+            self.assertIsNotNone(admission_seal_for(saved, 1, ordinary_cli=True))
+            self.assertNotIn("native_cli_history", saved[-1])
+            snapshot = self.store.snapshot(conversation, **CLIPublicSnapshotTests.target)
+            self.assertEqual(snapshot.cli_public_sources, [])
+            self.assertEqual(snapshot.issues, ("turn:1:capture_incomplete",))
+            for gap in gaps:
+                self.assertIn({"seq": gap["seq"], "digest": history_digest(gap)},
+                              saved[-1]["history_evidence"]["source_records"])
+            mutated = copy.deepcopy(saved)
+            mutated[gaps[0]["seq"] - 1]["blocks"][0]["text"] = "changed source"
+            snapshot = build_history_snapshot(mutated, **CLIPublicSnapshotTests.target)
+            self.assertIn("turn:1:source_evidence_changed", snapshot.issues)
+            self.assertEqual(snapshot.cli_public_sources, [])
+
+            self.store = Store(self.ws.home)
+            resumed = ReceiptFixture("new question")
+            self.assertEqual(self.finish(self.turns(lambda _: resumed).start(conversation, "new question"))[-1][0],
+                             "turn_completed")
+            after = self.store.records(conversation)
+            self.assertEqual(after[:len(saved)], saved)
+            self.assertEqual(next(row["native_input"]["resume_session"] for row in after
+                                  if row["type"] == "launch" and row["turn"] == 2), "scripted-receipt")
+            for cls in RUNTIMES:
+                api = self.runtime(cls, reply(cls.provider, ["must not run"]))
+                model = api.catalog[0]
+                self.store.set_settings(conversation, model.id, model.default_effort, runtime=api.name)
+                outcome = self.finish(self.turns(lambda _: api).start(conversation, "try a different backend"))
+                self.assertEqual((outcome[-1][0], outcome[-1][1]["error_code"]),
+                                 ("turn_failed", "session_unavailable"))
+                self.assertFalse(api.transport.requests)
+            execute.assert_not_called()
+
+    def test_cli_observation_gap_does_not_mask_conflicting_present_identifiers(self):
+        for session, message, error in (("wrong-session", None, "session_unavailable"),
+                                        (None, "assistant-source", "session_unavailable"),
+                                        (None, "", "runtime_failed"),
+                                        ("scripted-receipt", "known", "runtime_failed")):
+            with self.subTest(session=session, message=message):
+                runtime = ReceiptFixture("first", output_gaps=(
+                    {"session_id": session, "message_id": message, "kind": "assistant", "blocks": []},))
+                conversation = self.store.create(runtime.name, "fixture", "high")["id"]
+                events = self.finish(self.turns(lambda _: runtime).start(conversation, "first"))
+                self.assertEqual((events[-1][0], events[-1][1]["error_code"]), ("turn_failed", error))
+                saved = self.store.records(conversation)
+                self.assertNotIn("reply", saved[-1])
+                self.assertNotIn("native_cli_history", saved[-1])
+                self.assertEqual(sum(row["type"] == "native_cli_observation_gap" for row in saved),
+                                 int(message == "assistant-source"))
+
+    def test_cli_observation_gap_journal_failure_blocks_later_output(self):
+        gap = {"session_id": None, "message_id": None, "kind": "assistant", "blocks": [{"type": "unsupported"}]}
+        runtime = ReceiptFixture("first", output_gaps=(gap,))
+        conversation = self.store.create(runtime.name, "fixture", "high")["id"]
+        append = self.store.append
+
+        def refuse_gap(conversation_id, turn, kind, **fields):
+            if kind == "native_cli_observation_gap":
+                raise OSError("fixture write refused")
+            return append(conversation_id, turn, kind, **fields)
+
+        with patch.object(self.store, "append", side_effect=refuse_gap):
+            events = self.finish(self.turns(lambda _: runtime).start(conversation, "first"))
+        self.assertEqual((events[-1][0], events[-1][1]["error_code"]), ("turn_failed", "runtime_failed"))
+        self.assertFalse(any(kind == "text" for kind, _ in events))
+        saved = self.store.records(conversation)
+        self.assertFalse(any(row["type"] == "native_cli_text" for row in saved))
+        self.assertNotIn("reply", saved[-1])
+        self.assertNotIn("native_cli_history", saved[-1])
+
+    def test_late_cli_observation_gap_invalidates_terminal_and_snapshot_proofs(self):
+        runtime = ReceiptFixture("first")
+        conversation = self.store.create(runtime.name, "fixture", "high")["id"]
+        self.assertEqual(self.finish(self.turns(lambda _: runtime).start(conversation, "first"))[-1][0],
+                         "turn_completed")
+        saved = self.store.records(conversation)
+        end = saved[-1]
+        self.assertIsNotNone(cli_history.validated_terminal(saved, end))
+        self.assertEqual(len(self.store.snapshot(conversation, **CLIPublicSnapshotTests.target).cli_public_sources), 1)
+        launch = next(row for row in saved if row["type"] == "launch")
+        self.store.append(conversation, 1, "native_cli_observation_gap", launch_id=launch["launch_id"],
+                          session_id=None, message_id="later", kind="assistant", blocks=[{"type": "thinking"}])
+        changed = self.store.records(conversation)
+        self.assertEqual(changed[:-1], saved)
+        self.assertEqual(public_history(changed), public_history(saved))
+        self.assertIsNone(cli_history.validated_terminal(changed, end))
+        snapshot = self.store.snapshot(conversation, **CLIPublicSnapshotTests.target)
+        self.assertEqual(snapshot.cli_public_sources, [])
+        self.assertIn("turn:1:source_evidence_changed", snapshot.issues)
+
+
     def test_interrupted_cli_keeps_visible_text_and_input_receipt_without_claiming_history(self):
-        runtime = ReceiptFixture("first", fault="partial")
+        gap = {"session_id": "scripted-receipt", "message_id": None, "kind": "assistant", "blocks": [
+            {"type": "text", "text": "native answer"},
+        ]}
+        runtime = ReceiptFixture("first", fault="partial", output_gaps=(gap,))
         conversation = self.store.create(runtime.name, "fixture", "high")["id"]
         turns = self.turns(lambda _: runtime)
         stream = turns.start(conversation, "first")
@@ -826,7 +958,8 @@ class CLIReceiptTests(BindingCase):
         self.assertEqual(self.finish(stream)[-1][0], "turn_cancelled")
         records = self.store.records(conversation)
         self.assertTrue(any(r["type"] == "native_cli_input_accepted" for r in records))
-        self.assertEqual(next(r["text"] for r in public_history(records) if r["type"] == "assistant"), "native answer")
+        self.assertEqual([r["text"] for r in public_history(records) if r["type"] == "assistant"], ["native answer"])
+        self.assertTrue(any(r["type"] == "native_cli_observation_gap" for r in records))
         self.assertNotIn("native_cli_history", records[-1])
         self.store = Store(self.ws.home)
         reopened = ReceiptFixture("follow up", fault="missing")

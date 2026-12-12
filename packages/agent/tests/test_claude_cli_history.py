@@ -10,7 +10,7 @@ from packages.agent import assistant_mode
 from packages.agent.cli_history import observation_fields, reconcile_observations
 from packages.agent.context import NativeHistoryUnavailable
 from packages.agent.runtimes.base import (CatalogModel, Final, InvocationServices, NativeCLIInput,
-                                          NativeInputReceipt, NativeObservation, Text, TurnContext)
+                                          NativeInputReceipt, NativeObservation, NativeObservationGap, Text, TurnContext)
 from packages.agent.runtimes.claude_code_local import ClaudeCodeLocal
 
 
@@ -175,8 +175,69 @@ class ClaudeCLIHistoryTests(unittest.TestCase):
                             ("assistant", {"type":"unknown"}),
                             ("user", {"type":"tool_result","tool_use_id":"x","content":"result"})):
             for missing in ({"uuid":None}, {"session_id":None}):
-                with self.subTest(kind=kind, missing=list(missing)), self.assertRaises(NativeHistoryUnavailable):
-                    self.parse(self.frame(kind, [block], **missing))
+                with self.subTest(kind=kind, missing=list(missing)):
+                    gap = self.parse(self.frame(kind, [block], **missing))[0]
+                    self.assertIsInstance(gap, NativeObservationGap)
+                    self.assertEqual(gap.message_id, missing.get("uuid", "outer-event-id"))
+                    self.assertEqual(gap.session_id, missing.get("session_id", "native-session"))
+                    self.assertNotIn("PRIVATE_CANARY", json.dumps(observation_fields(gap)))
+
+    def test_missing_output_binding_is_a_gap_before_text_not_failed_native_completion(self):
+        blocks = [{"type":"text", "text":"Answer"},
+                  {"type":"tool_use", "id":"actual-call", "name":"weather",
+                   "input":{"count":1, "flag":True}, "caller":{"type":"direct"}},
+                  {"type":"thinking", "thinking":"PRIVATE_CANARY", "signature":"PRIVATE_SIGNATURE"}]
+        expected_blocks = (blocks[0], {key:value for key,value in blocks[1].items() if key != "caller"},
+                           {"type":"thinking"})
+        for missing in ({"uuid"}, {"session_id"}, {"uuid", "session_id"}):
+            for null in (False, True):
+                with self.subTest(missing=missing, null=null):
+                    event = self.frame("assistant", copy.deepcopy(blocks))
+                    for key in missing:
+                        if null:
+                            event[key] = None
+                        else:
+                            del event[key]
+                    gap = NativeObservationGap(event.get("session_id"), event.get("uuid"),
+                                               "assistant", expected_blocks)
+                    self.assertEqual(self.parse(event), [gap, Text("Answer\n\n")])
+                    fields = observation_fields(gap)
+                    self.assertIs(type(fields["blocks"][1]["input"]["count"]), int)
+                    self.assertIs(type(fields["blocks"][1]["input"]["flag"]), bool)
+                    self.assertNotIn("PRIVATE_", json.dumps(fields))
+                    self.assertEqual(self.parse({"type":"result", "subtype":"success", "is_error":False,
+                                                "terminal_reason":"completed"}), [Final(True)])
+                    # Even a separately bound full answer cannot certify this missing source.
+                    bound = NativeObservation("native-session", "bound-answer", "assistant", (blocks[0],))
+                    rows = [dict(type="native_cli_observation_gap", seq=2, launch_id="launch", **fields),
+                            dict(type="native_cli_observation", seq=3, launch_id="launch", **observation_fields(bound))]
+                    _, complete, _ = reconcile_observations(rows, {"seq":1,"launch_id":"launch"},
+                        {"seq":4,"status":"completed"}, [{"type":"assistant","text":"Answer\n\n"}])
+                    self.assertFalse(complete)
+        native = self.parse({"type":"system", "subtype":"init", "session_id":"saved-session"})[0]
+        launch = self.runtime.launch("sonnet", "high", native.data, self.context)
+        self.assertEqual(launch.argv[launch.argv.index("--resume") + 1], "saved-session")
+
+    def test_present_malformed_ids_refuse_and_foreign_session_is_not_erased(self):
+        for key in ("uuid", "session_id"):
+            for value in ("", 0, False, [], {}):
+                with self.subTest(key=key, value=value), self.assertRaises(NativeHistoryUnavailable):
+                    self.parse(self.frame("assistant", [{"type":"text","text":"Answer"}], **{key:value}))
+        gap = self.parse(self.frame("user", [{"type":"tool_result", "tool_use_id":"actual-call",
+            "content":"No such tool", "is_error":True}], uuid=None, session_id="foreign-session"))[0]
+        self.assertEqual(gap.session_id, "foreign-session", "runner must still reject a present session contradiction")
+        self.assertEqual(gap.blocks[0]["tool_use_id"], "actual-call")
+        self.assertEqual(gap.blocks[0]["is_error"], True)
+
+    def test_streamed_answer_with_missing_outer_id_is_not_rendered_twice(self):
+        self.parse({"type":"system", "subtype":"init", "session_id":"native-session"})
+        stream = lambda event: self.parse({"type":"stream_event", "event":event})
+        stream({"type":"message_start", "message":{"id":"provider-message-id"}})
+        self.assertEqual(stream({"type":"content_block_start", "index":0,
+                                 "content_block":{"type":"text", "text":"Answer"}}), [Text("Answer")])
+        self.assertEqual(stream({"type":"content_block_stop", "index":0}), [Text("\n\n")])
+        self.assertEqual(self.parse(self.frame("assistant", [{"type":"text", "text":"Answer"}], uuid=None)),
+            [NativeObservationGap("native-session", None, "assistant", ({"type":"text", "text":"Answer"},))])
 
     def test_streamed_text_full_observation_and_terminal_are_independent(self):
         self.parse({"type":"system","subtype":"init","session_id":"native-session"})

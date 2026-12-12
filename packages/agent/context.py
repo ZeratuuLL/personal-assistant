@@ -143,7 +143,8 @@ def public_history(records: list[dict], *, after_turn: int = 0) -> list[dict]:
             raise ValueError("ambiguous public imports")
         if any(r["turn"] == turn and (r["type"] in
                ("user", "launch", "tool_call", "tool_result", "native_tool_start", "native_text_witness",
-                "native_cli_text", "native_cli_observation", "native_cli_input_accepted", "admission_seal", "end")
+                "native_cli_text", "native_cli_observation", "native_cli_observation_gap",
+                "native_cli_input_accepted", "admission_seal", "end")
                or r["type"] == "stop" and "partial_observation" in fields)
                for r in records[position + 1:]):
             raise ValueError("public facts changed after import")
@@ -1091,7 +1092,8 @@ def private_segment(*, provider: str, runtime: str, wire_format: str, source_id:
 
 def _turn_sources(records: list[dict], turn: int) -> list[dict]:
     kinds = {"user", "launch", "tool_call", "tool_result", "native_tool_start", "native_text_witness",
-             "native_cli_text", "native_cli_observation", "native_cli_input_accepted", "admission_seal", "end"}
+             "native_cli_text", "native_cli_observation", "native_cli_observation_gap",
+             "native_cli_input_accepted", "admission_seal", "end"}
     # Existing manifests never committed Stop. Only the tagged partial path
     # introduces that source dependency; do not reinterpret saved old evidence.
     if any(record["type"] == "private_segment" and record.get("source_turn", record["turn"]) == turn
