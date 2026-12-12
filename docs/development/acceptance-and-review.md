@@ -171,7 +171,9 @@ mkdir "$dev_run_dir"
 
 ### Alternative A: Claude worker (primary)
 
-Set `claude_model=opus` and `claude_effort=high`. Add only task-required
+Set `claude_model` to the orchestrator's choice of `sonnet` or `opus` under
+[worker selection](coordination.md#worker-selection-and-retries). Set
+`claude_effort=high`. Add only task-required
 `--allowedTools`; `acceptEdits` alone does not grant shell commands. From Claude
 Code, delegate natively to a fresh, non-fork worker with the unchanged task rather
 than launching a nested CLI.

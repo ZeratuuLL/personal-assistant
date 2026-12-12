@@ -39,9 +39,9 @@ repeated assignments that complete nothing.
 
 ## Worker selection and retries
 
-Use Opus for Claude Code coordination. All Claude implementation and fresh E2E
-workers must use Opus (`opus`) at `high` effort, including retries. Never assign
-Fable to a worker.
+Use Opus for Claude Code coordination. The orchestrator chooses Sonnet (`sonnet`)
+or Opus (`opus`) at `high` effort for each Claude implementation or fresh E2E
+worker's first attempt. Never assign Fable to a worker, including on retries.
 
 Rate each task low, medium or high based on ambiguity, risk and previous attempts.
 The rating selects the Codex fallback only when Claude is unavailable.
@@ -53,22 +53,23 @@ The rating selects the Codex fallback only when Claude is unavailable.
 | High | Astra (`gpt-6-astra`), high effort |
 
 Use supported installed model versions. The implementer persona sets no model
-or effort. Select settings while
-loading that same role, following [role launch](agent-sessions.md#launch-a-role).
+or effort. Select settings when loading that role under
+[role launch](agent-sessions.md#launch-a-role).
 Mentor settings and availability follow [acceptance and review](acceptance-and-review.md#success-criteria-and-mentors).
 
 Stay on Claude unless unavailable; return later assignments to Claude when it
 returns. Return findings to the owning implementer session
 while it can continue; record any new session/model and the reason.
 
-After failure, diagnose and sharpen the assignment. Raise the task rating one
-level for a retry, keeping Claude workers at Opus/high. After failure at the
-high rating or evidence of bad decomposition, return to the same planner and
-reviewer against unchanged success criteria. Unexamined retries are not progress.
+After failure, diagnose and sharpen the assignment. Retry a failed Sonnet
+assignment with Opus at `high` effort. For Codex retries, raise the task rating
+one level. If Opus fails, the highest Codex tier fails, or the task breakdown
+proves faulty, return to the same planner and reviewer with unchanged success
+criteria.
 
 ## Claude Code sessions
 
-Use rolling `opus` and `fable` aliases. Keep native background tasks
+Use rolling `sonnet`, `opus` and `fable` aliases. Keep native background tasks
 available so independent assignments can run concurrently. Scheduling and file
 ownership remain the orchestrator's responsibility. Follow
 [orchestrator startup](agent-sessions.md#orchestrator-startup) for invocation-scoped
