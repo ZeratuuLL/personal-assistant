@@ -110,8 +110,9 @@ updating is the deliberate `npm run hotel-connector -- install|upgrade` command 
 including the signed credential worker, belong to the operator
 [browser integration guide](../browser-extension/README.md));
 `restore-backup` rolls back. There is one installation per device, and tool runs never pair.
-One connection, `<profiles-root>/hotels/NAME/.hotel-browser-bridge`, serves the
-Hilton, IHG and Marriott profiles named NAME directly; there are no routes.
+Hilton, IHG and Marriott share the connection for their
+[stored profile](../../docs/device-local-state.md#hotel-state-contract).
+Changing its public name leaves the unpacked extension at the same absolute path.
 
 On macOS the installer opens its reload and installation pages in Chrome when
 possible; otherwise it prints the step to do by hand. Restoring a 1.0 backup
@@ -160,6 +161,12 @@ chain state read validates
 the neutral connection read-only. Provider transactions lock only their own
 profile; native recovery holds the target lock and then the shared `hotels` profile
 lock, and no provider is privileged.
+
+For a name change, use `Sessions.renameAlias(source, currentName, newName)`
+on each affected chain profile and the shared `hotels` profile. Each call
+updates one existing marker under lock. It refuses a missing profile or a
+name already in use by another profile. Profile lists and follow-up requests
+use the new name. Expedia manages its profile separately.
 
 Nothing detects or moves an installation from an earlier location; a one-time
 manual relocation is described in [device-local state](../../docs/device-local-state.md).
