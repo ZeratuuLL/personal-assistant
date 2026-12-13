@@ -168,12 +168,22 @@ def initial(provider, history, continuation, *, target, bootstrap, context_updat
             if len(calls) != len(ids) or seen.intersection(ids):
                 _unavailable()
             seen.update(ids)
-            texts = [e for e in projected if e["type"] == "assistant"]
+            # Stop can leave streamed fragments coalesced across provider block
+            # boundaries. Match only the ordered prefix of this anchored response.
+            texts = [e["text"] for e in projected if e["type"] == "assistant"]
+            text = "".join(texts)
+            source_turn = history[cursor - 1]["turn"] if cursor else None
             encountered, results = set(), {}
             while cursor < len(public):
                 entry = public[cursor]
-                if entry["type"] == "assistant" and texts and entry == texts[0]:
-                    texts.pop(0)
+                if history[cursor]["turn"] != source_turn:
+                    break
+                if entry["type"] == "assistant" and (text or texts and entry["text"] == ""):
+                    if not text.startswith(entry["text"]):
+                        _unavailable()
+                    text = text[len(entry["text"]):]
+                elif entry["type"] == "assistant" and (not calls or set(results) != set(calls)):
+                    _unavailable()  # No intervening completed call can start another response.
                 elif entry["type"] == "tool_call" and entry["call_id"] in calls:
                     if encoded(entry) != encoded(calls[entry["call_id"]]):
                         _unavailable()

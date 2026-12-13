@@ -10,7 +10,8 @@ import httpx
 from packages.agent import auth, credentials
 from packages.agent.api import AnthropicRuntime, OpenAIRuntime, wire, usage
 from packages.agent.api.transport import ProviderError, Transport
-from packages.agent.runtimes.base import Cancellation, Continuation, ManagedCallbacks, ToolCall, ToolResult, Usage
+from packages.agent.context import public_history
+from packages.agent.runtimes.base import Cancellation, Continuation, ManagedCallbacks, Text, ToolCall, ToolResult, Usage
 from packages.domain_api.invoke import visible_definitions
 
 RUNTIMES = (OpenAIRuntime, AnthropicRuntime)
@@ -131,6 +132,59 @@ class APITests(unittest.TestCase):
                         refused = runtime_for(cls)
                         self.assertFalse(run(refused, bad)[0].ok)
                         self.assertEqual(refused.transport.requests, [])
+
+    def test_stopped_complete_output_reconciles_streamed_text_without_replay(self):
+        for cls in RUNTIMES:
+            for paragraphs in (["first paragraph"], [" first paragraph\n", " second paragraph "]):
+                with self.subTest(provider=cls.provider, paragraphs=len(paragraphs)):
+                    opaque = ({"type": "reasoning", "encrypted_content": "opaque", "summary": []}
+                              if cls.provider == "openai" else {"type": "thinking", "thinking": "", "signature": "opaque"})
+                    registry, cancel = Mock(), Cancellation()
+                    first = runtime_for(cls, reply(cls.provider, [opaque, *paragraphs, ("unexecuted", "weather", {})]), registry=registry)
+                    end, events = run(first, cancel=cancel, event=lambda e: cancel.cancel()
+                                      if isinstance(e, Continuation) and e.data["responses"] else None)
+                    self.assertFalse(end.ok)
+                    self.assertFalse(any(isinstance(e, ToolCall) or type(e).__name__ == "AssistantMessage" for e in events))
+                    registry.begin.assert_not_called()
+                    saved = next(e.data for e in reversed(events) if isinstance(e, Continuation))
+                    fragments = [e.text for e in events if isinstance(e, Text)]
+                    self.assertEqual(fragments, paragraphs)
+                    for observed in (fragments, [paragraphs[0][:6]], ["".join(paragraphs)[:18], "".join(paragraphs)[18:]], ["contradictory"]):
+                        rows = [{"turn": 1, "type": "user", "text": "question"}]
+                        rows += [{"turn": 1, "type": "assistant_fragment", "text": text} for text in observed]
+                        rows += [{"turn": 1, "type": "end", "status": "cancelled"},
+                                 {"turn": 2, "type": "user", "text": "next"}]
+                        before = copy.deepcopy(rows)
+                        resumed = runtime_for(cls, reply(cls.provider, ["next answer"]), registry=registry)
+                        req = request(resumed, public_history(rows), saved)
+                        req.context_updates = [CLOCK, {"turn": 2, "text": "second clock"}]
+                        if observed == ["contradictory"]:
+                            self.assertFalse(run(resumed, req)[0].ok)
+                            self.assertEqual(resumed.transport.requests, [])
+                            continue
+                        # A separate interrupted turn has no complete response:
+                        # its observation must remain, even when it shares a prefix.
+                        req.history[-1:] = [{"turn": 2, "type": "user", "text": "separate"},
+                                           {"turn": 2, "type": "assistant", "text": paragraphs[0][:6] + " unrelated"},
+                                           {"turn": 2, "type": "turn_end", "status": "interrupted"},
+                                           {"turn": 3, "type": "user", "text": "next"}]
+                        req.context_updates.append({"turn": 3, "text": "third clock"})
+                        ending, continued = run(resumed, req)
+                        self.assertTrue(ending.ok)
+                        self.assertEqual(next(e.data["responses"] for e in continued if isinstance(e, Continuation)), saved["responses"])
+                        payload = resumed.transport.requests[0]
+                        messages = payload.get("input", payload.get("messages"))
+                        texts = []
+                        for item in messages:
+                            if item.get("role") == "assistant":
+                                content = item["content"]
+                                texts.extend([content] if isinstance(content, str) else
+                                             [b["text"] for b in content if b["type"] in ("text", "output_text")])
+                        self.assertEqual(texts, paragraphs + [paragraphs[0][:6] + " unrelated"])
+                        self.assertEqual(json.dumps(messages).count('"opaque"'), 1)
+                        self.assertIn('not_executed', json.dumps(messages))
+                        self.assertEqual(rows, before)
+                        registry.begin.assert_not_called()
 
     def test_typed_repair_unknown_names_and_cancel_preserve_facts_without_replay(self):
         for cls in RUNTIMES:
