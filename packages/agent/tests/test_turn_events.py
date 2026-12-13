@@ -88,35 +88,28 @@ class EventTests(AgentCase):
 
 
 class SinkTests(unittest.TestCase):
-    def test_a_drain_waits_for_an_accepted_connection_whose_reader_has_not_run_yet(self):
-        sink, seen = runner.EventSink(), []
-        token = sink.open(types.SimpleNamespace(tool_event=seen.append))
-        read = sink._read
-        sink._read = lambda connection: (time.sleep(0.6), read(connection))  # the reader is late
-        host, port = sink.address.split(":")
-        with socket.create_connection((host, int(port))) as writer:  # a start and a result, written and closed
-            writer.sendall(('{"sink": 1, "token": "%s"}\n{"kind": "progress"}\n{"kind": "result"}\n' % token).encode())
-        wait_until(lambda: sink._open, "the connection to be accepted")
-        started = time.monotonic()
-        sink.drain(token, lambda: False)
-        self.assertEqual([event["kind"] for event in seen], ["progress", "result"])
-        self.assertTrue(0.3 <= time.monotonic() - started < 5, "it waited for the reader, within the bound")
-
-    def test_a_drain_waits_for_a_connection_that_has_not_been_accepted_yet(self):
+    def test_a_drain_waits_for_a_delayed_reader_or_accept(self):
         class LateAccept(runner.EventSink):
             def _accept(self):
                 time.sleep(0.6)  # what connects meanwhile waits in the listener's backlog
                 super()._accept()
-        sink, seen = LateAccept(), []
-        token = sink.open(types.SimpleNamespace(tool_event=seen.append))
-        host, port = sink.address.split(":")
-        with socket.create_connection((host, int(port))) as writer:  # a whole stream, before anything is accepted
-            writer.sendall(('{"sink": 1, "token": "%s"}\n{"kind": "progress"}\n{"kind": "result"}\n' % token).encode())
-        self.assertEqual(sink._open, {})
-        started = time.monotonic()
-        sink.drain(token, lambda: False)
-        self.assertEqual([event["kind"] for event in seen], ["progress", "result"])
-        self.assertTrue(0.5 <= time.monotonic() - started < 5, "it waited for the accept, within the bound")
+
+        for late_accept, minimum in ((False, 0.3), (True, 0.5)):
+            with self.subTest(late_accept=late_accept):
+                sink, seen = (LateAccept() if late_accept else runner.EventSink()), []
+                token = sink.open(types.SimpleNamespace(tool_event=seen.append))
+                if not late_accept:
+                    read = sink._read
+                    sink._read = lambda connection: (time.sleep(0.6), read(connection))
+                with socket.create_connection(sink._server.getsockname()) as writer:
+                    writer.sendall(('{"sink": 1, "token": "%s"}\n{"kind": "progress"}\n{"kind": "result"}\n' % token).encode())
+                if not late_accept:
+                    wait_until(lambda: sink._open, "the connection to be accepted")
+                self.assertEqual(list(sink._open.values()), [] if late_accept else [None])
+                started = time.monotonic()
+                sink.drain(token, lambda: False)
+                self.assertEqual([event["kind"] for event in seen], ["progress", "result"])
+                self.assertTrue(minimum <= time.monotonic() - started < 5)
 
     def test_invalid_hello_closes_without_dispatch_and_valid_hello_still_delivers(self):
         class ManualAcceptSink(runner.EventSink):
