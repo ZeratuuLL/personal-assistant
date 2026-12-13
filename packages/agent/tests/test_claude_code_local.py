@@ -308,7 +308,7 @@ class LaunchTests(ClaudeCase):
         for effort in ("low", "high"):
             model = f"model-{effort}"
             conversation = server.create("claude-code-local", model, effort)
-            first = server.turn(conversation, "say:hello final")
+            first = server.turn(conversation, "say:hello\nfinal")
             # the result line repeats "hello"; it is delivered once
             self.assertEqual((first.names(), first.text()), (["turn_started", "text", "turn_completed"], said("hello")))
             [launch] = self.launches(conversation)
@@ -319,11 +319,22 @@ class LaunchTests(ClaudeCase):
 
             session = self.native(conversation)["session_id"]
             sessions.append(session)
-            second = server.turn(conversation, "count say:again final")
-            self.assertEqual((second.names()[-1], second.text()), ("turn_completed", said("turns=1", "again")))
+            first_records = self.ws.records(conversation)
+            server.stop()
+            server = self.serve()
+            second = server.turn(conversation, "count remember final")
+            self.assertEqual((second.names()[-1], second.text()), ("turn_completed", said("turns=1", "say:hello\nfinal")))
             self.assert_launch(self.ws.invocations()[-1], conversation, 2, model, effort, session,
                                launch=self.launches(conversation)[1])
             self.assertEqual(self.native(conversation), {"session_id": session})
+            calls = self.ws.invocations()[-2:]
+            self.assertEqual([call["prompt"] for call in calls], ["say:hello\nfinal", "count remember final"])
+            self.assertEqual(self.ws.session(session)["inputs"], [
+                {"text": call["prompt"], "clock": call["clock"]} for call in calls])
+            records = self.ws.records(conversation)
+            self.assertEqual(records[:len(first_records)], first_records)
+            self.assertEqual(self.ws.meta(conversation)["model"], model)
+            self.assertFalse(any(row["type"] in ("tool_call", "tool_result", "private_segment") for row in records))
         self.assertEqual(self.sessions(), sorted(sessions))  # one session per conversation, none started by a resume
 
         # Claude Code would run an unknown effort at its default, so the server refuses it at creation.
@@ -332,7 +343,7 @@ class LaunchTests(ClaudeCase):
                                   {"runtime": "claude-code-local", "model": "model-x", "effort": effort})
             self.assertEqual((invalid.status_code, invalid.json()["error"]["code"]), (400, "effort_invalid"))
         self.assertEqual(len(self.ws.invocations()), 4)
-        self.assertEqual(len(self.catalog_starts()), 1)  # the models were listed once for all four selections
+        self.assertEqual(len(self.catalog_starts()), 3)  # each server lifetime lists once, never for resume
 
     def test_models_are_listed_by_claude_code_itself_without_a_turn(self):
         server = self.serve()
@@ -386,32 +397,6 @@ class LaunchTests(ClaudeCase):
             if path.is_file():
                 for value in secrets.values():
                     self.assertNotIn(value.encode(), path.read_bytes(), path)
-
-
-class ConsumerEvidenceTests(ClaudeCase):
-    def test_child_reads_current_input_and_resumes_its_own_history(self):
-        server = self.serve()
-        conversation = server.create("claude-code-local", "model-x", "high")
-        prompts = ("say:first\nfinal", "count remember final")
-        self.assertEqual(server.turn(conversation, prompts[0]).text(), said("first"))
-        first_records = self.ws.records(conversation)
-        session = self.native(conversation)["session_id"]
-        server.stop()
-        server = self.serve()
-        self.assertEqual(server.turn(conversation, prompts[1]).text(), said("turns=1", prompts[0]))
-        records = self.ws.records(conversation)
-        self.assertEqual(records[:len(first_records)], first_records)
-        invocations = self.ws.invocations()
-        self.assertEqual(len(invocations), 2)
-        self.assertEqual(self.sessions(), [session])
-        self.assertEqual(self.native(conversation), {"session_id": session})
-        self.assertEqual(self.ws.session(session)["inputs"], [
-            {"text": prompt, "clock": call["clock"]} for prompt, call in zip(prompts, invocations)])
-        for number, (prompt, call, launch) in enumerate(zip(prompts, invocations, self.launches(conversation)), 1):
-            self.assertEqual(call["prompt"], prompt)
-            self.assert_launch(call, conversation, number, "model-x", "high", session if number == 2 else None, launch)
-        self.assertEqual(self.ws.meta(conversation)["model"], "model-x")
-        self.assertFalse(any(record["type"] in ("tool_call", "tool_result", "private_segment") for record in records))
 
 
 class SessionTests(ClaudeCase):

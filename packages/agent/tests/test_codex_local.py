@@ -34,6 +34,8 @@ efforts; the profile's models are ``model-low`` (low, medium), ``model-high``
 import json
 import os
 import shutil
+import signal
+import subprocess
 import sys
 import time
 import unittest
@@ -42,6 +44,9 @@ from pathlib import Path
 
 from kit import NativeCase, REASONS, REPO, asked, pid_alive, replied, saved_turn, wait_until
 
+from packages.agent import procs
+from packages.agent.context import public_history
+from packages.agent.store import Store
 from packages.domain_api import generate
 
 STAND_IN = "--stand-in-codex"
@@ -98,14 +103,39 @@ def list_models(argv: list[str], stub_dir: Path) -> int:
     return 0
 
 
+def mcp_fixture(mode):
+    root = Path(os.environ["STUB_DIR"]).parent
+    if mode == "utility":
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        signal.alarm(30)  # outlives the test deadline: cleanup cannot pass by natural exit
+        (root / "stub/hold-utility.pid").write_text(str(os.getpid()))
+        time.sleep(30)
+    elif mode == "mcp":
+        from packages.domain_api import execute, mcp_server
+
+        class Registry(mcp_server.invoke.Registry):
+            def begin(self, name, arguments, sink, call_id):
+                assert name == "weather" and arguments == {}
+                return execute.start(["bin/fixture-utility"], None, sink, call_id=call_id,
+                                     root=root, terminate_after=0, kill_after=.25)
+
+        mcp_server.invoke.Registry = Registry
+        raise SystemExit(mcp_server.main())
+
+
 def stand_in(argv: list[str]) -> int:
     stub_dir = Path(os.environ["STUB_DIR"])
     if argv[:1] == ["app-server"]:
         return list_models(argv, stub_dir)
+    assert not any(key.startswith("PA_INVOCATION_") for key in os.environ)
     prompt = sys.stdin.read()
+    model = argv[argv.index("--model") + 1]
+    effective = os.environ["FIXTURE_ALIAS_TARGET"] if model == "fixture-alias" else model
     with open(stub_dir / "invocations.jsonl", "a", encoding="utf-8") as log:
         log.write(json.dumps({"argv": argv, "prompt": prompt, "pid": os.getpid(), "cwd": os.getcwd(),
-                              "key_names": [name for name in KEY_NAMES if name in os.environ]}) + "\n")
+                              "key_names": [name for name in KEY_NAMES if name in os.environ],
+                              "resolved_model": effective}) + "\n")
 
     sessions = stub_dir / "sessions"
     if "resume" in argv:
@@ -118,6 +148,8 @@ def stand_in(argv: list[str]) -> int:
     sessions.mkdir(exist_ok=True)
     (sessions / f"{thread}.json").write_text(json.dumps({"turns": earlier + 1}))
 
+    if prompt.startswith("reject ") and effective == os.environ.get("FIXTURE_REJECT_MODEL"):
+        return _replay(PROFILE["runs"]["model-not-found"], thread)
     if prompt.startswith("replay:"):
         return _replay(PROFILE["runs"][prompt.strip()[len("replay:"):]], thread)
     sys.stderr.write(PROFILE["stderr"])
@@ -135,6 +167,33 @@ def stand_in(argv: list[str]) -> int:
             (stub_dir / f"hold-{value}.pid").write_text(str(os.getpid()))
             while not (stub_dir / f"release-{value}").exists():
                 time.sleep(0.02)
+        elif kind == "mcp":
+            (stub_dir / "hold-c.pid").write_text(str(os.getpid()))
+            server = subprocess.Popen([sys.executable, __file__, "mcp"], stdin=subprocess.PIPE,
+                                      stdout=subprocess.PIPE, text=True)
+            for message in (
+                {"id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {},
+                    "clientInfo": {"name": "fixture", "version": "1"}}},
+                {"method": "notifications/initialized"},
+                {"id": 2, "method": "tools/call", "params": {"name": "weather", "arguments": {}}},
+            ):
+                server.stdin.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
+                server.stdin.flush()
+                if message.get("id") == 1:
+                    assert "result" in json.loads(server.stdout.readline())
+            reply = json.loads(server.stdout.readline())
+            assert not reply.get("error") and not reply["result"].get("isError"), reply
+            time.sleep(10)
+        elif kind == "retain":
+            # A descendant keeps the native output pipes after its leader exits.
+            ready, notify = os.pipe()
+            if os.fork() == 0:
+                signal.signal(signal.SIGTERM, signal.SIG_IGN)
+                (stub_dir / "hold-retained.pid").write_text(str(os.getpid()))
+                os.write(notify, b"x")
+                time.sleep(12)
+                os._exit(0)
+            os.read(ready, 1)
         elif kind == "final":
             _print(lines["turn_completed"])
         elif kind == "exit":
@@ -197,7 +256,7 @@ class LaunchTests(CodexCase):
         for effort in ("low", "high"):
             model = f"model-{effort}"
             conversation = server.create("codex-local", model, effort)
-            first = server.turn(conversation, "say:hello final")
+            first = server.turn(conversation, "say:hello\nfinal retain")
             self.assertEqual((first.names(), first.text()), (["turn_started", "text", "turn_completed"], said("hello")))
             [launch] = self.launches(conversation)
             self.assertEqual(launch["argv"][0], str(self.codex))
@@ -205,10 +264,17 @@ class LaunchTests(CodexCase):
             self.assertEqual((launch["model"], launch["effort"]), (model, effort))
             invocation = self.ws.invocations()[-1]
             self.assertEqual((invocation["argv"], Path(invocation["cwd"])), (launch["argv"][1:], REPO))
-            self.assertEqual(invocation["prompt"], "say:hello final")
+            self.assertEqual(invocation["prompt"], "say:hello\nfinal retain")
 
             thread = self.native(conversation)["thread_id"]
             threads.append(thread)
+            _, prefix = self.ws.saved(conversation)
+            server.stop()
+            meta = self.ws.meta(conversation)
+            meta["native_backends"] = {"codex-local": {"data": meta.pop("native")},
+                                       "claude-code-local": {"data": {"session_id": "older-session"}}}
+            (self.ws.home / "conversations" / conversation / "meta.json").write_text(json.dumps(meta))
+            server = self.serve()
             second = server.turn(conversation, "count say:again final")
             self.assertEqual((second.names()[-1], second.text()), ("turn_completed", said("turns=1", "again")))
             resumed = self.launches(conversation)[1]["argv"]
@@ -218,12 +284,64 @@ class LaunchTests(CodexCase):
             self.assertEqual(invocation["argv"], resumed[1:])
             self.assertEqual(invocation["prompt"], "count say:again final")
             self.assertEqual(self.native(conversation), {"thread_id": thread})
+            self.assertEqual(self.ws.meta(conversation)["native_backends"], meta["native_backends"])
+            self.assertTrue(self.ws.saved(conversation)[1].startswith(prefix))
         self.assertEqual(self.sessions(), sorted(threads))  # one session per conversation, none started by a resume
 
         invalid = server.post("/v1/conversations", {"runtime": "codex-local", "model": "model-x", "effort": "bogus"})
         self.assertEqual((invalid.status_code, invalid.json()["error"]["code"]), (400, "effort_invalid"))
         self.assertEqual(len(self.ws.invocations()), 4)
-        self.assertEqual(len(self.catalog_starts()), 1)  # the models were listed once for all three selections
+        self.assertEqual(len(self.catalog_starts()), 3)  # each server lifetime lists once, never for resume
+
+    def test_known_model_is_pinned_on_fresh_launch_and_resume_without_fallback(self):
+        store = Store(self.ws.home)
+        pin = "gpt-6.2-sol"
+        cid = store.create("codex-local", "fixture-alias", "high",
+                           model_family="gpt", model_identity=pin)["id"]
+        server = self.serve(env={"FIXTURE_ALIAS_TARGET": pin})
+        first = server.turn(cid, "say:first final")
+        self.assertEqual(first.names()[-1], "turn_completed")
+        thread = self.native(cid)["thread_id"]
+        server.stop()
+        server = self.serve(env={"FIXTURE_ALIAS_TARGET": "claude-sonnet-5-5", "FIXTURE_REJECT_MODEL": pin})
+        self.assertEqual(server.turn(cid, "count final").text(), said("turns=1"))
+        failed = server.turn(cid, "reject final")
+        self.assertEqual(failed.names()[-1], "turn_failed")
+        end = failed.events[-1][1]
+        self.assertEqual(end["error_code"], "model_or_effort_rejected")
+        sent = self.ws.invocations()
+        self.assertEqual([[row["prompt"], row["argv"][row["argv"].index("--model") + 1], row["resolved_model"]]
+                          for row in sent], [[prompt, pin, pin] for prompt in
+                                             ("say:first final", "count final", "reject final")])
+        launches = [row for row in store.records(cid) if row["type"] == "launch"]
+        self.assertEqual([row["model"] for row in launches], ["fixture-alias"] * 3)
+        meta = store.meta(cid)
+        self.assertEqual((meta["model"], meta["model_identity"], meta["native"]),
+                         ("fixture-alias", pin, {"thread_id": thread}))
+
+    def test_invalid_known_model_pin_refuses_before_native_launch(self):
+        store = Store(self.ws.home)
+        server = self.serve()
+        for identity in (None, [], "-gpt-6.2-sol", "gpt-unverified", "claude-sonnet-5-5"):
+            with self.subTest(identity=identity):
+                meta = store.create("codex-local", "fixture-alias", "high",
+                                    model_family="gpt", model_identity="gpt-6.2-sol")
+                cid = meta["id"]
+                if identity is None:
+                    del meta["model_identity"]
+                else:
+                    meta["model_identity"] = identity
+                path = store.conversations / cid / "meta.json"
+                saved = json.dumps(meta)
+                path.write_text(saved)
+                failed = server.turn(cid, "say:first final")
+                self.assertEqual(failed.names()[-1], "turn_failed")
+                end = failed.events[-1][1]
+                self.assertEqual(end["error_code"], "model_or_effort_rejected")
+                self.assertEqual([row["type"] for row in store.records(cid)], ["user", "end"])
+                self.assertTrue(store.records(cid)[-1]["pre_launch"])
+                self.assertEqual(path.read_text(), saved)
+        self.assertEqual(self.ws.invocations(), [])
 
     def test_models_are_listed_by_codex_itself_without_a_turn(self):
         server = self.serve()
@@ -375,17 +493,28 @@ class LifecycleTests(CodexCase):
         self.assertNotEqual(self.native(a), self.native(b))
 
         c = server.create("codex-local", "model-x", "low")
-        held = server.stream(c, "say:c1 hold:c say:c2 final")
+        self.ws.install_stub("fixture-utility", script=Path(__file__).resolve(), argument="utility")
+        held = server.stream(c, "say:c1 mcp say:c2 final")
         held.wait_for("text")
         pid = self.ws.hold_pid("c")
+        identity = procs.identity(self.ws.hold_pid("utility"))
+        self.assertEqual(identity["pgid"], identity["pid"])
+        self.addCleanup(procs.terminate_owned, identity)
         self.assertEqual(server.post(f"/v1/conversations/{c}/cancel").status_code, 200)
         self.assertEqual(held.text(), said("c1"))  # delivered before the cancel, and not saved as a reply
         saved = server.read(c)
         self.assertEqual((saved["messages"], saved["next_actor"]),
-                         ([asked(1, "say:c1 hold:c say:c2 final", "cancelled")], "agent"))
+                         ([asked(1, "say:c1 mcp say:c2 final", "cancelled")], "agent"))
         wait_until(lambda: not pid_alive(pid), "the cancelled stand-in to be gone")
-        self.assertEqual(held.finish().names(), ["turn_started", "text", "turn_cancelled"])
+        self.assertEqual(held.finish().names(),
+                         ["turn_started", "text", "tool_progress", "tool_result", "turn_cancelled"])
 
+        self.assertFalse(procs.owned(identity))
+        records = self.ws.records(c)
+        self.assertNotIn("reply", next(row for row in records if row["type"] == "end"))
+        self.assertEqual([row["text"] for row in public_history(records)
+                          if row["type"] == "assistant" and row["turn"] == 1], [said("c1")])
+        self.assertFalse(any(row["type"] in ("tool_call", "tool_result") for row in records))
         thread = self.native(c)["thread_id"]  # saved from Codex's first line, before the turn was cancelled
         after = server.turn(c, "count say:d final")
         self.assertEqual((after.names()[-1], after.text()), ("turn_completed", said("turns=1", "d")))
@@ -395,4 +524,6 @@ class LifecycleTests(CodexCase):
 if __name__ == "__main__":
     if sys.argv[1:2] == [STAND_IN]:
         sys.exit(stand_in(sys.argv[2:]))
+    if sys.argv[1:2] in (["mcp"], ["utility"]):
+        sys.exit(mcp_fixture(sys.argv[1]))
     unittest.main()
