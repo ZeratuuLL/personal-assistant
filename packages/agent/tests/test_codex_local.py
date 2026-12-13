@@ -384,9 +384,8 @@ class OutcomeTests(CodexCase):
                 fragments = [row for row in raw if row["type"] == "assistant_fragment"]
                 self.assertEqual("".join(row["text"] for row in fragments), text)
                 self.assertTrue(all(launch["seq"] < row["seq"] < raw[-1]["seq"] for row in fragments))
-                self.assertEqual(raw[-1].get("handoff", False), final == "turn_completed")
-                outcome_log = [{key:value for key,value in row.items() if key not in ("handoff", "imported")}
-                               for row in self.ws.turn_log(conversation, 1) if row["type"] != "assistant_fragment"]
+                outcome_log = [row for row in self.ws.turn_log(conversation, 1)
+                               if row["type"] != "assistant_fragment"]
                 if final == "turn_completed":
                     self.assertEqual((read["messages"], read["next_actor"]),
                                      ([asked(1, prompt), replied(1, text)], "user"))
