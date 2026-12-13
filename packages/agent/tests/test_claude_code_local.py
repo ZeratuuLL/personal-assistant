@@ -1,39 +1,14 @@
-"""claude-code-local checks: the real server and description against a stand-in ``claude``.
+"""Claude Code stream-json fixtures, run with ``--stand-in-claude``.
 
-Each test starts the ordinary server as a subprocess with a stand-in ``claude``
-first on a ``PATH`` that leaves the installed CLI out, so no test can reach the
-real Claude Code. Run from the repository root:
+``replay:RUN`` preserves ``profiles/claude.json`` output, including failure shapes.
+Ordinary steps exercise text, session memory, hold/release, and exit status.
+``final`` repeats the last message; ``final:FIELD=JSON`` changes one result field
+synthetically, and ``empty`` emits an empty result before the real terminal event.
 
-    uv run --frozen python -m unittest discover -s packages/agent/tests -v
-
-The stand-in is this file run as ``test_claude_code_local.py --stand-in-claude ARGS...``.
-It answers in Claude Code's own output format, taken from ``profiles/claude.json``.
-Ordinary turns consume plain input and keep their own session state. Profile replays preserve the recorded output shapes.
-It appends its arguments, prompt, folder and which of the two key variables it was
-given (names only) to ``$STUB_DIR/invocations.jsonl``, and keeps a session file per
-session under ``$STUB_DIR/sessions/``; resuming a session whose file is gone fails
-the way Claude Code does. The prompt is either ``replay:RUN``, one whole captured
-run from the profile, or space-separated steps:
-
-- ``say:WORD``   one whole reply message ``WORD``
-- ``count``      a reply message ``turns=N``, N being the earlier turns of this session
-- ``hold:NAME``  write ``hold-NAME.pid`` and wait for ``release-NAME`` in ``$STUB_DIR``
-- ``final``      Claude Code's line for a completed turn, repeating the last message
-- ``final:FIELD=JSON``  that line with one field changed: made up here, never captured
-- ``empty``      the empty ``result`` line Claude Code can print before the real one
-- ``exit:N``     exit at once with status N
-
-Started with ``--no-session-persistence`` it is a catalog probe. It answers the
-``initialize`` control request Claude Code is asked for its models with, from the
-synthetic ``profiles/claude_catalog.json``, and keeps reading until its input
-ends. Such a start is recorded apart from turns, in
-``$STUB_DIR/catalog-starts.jsonl``, and every message it was sent in
-``catalog-messages.jsonl``, so the counts and arguments in ``invocations.jsonl``
-stay those of turns alone. The server lets a conversation select only a model that
-answer offers, with one of that model's efforts; the profile's models are
-``model-low`` (low, medium), ``model-high`` (medium, high), ``model-x`` (low,
-medium, high, xhigh, max), ``model-plain`` (no effort), ``model-untold`` (nothing
-said about effort) and the ``default`` alias.
+A ``--no-session-persistence`` catalog probe answers the initialize control
+request from ``claude_catalog.json``, without a user turn. Catalog starts and
+messages are recorded separately from turn invocations. NativeCase owns the
+isolated PATH, workspace, server and cleanup; no installed CLI is launched.
 """
 import datetime
 import json
@@ -48,6 +23,7 @@ from pathlib import Path
 from unittest.mock import call, patch
 
 from kit import NativeCase, REASONS, REPO, asked, pid_alive, replied, saved_turn, wait_until
+from kit import native_mode_text, native_print as _print, native_replay as _replay
 
 from packages.agent import assistant_mode
 from packages.agent.context import public_history
@@ -63,27 +39,8 @@ FINALS = {"turn_completed", "turn_failed", "turn_cancelled"}
 MODE_ENV = ("ENABLE_CLAUDEAI_MCP_SERVERS", "MCP_TOOL_TIMEOUT", "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT", "PA_EVENT_SINK",
             "PA_EVENT_TOKEN")
 CALL_LIMIT_MS = 64_800 * 1000
-MODE_TEXT = (
-    (REPO / "packages" / "agent" / "assistant-mode.md").read_text(encoding="utf-8").rstrip("\n")
-    + "\n\n## Skills\n\nUse `expand_skill_details` with a canonical `name` below to read its full instructions.\n\n"
-    + "\n".join(f"- `{entry['id']}`: {entry['description']}" for entry in generate.skills_document()["skills"]) + "\n")
+MODE_TEXT = native_mode_text()
 CLOCK_PATTERN = r"Current date and time \(UTC\): \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\n"
-
-
-def _print(event: dict, **values: str) -> None:
-    line = json.dumps(event, separators=(",", ":"), ensure_ascii=False)
-    for name, value in values.items():
-        line = line.replace(f"<{name}>", value)
-    sys.stdout.buffer.write(line.encode("utf-8") + b"\n")
-    sys.stdout.buffer.flush()
-
-
-def _replay(run: dict, session: str) -> int:
-    sys.stderr.write(run.get("stderr", "").replace("<session>", session))
-    sys.stderr.flush()
-    for event in run["stdout"]:
-        _print(event, session=session)
-    return run["exit"]
 
 
 def list_models(argv: list[str], stub_dir: Path) -> int:
@@ -130,7 +87,7 @@ def stand_in(argv: list[str]) -> int:
     if "--resume" in argv:
         session = argv[argv.index("--resume") + 1]
         if not (sessions / f"{session}.json").exists():
-            return _replay(PROFILE["runs"]["lost-session"], session)
+            return _replay(PROFILE["runs"]["lost-session"], session=session)
         prior = json.loads((sessions / f"{session}.json").read_text())["inputs"]
     else:
         session = str(uuid.uuid4())
@@ -139,7 +96,7 @@ def stand_in(argv: list[str]) -> int:
     (sessions / f"{session}.json").write_text(json.dumps(state))
 
     if prompt.startswith("replay:"):
-        return _replay(PROFILE["runs"][prompt.strip()[len("replay:"):]], session)
+        return _replay(PROFILE["runs"][prompt.strip()[len("replay:"):]], session=session)
     lines = PROFILE["lines"]
     _print(lines["init"], session=session)
     _print(lines["commands_changed"], session=session)

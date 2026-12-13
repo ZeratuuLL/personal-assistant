@@ -531,6 +531,33 @@ class AgentCase(unittest.TestCase):
         self.assertEqual((response.status_code, response.json()["error"]["code"]), (status, code), response.text)
 
 
+def native_mode_text() -> str:
+    """Independent policy oracle: authored text and skill declarations, never runtime formatting."""
+    from packages.domain_api import generate
+    return ((REPO / "packages/agent/assistant-mode.md").read_text(encoding="utf-8").rstrip("\n")
+            + "\n\n## Skills\n\nUse `expand_skill_details` with a canonical `name` below to read its full instructions.\n\n"
+            + "\n".join(f"- `{entry['id']}`: {entry['description']}" for entry in generate.skills_document()["skills"]) + "\n")
+
+
+def native_print(event: dict, **values: str) -> None:
+    line = json.dumps(event, separators=(",", ":"), ensure_ascii=False)
+    for name, value in values.items():
+        line = line.replace(f"<{name}>", value)
+    sys.stdout.buffer.write(line.encode("utf-8") + b"\n")
+    sys.stdout.buffer.flush()
+
+
+def native_replay(run: dict, stderr: str = "", **values: str) -> int:
+    text = run.get("stderr", stderr)
+    for name, value in values.items():
+        text = text.replace(f"<{name}>", value)
+    sys.stderr.write(text)
+    sys.stderr.flush()
+    for event in run["stdout"]:
+        native_print(event, **values)
+    return run["exit"]
+
+
 class NativeCase(AgentCase):
     stubs = ()
     server_options = {"neutral": False}

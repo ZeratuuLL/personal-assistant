@@ -1,35 +1,14 @@
-"""codex-local checks: the real server and description against a stand-in ``codex``.
+"""Codex JSON-event fixtures, run with ``--stand-in-codex``.
 
-Each test starts the ordinary server as a subprocess with a stand-in ``codex``
-first on a ``PATH`` that leaves the installed CLI out, so no test can reach the
-real Codex. Run from the repository root:
+``replay:RUN`` preserves ``profiles/codex.json`` stdout, stderr and exit status.
+Ordinary steps exercise text, session counts, hold/release, and terminal status.
+``retain`` leaves an output-holding descendant; ``mcp`` starts the real MCP server
+with a synthetic stubborn utility, to exercise cancellation across process groups.
 
-    uv run --frozen python -m unittest discover -s packages/agent/tests -v
-
-The stand-in is this file run as ``test_codex_local.py --stand-in-codex ARGS...``.
-It answers in Codex's own output format, taken from ``profiles/codex.json``. It
-appends its arguments, prompt, folder and which of the two key variables it was
-given (names only) to ``$STUB_DIR/invocations.jsonl``, and keeps a session file per
-thread under ``$STUB_DIR/sessions/``; resuming a thread whose file is gone fails
-the way Codex does. The prompt is either ``replay:RUN``, one whole captured run
-from the profile, or space-separated steps:
-
-- ``say:WORD``   one whole reply message ``WORD``
-- ``count``      a reply message ``turns=N``, N being the earlier turns of this thread
-- ``hold:NAME``  write ``hold-NAME.pid`` and wait for ``release-NAME`` in ``$STUB_DIR``
-- ``final``      Codex's line for a completed turn
-- ``exit:N``     exit at once with status N
-
-Started as ``codex app-server`` it is not a turn. It answers Codex's own exchange
-for listing models (``initialize``, ``initialized``, ``model/list`` page by page)
-from the synthetic ``profiles/codex_catalog.json`` and keeps reading until its
-input ends. Such a start is recorded apart from turns, in
-``$STUB_DIR/catalog-starts.jsonl``, and every message it was sent in
-``catalog-messages.jsonl``, so the counts and arguments in ``invocations.jsonl``
-stay those of turns alone. The server lets
-a conversation select only a model that listing offers, with one of that model's
-efforts; the profile's models are ``model-low`` (low, medium), ``model-high``
-(medium, high) and ``model-x`` (low, medium, high, xhigh), and a hidden one.
+An ``app-server`` catalog probe answers initialize and paginated model/list from
+``codex_catalog.json``, without a user turn. Catalog starts and messages are
+recorded separately from turn invocations. NativeCase owns the isolated PATH,
+workspace, server and cleanup; no installed CLI is launched.
 """
 import json
 import os
@@ -43,6 +22,7 @@ import uuid
 from pathlib import Path
 
 from kit import NativeCase, REASONS, REPO, asked, pid_alive, replied, saved_turn, wait_until
+from kit import native_mode_text, native_print as _print, native_replay as _replay
 
 from packages.agent import procs
 from packages.agent.context import public_history
@@ -58,27 +38,7 @@ FINALS = {"turn_completed", "turn_failed", "turn_cancelled"}
 # Personal-assistant mode, spelled out here rather than taken from the code under test.
 CALL_LIMIT_SECONDS = 64800
 BINDINGS = ["expand_skill_details", *(tool["name"] for tool in generate.tools_document()["tools"])]
-SKILLS = generate.skills_document()["skills"]
-MODE_TEXT = (
-    (REPO / "packages" / "agent" / "assistant-mode.md").read_text(encoding="utf-8").rstrip("\n") + "\n\n## Skills\n\n"
-    "Use `expand_skill_details` with a canonical `name` below to read its full instructions.\n\n"
-    + "\n".join(f"- `{entry['id']}`: {entry['description']}" for entry in SKILLS) + "\n")
-
-
-def _print(event: dict, **values: str) -> None:
-    line = json.dumps(event, separators=(",", ":"), ensure_ascii=False)
-    for name, value in values.items():
-        line = line.replace(f"<{name}>", value)
-    sys.stdout.buffer.write(line.encode("utf-8") + b"\n")
-    sys.stdout.buffer.flush()
-
-
-def _replay(run: dict, thread: str) -> int:
-    sys.stderr.write(run.get("stderr", PROFILE["stderr"]).replace("<thread>", thread))
-    sys.stderr.flush()
-    for event in run["stdout"]:
-        _print(event, thread=thread)
-    return run["exit"]
+MODE_TEXT = native_mode_text()
 
 
 def list_models(argv: list[str], stub_dir: Path) -> int:
@@ -118,7 +78,7 @@ def mcp_fixture(mode):
             def begin(self, name, arguments, sink, call_id):
                 assert name == "weather" and arguments == {}
                 return execute.start(["bin/fixture-utility"], None, sink, call_id=call_id,
-                                     root=root, terminate_after=0, kill_after=.25)
+                                     root=root, terminate_after=0, kill_after=3.25)
 
         mcp_server.invoke.Registry = Registry
         raise SystemExit(mcp_server.main())
@@ -141,7 +101,7 @@ def stand_in(argv: list[str]) -> int:
     if "resume" in argv:
         thread = argv[argv.index("resume") + 1]
         if not (sessions / f"{thread}.json").exists():
-            return _replay(PROFILE["runs"]["lost-session"], thread)
+            return _replay(PROFILE["runs"]["lost-session"], PROFILE["stderr"], thread=thread)
         earlier = json.loads((sessions / f"{thread}.json").read_text())["turns"]
     else:
         thread, earlier = str(uuid.uuid4()), 0
@@ -149,9 +109,9 @@ def stand_in(argv: list[str]) -> int:
     (sessions / f"{thread}.json").write_text(json.dumps({"turns": earlier + 1}))
 
     if prompt.startswith("reject ") and effective == os.environ.get("FIXTURE_REJECT_MODEL"):
-        return _replay(PROFILE["runs"]["model-not-found"], thread)
+        return _replay(PROFILE["runs"]["model-not-found"], PROFILE["stderr"], thread=thread)
     if prompt.startswith("replay:"):
-        return _replay(PROFILE["runs"][prompt.strip()[len("replay:"):]], thread)
+        return _replay(PROFILE["runs"][prompt.strip()[len("replay:"):]], PROFILE["stderr"], thread=thread)
     sys.stderr.write(PROFILE["stderr"])
     sys.stderr.flush()
     lines = PROFILE["lines"]
