@@ -1,8 +1,7 @@
 # Personal Assistant agent: local setup guide
 
 A server with browser and terminal chat clients that runs on your Mac. Choose
-an OpenAI API, Anthropic API, Codex or Claude Code runtime, a model and a reasoning
-effort, then start chatting. The
+an OpenAI API, Anthropic API, Codex or Claude Code runtime, model and effort. The
 server saves your sessions so either client can reopen them later. A responsive
 browser interface also works on your phone through private Tailscale access.
 
@@ -19,9 +18,6 @@ boundaries; this guide describes the current implementation and its limits.
 - **Local server, optional private access.** The server listens on `127.0.0.1`.
   By default it accepts only local hostnames. Tailscale Serve can forward private
   HTTPS requests when you explicitly allow your Tailscale hostname.
-- **Two execution paths.** API runtimes use separately enrolled provider keys;
-  the app owns their prompts, tool loop and usage accounting. Codex and Claude
-  Code use their existing native logins and own their model loops.
 - **Shared task tools.** The app starts the selected runtime in assistant mode
   with this project's registered task tools and canonical skills. The tool
   backend owns service access and recovery. Native development sessions retain
@@ -215,61 +211,47 @@ fields; configure a change before submitting the next turn.
 
 ### Runtime task integration (developers)
 
-The [domain API](../domain_api/README.md) owns shared validation, dispatch,
-read/write boundaries and recovery. Follow its
-[tool visibility contract](../domain_api/README.md#tool-visibility-by-mode).
-The app loads [assistant-mode instructions](assistant-mode.md); standalone coding
-sessions retain their normal tools. The [product boundary](../../docs/product.md)
-defines native delegation, owned API loops and the future local backend.
+The [domain API](../domain_api/README.md) owns validation, dispatch and
+[visibility](../domain_api/README.md#tool-visibility-by-mode); the
+[product boundary](../../docs/product.md) owns backend roles. The app loads
+[assistant-mode instructions](assistant-mode.md). Owned API context preserves
+complete history, typed outcomes and compatible private state; limits fail
+without truncation or replay.
 
-Owned API requests include complete applicable history and current exchanges.
-Context-limit failures preserve records without truncation or replay;
-provider-private continuation state remains separate from public history.
-
-API usage records include token categories and attempted `requests`.
-`complete` indicates whether full usage is known; absent counts are unknown,
-not zero. `cost_usd` is a decimal estimate from maintained model prices, or null
-when usage or pricing is incomplete. Native usage is unknown unless reported;
-known API subtotals do not establish a mixed conversation's full bill.
-Conversation GET exposes `turns[].usage` and conversation `usage`; final events
-expose `usage` and `conversation_usage`. Use each turn's last cumulative snapshot,
-not the sum of intermediate snapshots. Usage never becomes model history.
+Usage includes token categories, attempted `requests` and `complete`.
+Unknown native counts are absent, not zero; `cost_usd` is a decimal estimate or
+null when usage/pricing is incomplete. API subtotals are not a mixed chat's bill.
+Conversation GET exposes `turns[].usage` and aggregate `usage`; final events expose
+`usage` and `conversation_usage`. Use the last cumulative snapshot per turn,
+never sum intermediate snapshots or put accounting into model history.
 
 #### Native runtime boundaries
 
-The app supplies policy, model/effort and its MCP tools through ordinary vendor
-CLI options. App invocations disable generic coding tools and remove ambient
-`OPENAI_API_KEY`/`ANTHROPIC_API_KEY`; they use existing native login without changing
-standalone client preferences. Vendor session history remains separate from the
-app-visible message and effect ledger.
+Ordinary vendor CLIs receive app policy/model/effort and a private MCP connection
+with all public tools. Generic coding tools are disabled and ambient API-key
+variables removed for app invocations; standalone preferences remain untouched.
+The app saves visible text/status and a session ID/cursor, not full native tool
+history or delivery acknowledgements. Same-native resume uses that ID; it does
+not require exhaustive app observations and never silently resets or replays.
+Completed per-turn handoffs supply applicable history as inert records through
+CLI input. Incomplete/ambiguous foreign history or incompatible API state refuses
+with `session_unavailable`; a missing vendor session is not replaced.
 
-Same-native continuation resumes the saved session. Missing/uncertain results,
-late effects or interrupted writes not known to have reached the vendor can
-refuse continuation with `session_unavailable`; actions are never replayed.
-A missing vendor session is not replaced. Foreign history is supplied as inert
-ordered records through supported CLI input, only when saved public history,
-original clocks and outcomes establish sufficient coverage. Partial, unknown
-or incompatible state refuses the handoff. App input delivery and local records
-do not establish exhaustive vendor history or provider consumption.
-
-Missing executables report `runtime_not_installed`; recognized native login and
-model refusals report `runtime_not_logged_in` and `model_or_effort_rejected`.
-Other launch, transport or cleanup failures report `runtime_failed`.
+Missing executables report `runtime_not_installed`; recognized login/model
+refusals report `runtime_not_logged_in`/`model_or_effort_rejected`. Other launch,
+transport or cleanup failures report `runtime_failed`. Local records do not prove
+provider consumption or a complete vendor transcript.
 
 #### Events and settlement
 
-The turn stream delivers task progress, human sign-in readiness and final results
-without polling. Sign-in prompts go to the person, never model context; the
-model receives final task data or terminal failure. Closing the stream before
-settlement interrupts the turn. Stop accepted before the outcome is decided
-cancels it, saves no reply and prevents late revival; afterward Stop returns
-`not_running`. Pending effects retain their actual or uncertain outcomes.
-
-Cleanup stops owned work and drains native output and local tool results before
-settlement. The event drain waits up to five seconds for previously admitted
-connections; missing results become lost/cancelled, never permission to replay.
-Native MCP call/idle limits are 64,800 seconds, not a whole-turn deadline;
-providers retain shorter limits, including the 600-second human-login window.
+Task progress/sign-in readiness streams to the person, never model context;
+the model receives final results or terminal errors. Lost streams interrupt.
+Accepted Stop cancels with no saved reply or late revival; after settlement it
+returns `not_running`. Owned API calls retain typed outcomes and uncertainty.
+Native cleanup gives the ordinary MCP process up to 35 seconds only while owned
+processes/output remain; clean stops finish promptly. It does not certify durable
+native effects or late vendor delivery. Never replay an uncertain action.
+Providers keep their own deadlines, including the 600-second human-login window.
 
 ## Where the transcript is saved
 
@@ -283,17 +265,15 @@ The server saves each conversation under its storage folder, shown in the
     chat-id/       one folder per chat, named by its id
       meta.json    current runtime/model/effort, per-backend native state/cursors,
                    and dismissed turns
-      turns.jsonl  messages, per-turn settings/outcomes, calls/results, usage,
-                   public history and local execution evidence
+      turns.jsonl  visible messages/status/settings; owned API calls/results/usage
   turns/           private per-turn launch configuration
 ```
 
-Only completed turns save a reply. Failed, interrupted and cancelled turns keep
-the user's message, outcome and tool-effect evidence; absence of a reply does not
-make an action safe to repeat. The ledger retains full skill results, ordered
-calls/results and original settings/clocks. Native clients retain their own
-session history; this local copy is not a complete vendor transcript. Legacy
-private records are preserved but do not automatically qualify for handoff.
+Only completed turns save a reply. Failed/cancelled turns retain the message and
+status; native partial text may be kept locally. Owned API records also retain
+full skill results and typed outcomes. Missing replies never authorize replay.
+Native full history stays with the vendor; legacy records are not automatically
+eligible for foreign handoff.
 
 The folder and files are readable only by you. Chat text is stored there in plain
 form, so treat it as private. The app stores its own transcripts locally and adds

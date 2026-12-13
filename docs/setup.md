@@ -65,28 +65,25 @@ verifies Google API access and configuration.
 
 ## Connect your assistant
 
-The [repository app guide](../packages/agent/README.md) covers starting the local
-app with OpenAI or Anthropic APIs, or a logged-in Codex or Claude Code runtime.
-API runtimes need a separately [enrolled provider key](../packages/agent/README.md#api-key-enrollment).
-See [tool visibility by mode](../packages/domain_api/README.md#tool-visibility-by-mode)
-for native startup definitions and owned API skill discovery.
+`npm run setup` installs/prepares the repository; it does not register vendor
+clients. The [app guide](../packages/agent/README.md) covers native login and
+[API key enrollment](../packages/agent/README.md#api-key-enrollment). The app
+configures its private MCP connection per turn, independently of standalone setup.
 
-For standalone Codex and Claude Code, `npm run setup` also registers this
-checkout's `bin/pa-tools` server with installed clients. Codex uses the trusted
-project's `.codex/config.toml`; Claude Code uses local project registration,
-shared with its desktop Code tab. This does not configure the consumer Claude
-Chat tab or change project trust, login or native tool permissions.
+For an unconfigured standalone client, connect once from this repository's folder
+using its normal vendor command; replace the absolute checkout path:
 
-Native clients can defer tool listing or ask permission to run a tool. Setup
-leaves matching registrations unchanged and conflicting entries
-untouched. A missing optional client is skipped; an installed client's unresolved
-registration makes setup fail after its independent stages finish. Follow the
-printed guidance to resolve a conflict.
+```bash
+claude mcp add --scope local --transport stdio pa -- /absolute/checkout/bin/pa-tools
+codex mcp add pa -- /absolute/checkout/bin/pa-tools
+```
 
-For another Codex or Claude MCP host, follow
-[task-tool host setup](../packages/domain_api/README.md#hosts-events-and-private-evidence)
-to register `bin/pa-tools` with that host. Use the registered task tools for
-ordinary assistant requests.
+[Claude local scope](https://code.claude.com/docs/en/mcp#local-scope) is private to
+this project; [Codex's default](https://learn.chatgpt.com/docs/extend/mcp) is user
+scope, not an equivalent project registration. Leave existing connections,
+accounts and settings untouched; do not remove/re-add or migrate them.
+This covers coding clients, not the consumer Claude Chat tab. Native tools are
+available from startup; see [visibility](../packages/domain_api/README.md#tool-visibility-by-mode).
 
 ## Verify and maintain the device
 

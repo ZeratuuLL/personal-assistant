@@ -86,15 +86,11 @@ registered explicitly, without arbitrary namespace-prefix stripping.
 
 ## Hosts, events and private evidence
 
-Claude, Codex and owned API loops share the invocation registry and dispatcher.
-Adapters translate structured calls/results, not task implementations. Incomplete
-arguments do not execute. The app alone loads
-[assistant-mode instructions](../agent/assistant-mode.md).
-
-Normal [setup](../../docs/setup.md#connect-your-assistant) registers `bin/pa-tools`
-with installed standalone clients. Other MCP hosts register it as a local stdio
-server through their supported configuration. Keep host call limits long enough
-for the registered operations and human-login window.
+Native MCP and owned API loops share validation and dispatch; adapters translate
+calls/results, not task implementations. The app loads
+[assistant-mode instructions](../agent/assistant-mode.md). Follow
+[one-time host setup](../../docs/setup.md#connect-your-assistant) for standalone
+clients; the app's private per-turn connection is independent.
 
 ### Tool visibility by mode
 
@@ -117,12 +113,9 @@ the full authored text as a correlated result without appended instructions.
 The app bootstrap supplies skill names/descriptions. Provider adapters preserve
 structured call/result correlation; private dispatcher helpers are not tools.
 
-App-native MCP calls use a private invocation channel. Supplied vendor call IDs
-are retained; otherwise the app allocates a local request ID. Never infer identity
-from arguments. These IDs support duplicate detection, cancellation and durable
-local effects, not proof of model consumption or vendor history. See
-[native runtime boundaries](../agent/README.md#native-runtime-boundaries) for
-continuation limits and [product scope](../../docs/product.md) for ownership.
+The vendor CLI owns native MCP correlation and full tool/session history.
+The app keeps a visible copy, not native execution acknowledgements. Owned API
+loops retain complete typed calls/results. See [continuation limits](../agent/README.md#native-runtime-boundaries).
 
 ### Legacy completed-text decoder
 

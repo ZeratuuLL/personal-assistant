@@ -22,16 +22,12 @@ A real connection conflict still makes setup fail, with the connection unresolve
 On macOS, normal setup also checks an enrolled Maps key and may request native
 consent for the current runtime; [Maps setup](route-planning.md#setup) owns that flow.
 
-The agent's OpenAI and Anthropic API keys use separate secure-store records,
-independent of native Codex/Claude Code logins and conversation folders. Follow
-[API key enrollment](../packages/agent/README.md#api-key-enrollment) to enroll or
-check saved status. No API key, native credential store or authenticated browser
-profile is copied into a worktree or between devices.
-
-The agent stores its visible conversation, vendor session IDs, API continuation
-state and tool-effect evidence privately. Native CLI history and credentials
-remain vendor-owned. See the [agent storage layout](../packages/agent/README.md#where-the-transcript-is-saved)
-and [continuation limits](../packages/agent/README.md#native-runtime-boundaries).
+Agent API keys use separate secure-store records; see
+[enrollment](../packages/agent/README.md#api-key-enrollment). Native credentials
+and full session/tool history remain vendor-owned. The app privately stores
+native visible text/status/SID/cursors and owned API typed history/continuation;
+see [storage](../packages/agent/README.md#where-the-transcript-is-saved).
+No keys or authenticated profiles are copied into worktrees or between devices.
 
 Old inactive browser profiles may remain in a worktree. What matters is that
 current tools use the device store and do not silently fall back to those copies.
