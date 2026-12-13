@@ -91,13 +91,6 @@ class CodexSealedReceiptTests(unittest.TestCase):
         for private in ('admission_seal','execution_id','codex_request_admission'):
             self.assertNotIn(private,json.dumps(body))
 
-    def test_separate_consumer_gets_exact_not_started_once(self):
-        # Reuse the existing unchanged production-gateway consumer oracle with
-        # only its producer upgraded to create an actual admission receipt.
-        self.case.seed=self.seed
-        self.case.test_separate_consumer_receives_not_started_once_through_production_gateway()
-        self.registry.begin.assert_not_called()
-
     def test_invalid_receipts_and_seals_never_append(self):
         for defect in ('version','changed','duplicate','orphan','mismatch','seal','recovered'):
             with self.subTest(defect=defect):

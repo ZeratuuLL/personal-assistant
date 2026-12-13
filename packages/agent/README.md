@@ -287,8 +287,10 @@ The registered `claude-code-local` and `codex-local` runtimes delegate to the
 ordinary installed vendor CLIs. Those clients own their model loops, provider
 HTTP requests, logins and session stores. The active paths do not create an app
 plugin, authentication proxy or model gateway, redirect the provider base URL,
-or substitute an SDK runtime. Retained interception modules are not registered
-runtime choices.
+or substitute an SDK runtime. Obsolete HTTP gateway, plugin, controller and proxy
+implementations have been removed. Legacy capture, journal and protocol
+compatibility helpers and older runner descriptor/service branches remain; they
+are not an active vendor HTTP path.
 
 The app supplies assistant policy, the selected model and effort, and its sole
 MCP task server through per-invocation CLI options. Claude Code uses a custom

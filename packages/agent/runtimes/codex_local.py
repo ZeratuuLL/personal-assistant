@@ -155,28 +155,6 @@ class CodexLocal:
         return CodexCatalog()
 
 
-class CodexBridge(CodexLocal):
-    """Private descriptor for the guarded app-server bridge; not registered."""
-    provider = 'openai'
-    history_wire_format = 'openai-native-v1'
-
-    def __init__(self, *, routes=None):
-        self._routes = None if routes is None else dict(routes)
-
-    def launch(self, model: str, effort: str, native: dict, context: TurnContext) -> Launch:
-        if context.native_services is None:
-            raise NativeHistoryUnavailable()
-        from .codex_app_server import CodexAppServer, PRODUCTION_ROUTES
-        controller = CodexAppServer(context, routes=PRODUCTION_ROUTES if self._routes is None else self._routes,
-                                    model=model, effort=effort, policy=assistant_mode.text_with_skills(),
-                                    context_update=assistant_mode.context_update())
-        try:
-            command = controller.command(self.executable)
-            return Launch(command[4:], controller.environment(), command_prefix=tuple(command[:3]),
-                          close=controller.close, drive=controller.drive)
-        except BaseException:
-            controller.close()
-            raise
 
 
 class CodexCatalog:

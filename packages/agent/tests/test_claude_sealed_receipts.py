@@ -82,10 +82,6 @@ class ClaudeSealedReceiptTests(unittest.TestCase):
         self.assertEqual([r['seq'] for r in records[-1]['evidence']['private_segments']],sources)
         self.assertEqual(case.snapshot().source_private_segments,[r for r in case.before if r['type']=='private_segment'])
 
-    def test_separate_consumer_receives_not_started_once_with_original_thinking(self):
-        self.case.seed=self.seed
-        self.case.test_separate_consumer_receives_not_started_once_through_production_gateway()
-
     def test_changed_receipt_response_manifest_or_shape_refuses_without_append(self):
         for defect in ('version','prefix','original_user','uuid','account','typed','tagged','duplicate','orphan',
                        'source_order','required','compatible','complete','manifest'):
