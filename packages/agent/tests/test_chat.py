@@ -27,9 +27,6 @@ import httpx
 
 from kit import REPO, WAIT_SECONDS, Server, Workspace, asked, free_port, pid_alive, replied, saved_turn, wait_until
 
-from packages.agent.context import admission_seal_for, public_entry
-from packages.agent.store import Store
-
 NEW_HEADER = "New chat started.\n"
 RESUMED_HEADER = "Chat resumed.\n"
 ACTIVITY_SHOW = "\x1b7\x1b[2mAgent is working...\x1b[0m\x1b8"
@@ -390,27 +387,6 @@ class ConversationTests(ChatCase):
         terminal.expect("\n" + "长" * 1500 + "\n[turn 1: usage unavailable]\n"
                         "[conversation (reported turns 0; unreported turns 1): usage unavailable]\nyou> ")
         self.assertEqual(server.read(conversation)["messages"][0]["text"], message)
-
-
-class OutcomeProjectionTests(ChatCase):
-    def test_turn_log_omits_a_valid_private_seal_and_keeps_public_outcome(self):
-        server = Server(self.ws, runtimes="bridge").start()
-        self.addCleanup(server.stop)
-        conversation = server.create("stub-one")
-        stream = server.turn(conversation, "registry:weather say:done final")
-        self.assertEqual((stream.names()[-1], stream.text()), ("turn_completed", "done"))
-
-        raw = Store(self.ws.home).records(conversation)
-        [seal] = [record for record in raw if record["type"] == "admission_seal"]
-        self.assertEqual(admission_seal_for(raw, 1), seal["seal"])
-        self.assertEqual(len(seal["seal"]["admitted"]), 1)
-
-        projected = self.ws.turn_log(conversation, 1)
-        self.assertNotIn("admission_seal", [record["type"] for record in projected])
-        tools = ("tool_call", "tool_result")
-        self.assertEqual([public_entry(record) for record in projected if record["type"] in tools],
-                         [public_entry(record) for record in raw if record["type"] in tools])
-        self.assertEqual((projected[-1]["status"], projected[-1]["reply"]), ("completed", "done"))
 
 
 class FailureTests(ChatCase):

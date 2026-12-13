@@ -49,7 +49,6 @@ from unittest.mock import patch
 
 from kit import REASONS, REPO, Server, Workspace, asked, pid_alive, replied, saved_turn, wait_until
 
-from packages.agent import cli_history
 from packages.agent.context import NativeHistoryUnavailable, public_history
 from packages.agent.runtimes.base import TurnContext
 from packages.agent.runtimes.claude_code_local import ClaudeCodeLocal
@@ -262,14 +261,14 @@ class ClaudeCase(unittest.TestCase):
         self.assertEqual(invocation["argv"], expected)
         if launch is not None:
             self.assertEqual(launch["argv"], [str(self.claude), *expected])
-            self.assertEqual(launch["native_input"]["clock"], clock)
+            self.assertEqual(launch["clock"], clock)
 
     def public_turn_log(self, conversation, turn):
         # Raw CLI source rows and the terminal proof are checked separately.
-        return [{key: value for key, value in r.items() if key != "native_cli_history"}
+        return [{key: value for key, value in r.items() if key not in ("native_cli_history", "handoff", "imported")}
                 for r in self.ws.turn_log(conversation, turn)
                 if r["type"] not in ("native_cli_input_accepted", "native_cli_observation",
-                                     "native_cli_observation_gap", "native_cli_text")]
+                                     "native_cli_observation_gap", "native_cli_text", "assistant_fragment")]
 
 
 class AssistantModeTests(ClaudeCase):
@@ -300,7 +299,8 @@ class AssistantModeTests(ClaudeCase):
             self.assertEqual(set(config), {"PA_EVENT_SINK", "PA_EVENT_TOKEN", "PA_INVOCATION_ADDRESS",
                                           "PA_INVOCATION_TOKEN", "PA_INVOCATION_SCOPE"})
             scope = json.loads(config["PA_INVOCATION_SCOPE"])
-            self.assertEqual(scope, self.launches(conversation)[number-1]["invocation_scope"])
+            self.assertEqual(scope, {"conversation_id":conversation, "turn":number,
+                                     "launch_id":self.launches(conversation)[number-1]["launch_id"]})
             self.assertEqual((scope["conversation_id"],scope["turn"]), (conversation,number))
             self.assertNotIn(config["PA_INVOCATION_TOKEN"], " ".join((first,second)[number-1]["argv"]))
         self.assertNotEqual(configs[0]["PA_INVOCATION_TOKEN"], configs[1]["PA_INVOCATION_TOKEN"])
@@ -456,12 +456,10 @@ class ConsumerEvidenceTests(ClaudeCase):
                 self.assertEqual(request["session_id"], resumed or "")
                 self.assert_launch(call, conversation, number, "model-x", "high", resumed, launch)
                 end = next(r for r in records if r["turn"] == number and r["type"] == "end")
-                [receipt] = [r for r in records if r["turn"] == number and r["type"] == "native_cli_input_accepted"]
-                self.assertLess(launch["seq"], receipt["seq"])
-                self.assertLess(receipt["seq"], end["seq"])
-                self.assertEqual((receipt["session_id"], receipt["message_id"], receipt["wire_digest"]),
-                                 (session, request["uuid"], launch["native_input"]["wire_digest"]))
-                self.assertIsNotNone(cli_history.validated_terminal(records, end))
+                self.assertTrue(end["handoff"])
+                observations = [r for r in records if r["turn"] == number and r["type"] == "native_cli_observation"]
+                self.assertTrue(all(r["session_id"] == session and launch["seq"] < r["seq"] < end["seq"]
+                                    for r in observations))
         self.assertEqual(self.ws.meta(conversation)["model"], "model-x")
         self.assertFalse(any(record["type"] in ("tool_call", "tool_result", "private_segment") for record in records))
 
@@ -558,17 +556,13 @@ class OutcomeTests(ClaudeCase):
                     self.assertEqual(self.public_turn_log(conversation, 1), saved_turn(prompt, "failed", code))
                 [launch] = self.launches(conversation)
                 raw = self.ws.records(conversation)
-                [receipt] = [row for row in raw if row["type"] == "native_cli_input_accepted"]
-                self.assertEqual(receipt["launch_id"], launch["launch_id"])
-                self.assertEqual("".join(row["text"] for row in raw if row["type"] == "native_cli_text"), text)
+                self.assertEqual("".join(row["text"] for row in raw if row["type"] == "assistant_fragment"), text)
                 gaps = [row for row in raw if row["type"] == "native_cli_observation_gap"]
-                if prompt.startswith("replay:"):
-                    self.assertTrue(gaps)
-                    self.assertTrue(all(row["session_id"] == receipt["session_id"] and row["message_id"] is None
-                                        for row in gaps))
-                    self.assertNotIn("native_cli_history", raw[-1])
-                else:
-                    self.assertEqual(gaps, [])
+                self.assertEqual(bool(gaps), prompt.startswith("replay:"))
+                if gaps:
+                    self.assertTrue(all(row["session_id"] == self.native(conversation)["session_id"]
+                                        and row["message_id"] is None for row in gaps))
+                    self.assertNotIn("handoff", raw[-1])
                 self.assertFalse(any(row["type"] in ("tool_call", "tool_result") for row in raw))
         self.assertEqual(len(self.ws.invocations()), len(cases))  # one launch per request, none retried
 

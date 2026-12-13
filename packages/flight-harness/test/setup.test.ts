@@ -367,23 +367,31 @@ test('ordinary checkout keeps its current project key without invoking Git',t=>{
   assert.equal(f.calls().some(call=>call[0]==='git'||call[1]==='mcp'),false);
 });
 
+function refusedRegistration(f:ReturnType<typeof setupFixture>, files:string[], message:RegExp){
+  const before=files.map(file=>fs.readFileSync(file,'utf8')), result=f.run();
+  assert.equal(result.status,1,result.stdout+result.stderr);
+  assert.match(result.stdout,message);
+  assert.deepEqual(files.map(file=>fs.readFileSync(file,'utf8')),before);
+  assert.equal(f.calls().some(call=>call[0]==='claude'&&call[1]==='mcp'),false);
+  assert.doesNotMatch(result.stdout+result.stderr,/SYNTHETIC_PRIVATE|SYNTHETIC_INVALID/);
+  const log=result.stdout.match(/Setup log: (.+)/)?.[1];assert.ok(log);
+  assert.doesNotMatch(fs.readFileSync(log,'utf8'),/SYNTHETIC_PRIVATE|SYNTHETIC_INVALID/);
+  return result;
+}
+
 test('linked worktree refuses conflicts in either local project key and preserves every entry',t=>{
   for(const conflict of ['main','current']){
     const f=linkedSetupFixture(t), value=JSON.parse(fs.readFileSync(f.config,'utf8'));
     const key=conflict==='main'?f.main:f.root;
     value.projects[key]={mcpServers:{pa:{command:'SYNTHETIC_PRIVATE_COMMAND',env:{TOKEN:'SYNTHETIC_PRIVATE_TOKEN'}}}};
-    const before=JSON.stringify(value);fs.writeFileSync(f.config,before);
-    const result=f.run();assert.equal(result.status,1,result.stdout+result.stderr);
-    assert.match(result.stdout,/Claude Code: different pa entry left untouched/);
-    assert.equal(fs.readFileSync(f.config,'utf8'),before);
-    assert.equal(f.calls().some(call=>call[0]==='claude'&&call[1]==='mcp'),false);
-    assert.doesNotMatch(result.stdout+result.stderr,/SYNTHETIC_PRIVATE/);
+    fs.writeFileSync(f.config,JSON.stringify(value));
+    refusedRegistration(f,[f.config],/Claude Code: different pa entry left untouched/);
   }
 });
 
 test('unverified linked metadata refuses registration without guessing a project or exposing Git output',t=>{
   for(const defect of ['malformed','failed','wrong-root','submodule','backlink','missing-git']){
-    const f=linkedSetupFixture(t), before=fs.readFileSync(f.config,'utf8');
+    const f=linkedSetupFixture(t);
     if(defect==='malformed')fs.writeFileSync(f.outputFile,'SYNTHETIC_PRIVATE_GIT_OUTPUT\n');
     if(defect==='failed')fs.appendFileSync(path.join(f.root,'fake-bin/git'),'process.exitCode=1;');
     if(defect==='wrong-root')fs.writeFileSync(f.outputFile,[f.gitDir,f.common,f.main].join('\n'));
@@ -393,27 +401,18 @@ test('unverified linked metadata refuses registration without guessing a project
     }
     if(defect==='backlink')fs.writeFileSync(path.join(f.gitDir,'gitdir'),path.join(f.main,'.git'));
     if(defect==='missing-git')fs.unlinkSync(path.join(f.root,'fake-bin/git'));
-    const result=f.run();assert.equal(result.status,1,result.stdout+result.stderr);
-    assert.match(result.stdout,/Claude Code: task-tool registration could not be confirmed/);
-    assert.equal(fs.readFileSync(f.config,'utf8'),before);
-    assert.equal(f.calls().some(call=>call[0]==='claude'&&call[1]==='mcp'),false);
-    assert.doesNotMatch(result.stdout+result.stderr,/SYNTHETIC_PRIVATE/);
-    const log=result.stdout.match(/Setup log: (.+)/)?.[1];assert.ok(log);
-    assert.doesNotMatch(fs.readFileSync(log,'utf8'),/SYNTHETIC_PRIVATE/);
+    refusedRegistration(f,[f.config],/Claude Code: task-tool registration could not be confirmed/);
   }
 });
 
 test('linked metadata deadline terminates the owned Git child and never attempts registration',t=>{
-  const f=linkedSetupFixture(t), before=fs.readFileSync(f.config,'utf8');
+  const f=linkedSetupFixture(t);
   const pidFile=path.join(f.root,'git-pid');
   fs.writeFileSync(path.join(f.root,'fake-bin/git'),'#!/usr/bin/env node\n'+
     `import fs from 'node:fs';fs.writeFileSync(${JSON.stringify(pidFile)},String(process.pid));setInterval(()=>{},1000);`,{mode:0o700});
-  const started=Date.now(), result=f.run();
-  assert.equal(result.status,1,result.stdout+result.stderr);
+  const started=Date.now();
+  refusedRegistration(f,[f.config],/Claude Code: task-tool registration could not be confirmed/);
   assert.ok(Date.now()-started<15_000,'metadata command must not hang setup');
-  assert.match(result.stdout,/Claude Code: task-tool registration could not be confirmed/);
-  assert.equal(fs.readFileSync(f.config,'utf8'),before);
-  assert.equal(f.calls().some(call=>call[0]==='claude'&&call[1]==='mcp'),false);
   const pid=Number(fs.readFileSync(pidFile,'utf8'));
   assert.throws(()=>process.kill(pid,0),{code:'ESRCH'});
 });
@@ -429,30 +428,10 @@ for(const scope of ['project','personal'] as const){
     const entry={command:'SYNTHETIC_PRIVATE_COMMAND',env:{TOKEN:'SYNTHETIC_PRIVATE_TOKEN'}};
     const claudeText=JSON.stringify(scope==='project'?{projects:{[f.root]:{mcpServers:{pa:entry}}}}:{mcpServers:{pa:entry}});
     fs.writeFileSync(claude,claudeText);
-    const result=f.run();
-    assert.equal(result.status,1,result.stderr);
-    for(const client of ['Codex','Claude Code'])assert.ok(result.stdout.includes(`${client}: different pa entry left untouched; task-tool setup is unresolved.`));
-    assert.equal(fs.readFileSync(codex,'utf8'),codexText);
-    assert.equal(fs.readFileSync(claude,'utf8'),claudeText);
-    assert.equal(f.calls().some(call=>call[0]==='claude'&&call[1]==='mcp'),false);
-    assert.doesNotMatch(result.stdout+result.stderr,/SYNTHETIC_PRIVATE/);
-    const log=result.stdout.match(/Setup log: (.+)/)?.[1];
-    assert.ok(log);
-    assert.doesNotMatch(fs.readFileSync(log,'utf8'),/SYNTHETIC_PRIVATE/);
+    const result=refusedRegistration(f,[codex,claude],/different pa entry left untouched/);
+    assert.equal((result.stdout.match(/different pa entry left untouched/g)??[]).length,2);
   });
 }
-
-test('setup leaves invalid config untouched and reports unresolved registration',t=>{
-  const f=setupFixture(t,{platform:'linux',registration:'empty'});
-  const files=[path.join(f.root,'.codex/config.toml'),path.join(f.home,'.claude.json')];
-  for(const file of files)fs.writeFileSync(file,'SYNTHETIC_INVALID_CONFIG');
-  const result=f.run();
-  assert.equal(result.status,1);
-  assert.equal((result.stdout.match(/registration could not be confirmed/g)??[]).length,2);
-  for(const file of files)assert.equal(fs.readFileSync(file,'utf8'),'SYNTHETIC_INVALID_CONFIG');
-  assert.doesNotMatch(result.stdout+result.stderr,/SYNTHETIC_INVALID_CONFIG/);
-  assert.equal(f.calls().some(call=>call[0]==='claude'&&call[1]==='mcp'),false);
-});
 
 test('missing optional clients are reported without failing default setup or installing clients',t=>{
   const f=setupFixture(t,{platform:'linux',registration:'missing'});
@@ -481,20 +460,18 @@ test('registration command failures stay private and do not prevent the retained
 });
 
 test('malformed configuration sections and symlinked configs are left untouched',t=>{
-  for(const kind of ['section','symlink']){
+  for(const kind of ['section','symlink','syntax']){
     const f=setupFixture(t,{platform:'linux',registration:'empty'});
     const codex=path.join(f.root,'.codex/config.toml'),claude=path.join(f.home,'.claude.json');
-    const original=kind==='section'?['mcp_servers = []\n','{"mcpServers":[]}']:['# preserved\n','{}'];
+    const original=kind==='section'?['mcp_servers = []\n','{"mcpServers":[]}']:
+      kind==='syntax'?['SYNTHETIC_INVALID_CONFIG','SYNTHETIC_INVALID_CONFIG']:['# preserved\n','{}'];
     for(const [index,file] of [codex,claude].entries()){
       if(kind==='symlink'){
         fs.writeFileSync(file+'.target',original[index]!);
         fs.symlinkSync(file+'.target',file);
       }else fs.writeFileSync(file,original[index]!);
     }
-    const result=f.run();
-    assert.equal(result.status,1,result.stderr);
+    const result=refusedRegistration(f,[codex,claude],/registration could not be confirmed/);
     assert.equal((result.stdout.match(/registration could not be confirmed/g)??[]).length,2);
-    for(const [index,file] of [codex,claude].entries())assert.equal(fs.readFileSync(file,'utf8'),original[index]);
-    assert.equal(f.calls().some(call=>call[0]==='claude'&&call[1]==='mcp'),false);
   }
 });
