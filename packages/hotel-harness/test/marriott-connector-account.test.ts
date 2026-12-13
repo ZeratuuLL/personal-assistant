@@ -36,7 +36,10 @@ function outstandingWait(t: import('node:test').TestContext): () => never {
 const home = () => ({html: '<main><h1>Marriott Bonvoy</h1></main>'});
 const driver = () => new MarriottAccountDriver(fastTiming);
 const reads = (calls: {method: string; params: unknown}[]) => calls.filter(call => call.method === 'fetch.read').map(call => (call.params as {endpoint: string}).endpoint);
-const rejects = (promise: Promise<unknown>, code: string) => assert.rejects(promise, (error: unknown) => (error instanceof HotelError || error instanceof ConnectorError) && error.code === code);
+/** Diagnostic only: the closed code and step of an unexpected rejection. */
+const closed = (error: unknown) => `code=${String((error as {code?: unknown})?.code)} step=${String((error as {step?: unknown})?.step)}`;
+const rejects = (promise: Promise<unknown>, code: string) => assert.rejects(promise, (error: unknown) => (error instanceof HotelError || error instanceof ConnectorError) && error.code === code
+    || assert.fail(`expected ${code}; got ${closed(error)}`));
 /** Every private byte of the Marriott profile directory (route, legacy binding/markers, attempt record). */
 const privateState = (f: {directory: string}) => Object.fromEntries(fs.readdirSync(f.directory).filter(name => !name.startsWith('.locks')).sort().map(name => [name, fs.statSync(path.join(f.directory, name)).isFile() ? fs.readFileSync(path.join(f.directory, name), 'utf8') : 'dir']));
 const attempt = (f: {directory: string; profile: string}) => authAttemptState.readAuthAttempt(f.directory, 'marriott', f.profile);
@@ -478,7 +481,8 @@ test('a login sign-in tab redirected during presentation with a negative proof e
         f.site.onHuman = () => { late(); void f.site.load(loginTab(f.site)!, accountLanding); };
         const dispatch = f.site.dispatch.bind(f.site);
         f.site.dispatch = async (method, params) => { const result = await dispatch(method, params); if (method === 'human.wait') await new Promise(resolve => setTimeout(resolve, 20)); return result; };
-        await assert.rejects(connectWith(f, c.credentials), (error: unknown) => error instanceof HotelError && error.code === 'LOGIN_TIMEOUT');
+        await assert.rejects(connectWith(f, c.credentials), (error: unknown) => error instanceof HotelError && error.code === 'LOGIN_TIMEOUT'
+            || assert.fail(`expected LOGIN_TIMEOUT; got ${closed(error)}`));
         assert.equal(humanWaits(f.site.calls), 1); assert.equal(c.seen.invokes, 1);
         assert.ok(attempt(f), 'the reserved attempt survives');
     });

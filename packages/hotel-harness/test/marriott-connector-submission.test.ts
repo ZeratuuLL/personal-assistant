@@ -9,7 +9,7 @@ import {HotelError} from '../src/errors.js';
 import {shortPages} from './fixtures/page-guard.js';
 import {MarriottAccountDriver} from '../src/providers/marriott/connector-account.js';
 import {marriottMethods} from '../src/providers/marriott/layers.js';
-import {fastTiming, marriottEngineFixture, member, userDetails, type Page, type Router} from './fixtures/marriott-connector.js';
+import {fastTiming, marriottEngineFixture, member, primitiveCall, userDetails, type Page, type Router} from './fixtures/marriott-connector.js';
 import {simulatedWindow} from './fixtures/connector-operation.js';
 import {humanLoginWindowMs} from '../src/connector/operation.js';
 
@@ -35,7 +35,8 @@ function routeObservers(f: Site) {
             f.site.calls.push({method, params: structuredClone(params)});
             const page = owners.get(params.observer.id);
             if (!page) throw Object.assign(new Error('unknown observer'), {code: 'stale-handle'});
-            return page.fixture.execute(method as never, params as never);
+            // Under the current call's own budget, as the connector runs the observer command.
+            return primitiveCall(page.fixture, method, params);
         }
         const result = await dispatch(method, params);
         if (method === 'network.observe') owners.set((result as {observer: {id: string}}).observer.id, f.site.open().find(page => page.document?.id === params.document.id)!);
@@ -260,7 +261,8 @@ test('N4 rejection and challenge: the notice settles the observation; no replay,
         });
         // The notice fails the saved layer; the check enters the one human phase, which ends at the window's
         // actual end: never a session, never a credential verdict.
-        await assert.rejects(r.result, (error: unknown) => error instanceof HotelError && error.code === 'LOGIN_TIMEOUT');
+        await assert.rejects(r.result, (error: unknown) => error instanceof HotelError && error.code === 'LOGIN_TIMEOUT'
+            || assert.fail(`expected LOGIN_TIMEOUT; got code=${String((error as {code?: unknown})?.code)} step=${String((error as {step?: unknown})?.step)}`));
         assert.equal(r.seen.invokes, 1, 'exactly one submission, never replayed');
         const calls = f.site.calls.map(call => call.method), wait = calls.indexOf('human.wait');
         assert.equal(calls.filter(method => method === 'human.wait').length, 1, 'one bounded human wait');

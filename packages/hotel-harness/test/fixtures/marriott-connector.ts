@@ -1,3 +1,4 @@
+import {AsyncLocalStorage} from 'node:async_hooks';
 import type {TestContext} from 'node:test';
 import {JSDOM, VirtualConsole} from 'jsdom';
 import type {Handle, Method, Params} from '../../../browser-extension/src/hotel/connector/contract.js';
@@ -22,6 +23,16 @@ export interface FakeTab {handle: Handle & {kind: 'tab'}; page: Page | null; his
 export interface SitePage {html: string; setup?: (page: Page, site: FakeMarriottSite) => void}
 export type Router = (href: string, site: FakeMarriottSite) => SitePage | {redirect: string};
 export interface Json {status: number; body: unknown}
+/** The budget the connector client gave the current call: its reference deadline and its own timeout. */
+export interface CallBudget {deadline: number; timeoutMs?: number}
+/** Carries the current call's budget through every dispatch, including tests' wrapped dispatches. */
+const callBudget = new AsyncLocalStorage<CallBudget>();
+/** One primitive command, as the connector runs it, under the current call's own budget (its reference
+ * deadline and its own timeout); outside a client call, the page fixture's own creation budget. */
+export function primitiveCall(fx: Fixture, method: Method, params: unknown, extra: Partial<Fixture['context']> = {}): Promise<any> {
+    const budget = callBudget.getStore(), context = {...fx.context, ...extra, ...(budget ? {deadline: budget.deadline} : {})};
+    return fx.primitive.execute({...fx.command(method as never, params as never, budget?.timeoutMs), deadline: context.deadline}, context) as Promise<any>;
+}
 
 export class FakeMarriottSite {
     readonly tabs = new Map<string, FakeTab>();
@@ -107,8 +118,8 @@ export class FakeMarriottSite {
         if (method === 'private.release') {
             // As the runtime does: the primitives holding the result release it with its stored policy.
             for (const page of this.pages) {
-                const fx = page.fixture, context = {...fx.context, releaseCaptures: (ids: readonly string[]) => { for (const id of ids) fx.captures.delete(id); }};
-                try { return await fx.primitive.execute(fx.command('private.release', params), context); }
+                const fx = page.fixture;
+                try { return await primitiveCall(fx, 'private.release', params, {releaseCaptures: (ids: readonly string[]) => { for (const id of ids) fx.captures.delete(id); }}); }
                 catch (error) { if ((error as {code?: string}).code !== 'ownership-mismatch') throw error; }
             }
             throw Object.assign(new Error('unknown result'), {code: 'stale-handle'});
@@ -116,7 +127,7 @@ export class FakeMarriottSite {
         if ((method === 'network.read' || method === 'network.stop') && params.observer) {
             // As the runtime does: the primitives holding the observer answer for it.
             for (const page of this.pages) {
-                try { return await page.fixture.execute(method as never, params as never); }
+                try { return await primitiveCall(page.fixture, method, params); }
                 catch (error) { if ((error as {code?: string}).code !== 'ownership-mismatch' && (error as {code?: string}).code !== 'stale-handle') throw error; }
             }
             throw Object.assign(new Error('unknown observer'), {code: 'stale-handle'});
@@ -126,7 +137,7 @@ export class FakeMarriottSite {
         // As the connector's exact-document check: a document its tab has left is refused.
         if (page.tab.page !== page) throw Object.assign(new Error('departed document'), {code: 'document-changed'});
         if (page.tab.loading) throw Object.assign(new Error('departing document'), {code: page.tab.loading.reads++ ? 'internal-error' : 'document-changed'});
-        return page.fixture.execute(method as never, (params.tab ? {...params, tab: page.fixture.tab} : params) as never);
+        return primitiveCall(page.fixture, method, params.tab ? {...params, tab: page.fixture.tab} : params);
     }
     open(): Page[] { return this.pages; }
     closeAll(): void { for (const page of this.pages) page.fixture.close(); }
@@ -148,8 +159,10 @@ export async function marriottEngineFixture(t: TestContext, router: Router) {
         let deadline = 0;
         const client: OperationClient = {
             async open(params) { deadline = Date.now() + params.durationMs!; return {owner: {clientId: connectOptions.hello.clientId, operationId: randomHex(), epoch: local.epoch}, resumeProof: 'f'.repeat(64), deadline}; },
-            async call(_reference, method, params, options) {
-                try { await site.latency?.(method, options?.timeoutMs); return await site.dispatch(method, params) as never; }
+            async call(reference, method, params, options) {
+                // The connector receives this call's own reference deadline and timeout; so do the primitives.
+                const budget: CallBudget = {deadline: reference.deadline, ...(options?.timeoutMs === undefined ? {} : {timeoutMs: options.timeoutMs})};
+                try { await site.latency?.(method, options?.timeoutMs); return await callBudget.run(budget, () => site.dispatch(method, params)) as never; }
                 catch (error) { throw error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? new ConnectorError(error.code as never, (error as {diagnostic?: unknown}).diagnostic) : error; }
             },
             async cancel() { return {cancelled: true, effects: 'unknown', cleanup: 'complete'}; },
