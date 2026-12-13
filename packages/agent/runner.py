@@ -17,6 +17,7 @@ from subprocess import TimeoutExpired
 from . import assistant_mode, procs
 from .api.usage import summarize
 from .context import NativeHistoryUnavailable, owned_clocks, public_history
+from .model_catalog import MODEL_FAMILIES
 from .runtimes.base import (RUNTIME_ERROR_CODES, AssistantMessage, Cancellation, Continuation, Final,
                             Launch, ManagedCallbacks, ManagedRequest, Native, Text, ToolCall, ToolResult,
                             TurnContext, Usage)
@@ -357,7 +358,13 @@ class Turns:
             return "failed", "runtime_not_installed"
         turn.native = dict(meta.get("native") or meta.get("native_backends", {}).get(name, {}).get("data", {}))
         turn.ordinary = name in SESSION_KEYS
+        model = meta["model"]
         if turn.ordinary:
+            family = meta.get("model_family")
+            if family is not None:
+                model = meta.get("model_identity")
+                if not isinstance(model, str) or MODEL_FAMILIES.get(model) != family:
+                    return "failed", "model_or_effort_rejected"
             if turn.native and not _valid_session(turn.native, name):
                 raise NativeHistoryUnavailable()
             if not turn.native and any(row["type"] == "launch" and row.get("runtime", meta.get("original_runtime", name)) == name
@@ -366,8 +373,8 @@ class Turns:
         turn.token = self.sink.open(turn)
         context = TurnContext(turn.conversation_id, turn.number, Path(self.cwd), self.store.root / "turns",
                               self.sink.address, turn.token, context_update=clock)
-        launch_with = (runtime.launch(meta["model"], meta["effort"], dict(turn.native), context)
-                       if hasattr(runtime, "launch") else Launch(runtime.argv(meta["model"], meta["effort"], turn.native)))
+        launch_with = (runtime.launch(model, meta["effort"], dict(turn.native), context)
+                       if hasattr(runtime, "launch") else Launch(runtime.argv(model, meta["effort"], turn.native)))
         turn.files = launch_with.files
         argv = [executable, *launch_with.argv]
         env = procs.clean_env({**os.environ, **launch_with.env, SINK_ENV: self.sink.address, TOKEN_ENV: turn.token})

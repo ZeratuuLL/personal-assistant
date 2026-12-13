@@ -43,17 +43,22 @@ def fixture(mode):
 def vendor_cli(root):
     assert not any(key.startswith("PA_INVOCATION_") for key in os.environ)
     prompt = sys.stdin.read()
-    initial = prompt in ("first question", "start fixture task")
+    initial = prompt in ("first question", "start fixture task", "first pinned question")
     if initial:
         assert "resume" not in sys.argv
     else:
         assert sys.argv[-3:] == ["resume", "saved-thread", "-"]
+    model = sys.argv[sys.argv.index("--model") + 1]
+    effective = os.environ["FIXTURE_ALIAS_TARGET"] if model == "fixture-alias" else model
     with (root / "stub/input.jsonl").open("a") as log:
-        log.write(json.dumps(prompt) + "\n")
+        log.write(json.dumps([prompt, model, effective]) + "\n")
 
     def emit(event):
         print(json.dumps(event), flush=True)
 
+    if effective == os.environ.get("FIXTURE_REJECT_MODEL"):
+        emit({"type": "turn.failed", "error": {"message": '{"error":{"code":"model_not_found"}}'}})
+        return
     emit({"type": "thread.started", "thread_id": "saved-thread"})
     stopping = prompt == "start fixture task"
     emit({"type": "item.completed", "item": {"type": "agent_message",
@@ -109,6 +114,7 @@ class NativeLifecycleTests(unittest.TestCase):
     def completion(self, stream, status="completed"):
         events = list(iter(lambda: stream.get(timeout=8), None))
         self.assertEqual(events[-1][0], "turn_" + status, events)
+        return events[-1][1]
 
     def test_new_native_turn_writes_only_current_question_after_reopen(self):
         self.completion(self.run_driver().start(self.cid, "first question"))
@@ -122,11 +128,55 @@ class NativeLifecycleTests(unittest.TestCase):
         self.store = Store(self.ws.home)
         self.completion(self.run_driver().start(self.cid, "current question only"))
         sent = list(map(json.loads, (self.ws.stub_dir / "input.jsonl").read_text().splitlines()))
-        self.assertEqual(sent, ["first question", "current question only"])
+        self.assertEqual(sent, [["first question", "fixture", "fixture"],
+                                ["current question only", "fixture", "fixture"]])
         self.assertTrue(self.ws.saved(self.cid)[1].startswith(prefix))
         saved = self.store.meta(self.cid)
         self.assertEqual(saved["native"], {"thread_id": "saved-thread"})
         self.assertEqual(saved["native_backends"], meta["native_backends"])
+
+    def test_known_model_is_pinned_on_fresh_launch_and_resume_without_fallback(self):
+        pin = "gpt-6.2-sol"
+        cid = self.store.create("codex-local", "fixture-alias", "high",
+                                model_family="gpt", model_identity=pin)["id"]
+        with patch.dict(os.environ, FIXTURE_ALIAS_TARGET=pin):
+            self.completion(self.run_driver().start(cid, "first pinned question"))
+        self.store = Store(self.ws.home)
+        turns = self.run_driver()
+        with patch.dict(os.environ, FIXTURE_ALIAS_TARGET="claude-sonnet-5-5"):
+            self.completion(turns.start(cid, "continue pinned session"))
+            with patch.dict(os.environ, FIXTURE_REJECT_MODEL=pin):
+                end = self.completion(turns.start(cid, "rejected pinned model"), "failed")
+        self.assertEqual(end["error_code"], "model_or_effort_rejected")
+        sent = list(map(json.loads, (self.ws.stub_dir / "input.jsonl").read_text().splitlines()))
+        self.assertEqual(sent, [[prompt, pin, pin] for prompt in
+                                ("first pinned question", "continue pinned session", "rejected pinned model")])
+        launches = [row for row in self.store.records(cid) if row["type"] == "launch"]
+        self.assertEqual([row["model"] for row in launches], ["fixture-alias"] * 3)
+        meta = self.store.meta(cid)
+        self.assertEqual((meta["model"], meta["model_identity"], meta["native"]),
+                         ("fixture-alias", pin, {"thread_id": "saved-thread"}))
+
+    def test_invalid_known_model_pin_refuses_before_native_launch(self):
+        turns = self.run_driver()
+        for identity in (None, [], "-gpt-6.2-sol", "gpt-unverified", "claude-sonnet-5-5"):
+            with self.subTest(identity=identity):
+                meta = self.store.create("codex-local", "fixture-alias", "high",
+                                         model_family="gpt", model_identity="gpt-6.2-sol")
+                cid = meta["id"]
+                if identity is None:
+                    del meta["model_identity"]
+                else:
+                    meta["model_identity"] = identity
+                path = self.store.conversations / cid / "meta.json"
+                saved = json.dumps(meta)
+                path.write_text(saved)
+                end = self.completion(turns.start(cid, "first pinned question"), "failed")
+                self.assertEqual(end["error_code"], "model_or_effort_rejected")
+                self.assertEqual([row["type"] for row in self.store.records(cid)], ["user", "end"])
+                self.assertTrue(self.store.records(cid)[-1]["pre_launch"])
+                self.assertEqual(path.read_text(), saved)
+        self.assertFalse((self.ws.stub_dir / "input.jsonl").exists())
 
     def test_native_stop_gives_ordinary_mcp_time_to_end_its_separate_task_group(self):
         turns = self.run_driver()
