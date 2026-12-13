@@ -9,6 +9,7 @@ from pathlib import Path
 from packages.domain_api import definition, errors, results
 from packages.domain_api.execute import _Lines
 from packages.domain_api.validate import Request, validate
+from .test_dispatch import public_failure
 
 PACKAGE_DIR = Path(__file__).resolve().parents[1]
 ACCESS = PACKAGE_DIR.parent / "expedia" / "src" / "access.ts"
@@ -129,17 +130,13 @@ class ExpediaSource(unittest.TestCase):
                     # Detection and operator evidence keep the backend identifier;
                     # a public alias must not replace the harness matching key.
                     raw = {"code": code, "message": operator}
-                    self.assertEqual(errors.detect_code(tool, raw, ""), code)
                     self.assertEqual(errors.detect_code(tool, "", f"{operator}\nError code: {code}\n"), code)
                     expected = {"status": "error", "error": PUBLIC_CODES.get(code, code),
                                 "message": tool.errors[code]}
-                    public = errors.error_summary(code, tool)
+                    public = public_failure(self, tool, raw, code)
                     self.assertEqual(public, expected)
                     self.assertTrue(public["message"].strip())
                     self.assertNotEqual(public["message"], errors.UNKNOWN_MESSAGE)
-                    for private in ("keychain", "macos", "chrome", "browser", "extension", "device", "/users/"):
-                        self.assertNotIn(private, json.dumps(public).lower())
-                    self.assertEqual(raw, {"code": code, "message": operator})
                     if tool is self.hotel:
                         failure = {**raw, "step": "private-recovery-step"}
                         output = {"sections": [{"source": "expedia", "failure": failure, "parts": []}]}

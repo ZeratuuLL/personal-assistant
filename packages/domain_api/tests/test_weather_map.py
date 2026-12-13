@@ -1,11 +1,11 @@
 """The ``weather`` and ``map`` definitions: rows A1 to A4 build their commands, a bad request is
 rejected before any step, and an area endpoint says why it needs clarification."""
 import datetime
-import json
 import unittest
 
 from packages.domain_api import definition, errors, results
 from packages.domain_api.validate import Request, check_examples, validate
+from .test_dispatch import public_failure
 
 TOMORROW = (datetime.date.today() + datetime.timedelta(days=1)).isoformat()
 WEEK_AGO = (datetime.date.today() - datetime.timedelta(days=7)).isoformat()
@@ -83,17 +83,10 @@ class WeatherMapTest(unittest.TestCase):
             for schema in ("route-plan.v1", "place-info.v1"):
                 with self.subTest(code=code, schema=schema):
                     output = {"schema_version": schema, "status": code, "message": operator_message}
-                    found = errors.detect_code(loaded, output, "")
-                    self.assertEqual(found, code)  # Backend detection retains the operator status.
-                    result = errors.error_summary(found, loaded, partial=errors.partial_of(output, found, loaded))
+                    result = public_failure(self, loaded, output, code)
                     self.assertEqual(result["error"], public_code)
                     for phrase in meaning:
                         self.assertIn(phrase, result["message"])
-                    public = json.dumps(result).lower()
-                    for private in ("keychain", "macos", "device", "terminal", "npm", "docs/", "bin/", "/users/",
-                                    "--maps", "auth authorize"):
-                        self.assertNotIn(private, public)
-                    self.assertEqual(output, {"schema_version": schema, "status": code, "message": operator_message})
 
 
 if __name__ == "__main__":

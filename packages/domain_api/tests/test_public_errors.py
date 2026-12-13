@@ -3,39 +3,10 @@ import dataclasses
 import json
 
 from packages.domain_api import definition, errors, trace
-from .test_dispatch import DispatchCase, NOTE, SENTENCE, UNKNOWN
-
-BACKEND = "KEYCHAIN_FIXTURE_FAILURE"
-PUBLIC = "credential_access_error"
-OPERATOR = "macOS Keychain fixture diagnostic at /Users/synthetic/private-trace"
+from .test_dispatch import BACKEND, PUBLIC, OPERATOR, DispatchCase, SENTENCE, UNKNOWN, public_failure
 
 
 class PublicErrorsTest(DispatchCase):
-    def setUp(self):
-        super().setUp()
-        loaded = self.definitions["probe"]
-        self.definitions["probe"] = dataclasses.replace(
-            loaded, errors={**loaded.errors, BACKEND: "Saved credential access failed."},
-            public_error_codes={BACKEND: PUBLIC}, uncertain_errors=loaded.uncertain_errors | {BACKEND},
-            error_details={**loaded.error_details, BACKEND: {"LOCKED": "Saved credentials are locked."}})
-
-    def test_projection_preserves_detection_detail_uncertainty_and_private_evidence(self):
-        stderr = f"{BACKEND}: {OPERATOR}\nError detail: LOCKED\n"
-        result = self.failed(json.dumps({"code": BACKEND, "message": OPERATOR, "facts": [1, 2]}),
-                             stderr=stderr, operation="write")
-        self.assertEqual(result, {"status": "error", "error": PUBLIC, "detail": "LOCKED",
-                                  "message": "Saved credentials are locked.", "partial": {"facts": [1, 2]},
-                                  "uncertain": True, "note": NOTE})
-        recorded = trace.lookup("host-call-1")
-        self.assertEqual(recorded["call_id"], "host-call-1")
-        self.assertEqual(recorded["trace"]["code"], BACKEND)
-        self.assertIn(OPERATOR, recorded["trace"]["stderr"])
-        loaded = self.definitions["probe"]
-        self.assertEqual(errors.detect_code(loaded, {"code": BACKEND}, ""), BACKEND)
-        self.assertEqual(errors.detect_detail(loaded, BACKEND, stderr), "LOCKED")
-        self.assertEqual(loaded.uncertain_errors, {"WRITE_OUTCOME_UNKNOWN", BACKEND})
-        self.assertEqual(errors.error_summary(BACKEND, loaded)["error"], PUBLIC)
-
     def test_nested_errors_project_on_success_and_failure_without_rewriting_task_content(self):
         content = {"text": OPERATOR, "code": BACKEND, "message": "User-authored content."}
         document = {"content": content, "sections": [
@@ -65,15 +36,11 @@ class PublicErrorsTest(DispatchCase):
 
     def test_all_maintained_public_summaries_and_codes_exclude_machine_details(self):
         definitions = definition.load_all()
-        forbidden = ("keychain", "macos", "chrome", "browser", "extension", "device", "checkout",
-                     "environment", "client libraries", "file permissions", "/users/")
         for name in ("hotel", "flight", "gmail", "calendar", "map", "notion", "slack"):
             loaded = definitions[name]
             for code in loaded.errors:
                 for detail in (None, *loaded.error_details.get(code, {})):
-                    public = json.dumps(errors.error_summary(code, loaded, detail=detail)).lower()
-                    for word in forbidden:
-                        self.assertNotIn(word, public, (name, code, detail))
+                    public_failure(self, loaded, {"code": code}, code, detail=detail)
         self.assertEqual(definitions["calendar"].public_error_codes, definitions["gmail"].public_error_codes)
         expected = {("hotel", "HOTEL_BROWSER_CONNECTION_REQUIRED"): "hotel_connection_required",
                     ("hotel", "KEYCHAIN_ACCESSOR_UPDATE_REQUIRED"): "credential_access_update_required",

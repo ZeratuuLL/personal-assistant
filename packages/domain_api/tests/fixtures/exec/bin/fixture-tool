@@ -48,7 +48,8 @@ if args[:1] == ["slow"]:
 
 with open(out / "launches.jsonl", "a", encoding="utf-8") as handle:
     handle.write(json.dumps({"argv": args, "stdin": sys.stdin.read(), "cwd": os.getcwd(),
-                             "pid": os.getpid(), "sid": os.getsid(0)}) + "\n")
+                             "pid": os.getpid(), "sid": os.getsid(0), "env": {key: os.environ.get(key) for key in
+                             ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "PA_FIXTURE_CONTROL")}}) + "\n")
 
 if args[:1] == ["emit"]:
     sys.stdout.write(value("--stdout", ""))

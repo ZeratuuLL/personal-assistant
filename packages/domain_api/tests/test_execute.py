@@ -67,6 +67,12 @@ class ExecuteTest(DispatchCase):
         self.assertEqual(self.start(["bin/fixture-tool", "emit", "--stdout", "ok"], sink=None).wait()["output"], "ok")
 
     def test_cancelling_ends_the_process_group(self):
+        for owned in (False, True):
+            with self.subTest(owned=owned):
+                self.cancel_process_group(owned)
+
+    def cancel_process_group(self, owned):
+        (self.out / "interrupted").unlink(missing_ok=True)
         def sink(event):
             self.seen.append(event)
             if event["kind"] == "readiness":
@@ -75,9 +81,9 @@ class ExecuteTest(DispatchCase):
             elif event["kind"] == "result":  # the result goes out at once, before the later signals
                 stubborn.update(alive_at_result=alive(stubborn["pid"]), result_after=time.monotonic() - stubborn["cancelled_at"])
 
-        stubborn = {}
+        stubborn, identities = {}, []
         call = self.start([*SLOW, "30", "--stubborn-child"], sink=sink, readiness=READINESS, effect="write",
-                          terminate_after=0.3, kill_after=0.8)
+                          terminate_after=0.3, kill_after=0.8, on_child=identities.append if owned else None)
         self.addCleanup(lambda: stubborn and alive(stubborn["pid"]) and os.killpg(stubborn["pgid"], signal.SIGKILL))
         result = call.wait()
         returned_after = time.monotonic() - stubborn["cancelled_at"]
@@ -87,10 +93,13 @@ class ExecuteTest(DispatchCase):
         self.assertEqual((result["status"], result["exit_code"], result["uncertain"]), ("cancelled", 130, True))
         self.assertTrue((self.out / "interrupted").exists())
         self.assertEqual([event.get("stage") or event.get("status") for event in self.seen][-2:], ["stopping", "cancelled"])
-        self.assertFalse(alive(self.launches()[0]["pid"]))
+        pid = self.launches()[-1]["pid"]
+        self.assertFalse(alive(pid))
+        if owned:
+            self.assertEqual(identities[0]["pid"], pid)
         self.assertTrue(self.wait_until(lambda: not alive(stubborn["pid"])))  # a process it started is killed too
         call.cancel()  # after the end: nothing happens
-        self.assertEqual(len(self.launches()), 1)
+        self.assertEqual(len(self.launches()), 2 if owned else 1)
 
 
 class OwnedChildTest(DispatchCase):
@@ -143,30 +152,14 @@ execute.start(['bin/fixture-tool', 'emit', '--stdout', 'ran'], None, None,
         self.assertEqual(self.launches(), [])
 
     def test_owned_utility_never_inherits_api_credentials(self):
-        launcher = self.scratch / "bin" / "env-probe"
-        launcher.parent.mkdir()
-        launcher.write_text("#!" + sys.executable + "\nimport json, os\n"
-                            "print(json.dumps({k: os.environ.get(k) for k in "
-                            "['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'PA_FIXTURE_CONTROL']}))\n")
-        launcher.chmod(0o700)
         os.environ.update(OPENAI_API_KEY="fixture-openai-secret", ANTHROPIC_API_KEY="fixture-anthropic-secret",
                           PA_FIXTURE_CONTROL="kept")
         for hook in (None, lambda child: None):
-            result = execute.start(["bin/env-probe"], None, self.seen.append,
-                                   root=self.scratch, on_child=hook).wait()
-            self.assertEqual(result["output"], {"OPENAI_API_KEY": None, "ANTHROPIC_API_KEY": None,
-                                                "PA_FIXTURE_CONTROL": "kept"})
+            self.start(["bin/fixture-tool", "emit"], on_child=hook).wait()
+            self.assertEqual(self.launches()[-1]["env"], {"OPENAI_API_KEY": None, "ANTHROPIC_API_KEY": None,
+                                                        "PA_FIXTURE_CONTROL": "kept"})
         self.assertNotIn("fixture-openai-secret", str(self.seen))
         self.assertNotIn("fixture-anthropic-secret", str(self.seen))
-
-    def test_cancel_after_ownership_release_stops_the_same_group(self):
-        identities = []
-        call = self.start([*SLOW, "30"], on_child=identities.append, readiness=READINESS,
-                          sink=lambda event: event["kind"] == "readiness" and call.cancel(),
-                          terminate_after=0.1, kill_after=0.3)
-        self.assertEqual(call.wait()["status"], "cancelled")
-        self.assertEqual(self.launches()[0]["pid"], identities[0]["pid"])
-        self.assertFalse(alive(identities[0]["pid"]))
 
     def test_registry_hook_failure_is_private_and_prevents_utility_execution(self):
         def reject(identity):

@@ -68,21 +68,14 @@ class ServerCase(DispatchCase):
 
 class ToolServerTest(ServerCase):
     def test_a_stub_client_lists_all_bindings_and_canonical_skill_expansion(self):
-        async def names(session):
-            return [tool.name for tool in (await session.list_tools()).tools]
-        self.assertEqual(self.with_client(names), ["probe", "probe_write", "expand_skill_details"])
-        # The repository's own server: every binding the definitions give, then the documentation binding.
-        built = [binding["name"] for binding in generate.tools_document()["tools"]]
-        self.assertEqual(self.with_client(names, ToolServer(sink=Sink(None))), [*built, "expand_skill_details"])
-        for name in ("calendar_write", "notion_write", "slack_write"):
-            self.assertIn(name, built)
-
-    def test_discovery_keeps_complete_schemas_and_read_write_annotations(self):
-        expected = generate.tools_document()["tools"]
-        server = ToolServer(sink=Sink(None))
         async def listed(session):
             return (await session.list_tools()).tools
-        actual = self.with_client(listed, server)
+        self.assertEqual([tool.name for tool in self.with_client(listed)], ["probe", "probe_write", "expand_skill_details"])
+        expected = generate.tools_document()["tools"]
+        actual = self.with_client(listed, ToolServer(sink=Sink(None)))
+        self.assertEqual([tool.name for tool in actual], [*(entry["name"] for entry in expected), "expand_skill_details"])
+        for name in ("calendar_write", "notion_write", "slack_write"):
+            self.assertIn(name, [tool.name for tool in actual])
         self.assertEqual(len(actual), len(expected) + 1)
         for tool, entry in zip(actual, expected):
             self.assertEqual((tool.name, tool.description, tool.inputSchema),
