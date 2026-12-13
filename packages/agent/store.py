@@ -83,9 +83,12 @@ class Store:
             raise KeyError(conversation_id)
         return self.conversations / conversation_id
 
-    def create(self, runtime: str, model: str, effort: str) -> dict:
+    def create(self, runtime: str, model: str, effort: str, *,
+               model_family: str | None = None, model_identity: str | None = None) -> dict:
         meta = {"id": uuid.uuid4().hex, "runtime": runtime, "model": model, "effort": effort,
                 "created_at": datetime.now(timezone.utc).isoformat(timespec="microseconds"), "native": {}}
+        if model_identity is not None:
+            meta.update(model_family=model_family, model_identity=model_identity)
         folder = self._dir(meta["id"])
         with self._guard:
             _private_dir(folder)
@@ -116,10 +119,7 @@ class Store:
         return meta
 
     def set_native(self, conversation_id: str, native: dict) -> None:
-        def change(meta):
-            meta["native"] = native
-            meta.setdefault("native_backends", {})[meta["runtime"]] = {"data": native}
-        self._change(conversation_id, change)
+        self._change(conversation_id, lambda meta: meta.update(native=native))
 
     def continuation(self, conversation_id: str, provider: str) -> object:
         """Opaque state for only this provider; never public model context."""
@@ -130,15 +130,22 @@ class Store:
             meta.setdefault("continuations", {})[provider] = data
         self._change(conversation_id, change)
 
-    def set_settings(self, conversation_id: str, model: str, effort: str, *, runtime: str | None = None) -> dict:
+    def set_settings(self, conversation_id: str, model: str, effort: str, *,
+                     model_family: str | None = None, model_identity: str | None = None) -> dict:
         """Save next-turn settings without rewriting earlier turns."""
         def change(meta: dict) -> None:
-            if runtime is not None and runtime != meta["runtime"]:
-                old = meta["runtime"]
-                meta.setdefault("original_runtime", old)
-                meta.setdefault("native_backends", {})[old] = {"data": meta.get("native", {})}
-                meta["runtime"] = runtime
-                meta["native"] = meta["native_backends"].get(runtime, {}).get("data", {})
+            family, identity = meta.get("model_family"), meta.get("model_identity")
+            if family is not None and model_family is not None and model_family != family:
+                raise ValueError("model_family_fixed")
+            if identity is None:
+                # Earlier metadata records the selection but lacks historical alias resolution.
+                if model != meta["model"]:
+                    raise ValueError("model_family_unknown")
+            else:
+                if model_identity is None or (model_identity != identity and
+                                              (family is None or model_family != family)):
+                    raise ValueError("model_family_unknown")
+                meta["model_identity"] = model_identity
             meta.update(model=model, effort=effort)
         return self._change(conversation_id, change)
 

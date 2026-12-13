@@ -69,35 +69,17 @@ def public_history(records):
     return history
 
 
-def owned_clocks(records, continuations):
+def owned_clocks(records, continuation):
     updates = {}
     for row in records:
         if row["type"] == "launch":
             clock = row.get("clock") or row.get("native_input", {}).get("clock") or row.get("codex_input", {}).get("clock")
             if clock:
                 updates[row["turn"]] = clock
-    for state in continuations.values():
-        for update in state.get("context_updates", ()) if isinstance(state, dict) else ():
+    if isinstance(continuation, dict):
+        for update in continuation.get("context_updates", ()):
             number, clock = update["turn"], update["text"]
             if number in updates and updates[number] != clock:
                 raise NativeHistoryUnavailable()
             updates[number] = clock
     return [{"turn": turn, "text": updates[turn]} for turn in sorted(updates)]
-
-
-def require_transfer(rows, clocks):
-    """Require a finalized, durably recorded public exchange for a backend change."""
-    if rows[-1]["type"] != "end" or any(row["type"] in ("private_segment", "history_import") for row in rows):
-        raise NativeHistoryUnavailable()
-    end = rows[-1]
-    launches = [row for row in rows if row["type"] == "launch"]
-    if not launches and not any(row["type"] == "tool_call" for row in rows):
-        return
-    if end.get("pre_launch") is True and end.get("error_code") == "api_key_required":
-        return
-    legacy = (end.get("native_cli_history") or end.get("codex_input_transport")
-              or ("history" in end and launches[0].get("runtime") in ("openai-api", "anthropic-api")))
-    public = public_history(rows)
-    if (len(launches) != 1 or end["status"] != "completed" or not (end.get("handoff") is True or legacy)
-            or rows[0]["turn"] not in clocks or any(row.get("outcome") == "uncertain" for row in public)):
-        raise NativeHistoryUnavailable()

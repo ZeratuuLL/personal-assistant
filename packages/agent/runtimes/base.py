@@ -29,13 +29,6 @@ class Native:
     data: dict
 
 
-@dataclass(frozen=True, repr=False)
-class NativeCLIInput:
-    """Logical input the CLI adapter encodes in its supported input format."""
-    text: str
-    history_instruction: str = ""
-
-
 @dataclass(frozen=True)
 class Final:
     """The runtime's own end-of-turn indication. Exactly one per turn is expected."""
@@ -54,7 +47,6 @@ class TurnContext:
     sink_token: str
     # Trusted app clock for this launch, separate from the user input.
     context_update: str = ""
-    native_input: NativeCLIInput | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -63,7 +55,6 @@ class Launch:
     argv: list[str]
     env: dict[str, str] = field(default_factory=dict, repr=False)
     files: tuple[Path, ...] = ()
-    stdin: str | None = field(default=None, repr=False)
 
 
 # Reasons a description may give for a model catalog it could not read (``CatalogFailed``,
@@ -85,6 +76,7 @@ class CatalogModel:
     resolved_id: str | None = None           # what an alias currently stands for, when the runtime says
     efforts: tuple[str, ...] | None = None
     default_effort: str | None = None        # one of ``efforts``, when the runtime names one
+    family: str | None = None               # family of the resolved ID, when independently known
 
 
 class CatalogFailed(Exception):

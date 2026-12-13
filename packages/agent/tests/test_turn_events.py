@@ -7,9 +7,11 @@ runtime, tool or provider runs. Run from the repository root:
 """
 import json
 import socket
+import threading
 import time
 import types
 import unittest
+from unittest.mock import patch
 
 from kit import Server, Workspace, pid_alive, wait_until
 
@@ -116,6 +118,46 @@ class SinkTests(unittest.TestCase):
         self.assertEqual([event["kind"] for event in seen], ["progress", "result"])
         self.assertTrue(0.5 <= time.monotonic() - started < 5, "it waited for the accept, within the bound")
 
+    def test_invalid_hello_closes_without_dispatch_and_valid_hello_still_delivers(self):
+        class ManualAcceptSink(runner.EventSink):
+            def _accept(self):
+                pass  # The test owns each accept and joins its reader.
+
+        sink = ManualAcceptSink()
+        turn = runner._Turn("fixture", 1)
+        token = sink.open(turn)
+        errors = []
+        event = b'{"kind":"progress","stage":"started","call_id":"fixture-call"}\n'
+
+        def send(hello):
+            with socket.create_connection(sink._server.getsockname(), timeout=3) as writer:
+                connection, _ = sink._server.accept()
+                with connection:
+                    connection.settimeout(3)
+                    with sink._changed:
+                        sink._open[connection] = None
+                    reader = threading.Thread(target=sink._read, args=(connection,))
+                    writer.sendall(hello + b"\n" + event)
+                    writer.shutdown(socket.SHUT_WR)
+                    reader.start()
+                    reader.join(3)
+                    self.assertFalse(reader.is_alive())
+                    self.assertEqual(writer.recv(1), b"")
+            with sink._changed:
+                self.assertEqual(sink._open, {})
+
+        with sink._server, patch.object(threading, "excepthook", side_effect=lambda error: errors.append(error.exc_type)):
+            for hello in (b'{"token":', b'"not an object"', b'[]', b'null', b'{"sink":1,"token":"unknown"}'):
+                with self.subTest(hello=hello):
+                    send(hello)
+                    self.assertTrue(turn.events.empty())
+                    self.assertEqual(turn.calls, set())
+                    self.assertIs(sink._turns[token], turn)
+            send(json.dumps({"sink": 1, "token": token}).encode())
+        self.assertEqual(errors, [])
+        self.assertEqual(turn.events.get_nowait(), ("tool_progress", {"turn": 1, "call_id": "fixture-call"}))
+        self.assertTrue(turn.events.empty())
+        self.assertEqual(turn.calls, {"fixture-call"})
 
 if __name__ == "__main__":
     unittest.main()

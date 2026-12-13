@@ -125,12 +125,14 @@ KIT_MODEL_IDS = ("model-x", "model-y", "model-z", "m", "m2", "model-new", "model
 
 # A small catalog with a different effort list per model, a label, an ID and a resolved ID that share
 # no words, and one model whose efforts the runtime does not tell.
-SYNTHETIC = (
+SYNTHETIC = tuple(dict(entry, family="fixture") for entry in (
     model("nova-large", "Nova Large", "nvl-20260115", ("low", "medium", "high", "max"), "medium"),
     model("nova-small", "Nova Small", "nvs-20260115", ("low", "high"), "low"),
     model("quill", "Quill Fast", "qf-3-turbo", ("high",), "high"),
     model("ember", "Ember Preview", "ember-0", None, None),
-)
+))
+FIXTURE_FAMILIES = dict.fromkeys((*KIT_MODEL_IDS, *(entry["resolved_id"] for entry in SYNTHETIC), "nvb-1"), "fixture")
+FIXTURE_FAMILIES["other-family-model"] = "other"
 
 
 class FixedStubRuntime(StubRuntime):
@@ -141,14 +143,16 @@ class FixedStubRuntime(StubRuntime):
         if efforts:
             self.efforts = tuple(efforts)
         self.models = [dict(entry) for entry in models] if models is not None else [
-            model(id_, efforts=self.efforts, default_effort=self.efforts[0]) for id_ in KIT_MODEL_IDS]
+            model(id_, efforts=self.efforts, default_effort=self.efforts[0])
+            for id_ in (*KIT_MODEL_IDS, "other-family-model", "unknown-family-model")]
         self.catalog = _declared(self.models)  # the name the server's catalog driver looks for
 
 
 def _declared(entries) -> tuple[CatalogModel, ...]:
     """Server-worded entries as the runtime protocol's catalog models."""
     return tuple(CatalogModel(entry["id"], entry["label"], entry["resolved_id"],
-                              None if entry["efforts"] is None else tuple(entry["efforts"]), entry["default_effort"])
+                              None if entry["efforts"] is None else tuple(entry["efforts"]), entry["default_effort"],
+                              family=entry.get("family", FIXTURE_FAMILIES.get(entry["resolved_id"])))
                  for entry in entries)
 
 
@@ -202,8 +206,9 @@ class ProbedStubRuntime(StubRuntime):
         data = json.loads(line)
         if not isinstance(data, dict) or not isinstance(data.get("models"), list):
             raise ValueError("not a catalog page")
-        return [model(entry["name"], entry.get("title"), entry.get("resolves_to"), entry.get("efforts"),
-                      entry.get("default")) for entry in data["models"]], data.get("next")
+        return [dict(model(entry["name"], entry.get("title"), entry.get("resolves_to"), entry.get("efforts"),
+                           entry.get("default")), family=entry.get("family"))
+                for entry in data["models"]], data.get("next")
 
 
 NEUTRAL = (FixedStubRuntime("stub-one", "stub-one"), FixedStubRuntime("stub-two", "stub-two"),
@@ -261,7 +266,8 @@ CATALOG_TUNING_SETTING = "PA_AGENT_KIT_CATALOG_TUNING"
 def stub_model(entry: dict) -> dict:
     """A catalog entry in ``stub_runtime.py``'s own wording, for a fixture page."""
     return {"name": entry["id"], "title": entry["label"], "resolves_to": entry["resolved_id"],
-            "efforts": entry["efforts"], "default": entry["default_effort"]}
+            "efforts": entry["efforts"], "default": entry["default_effort"],
+            "family": entry.get("family", FIXTURE_FAMILIES.get(entry["resolved_id"]))}
 
 
 def wait_until(predicate, what: str, timeout: float = WAIT_SECONDS):

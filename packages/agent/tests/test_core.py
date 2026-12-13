@@ -5,11 +5,13 @@ under ``.dev/agent-tests/``. Run from the repository root:
 
     uv run --frozen python -m unittest discover -s packages/agent/tests -v
 """
+import base64
 import json
 import os
 import shutil
 import stat
 import subprocess
+import sys
 import time
 import unittest
 from pathlib import Path
@@ -166,6 +168,25 @@ class StorageTests(CoreCase):
         self.assertEqual(self.ws.turn_log(conversation, 4), expected)
         self.assert_owner_only(self.ws.home)
 
+    def test_reopen_archives_only_incomplete_tail_before_next_append(self):
+        ledger = store.Store(self.ws.home)
+        cid = ledger.create("codex-local", "fixture", "high")["id"]
+        user = ledger.append(cid, 1, "user", text="original")
+        log = ledger.conversations / cid / "turns.jsonl"
+        before = log.read_bytes()
+        tail = b'{"seq":2,"turn":1,"type":"tool_call","arguments":'
+        with log.open("ab") as writer:
+            writer.write(tail)
+        reopened = store.Store(self.ws.home)
+        self.assertEqual(reopened.records(cid), [user])
+        self.assertEqual(log.read_bytes(), before)
+        [archive] = list((log.parent / "incomplete-records").glob("*.json"))
+        evidence = json.loads(archive.read_text())
+        self.assertEqual(base64.b64decode(evidence["fragment_base64"]), tail)
+        self.assertEqual(evidence["offset"], len(before))
+        self.assertEqual(reopened.append(cid, 1, "end", status="interrupted")["seq"], 2)
+        self.assertEqual(json.loads(archive.read_text()), evidence)
+
     def test_storage_setting_selects_the_location(self):
         with patch.dict(os.environ):
             os.environ.pop("PA_AGENT_HOME", None)
@@ -300,6 +321,79 @@ class LifecycleTests(CoreCase):
         wait_until(lambda: server.read(conversation)["next_actor"] == "user", "the abandoned turn to finish")
         self.assertEqual(server.read(conversation)["messages"],
                          [asked(1, "say:one hold:gone say:two final"), replied(1, "onetwo")])
+
+
+class ManagedLifecycleTests(CoreCase):
+    def test_managed_catalog_and_effort_change_keep_the_saved_backend(self):
+        server = self.serve(runtimes="managed")
+        listed = server.get("/v1/runtimes").json()["runtimes"]
+        self.assertTrue(next(row for row in listed if row["name"] == "stub-managed")["installed"])
+        self.assertEqual(server.get("/v1/runtimes/stub-managed/models").json()["status"], "ok")
+        cid = server.create("stub-managed", "model-x", "low")
+        self.assertEqual(server.turn(cid, "first question").names()[-1], "turn_completed")
+        saved = self.ws.saved(cid)
+        result = server.post(f"/v1/conversations/{cid}/settings",
+                             {"runtime": "stub-one", "model": "model-x", "effort": "high"})
+        self.assertEqual((result.status_code, result.json()["error"]["code"]), (400, "runtime_fixed"))
+        self.assertEqual(self.ws.saved(cid), saved)
+        self.assertEqual(server.settings(cid, "model-x", "high").status_code, 200)
+        self.assertEqual(self.ws.saved(cid)[1], saved[1])
+        server.stop()
+        server = self.serve(runtimes="managed")
+        self.assertEqual(server.turn(cid, "second question").names()[-1], "turn_completed")
+        self.assertEqual([(row["runtime"], row["model"], row["effort"]) for row in self.launches(cid)],
+                         [("stub-managed", "model-x", "low"), ("stub-managed", "model-x", "high")])
+        self.assertEqual(len(server.read(cid)["messages"]), 4)
+
+    def test_managed_interruption_settles_the_owned_utility_without_replay(self):
+        utility = self.ws.bin / "managed-task"
+        utility.write_text(f'#!{sys.executable}\n' + """import json, os, sys, time
+from pathlib import Path
+root = Path(os.environ["STUB_DIR"])
+marker = json.load(sys.stdin)["marker"]
+(root / ("hold-" + marker + ".pid")).write_text(str(os.getpid()))
+while not (root / ("release-" + marker)).exists():
+    time.sleep(.01)
+(root / ("effect-" + marker)).write_text("done")
+""")
+        utility.chmod(0o700)
+        for interruption in ("disconnect", "stop", "kill"):
+            with self.subTest(interruption=interruption):
+                server = self.serve(runtimes="managed")
+                conversation = server.create("stub-managed")
+                prompt = "hold:" + interruption
+                if interruption == "disconnect":
+                    url = server.url + f"/v1/conversations/{conversation}/turns"
+                    with httpx.Client(trust_env=False, timeout=5) as client, client.stream(
+                            "POST", url, json={"text": prompt}) as response:
+                        self.assertEqual(response.status_code, 200)
+                        next(line for line in response.iter_lines() if line == "event: tool_progress")
+                else:
+                    stream = server.stream(conversation, prompt)
+                    stream.wait_for("tool_progress")
+                pid = self.ws.hold_pid(interruption)
+                child = next(r["child"] for r in self.ws.records(conversation) if r["type"] == "child")
+                self.assertEqual(child["pid"], pid)
+                if interruption != "disconnect":
+                    getattr(server, interruption)()
+                    stream.finish()
+                    server = self.serve(runtimes="managed")
+                wait_until(lambda: not pid_alive(pid), "owned utility exit")
+                wait_until(lambda: server.read(conversation)["messages"][0]["status"] == "interrupted",
+                           "saved interruption")
+                records = self.ws.records(conversation)
+                self.assertEqual(records[-1]["status"], "interrupted")
+                self.assertNotIn("reply", records[-1])
+                self.assertEqual(records[-2]["outcome"], "uncertain")
+                effect = self.ws.stub_dir / ("effect-" + interruption)
+                self.assertFalse(effect.exists())
+                self.assertEqual(server.turn(conversation, "next").names()[-1], "turn_completed")
+                after = self.ws.records(conversation)
+                self.assertEqual(after[:len(records)], records)
+                self.assertEqual([r["type"] for r in after if r["type"] in ("tool_call", "tool_result")],
+                                 ["tool_call", "tool_result"])
+                self.assertFalse(effect.exists())
+                server.stop()
 
 
 class RecoveryTests(CoreCase):

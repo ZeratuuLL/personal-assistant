@@ -282,7 +282,9 @@ class SettingsTests(WebCase):
         other = server.create("stub-two", "model-o", "high")
         server.turn(conversation, "remember:cobalt say:kept final")
         created = server.read(conversation)
-        native = self.ws.meta(conversation)["native"]
+        meta = self.ws.meta(conversation)
+        self.assertEqual((meta["model_family"], meta["model_identity"]), ("fixture", "model-a"))
+        native = meta["native"]
         self.assertEqual(self.ws.invocations()[0]["session"], native["session"])
         log_before = self.ws.saved(conversation)[1]
 
@@ -297,6 +299,7 @@ class SettingsTests(WebCase):
         self.assertEqual(len(self.ws.invocations()), 1)
         self.assertEqual(self.ws.saved(conversation)[1], log_before)
         meta = self.ws.meta(conversation)
+        self.assertEqual((meta["model_family"], meta["model_identity"]), ("fixture", "model-b"))
         self.assertEqual((meta["model"], meta["effort"], meta["native"], meta["runtime"], meta["created_at"]),
                          ("model-b", "high", native, "stub-one", created["created_at"]))
         read = server.read(conversation)
@@ -333,6 +336,9 @@ class SettingsTests(WebCase):
         server.stop()
         server = self.serve()
         self.assertEqual(server.read(conversation), read_before)
+        with self.unchanged(server, conversation):
+            self.assert_refused(server.settings(conversation, "other-family-model", "high"),
+                                400, "model_family_fixed")
         server.turn(conversation, "count say:four final")
         self.assertEqual(self.ws.invocations()[-1]["argv"],
                          ["--model", "model-c", "--effort", "low", "--resume", native["session"]])
@@ -351,35 +357,16 @@ class SettingsTests(WebCase):
         self.assertEqual(server.turn(wide, "say:hi final").names()[-1], "turn_completed")
         self.assertEqual(self.ws.invocations()[-1]["argv"], ["--model", "model-w", "--effort", "medium"])
 
-    def test_backend_switches_preserve_native_sessions_and_prior_turn_settings(self):
-        server = self.serve()
-        conversation = server.create("stub-one", "model-a", "low")
-        server.turn(conversation, "say:first final")
-        first_session = self.ws.meta(conversation)["native"]
-        for runtime, model in (("stub-two", "model-b"), ("stub-one", "model-c")):
-            response = server.post(f"/v1/conversations/{conversation}/settings",
-                                   {"runtime": runtime, "model": model, "effort": "high"})
-            self.assertEqual(response.status_code, 200)
-            self.assertEqual(response.json()["runtime"], runtime)
-            self.assertEqual(server.turn(conversation, "say:next final").names()[-1], "turn_completed")
-        meta = self.ws.meta(conversation)
-        self.assertEqual(meta["native"], first_session)
-        self.assertEqual(meta["native_backends"]["stub-one"]["data"], first_session)
-        self.assertNotEqual(meta["native_backends"]["stub-two"]["data"], first_session)
-        self.assertEqual([turn["runtime"] for turn in server.read(conversation)["turns"]],
-                         ["stub-one", "stub-two", "stub-one"])
-        self.assertEqual([record["runtime"] for record in self.ws.records(conversation)
-                          if record["type"] == "user"], ["stub-one", "stub-two", "stub-one"])
-        self.assertEqual(len(self.ws.invocations()), 3)
-
     def test_invalid_changes_are_refused_and_change_nothing(self):
         server = self.serve()
         conversation = server.create("stub-one", "model-a", "low")
         server.turn(conversation, "say:one final")
         refusals = [
-            ({"runtime": "unknown", "model": "model-b", "effort": "high"}, "runtime_unknown"),
-            ({"runtime": [], "model": "model-b", "effort": "high"}, "runtime_unknown"),
-            ({"runtime": "stub-two", "model": "unlisted", "effort": "low"}, "model_not_in_catalog"),
+            ({"runtime": "stub-one", "model": "model-b", "effort": "high"}, "runtime_fixed"),
+            ({"runtime": [], "model": "model-b", "effort": "high"}, "runtime_fixed"),
+            ({"runtime": "stub-two", "model": "unlisted", "effort": "low"}, "runtime_fixed"),
+            ({"model": "other-family-model", "effort": "high"}, "model_family_fixed"),
+            ({"model": "unknown-family-model", "effort": "high"}, "model_family_unknown"),
             ({"model": "", "effort": "high"}, "invalid_request"),
             ({"model": "   ", "effort": "high"}, "invalid_request"),
             ({"model": "\t\n", "effort": "low"}, "invalid_request"),
@@ -402,6 +389,16 @@ class SettingsTests(WebCase):
         self.assertEqual((after.names()[-1], after.text()), ("turn_completed", "turns=1two"))
         self.assertEqual(self.ws.invocations()[-1]["argv"][:4], ["--model", "model-a", "--effort", "low"])
 
+    def test_unknown_family_allows_effort_for_the_same_identity_only(self):
+        server = self.serve()
+        conversation = server.create("stub-one", "unknown-family-model", "low")
+        self.assertEqual(self.ws.meta(conversation)["model_identity"], "unknown-family-model")
+        with self.unchanged(server, conversation):
+            self.assert_refused(server.settings(conversation, "model-a", "high"), 400, "model_family_unknown")
+        self.assertEqual(server.settings(conversation, "unknown-family-model", "high").status_code, 200)
+        self.assertEqual(server.turn(conversation, "say:hi final").names()[-1], "turn_completed")
+        self.assertEqual(self.ws.invocations()[-1]["argv"], ["--model", "unknown-family-model", "--effort", "high"])
+
     def test_a_running_turn_refuses_changes_and_keeps_its_settings(self):
         server = self.serve()
         a, b = server.create("stub-one", "model-a", "low"), server.create("stub-two", "model-b", "low")
@@ -410,7 +407,7 @@ class SettingsTests(WebCase):
             self.assert_refused(server.settings(a, "model-a2", "high"), 409, "turn_in_progress")
             self.assert_refused(server.post(f"/v1/conversations/{a}/settings",
                                             {"runtime": "stub-two", "model": "model-b", "effort": "low"}),
-                                409, "turn_in_progress")
+                                400, "runtime_fixed")
             self.assert_refused(server.post(f"/v1/conversations/{a}/turns", {"text": "say:twice final"}),
                                 409, "turn_in_progress")
             self.assertEqual(self.turn_settings(server, a), [(1, "model-a", "low", False)])
@@ -612,20 +609,24 @@ class LegacyTests(WebCase):
         self.assertEqual(self.turn_settings(server, conversation), old)
         self.assertEqual(self.ws.saved(conversation), saved_before)  # reading it wrote nothing either
 
-        # Its settings change like any other's; the records of its earlier turns stay as they were.
-        self.assertEqual(server.settings(conversation, "upgraded-model", "low").status_code, 200)
+        # Old metadata cannot substantiate a different model's family.
+        with self.unchanged(server, conversation):
+            self.assert_refused(server.settings(conversation, "upgraded-model", "low"), 400, "model_family_unknown")
+        self.assertEqual(server.settings(conversation, "legacy-model", "low").status_code, 200)
         self.assertEqual(self.ws.saved(conversation)[1], saved_before[1])
         meta = self.ws.meta(conversation)
         self.assertEqual((meta["model"], meta["effort"], meta["native"], meta["created_at"], meta["runtime"]),
-                         ("upgraded-model", "low", {"session": session}, legacy["created_at"], "stub-one"))
+                         ("legacy-model", "low", {"session": session}, legacy["created_at"], "stub-one"))
+        self.assertNotIn("model_family", meta)
+        self.assertNotIn("model_identity", meta)
         stream = server.turn(conversation, "recall count final")
         # The answer needs the pre-upgrade session: its remembered word and its four earlier launches.
         self.assertEqual((stream.names()[-1], stream.text()), ("turn_completed", "quartzturns=4"))
         self.assertEqual(self.ws.invocations(), [self.ws.invocations()[0]])
         self.assertEqual(self.ws.invocations()[0]["argv"],
-                         ["--model", "upgraded-model", "--effort", "low", "--resume", session])
+                         ["--model", "legacy-model", "--effort", "low", "--resume", session])
         self.assertTrue(self.ws.saved(conversation)[1].startswith(saved_before[1]))
-        self.assertEqual(self.turn_settings(server, conversation), [*old, (6, "upgraded-model", "low", False)])
+        self.assertEqual(self.turn_settings(server, conversation), [*old, (6, "legacy-model", "low", False)])
         self.assertEqual(self.ws.session(session), {"turns": 5, "memory": ["quartz"]})
 
         # Its unfinished turns can be dismissed, and the terminal still shows them.

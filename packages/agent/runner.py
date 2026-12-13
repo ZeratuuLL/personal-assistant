@@ -14,10 +14,9 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from subprocess import TimeoutExpired
 
-from . import assistant_mode, cli_history, procs
+from . import assistant_mode, procs
 from .api.usage import summarize
-from .context import (NativeHistoryUnavailable, grouped_turns,
-                      owned_clocks, public_history, require_transfer)
+from .context import NativeHistoryUnavailable, owned_clocks, public_history
 from .runtimes.base import (RUNTIME_ERROR_CODES, AssistantMessage, Cancellation, Continuation, Final,
                             Launch, ManagedCallbacks, ManagedRequest, Native, Text, ToolCall, ToolResult,
                             TurnContext, Usage)
@@ -26,6 +25,14 @@ from .store import Store, open_turn
 STDERR_KEPT_CHARS = 65536
 SINK_ENV, TOKEN_ENV = "PA_EVENT_SINK", "PA_EVENT_TOKEN"
 DRAIN_SECONDS = 5.0
+SESSION_KEYS = {"claude-code-local": "session_id", "codex-local": "thread_id"}
+
+
+def _valid_session(native, runtime):
+    key = SESSION_KEYS[runtime]
+    value = native.get(key)
+    return (set(native) == {key} and isinstance(value, str) and bool(value) and not value.startswith("-")
+            and not any(char.isspace() for char in value))
 
 # The reason shown for a turn that did not complete: by error code for a failed turn, by status
 # for an interrupted one. It is saved in the ``end`` record and sent with the final event.
@@ -71,8 +78,6 @@ class _Turn:
         self.files = ()
         self.calls = set()
         self.calls_guard = threading.Lock()
-        self.import_after = None
-        self.input_finished = False
 
     def tool_event(self, event: dict) -> None:
         """Put one task-tool event on the stream: a call's start, its readiness sentence or its result."""
@@ -287,7 +292,6 @@ class Turns:
         return accepted
 
     def _run(self, turn: _Turn, text: str, lock: threading.Lock) -> None:
-        drained = True
         try:
             status, error_code = self._drive(turn, text)
         except Exception as error:
@@ -303,7 +307,7 @@ class Turns:
             try:
                 proc.wait(timeout=procs.TERM_WAIT_SECONDS)
             except TimeoutExpired:
-                drained = False
+                print("Agent child did not exit after cleanup.", file=sys.stderr)
         for child in turn.children:
             procs.terminate_owned(child)
         if turn.token is not None:
@@ -312,15 +316,12 @@ class Turns:
             try:
                 Path(path).unlink(missing_ok=True)
             except OSError:
-                drained = False
+                print("Agent launch file cleanup failed.", file=sys.stderr)
         with turn.guard:
             if turn.stop:
                 status, error_code = turn.stop, None
-            elif status == "completed" and turn.import_after is not None and not (turn.input_finished and drained):
-                status, error_code = "failed", "session_unavailable"
             turn.settled = True
             records = self.store.records(turn.conversation_id)
-            complete = drained and not turn.pending
             for call_id in sorted(turn.pending):
                 self.store.append(turn.conversation_id, turn.number, "tool_result",
                                   call_id=call_id, result=None, outcome="uncertain")
@@ -330,11 +331,6 @@ class Turns:
                                            and r["type"] == "assistant")
             if not turn.launch_acknowledged or (error_code == "api_key_required" and not turn.reply and not turn.pending):
                 ending["pre_launch"] = True
-            if status == "completed" and complete and (turn.managed or turn.input_finished):
-                ending["handoff"] = True
-            if status == "completed" and turn.import_after is not None:
-                ending["imported"] = {"session": turn.native[cli_history.SESSION_KEYS[turn.meta["runtime"]]],
-                                      "after_turn": turn.import_after, "through_turn": turn.number - 1}
             end = self.store.append(turn.conversation_id, turn.number, "end", **ending)
         turn.settle_calls("lost" if status in ("completed", "failed") else "cancelled")
         usage = summarize(self.store.records(turn.conversation_id))
@@ -359,23 +355,21 @@ class Turns:
         executable = shutil.which(runtime.executable) if runtime else None
         if not executable:
             return "failed", "runtime_not_installed"
-        turn.native = dict(meta.get("native", {}))
-        turn.ordinary = name in cli_history.SESSION_KEYS
-        supplied = None
-        turn.token = self.sink.open(turn)
+        turn.native = dict(meta.get("native") or meta.get("native_backends", {}).get(name, {}).get("data", {}))
+        turn.ordinary = name in SESSION_KEYS
         if turn.ordinary:
-            clocks = {update["turn"] for update in owned_clocks(records, meta.get("continuations", {}))}
-            supplied, turn.import_after = cli_history.native_input(records, name, meta.get("original_runtime", name),
-                                                                   turn.native, clocks)
+            if turn.native and not _valid_session(turn.native, name):
+                raise NativeHistoryUnavailable()
+            if not turn.native and any(row["type"] == "launch" and row.get("runtime", meta.get("original_runtime", name)) == name
+                                       for row in records):
+                raise NativeHistoryUnavailable()
+        turn.token = self.sink.open(turn)
         context = TurnContext(turn.conversation_id, turn.number, Path(self.cwd), self.store.root / "turns",
-                              self.sink.address, turn.token, context_update=clock, native_input=supplied)
+                              self.sink.address, turn.token, context_update=clock)
         launch_with = (runtime.launch(meta["model"], meta["effort"], dict(turn.native), context)
                        if hasattr(runtime, "launch") else Launch(runtime.argv(meta["model"], meta["effort"], turn.native)))
         turn.files = launch_with.files
         argv = [executable, *launch_with.argv]
-        stdin = text if launch_with.stdin is None else launch_with.stdin
-        if turn.import_after is not None and launch_with.stdin != supplied.text:
-            raise NativeHistoryUnavailable()
         env = procs.clean_env({**os.environ, **launch_with.env, SINK_ENV: self.sink.address, TOKEN_ENV: turn.token})
         for key in ("PA_INVOCATION_ADDRESS", "PA_INVOCATION_TOKEN", "PA_INVOCATION_SCOPE"):
             env.pop(key, None)
@@ -392,17 +386,16 @@ class Turns:
                 launch["child"] = child
             self.store.append(turn.conversation_id, turn.number, "launch", **launch, argv=argv, clock=clock)
             turn.launch_acknowledged = True
-        return self._read_cli(turn, proc, runtime, stdin)
+        return self._read_cli(turn, proc, runtime, text)
 
     def _read_cli(self, turn, proc, runtime, text):
         # Keep the process-group leader unreaped until owned pipes have drained.
         pipes = _OrdinaryCLIPipes(proc, text)
         finals = []
-        session_seen = False
         error = None
 
         def pump(wait):
-            nonlocal error, session_seen
+            nonlocal error
             for line in pipes.poll(wait):
                 if error is not None:
                     continue
@@ -411,12 +404,11 @@ class Turns:
                         if isinstance(item, Final):
                             finals.append(item)
                         elif isinstance(item, Native):
-                            if (turn.ordinary and not cli_history.session_id_valid(item.data, turn.meta["runtime"])
+                            if (turn.ordinary and not _valid_session(item.data, turn.meta["runtime"])
                                     or any(k in turn.native and turn.native[k] != v for k, v in item.data.items())):
                                 raise NativeHistoryUnavailable()
                             turn.native.update(item.data)
                             self.store.set_native(turn.conversation_id, turn.native)
-                            session_seen = True
                         else:
                             self._event(turn, item)
                 except Exception as failure:
@@ -453,18 +445,18 @@ class Turns:
             raise error
         if not pipes.eof:
             return "failed", "runtime_failed"
-        turn.input_finished = pipes.input_written and session_seen
         return _outcome(turn.stop, finals, proc.returncode,
                         lambda: runtime.exit_error(proc.returncode, pipes.stderr.decode("utf-8", errors="replace")))
 
     def _managed(self, turn, runtime, records, clock):
         meta = turn.meta
-        updates = owned_clocks(records, meta.get("continuations", {}))
-        clocks = {update["turn"] for update in updates}
-        if getattr(runtime, "provider", None) in ("openai", "anthropic"):
-            for rows in grouped_turns(records[:-1]).values():
-                if rows[0].get("runtime", meta.get("original_runtime", meta["runtime"])) != meta["runtime"]:
-                    require_transfer(rows, clocks)
+        name = meta["runtime"]
+        original = meta.get("original_runtime", name)
+        if any(row["type"] == "user" and row.get("runtime", original) != name for row in records):
+            raise NativeHistoryUnavailable()
+        provider = getattr(runtime, "provider", None)
+        continuation = self.store.continuation(turn.conversation_id, provider) if provider else None
+        updates = owned_clocks(records, continuation)
         turn.managed = True
         with turn.guard:
             if turn.stop:
@@ -474,8 +466,7 @@ class Turns:
             turn.launch_acknowledged = True
         updates.append({"turn": turn.number, "text": clock})
         request = ManagedRequest(turn.conversation_id, turn.number, meta["runtime"], meta["model"], meta["effort"],
-                                 public_history(records), self.store.continuation(turn.conversation_id, runtime.provider)
-                                 if hasattr(runtime, "provider") else None, context_updates=updates)
+                                 public_history(records), continuation, context_updates=updates)
         callbacks = ManagedCallbacks(lambda item: self._event(turn, item), turn.tool_event,
                                      lambda child: self._on_child(turn, child))
         final = runtime.run(request, callbacks, turn.cancel)
@@ -571,7 +562,6 @@ class _OrdinaryCLIPipes:
         self.stdout_fd, self.stderr_fd = proc.stdout.fileno(), proc.stderr.fileno()
         self.output_fds = {self.stdout_fd, self.stderr_fd}
         self.prompt = memoryview(text.encode("utf-8"))
-        self.input_written = False
         self.stdout = bytearray()
         self.stderr = bytearray()
         for fd in self.output_fds:
@@ -601,7 +591,6 @@ class _OrdinaryCLIPipes:
                 else:
                     if not self.prompt:
                         self.close_input()
-                        self.input_written = True
                 continue
             try:
                 chunk = os.read(fd, 65536)
