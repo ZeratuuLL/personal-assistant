@@ -10,34 +10,8 @@ changes. Select the action with `operation`. Honor the user's intended
 workspace and destination. Do not discover arbitrary provider tools or forward
 a raw provider request.
 
-## Tool arguments
-
-Use only the fields for the selected operation:
-
-| Operation | Tool | Required additional fields | Optional fields |
-| --- | --- | --- | --- |
-| `search` | `slack` | At least one of `keywords` or `filters` | `question`, `channel_types`, `content_types`, `sort`, `limit`, `cursor` |
-| `find_channel` | `slack` | `keywords` | `question`, `channel_types`, `limit`, `cursor` |
-| `read_channel` | `slack` | `channel_id` | `oldest`, `latest`, `limit`, `cursor` |
-| `read_thread` | `slack` | `channel_id`, `message_ts` | `oldest`, `latest`, `limit`, `cursor` |
-| `read_canvas` | `slack` | `canvas_id` | None |
-| `connection_status` | `slack` | None | None |
-| `send_message` | `slack_write` | `channel_id`, `message` | `thread_ts`, `reply_broadcast` |
-| `create_canvas` | `slack_write` | `title`, `content` | None |
-| `update_canvas` | `slack_write` | `canvas_id`, `edits` | None |
-
-Text, IDs and timestamps are strings; `keywords` is a list of search words or
-quoted phrases. `filters` is a string of Slack modifiers such as
-`in:<#C456> after:2026-12-01`. `channel_types` is a comma-separated string of
-`public_channel`, `private_channel`, `mpim`, `im`; `content_types` is `messages`,
-`files` or both comma-separated. `sort` is `score` or `timestamp`; `limit` is an
-integer. `reply_broadcast` is a boolean and requires `thread_ts`.
-
-Canvas `edits` is a list of 1–100 objects with `edit_type` (`append`, `prepend`,
-`replace`, `delete`) and optional `section_id`/`content` strings. For a targeted
-replacement or deletion, use an actual section ID from the current canvas;
-content-bearing edits use Markdown `content`. Preserve the existing sections
-that the user did not ask to change.
+Use the selected operation's declared fields. For canvas replacement/deletion,
+use an actual section ID from the current canvas and preserve unrelated sections.
 
 ## Connection and tools
 

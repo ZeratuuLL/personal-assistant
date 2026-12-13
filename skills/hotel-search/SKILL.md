@@ -5,7 +5,7 @@ description: Search IHG, Hilton, Marriott and Expedia hotels; read chain hotel a
 
 # Hotels
 
-Use the registered `hotel` tool with the arguments below.
+Use the registered `hotel` tool with its declared schema.
 Supported sources are IHG, Hilton, Marriott and Expedia.
 Every request selects `accounts` explicitly, with a source and saved profile
 for each source. Resolve the intended profile from the user or established
@@ -27,39 +27,9 @@ filtering. Radius requests must be whole kilometres from 1 to 200; mile or fract
 cannot be represented exactly are unsupported. Preserve the requested
 restriction rather than rounding or widening it.
 
-## Tool arguments
-
-Select the operation with `view`, not `operation`. `accounts` is a list of
-objects with `source` (`ihg`, `hilton`, `marriott` or `expedia`) and `profile`
-(the selected saved account name). Use strings for names/dates and JSON numbers/booleans for
-numeric and yes/no choices.
-
-- `view: "points"` requires only `accounts`; optional `page_timeout_seconds`
-  bounds a provider page.
-- `view: "hotels"` requires `accounts`, `destination` and integer `adults`
-  (1–3). Give either `check_in` and `check_out` as `YYYY-MM-DD`, or
-  `arrival_from`, `arrival_through` and integer `nights`. Flexible arrivals span
-  at most 30 days; `weekdays_only: true` excludes Friday/Saturday nights.
-  Optional filters: `payments` (list of `cash`, `points`, `cash_points`),
-  `max_distance` with `distance_unit` (`mi` or `km`), and `name`/`brand` text.
-  `payments` defaults to cash and points for chain sources; request only `cash`
-  for Expedia. `fresh` is a boolean, default false.
-- `view: "details"` requires `accounts`, the returned `query` object, and
-  `hotels`: a list of objects with `source` and exact `hotel` name.
-- `view: "rates"` requires `accounts`, the returned `query` object, and
-  `rooms`: a list of objects with `source`, exact `hotel` and exact `room` names.
-  An optional `verify` list on each room contains exact returned rate labels.
-
-Points, details and rates are unavailable for Expedia. Details and rates also
-accept `fresh` and `page_timeout_seconds`. Do not include
-hotel-search filters or stay fields separately in those requests: preserve the
-returned `query` unchanged. For example, a points request is:
-
-```json
-{"view":"points","accounts":[{"source":"hilton","profile":"personal"}]}
-```
-
-Replace the example profile with the user's actual selection.
+Select the operation with `view`, not `operation`. Use the declared fields and
+types. Flexible arrivals span at most 30 days; `weekdays_only` excludes
+Friday/Saturday nights. Request cash only for Expedia.
 
 ## Browse in layers
 

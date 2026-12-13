@@ -10,72 +10,12 @@ or established context. The backend owns connection, identity verification,
 provider schemas and recovery. Do not register an app-global connector, discover
 arbitrary provider tools or forward a raw tool name/payload.
 
-## Tool arguments
-
-Set `operation` to one of the actions below. Every action except `list_profiles`
-requires string `profile`. Except for `list_profiles` and `list_workspaces`,
-actions also accept string `workspace`. Send only the fields for that action.
-
-| Read operation (`notion`) | Required additional fields | Optional fields |
-| --- | --- | --- |
-| `list_profiles` | None; omit `profile` | None |
-| `list_workspaces`, `status` | None | None beyond the common fields above |
-| `search` | `query` | `query_type`, `within_page`, `within_data_source`, `teamspace_id`, `filters`, `sort`, `page_size` |
-| `ai_search` | `query` | None |
-| `fetch` | `id` | `include_discussions` |
-| `get_comments` | `page_id` | `include_resolved`, `discussion_id`, `cursor` |
-| `list_private_pages`, `list_shared_pages`, `list_recent_pages`, `list_favorite_pages` | None | `limit`, `cursor` |
-| `get_users` | None | `name_query`, `user_id`, `page_size`, `cursor` |
-| `get_teams` | None | `name_query` |
-| `query_rows` | `data_source_url` | `return_properties`, `row_sort`, `page_size` |
-| `query_view` | `view_url` | `archive_status`, `return_properties`, `page_size`, `cursor` |
-| `query_sql` | `data_source_urls`, `sql` | `params` |
-
-| Write operation (`notion_write`) | Required additional fields | Optional fields |
-| --- | --- | --- |
-| `create_private_page` | `title` | `content` |
-| `create_subpage` | `parent_page_id`, `title` | `content` |
-| `create_database_page` | `data_source_id`, `properties` | `content` |
-| `update_page_properties` | `page_id`, `properties` | None |
-| `edit_page_content` | `page_id`, `content_updates` | None |
-| `insert_page_content` | `page_id`, `content` | `position` |
-| `replace_page_content` | `page_id`, `content` | None |
-| `create_comment` | `page_id`, `markdown` | `discussion_id`, `reply_to_comment_id`, `selection_with_ellipsis` |
-| `create_database` | Exactly one of `schema` or `database_type` | `database_title`, `description`, `parent`, `is_inline` |
-| `update_data_source` | `data_source_id`, at least one optional change | `database_title`, `description`, `statements`, `is_inline` |
-| `create_view` | `data_source_id`, `view_name`, `view_type`, exactly one placement | `configure`; placement: `database_id`, `parent_page_id` or `dashboard_view_id` |
-| `update_view` | `view_id`, at least one optional change | `view_name`, `configure` |
-
-Names, identifiers, URLs, Markdown and query/configuration text are strings.
-`page_size`/`limit` are integers; `include_discussions`, `include_resolved` and
-`is_inline` are booleans. `return_properties`, `data_source_urls` and SQL
-placeholder `params` are lists of strings. `archive_status` is `active`,
-`archived` or `all`; `query_type` is `internal` (pages/databases) or `user`.
-Search `sort` is `relevance`, `last_edited` or `created`.
-
-Search `filters` is an object supporting `created_date_range` and
-`last_edited_date_range` (objects with `start_date`/`end_date` in `YYYY-MM-DD`),
-`created_by_user_ids`, `edited_by_user_ids`, `teamspace_ids` (lists of IDs), and
-boolean `title_only`. `row_sort` is a list of objects with `property` and
-`direction` (`ascending` or `descending`). `query_sql` is a read-only query over
-the listed Notion data sources; bind values through `?` and string `params`.
-
-`properties` maps exact resource property names to their values, at most 200
-properties. `content_updates` is a list of 1–100 objects with `old_str`, `new_str`
-and optional boolean `replace_all_matches`; copy the old text exactly.
-`position` has `type` of `start`, `end`, `after_content` or `before_content`;
-the latter two use an exact text `anchor`. A database `parent` is an object with
-`page_id`; for `create_database`, supplying `is_inline` requires that parent.
-`database_type` is `tasks`,
-`projects` or `skills`; alternatively `schema` is the database's CREATE TABLE
-property declaration. `statements` contains supported ADD, RENAME or ALTER COLUMN
-property changes. These are Notion resource operations, not general execution.
-
-`view_type` is `table`, `board`, `list`, `calendar`, `timeline`, `gallery`,
-`form`, `chart`, `map` or `dashboard`; `configure` is Notion's view-configuration
-text. A dashboard cannot itself be placed inside `dashboard_view_id`.
-Comment placement fields are mutually exclusive; a comments `cursor` requires
-`discussion_id`. Omit unrelated fields rather than forwarding provider payloads.
+Use the declared operation schema. Open property maps are resource data, not
+arbitrary provider requests. Read the current resource schema before mutation.
+For content edits, copy old text or placement anchors exactly. For `query_sql`,
+use only the listed data sources and bind values through `?` and string `params`.
+Database schema/statements and view configuration describe Notion resources;
+they are not general code execution.
 
 ## Select the workspace
 
@@ -101,7 +41,7 @@ private, shared, recent and favorite pages.
 Read actual content before relying on it. Follow returned cursors when
 completeness matters; preserve truncation, inaccessible content and plan limits.
 Fetch a selected database/data source's schema before querying or changing its
-properties. Use exact property names and the query operations above.
+properties. Use exact property names and the declared query operations.
 Open property maps contain task data and are checked against that resource's
 current schema before mutation; they do not permit unknown control fields.
 
@@ -127,7 +67,7 @@ in that scope. Use
 concerns suggested edits only; it does not make a successful comments read
 unavailable. Keep page-level comments,
 inline selections and discussion replies distinct. Use the exact returned
-discussion/comment identifiers and the `create_comment` fields above for an
+discussion/comment identifiers and the declared `create_comment` fields for an
 authorized comment or reply. A draft is not permission to post.
 
 After an authorized write, verify by reading when supported and return its actual

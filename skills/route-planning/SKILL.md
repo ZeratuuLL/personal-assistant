@@ -34,12 +34,6 @@ deadline. `transit_preference: "rail"` is a preference;
 `modes` to compare driving and transit.
 A single request may use several Google calls; request counts are returned.
 
-`modes` is a list containing `drive`, `transit` or both, defaulting to
-`["drive"]`. Transit-only choices `transit_preference` (`any` or `rail`) and
-boolean `rail_only` require `transit` in that list. Optional `units` is `metric`
-or `imperial`. All endpoint values and date/time inputs are strings; coordinates
-are a `latitude,longitude` string. Use only the route fields described here.
-
 Present resolved endpoints, mode, route and approximate straight-line distances,
 departure/arrival, timezone, buffer and deadline result. Retain Google Maps and any
 additional attribution. Preserve returned warnings about endpoint precision,

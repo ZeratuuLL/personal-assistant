@@ -67,11 +67,9 @@ verifies Google API access and configuration.
 
 The [repository app guide](../packages/agent/README.md) covers starting the local
 app with OpenAI or Anthropic APIs, or a logged-in Codex or Claude Code runtime.
-API runtimes need a separately [enrolled provider key](../packages/agent/README.md#api-key-enrollment),
-not a native CLI installation. Ordinary native CLIs expose all public task tools
-from startup, both standalone and inside the app. Only app-owned API runtimes add
-skill-associated definitions after loading skills; see the
-[shared tool contract](../packages/domain_api/README.md#tool-visibility-by-mode).
+API runtimes need a separately [enrolled provider key](../packages/agent/README.md#api-key-enrollment).
+See [tool visibility by mode](../packages/domain_api/README.md#tool-visibility-by-mode)
+for native startup definitions and owned API skill discovery.
 
 For standalone Codex and Claude Code, `npm run setup` also registers this
 checkout's `bin/pa-tools` server with installed clients. Codex uses the trusted
@@ -79,9 +77,8 @@ project's `.codex/config.toml`; Claude Code uses local project registration,
 shared with its desktop Code tab. This does not configure the consumer Claude
 Chat tab or change project trust, login or native tool permissions.
 
-The standalone server offers all public task tools from the start; skills explain
-their use. Native clients can still defer tool listing or ask permission to run a
-tool. Setup leaves matching registrations unchanged and conflicting entries
+Native clients can defer tool listing or ask permission to run a tool. Setup
+leaves matching registrations unchanged and conflicting entries
 untouched. A missing optional client is skipped; an installed client's unresolved
 registration makes setup fail after its independent stages finish. Follow the
 printed guidance to resolve a conflict.

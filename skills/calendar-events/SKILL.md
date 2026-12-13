@@ -11,32 +11,9 @@ Google profile or its account email; do not substitute another account.
 Choose the intended calendar explicitly. `primary` selects this account's own
 calendar. The backend owns authentication and identity verification.
 
-## Tool arguments
-
-Every operation except `list_profiles` requires `profile`. Calendar selection
-uses `calendar`, default `primary`; `freebusy` instead takes `calendars`, a list
-of calendar IDs. All IDs, dates and text fields are strings. Use only the fields
-listed for the selected operation, in addition to `operation` and `profile`.
-
-| Operation | Required additional fields | Optional fields |
-| --- | --- | --- |
-| `list_profiles` | None; omit `profile` too | None |
-| `connection_status` | None | None |
-| `calendars` | None | `limit`, `page_token` |
-| `list` | `after`, `before` | `calendar`, `timezone`, `query`, `limit`, `page_token` |
-| `get`, `attendees` | `event_id` | `calendar` |
-| `freebusy` | `after`, `before` | `calendars`, `timezone` |
-| `create` (write) | `title`, `start`, `end` | `calendar`, `timezone`, `description`, `location`, `attendees`, `event_id`, `send_updates`, `google_meet`, `preview` |
-| `update` (write) | `event_id`, `etag`, at least one change below | `calendar`, `scope`, `send_updates`, `title`, `description`, `clear_description`, `location`, `clear_location`, `start`, `end`, `timezone`, `add_attendees`, `remove_attendees`, `preview` |
-| `cancel` (write) | `event_id`, `etag` | `calendar`, `scope`, `send_updates`, `preview` |
-| `respond` (write), `respond_preview` (read) | `event_id`, `etag`, `response` | `calendar`, `scope`, `send_updates`, `comment`, `clear_comment` |
-| `propose_time` | `event_id`, `start`, `end`, `timezone` | `calendar`, `scope` (`event` or `instance`), `comment` |
-
-`limit` is an integer; `attendees`, `add_attendees` and `remove_attendees` are
-lists of email-address strings. `preview`, `google_meet` and all `clear_*` fields
-are booleans. Creation uses the same start/end and notification meanings below;
-use `meeting-scheduling` for meeting-specific decisions. Omit fields that are
-not being changed; do not use null as a clearing operation.
+Use the tool's declared schema for operation fields and types. Omit unchanged
+fields; use explicit clear fields, not null. For meeting creation decisions,
+use `meeting-scheduling`.
 
 ## Read events and availability
 

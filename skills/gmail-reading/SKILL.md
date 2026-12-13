@@ -5,7 +5,7 @@ description: Search and read Gmail through explicit source/profile aliases, with
 
 # Gmail reading
 
-Use the registered `gmail` tool with an `operation` and the arguments below.
+Use the registered `gmail` tool with its declared operation schema.
 Select `profile` explicitly from the user's request or established context: a
 saved profile name or that account's email address. Ask when unresolved. A
 similarly named airline profile does not establish a Google connection.
@@ -15,14 +15,6 @@ MIME decoding. Do not check login separately, inspect private connection state,
 decode MIME or substitute another account.
 
 ## Search and read
-
-`search` requires `profile`; optional fields are `keyword`, `from`, `to`,
-`labels`, `after`, `before`, `timezone`, integer `limit` and `page_token`.
-`message` requires `profile` and `message_id`; `thread` requires `profile` and
-`thread_id`; `labels` and `connection_status` require only `profile`.
-`list_profiles` takes no other arguments. IDs, profiles and filters are strings
-except `labels`, which is a list of strings. Do not send search filters with a
-message/thread read.
 
 For the latest inbox message, a bounded search can use:
 

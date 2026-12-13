@@ -5,7 +5,7 @@ description: Search Alaska, Delta, United and Expedia flights with explicit acco
 
 # Flight search
 
-Use the registered `flight` tool with an `operation` and the arguments below.
+Use the registered `flight` tool with its declared operation schema.
 The backend owns provider access, identity checks, credential recovery, parsing,
 filters and saved results. Do not access the provider site yourself, inspect
 private connection state or call a separate login/setup operation.
@@ -33,29 +33,9 @@ Preserve booking links unchanged and treat them as opaque. Do not decode or
 interpret their contents to infer fare types or conditions; report those only
 when returned explicitly by the tool.
 
-## Tool arguments
-
-- `list_sources` takes no other arguments.
-- `list_profiles` requires `source`: `alaska`, `delta`, `united` or `expedia`.
-- `connection_status` requires `source` and `profile`.
-- `search` requires `source`, `profile`, `origin`, `destination` and `depart`.
-  Airports are three-letter codes; dates are `YYYY-MM-DD`. Optional `return`
-  must be on or after `depart`. Passenger counts `adults` and `children` are
-  integers. `payment` is `cash` (default) or `points`.
-
-Search also accepts `cabin` or `cabin_at_least` (`saver`, `main`, `first`),
-integer `max_stops`, and airport-local `HH:MM-HH:MM` windows named
-`outbound_departure`, `outbound_arrival`, `return_departure`, `return_arrival`.
-Return windows require a return date. Numeric filters are integer `max_price`
-(cash units per person), `max_points`, `max_duration`, `min_layover` and
-`max_layover` (durations in minutes). A price limit can include three-letter
-`currency`; `exclude_connections` is a list of airport codes and
-`operating_airlines` a list of two-character carrier codes.
-
-For airline sources, to price return choices, supply both `outbound_flight` and
-`outbound_fare` with `return`, using exact returned values. `sort` is `price`, `departure` or
-`duration`; `limit` is an integer; `fresh` is a boolean, default false.
-Use only the fields for the selected operation.
+Search dates use `YYYY-MM-DD`; airports use three-letter codes. Cash price
+limits are per person; duration and layover filters use minutes. Use the tool's
+schema for supported combinations and types.
 
 ## Search choices and filters
 

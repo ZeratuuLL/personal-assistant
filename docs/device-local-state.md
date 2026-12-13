@@ -28,21 +28,9 @@ independent of native Codex/Claude Code logins and conversation folders. Follow
 check saved status. No API key, native credential store or authenticated browser
 profile is copied into a worktree or between devices.
 
-The agent's own storage retains the app-visible conversation, vendor session IDs,
-API provider-private continuation state and local tool-effect evidence. Ordinary
-native CLIs own their session history and model-provider authentication; the app
-uses the saved ID to resume directly, without requiring an exhaustive local
-copy of native tool history. Cross-backend reconstruction has separate coverage
-checks, including validated app-public sources from completed Claude or Codex
-turns and their original clocks. Codex input-transport records describe the app's
-completed write and settled thread; they are not vendor receipts or transcripts.
-The app does not intercept native HTTP or create native response captures. Older
-`agent/turns/native-captures/` files may remain for saved-state compatibility.
-Treat them as private conversation data: they can contain instructions, service
-results and partial model output. They exclude transport authentication headers
-and native credential stores. Local tool records do not establish complete
-native model history. See the
-[agent storage layout](../packages/agent/README.md#where-the-transcript-is-saved)
+The agent stores its visible conversation, vendor session IDs, API continuation
+state and tool-effect evidence privately. Native CLI history and credentials
+remain vendor-owned. See the [agent storage layout](../packages/agent/README.md#where-the-transcript-is-saved)
 and [continuation limits](../packages/agent/README.md#native-runtime-boundaries).
 
 Old inactive browser profiles may remain in a worktree. What matters is that

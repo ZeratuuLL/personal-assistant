@@ -16,21 +16,10 @@ It works on a laptop or a phone through private Tailscale access.
 HTTP server and API, the terminal client and synthetic backend fixtures. The
 server serves this package's assets, and the browser uses its HTTP API.
 
-The same frontend serves ordinary native CLI delegation and app-owned API
-runtimes. Follow [Product design and scope](../../docs/product.md) for their
-required boundaries and the unimplemented future local-model direction.
-Existing browser controls continue selecting a chat's model and
-effort; per-turn backend changes use the agent's settings API. This package does
-not add a backend-switching control to an existing chat.
-
-History reconstruction and backend-specific continuation failures belong to the
-server; the browser does not rebuild or replay a refused handoff. See the
-[native runtime boundaries](../agent/README.md#native-runtime-boundaries). Saved
-history is the app-visible copy; native continuation uses the saved vendor
-session. Cross-backend reconstruction separately requires sufficient history
-and effect evidence. Validated app-public sources from completed Claude or Codex
-turns can supply history to an API runtime, while unsupported handoffs remain
-explicit failures. This does not establish complete vendor transcript coverage.
+The [product boundary](../../docs/product.md) covers backend ownership.
+Existing controls select model/effort; runtime changes use the agent's
+[settings API](../agent/README.md#per-turn-settings-api). History compatibility,
+continuation failures and replay prevention belong to that server, not the UI.
 
 ## Run
 

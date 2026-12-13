@@ -3,8 +3,7 @@
 ## Assistant use
 
 Use registered domain tools with typed parameters. The
-[canonical skills](../../docs/capabilities.md) contain their tool arguments,
-task selection, authorization and result interpretation. Each domain has its own
+[canonical skills](../../docs/capabilities.md) explain task selection, authorization and result interpretation. Each domain has its own
 parameter set. The shared definitions supply validation and the normal tool
 schemas exposed under the [mode-specific visibility contract](#tool-visibility-by-mode).
 Private utility mappings are never model input.
@@ -87,77 +86,43 @@ registered explicitly, without arbitrary namespace-prefix stripping.
 
 ## Hosts, events and private evidence
 
-Claude, Codex and self-managed loops share the private invocation registry and
-dispatcher. Host adapters translate call/result frames, not task implementations.
-The repository app loads
-[assistant-mode instructions](../agent/assistant-mode.md) only for its assistant
-runtime. Native development sessions retain their coding tools.
+Claude, Codex and owned API loops share the invocation registry and dispatcher.
+Adapters translate structured calls/results, not task implementations. Incomplete
+arguments do not execute. The app alone loads
+[assistant-mode instructions](../agent/assistant-mode.md).
 
-`bin/pa-tools` provides a stdio MCP wrapper over the same backend. MCP registration
-connects ordinary native clients to these tools; it does not move their model
-loops into the repository app. Actual model requests and calls establish whether
-an app adapter applies its visibility policy correctly.
+Normal [setup](../../docs/setup.md#connect-your-assistant) registers `bin/pa-tools`
+with installed standalone clients. Other MCP hosts register it as a local stdio
+server through their supported configuration. Keep host call limits long enough
+for the registered operations and human-login window.
 
 ### Tool visibility by mode
 
-- **Standalone Claude Code or Codex:** the connected task server publishes every
-  task tool's normal name and parameter schema from the start. Skills teach use;
-  they do not unlock registration. The native client keeps its normal built-in
-  tools, environment and authentication.
-- **Repository app with a native backend:** the vendor's client owns its loop and
-  login. All public task definitions are available from startup, just as in
-  standalone clients. Skills teach usage; app-specific generic execution
-  restrictions still apply.
-- **Repository app with its own API loop:** the app owns model requests and
-  context. OpenAI and Anthropic API runtimes expose direct tools initially and
-  add definitions associated with loaded skills. The future local-model runtime
-  would use this same managed loop; it is unimplemented and out of scope.
+Ordinary Claude Code and Codex expose all public task definitions at startup,
+both standalone and app-delegated. Skills teach usage; standalone clients retain
+their normal built-ins. The app denies generic command/code/file execution.
+Only the owned OpenAI/Anthropic API runtimes initially expose direct tools
+(currently `expand_skill_details`). Loading a skill adds its associated normal
+definitions cumulatively, retaining earlier definitions through later turns and
+restart. Unloaded skills expose no functional schemas or deferred inventories.
+The future local runtime follows the owned policy but is unimplemented.
 
-For app-owned API runtimes, the initial direct tool is the skill loader. Skill-associated definitions
-accumulate for the conversation, including after later turns and restart; loading
-two skills retains both sets. Unloaded skills do not expose their tool names,
-schemas or deferred inventories. This policy changes model visibility, not the
-registry's callable set: complete valid registered calls can execute before
-expansion, subject to ordinary operation, parameter and read/write authorization.
-
-Ordinary native app launches use `bin/pa-tools --require-invocation-channel`.
-The MCP server publishes all public task definitions from startup, independently
-of skill loading. Local calls and results preserve a supplied vendor call ID.
-When the vendor supplies none, the app allocates an MCP request ID for its local
-execution records. Private records distinguish `native` and `app_mcp` origins;
-older records without an origin retain their native interpretation. IDs are not
-inferred by matching tool arguments. Scope, call binding and execution identity
-remain stable for begin/result records, duplicate detection and cancellation.
-Those records are drained before settlement and preserve app-side effects and
-loader results. App-owned IDs do not prove model consumption, native history or
-cross-backend coverage. The vendor CLI still owns its normal protocol correlation,
-session history, authentication and provider requests. A vendor call ID is not a
-prerequisite for ordinary MCP execution or same-vendor session resume.
-Same-runtime resume uses the saved vendor session independently of exhaustive
-native tool-history coverage. Known undelivered app outcomes and foreign-history
-handoffs have separate checks. A native client's actual model-context contents
-and live task behavior require separate verification. See
-[native runtime boundaries](../agent/README.md#native-runtime-boundaries) for
-resume and cross-backend coverage limits, and [Product design and scope](../../docs/product.md)
-for the authoritative backend boundaries.
+Visibility never gates execution: complete valid registered calls work before
+loading, subject to operation, parameter and read/write authorization.
 
 ### Skill loading and structured calls
 
-App bootstrap contains canonical skill names/descriptions and the direct loader
-`expand_skill_details`, whose arguments are `{"name":"weather"}` for that
-skill. The name is canonical, not a file path or opaque ID. Its result is the
-complete authored skill text with nothing appended. In app-owned API runtimes,
-associated normal tool definitions then join the model's tool list; definitions
-associated only with unexpanded skills remain absent. Ordinary native CLIs
-already have all public task definitions, and loading a skill only supplies its
-usage instructions.
+`expand_skill_details` takes a canonical skill `name`, not a path, and returns
+the full authored text as a correlated result without appended instructions.
+The app bootstrap supplies skill names/descriptions. Provider adapters preserve
+structured call/result correlation; private dispatcher helpers are not tools.
 
-Provider adapters assemble complete structured calls, validate their arguments
-through the shared registry and return the public result using the provider's
-call correlation. Incomplete arguments do not execute. Registry execution never
-checks skill-loading state: valid named calls work before and after expansion,
-subject to the existing operation, parameter and read/write boundaries. Private
-dispatcher helpers are not model tools.
+App-native MCP calls use a private invocation channel. Supplied vendor call IDs
+are retained; otherwise the app allocates a local request ID. Never infer identity
+from arguments. These IDs support duplicate detection, cancellation and durable
+local effects, not proof of model consumption or vendor history. See
+[native runtime boundaries](../agent/README.md#native-runtime-boundaries) for
+continuation limits and [product scope](../../docs/product.md) for ownership.
 
 ### Legacy completed-text decoder
 

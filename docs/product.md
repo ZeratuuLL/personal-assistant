@@ -1,76 +1,42 @@
 # Product design and scope
 
-Personal Assistant uses one shared frontend with three backend types. This
-document defines the required product boundaries; it does not claim that every
-current implementation meets them. Backend choice changes who runs the agent
-and model, while conversation continuity and task-tool behavior remain shared
-product requirements. No separate frontend is required for each backend.
+Personal Assistant uses one frontend with three backend types. These are required
+product boundaries, not a claim that every live outcome has been verified.
 
 ## Native delegation
 
-Claude Code and Codex run through their ordinary vendor CLIs. The vendor client
-owns its session and history, the agent and model loop, provider HTTP requests
-and model-provider authentication. The app saves the vendor session identifier
-to resume that session directly, and retains an app-visible copy of the
-conversation and tool effects. It connects the shared task-tool interface
-through supported CLI inputs and tools.
+Ordinary Claude Code and Codex CLIs own their model loop, authentication,
+provider HTTP requests, context and session history. The app resumes the saved
+vendor session ID and retains its visible conversation and tool-effect copy.
+It supplies policy and shared task tools through supported CLI interfaces;
+it must not intercept vendor HTTP or substitute an SDK runtime.
 
-The app must not intercept or rebuild the vendor client's HTTP requests through
-an app-owned gateway. Replacing the vendor CLI with an SDK runtime is not native
-delegation. Continuing on the same native runtime must not require an exhaustive
-app copy of native tool history. The vendor session owns that context. If the
-vendor cannot resume it, the app must report the failure rather than silently
-replace the session or replay its conversation and actions.
-
-Moving to another backend is a separate operation. Any history supplied to a
-new native session must use supported CLI inputs; its coverage and the handling
-of private state and tool effects must be established independently of the
-saved session identifier.
+Same-native resume must not require exhaustive app-observed native history.
+A missing vendor session is an explicit failure, never a silent replacement or
+replay. A known app effect whose outcome did not reach the vendor must not be
+silently omitted. Cross-backend handoff separately requires sufficient public
+history, private continuation state and effect accounting; native private
+thinking remains vendor-owned.
 
 ## App-managed runtime
 
-The app owns prompt construction, context, conversation reconstruction, tool
-calls and the agent loop. It calls Anthropic or OpenAI directly with separately
-enrolled API keys. This backend does not intercept vendor CLI requests or depend
-on a vendor CLI to run its loop.
+The app builds prompts and complete applicable history, runs the tool/agent loop
+and calls OpenAI or Anthropic directly with separately enrolled API keys. It
+preserves messages and outcomes without silent compaction, truncation or replay;
+missing required context fails explicitly while retaining the records.
 
 ## Future local model
 
-A fully local LLM engine would reuse the same app-managed runtime, targeting a
-local model instead of Anthropic or OpenAI. It is unimplemented and outside the
-scope of the current backend work.
+A fully local LLM engine will reuse the same app-managed runtime with a local
+model. It is unimplemented and outside this PR's scope.
 
 ## Shared conversation and tool behavior
 
-Same-runtime native continuation uses the vendor's history; the app-visible copy
-does not replace it. App-managed reconstruction and cross-backend handoffs must
-preserve the complete required public conversation and recorded tool outcomes.
-Native private thinking remains vendor-owned, not an app-reconstructed history.
-Incomplete cross-backend evidence must not become a blanket prerequisite for
-resuming an existing native session.
-
-All backends must preserve uncertainty and must not replay completed or uncertain
-actions to rebuild context. A known app-side effect whose outcome has not reached
-the vendor must not be silently omitted on resume. Missing required foreign
-history or private state must produce an explicit handoff limitation, rather
-than silent context loss, session replacement or repeated actions.
-
-Ordinary Claude Code and Codex clients expose all public task definitions from
-startup, both standalone and when delegated by the app. Skills teach usage;
-loading a skill does not change native tool availability. Standalone clients
-retain their normal built-in tools; the app's generic execution restrictions
-still apply to app-delegated sessions.
-
-Only the app-managed OpenAI and Anthropic API runtimes expose direct tools
-initially and add skill-associated definitions after loading each skill. Those
-definitions accumulate: loading a second skill retains the first skill's tools,
-including across later turns and restart. The future, unimplemented local-model
-backend follows this same app-managed policy.
-
-Skill loading is not execution permission in any backend. Complete valid
-calls to registered tools remain allowed before loading, subject to the ordinary
-operation, parameter and read/write authorization rules. Task tools own service
-authentication and recovery. Follow the shared
-[tool visibility contract](../packages/domain_api/README.md#tool-visibility-by-mode)
-and [task-tool contract](../packages/domain_api/README.md#assistant-use) for these
-policies.
+All paths preserve completed and uncertain effects without replay. Follow the
+[tool visibility contract](../packages/domain_api/README.md#tool-visibility-by-mode):
+native clients expose all public definitions at startup; only owned runtimes use
+cumulative skill-driven discovery. Skills teach usage, never grant execution
+permission. Task tools own service authentication and recovery. App-delegated
+sessions deny general command, code and file operations; standalone coding
+clients retain their normal built-ins. See the [runtime guide](../packages/agent/README.md)
+for setup, continuation limits and cancellation behavior.

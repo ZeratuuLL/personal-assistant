@@ -9,15 +9,6 @@ Use the registered `weather` tool. The backend owns providers, fallback,
 deadlines, time zones and unit conversion. Do not call providers yourself, convert
 units by hand or work around a failure.
 
-Set `operation` to `search` or `day`:
-
-- `search` requires `query` (place name or postal code); optional `country` is a
-  two-letter country code.
-- `day` requires numeric `latitude` and `longitude`, an IANA `timezone`, and
-  `date`. Optional `country` is the chosen place's two-letter code;
-  `units` is `metric` (default) or `imperial`; `deadline` is a number of seconds
-  from 1 to 15, default 4. Do not include search-only fields in a day request.
-
 First find the requested place:
 
 ```json

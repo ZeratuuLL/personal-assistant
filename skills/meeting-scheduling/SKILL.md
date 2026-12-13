@@ -57,15 +57,8 @@ events are supported. All-day events use paired dates without a time zone and
 an exclusive end. Leave description and attendees omitted for an empty event
 with no guests. Include attendees only when requested; at most 100 are supported.
 
-Required arguments are `profile`, `title`, `start` and `end`, all strings.
-Set `calendar` to the intended calendar ID (`primary` is the account's own).
-Timed `start`/`end` are RFC3339 strings with UTC offsets; an optional `timezone`
-is an IANA zone agreeing with those offsets. Optional `description` and
-`location` are strings; `attendees` is a list of email-address strings.
-Other optional creation fields are `send_updates`, boolean `google_meet`,
-boolean `preview`, and a previously previewed `event_id`. Do not include fields
-for another operation. Use `calendar-events` for complete read/update/reply
-arguments, and `gmail-reading` for mail arguments.
+Use the declared creation fields. Timed endpoints require RFC3339 UTC offsets;
+an optional IANA `timezone` must agree. Use `calendar-events` for event semantics.
 
 Set `send_updates` deliberately: `all` for authorized invitations,
 `externalOnly` when requested, or `none` for a hold with no notifications.
