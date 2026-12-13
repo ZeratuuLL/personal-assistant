@@ -43,11 +43,11 @@ const pollMs = 500;
 const content = (selector: string) => selector.split(',').map(part => `${part.trim()}:not(header *):not(nav *):not(footer *)`).join(', ');
 
 /** One Hilton operation: session proof, `work`, final proof; every owned tab closed. */
-async function run<T>(profile: string, context: LayerContext, work: (op: ConnectorOperation, tabs: Tabs) => Promise<T>): Promise<T> {
+async function run<T>(profile: string, context: LayerContext, work: (op: ConnectorOperation, tabs: Tabs) => Promise<T>, searchProofHref?: string): Promise<T> {
     const {signal, dispose} = commandSignal(context.signal);
     let driver: HiltonAccountDriver | undefined;
     try {
-        return await runWork({source: 'hilton', profile, methods, driver: () => driver = new HiltonAccountDriver(), signal, onHumanLogin: context.onHumanLogin, seams: context.connector, invocation: context.invocation},
+        return await runWork({source: 'hilton', profile, methods, driver: () => driver = new HiltonAccountDriver({searchProofHref}), signal, onHumanLogin: context.onHumanLogin, seams: context.connector, invocation: context.invocation},
             async op => { const tabs = new Tabs(op); try { return await work(op, tabs); } finally { await tabs.close(); } });
     } catch (error) {
         const labelled = labelHiltonAccountError(error, driver?.trace);
@@ -182,7 +182,7 @@ async function search(input: Parameters<LayerReader['search']>[0], context: Laye
         const limit = query.maxDistance === undefined ? undefined : query.maxDistance * (query.distanceUnit === 'mi' ? 1.609344 : 1);
         const kept = hotels.filter(hotel => (!query.name || hotel.name.toLowerCase().includes(query.name.toLowerCase())) && (!query.brand || hotel.name.toLowerCase().includes(query.brand.toLowerCase())) && (limit === undefined || (km(hotel.distance) ?? Infinity) <= limit));
         return {hotels: kept, coverage: `${hotels.length} of ${total ?? hotels.length} hotels read on Hilton's results for "${heading.replace(/ search results$/, '') || query.destination}"${kept.length < hotels.length ? `; ${kept.length} match the filters` : ''}. Cards show no address.`};
-    });
+    }, hiltonSearchURL(query));
 }
 
 /** Level 2: per hotel, its own page (address, amenities, policies, text for the extractor) and its

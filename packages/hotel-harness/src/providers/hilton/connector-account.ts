@@ -5,6 +5,7 @@ import {HotelError} from '../../errors.js';
 import type {AccountDriver, AccountObservation} from '../../connector/recovery.js';
 import {inPage, isPageTimeout, operationLive, type PageGuard, type PageKind} from '../../connector/page-budget.js';
 import {HiltonAccountTrace, hiltonConfigurationSample, withHiltonSupplementDecision, type HiltonConfigurationSample, type HiltonSupplementDecision} from './account-errors.js';
+import {routeAllowed} from '../../../../browser-extension/src/hotel/connector/security-registry.js';
 import {debugEnabled, debugEvent} from '../../connector/debug-log.js';
 import {factOf, identityOf, truncated, type ConnectorOperation as HiltonOperation, type Observation} from '../connector-observation.js';
 import {delay, tabCreate, tabNavigate, tabReady} from '../connector-tab.js';
@@ -111,6 +112,8 @@ type TabState = Results<'tab.state'>;
 type DocumentHandle = Handle & {kind: 'document'};
 type PrivateResult = Params<'private.release'>['result'];
 export interface HiltonAccountOptions {
+    /** Search commands prove on their query's registered search page. Other commands use home. */
+    searchProofHref?: string;
     /** Stabilization pauses; tests inject shorter ones. Page ends come only from the shared page
      * guard (contract 4b): no Hilton-specific proof, form, completeness or human-tab window. */
     pause?: (ms: number, signal: AbortSignal) => Promise<void>;
@@ -228,7 +231,9 @@ export class HiltonAccountDriver implements AccountDriver {
     private delivered: PrivateResult[] = [];
     /** How far the run got; read by the account and search entrypoints to label a failure. */
     readonly trace = new HiltonAccountTrace();
-    constructor(private readonly options: HiltonAccountOptions = {}) {}
+    constructor(private readonly options: HiltonAccountOptions = {}) {
+        if (options.searchProofHref !== undefined && !routeAllowed('hilton.search', options.searchProofHref)) throw new ConnectorError('invalid-input');
+    }
     private sleep(ms: number, signal: AbortSignal) { return (this.options.pause ?? delay)(ms, signal); }
     /** A full stabilization delay inside the page step, or the step stops: never a shortened delay. */
     private async hold(op: Phased, ms: number): Promise<void> { operationLive(op); await op.page.hold(ms, (wait, signal) => this.sleep(wait, signal), op.signal); operationLive(op); }
@@ -367,9 +372,10 @@ export class HiltonAccountDriver implements AccountDriver {
             this.supplemented = false;
             let backoff = 150;
             try {
-                if (!this.tab) { this.note(trace => trace.enter('tab-create')); this.loginIntent = false; this.tab = (await tabCreate(op, 'hilton.home', hiltonHomeURL)).tab; }
+                const route = this.options.searchProofHref ? 'hilton.search' : 'hilton.home', href = this.options.searchProofHref ?? hiltonHomeURL;
+                if (!this.tab) { this.note(trace => trace.enter('tab-create')); this.loginIntent = false; this.tab = (await tabCreate(op, route, href)).tab; }
                 // A document that already gave a proof is never read again: later proofs start on a fresh account document.
-                else if (!this.human || this.proven) { this.note(trace => trace.enter('tab-navigate')); this.loginIntent = false; await tabNavigate(op, this.tab, 'hilton.home', hiltonHomeURL); }
+                else if (!this.human || this.proven) { this.note(trace => trace.enter('tab-navigate')); this.loginIntent = false; await tabNavigate(op, this.tab, route, href); }
                 for (;;) {
                     const {inspection: state, document} = await this.inspection(operation, op, salt);
                     this.note(trace => trace.poll());
