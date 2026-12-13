@@ -102,41 +102,35 @@ class APITests(unittest.TestCase):
             for state in (saved, legacy):
                 registry = Mock()
                 resumed = runtime_for(cls, reply(cls.provider, ["next answer"]), registry=registry)
-                req = request(resumed, history, state); req.context_updates = clocks
+                req = request(resumed, history, state)
+                req.context_updates = clocks
                 self.assertTrue(run(resumed, req)[0].ok)
                 sent = json.dumps(resumed.transport.requests)
                 self.assertEqual(sent.count('"opaque"'), 1)
                 self.assertIn(CLOCK["text"].strip(), sent.replace('\\n', ''))
                 registry.begin.assert_not_called()
-                for key in ("credential_binding", "model", "protocol"):
-                    changed = copy.deepcopy(state)
-                    changed["target"][key] = "changed"
-                    refused = runtime_for(cls)
-                    bad = request(refused, history, changed)
-                    bad.context_updates = clocks
-                    self.assertFalse(run(refused, bad)[0].ok)
-                    self.assertEqual(refused.transport.requests, [])
-
-    def test_changed_clock_output_or_typed_call_refuses_before_http(self):
-        for cls in RUNTIMES:
-            first = runtime_for(cls, reply(cls.provider, [("load", "expand_skill_details", {"name": "weather"})]), reply(cls.provider, ["done"]))
-            _, events = run(first)
-            saved = next(e.data for e in reversed(events) if isinstance(e, Continuation))
-            history = [*request(first).history, {"turn": 1, "type": "tool_call", "call_id": "load", "name": "expand_skill_details", "arguments": {"name": True}}, {"turn": 2, "type": "user", "text": "next"}]
-            for fault in ("call", "clock", "output"):
-                state = copy.deepcopy(saved)
-                req = request(first, history, state)
-                req.context_updates = [CLOCK, {"turn": 2, "text": "second"}]
-                if fault != "call":
-                    req.history = copy.deepcopy(history)
-                    req.history[1]["arguments"] = {"name": "weather"}
-                if fault == "clock":
-                    state["context_updates"][0]["text"] = "changed"
-                if fault == "output":
-                    state["responses"][0]["output"] = []
-                runtime = runtime_for(cls)
-                self.assertFalse(run(runtime, req)[0].ok)
-                self.assertEqual(runtime.transport.requests, [])
+                for fault in ("credential_binding", "model", "protocol", "provider", "call", "clock", "saved_clock", "output"):
+                    with self.subTest(provider=cls.provider, version=state["version"], fault=fault):
+                        bad = copy.deepcopy(req)
+                        if fault in ("credential_binding", "model", "protocol"):
+                            bad.continuation["target"][fault] = "changed"
+                        elif fault == "provider":
+                            bad.continuation["provider"] = "changed"
+                        elif fault == "call":
+                            call = next(row for row in bad.history if row["type"] == "tool_call")
+                            call["arguments"]["name"] = True
+                        elif fault == "clock":
+                            bad.context_updates[0]["text"] = "changed"
+                        elif fault == "saved_clock":
+                            if state["version"] == 3:
+                                bad.continuation["updates"][0]["item"]["content"] = "changed"
+                            else:
+                                bad.continuation["context_updates"][0]["text"] = "changed"
+                        else:
+                            bad.continuation["responses"][0]["output"] = []
+                        refused = runtime_for(cls)
+                        self.assertFalse(run(refused, bad)[0].ok)
+                        self.assertEqual(refused.transport.requests, [])
 
     def test_typed_repair_unknown_names_and_cancel_preserve_facts_without_replay(self):
         for cls in RUNTIMES:
