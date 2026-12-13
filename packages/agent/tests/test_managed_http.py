@@ -41,7 +41,7 @@ while not (root / ("release-" + marker)).exists():
         return server
 
     def test_managed_catalog_available_and_settings_cycle_without_changing_history(self):
-        server = self.serve(runtimes="bridge-managed")
+        server = self.serve()
         listing = server.get('/v1/runtimes').json()['runtimes']
         self.assertTrue(next(r for r in listing if r['name'] == 'stub-managed')['installed'])
         self.assertEqual(server.get('/v1/runtimes/stub-managed/models').json()['status'], 'ok')
@@ -54,23 +54,6 @@ while not (root / ("release-" + marker)).exists():
             self.assertEqual(self.ws.records(conversation), before)
             self.assertEqual(server.turn(conversation, 'say:answer final').names()[-1], 'turn_completed')
         self.assertEqual(len(server.read(conversation)['messages']), 10)
-
-        records = self.ws.records(conversation)
-        for managed_turn in (1, 3):
-            [captured] = [record for record in records if record["type"] == "private_segment"
-                          and record["source_turn"] == managed_turn]
-            [evidence] = [record for record in records if record["type"] == "history_evidence"
-                          and record["target_turn"] == managed_turn]
-            native_turn = managed_turn + 1
-            accepted = next(record for record in records if record["type"] == "private_segment"
-                            and record["source_turn"] == native_turn)
-            self.assertTrue(evidence["evidence"]["complete"])
-            self.assertEqual([source["seq"] for source in evidence["evidence"]["private_segments"]],
-                             [captured["seq"]])
-            prior_messages = captured["capture"]["projected_prefix"]["messages"]
-            native_messages = accepted["capture"]["projected_prefix"]["messages"]
-            self.assertEqual(native_messages[:len(prior_messages) + 1],
-                             [*prior_messages, {"role": "assistant", "content": "managed reply"}])
 
     def test_closed_stream_interrupts_owned_utility_and_next_request_still_works(self):
         server = self.serve()

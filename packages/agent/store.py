@@ -34,7 +34,6 @@ import re
 import threading
 import uuid
 from contextlib import contextmanager
-from .runtimes.base import NativeCapture, PublicEntry
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -116,62 +115,10 @@ class Store:
             _write_private(self._dir(conversation_id) / "meta.json", json.dumps(meta))
         return meta
 
-    def native_state(self, conversation_id: str, runtime: str) -> dict:
-        """Private state, proven history coverage and accepted input for one backend.
-
-        None boundaries are unknown; zero is a known empty boundary. Launch,
-        session identity and input acceptance never prove finalized coverage.
-        """
-        return _native_state(self.meta(conversation_id), runtime, self.records(conversation_id))
-
-    def set_native(self, conversation_id: str, native: dict, *, runtime: str | None = None,
-                   through_turn: int | None = None,
-                   input_accepted_through_turn: int | None = None) -> None:
-        """Save independent host attestations, never infer one from the other.
-
-        through_turn means proven COMPLETE FINALIZED history, not input sent.
-        The runner additionally binds acknowledgments to the active session and
-        launch, rejects callbacks after driver completion, and bounds coverage
-        to the supplied snapshot. The two-argument legacy form stays readable.
-        """
-        for boundary in (through_turn, input_accepted_through_turn):
-            if boundary is not None and (type(boundary) is not int or boundary < 0):
-                raise ValueError("invalid native history boundary")
-
-        def change(meta: dict) -> None:
-            if (runtime is None and "native_backends" not in meta
-                    and through_turn is None and input_accepted_through_turn is None):
-                meta["native"] = native
-                return
-            backend = runtime or meta["runtime"]
-            states = meta.setdefault("native_backends", {})
-            records = self.records(conversation_id)
-            current = _native_state(meta, backend, records)
-            if through_turn is not None:
-                ended = {r["turn"] for r in records if r["type"] == "end"}
-                if through_turn > max(ended, default=0) or any(
-                        r["turn"] <= through_turn and r["turn"] not in ended for r in records):
-                    raise ValueError("native history coverage requires finalized turns")
-                previous = current["through_turn"]
-                if previous is not None and through_turn < previous:
-                    raise ValueError("native history coverage cannot move backwards")
-            if input_accepted_through_turn is not None:
-                active = open_turn(records)
-                if (backend != meta["runtime"] or active is None
-                        or input_accepted_through_turn != active["turn"]):
-                    raise ValueError("input acknowledgment requires the active backend turn")
-                previous = current["input_accepted_through_turn"]
-                if previous is not None and input_accepted_through_turn < previous:
-                    raise ValueError("input acceptance cannot move backwards")
-            states[backend] = {
-                "data": native,
-                "through_turn": current["through_turn"] if through_turn is None else through_turn,
-                "input_accepted_through_turn": (current["input_accepted_through_turn"]
-                                               if input_accepted_through_turn is None
-                                               else input_accepted_through_turn),
-            }
-            if backend == meta["runtime"]:
-                meta["native"] = native
+    def set_native(self, conversation_id: str, native: dict) -> None:
+        def change(meta):
+            meta["native"] = native
+            meta.setdefault("native_backends", {})[meta["runtime"]] = {"data": native}
         self._change(conversation_id, change)
 
     def continuation(self, conversation_id: str, provider: str) -> object:
@@ -183,101 +130,13 @@ class Store:
             meta.setdefault("continuations", {})[provider] = data
         self._change(conversation_id, change)
 
-    def append_private_segment(self, conversation_id: str, turn: int, *, provider: str,
-                               runtime: str, wire_format: str, source_id: str,
-                               compatible_runtimes, response: dict, complete: bool,
-                               source_turn: int | None = None, required_runtimes=None,
-                               capture: NativeCapture | None = None) -> dict:
-        """Persist exact protocol capture before the owner releases an execution frame.
-
-        turn is the current append turn; source_turn identifies an older turn
-        when authoritative export establishes previously missing private material.
-        No credentials, HTTP headers or auth progress belong in response blocks.
-        """
-        from .context import private_segment
-        source_turn = turn if source_turn is None else source_turn
-        if type(source_turn) is not int or not 0 < source_turn <= turn:
-            raise ValueError("invalid private source turn")
-        segment = private_segment(provider=provider, runtime=runtime, wire_format=wire_format,
-                                  source_id=source_id, compatible_runtimes=compatible_runtimes,
-                                  response=response, complete=complete, required_runtimes=required_runtimes)
-        if capture is not None and not isinstance(capture, NativeCapture):
-            raise ValueError("private capture must be a NativeCapture")
-        fields = {} if capture is None else {"capture": capture.to_dict()}
-        return self.append(conversation_id, turn, "private_segment", source_turn=source_turn,
-                           segment=segment, **fields)
-
-    def import_public_history(self, conversation_id: str, *, target_turn: int, source_id: str,
-                              entries: tuple[PublicEntry, ...], capture_sequences: tuple[int, ...],
-                              through_seq: int, refines: tuple[int, ...] = ()) -> dict:
-        """Reconcile complete captured facts under the append lock, never execute.
-
-        The import is evidence, not an attestation of completeness. A subsequent
-        attestation must bind the effective projection and this source record.
-        """
-        from .context import admission_seal_for, history_import_fields, public_entry, public_history
-        entries = list(entries)
-        sequences, refinements = list(capture_sequences), list(refines)
-        with self._log(conversation_id) as (log, saved):
-            seal = admission_seal_for(saved, target_turn)
-            if seal is not None and seal["scope"]["conversation_id"] != conversation_id:
-                raise ValueError("admission seal belongs to another conversation")
-            for record in saved:
-                if record["type"] != "history_import" or record["target_turn"] != target_turn:
-                    continue
-                normalized = [public_entry(entry) for entry in entries]
-                if (record["source_id"] == source_id and record["entries"] == normalized
-                        and record["capture_sequences"] == sequences and record["refines"] == refinements
-                        and all(entry.get("turn", target_turn) == target_turn for entry in entries)):
-                    public_history(saved)
-                    return record
-                raise ValueError("conflicting public history import")
-            fields = history_import_fields(saved, target_turn=target_turn, source_id=source_id,
-                                           entries=entries, capture_sequences=sequences,
-                                           through_seq=through_seq, refines=refinements)
-            return self._append_log(log, saved, saved[-1]["turn"], "history_import", **fields)
-
-    def attest_history(self, conversation_id: str, target_turn: int, evidence: dict, *,
-                       supersedes: int | None = None) -> dict:
-        """Save explicit capture/export evidence; never derive it from native state.
-
-        A later authoritative export may establish legacy material. Supersession
-        must name the prior evidence sequence explicitly; snapshots reject
-        conflicting claims rather than selecting one by timestamp.
-        """
-        if type(target_turn) is not int or target_turn < 1:
-            raise ValueError("invalid history source turn")
-        if supersedes is not None and (type(supersedes) is not int or supersedes < 1):
-            raise ValueError("invalid superseded evidence sequence")
-        with self._log(conversation_id) as (log, saved):
-            if not any(record["turn"] == target_turn and record["type"] == "end" for record in saved):
-                raise ValueError("history attestation requires a finalized source turn")
-            return self._append_log(log, saved, saved[-1]["turn"], "history_evidence",
-                                    target_turn=target_turn, evidence=evidence, supersedes=supersedes)
-
-    def snapshot(self, conversation_id: str, *, provider: str, runtime: str,
-                 wire_format: str, through_seq: int | None = None, through_turn: int | None = None):
-        """Freeze source records and private continuations without changing any ack.
-
-        Metadata lock precedes log lock, as in native-state updates. Log repair
-        retains its existing protected crash-fragment behavior.
-        """
-        from .context import build_history_snapshot
-        with self._guard:
-            with self._log(conversation_id) as (_, saved):
-                return build_history_snapshot(saved, provider=provider, runtime=runtime,
-                                              wire_format=wire_format, through_seq=through_seq,
-                                              through_turn=through_turn,
-                                              continuations=self.meta(conversation_id).get("continuations", {}))
-
     def set_settings(self, conversation_id: str, model: str, effort: str, *, runtime: str | None = None) -> dict:
         """Save next-turn settings without rewriting earlier turns."""
         def change(meta: dict) -> None:
             if runtime is not None and runtime != meta["runtime"]:
                 old = meta["runtime"]
                 meta.setdefault("original_runtime", old)
-                state = _native_state(meta, old, self.records(conversation_id))
-                meta.setdefault("native_backends", {}).setdefault(old, state)
+                meta.setdefault("native_backends", {})[old] = {"data": meta.get("native", {})}
                 meta["runtime"] = runtime
                 meta["native"] = meta["native_backends"].get(runtime, {}).get("data", {})
             meta.update(model=model, effort=effort)
@@ -363,28 +222,10 @@ class Store:
             return records
 
     def append(self, conversation_id: str, turn: int, type_: str, **fields) -> dict:
-        """Append one record with the next sequence number and return it."""
-        if type_ == "assistant":
-            raise ValueError("assistant text belongs only in a completed end record")
-        if type_ == "end":
-            if fields.get("status") != "completed" and ("reply" in fields or "history" in fields):
-                raise ValueError("unsuccessful turns cannot save assistant history or reply")
-            if "history" in fields:
-                from .context import public_entry
-                fields["history"] = [public_entry(item) for item in fields["history"]]
-                if any(item["type"] not in ("assistant", "tool_call", "tool_result") for item in fields["history"]):
-                    raise ValueError("end history contains only the assistant/tool exchange")
-                text = "".join(item["text"] for item in fields["history"] if item["type"] == "assistant")
-                if text != fields.get("reply"):
-                    raise ValueError("completed history must preserve the exact reply text")
+        """Append one durable record with the next sequence number."""
+        if type_ == "end" and fields.get("status") != "completed" and "reply" in fields:
+            raise ValueError("unsuccessful turns cannot save a reply")
         with self._log(conversation_id) as (log, saved):
-            if type_ == "end" and "history" in fields:
-                from .context import public_entry
-                saved_tools = [public_entry(r) for r in saved
-                               if r["turn"] == turn and r["type"] in ("tool_call", "tool_result")]
-                end_tools = [r for r in fields["history"] if r["type"] in ("tool_call", "tool_result")]
-                if end_tools != saved_tools:
-                    raise ValueError("completed history must preserve all recorded calls/results in order")
             return self._append_log(log, saved, turn, type_, **fields)
 
     def _append_log(self, log, saved: list[dict], turn: int, type_: str, **fields) -> dict:
@@ -466,17 +307,3 @@ def status(records: list[dict], turn: int) -> str | None:
         if record["turn"] == turn:
             found = record["status"] if record["type"] == "end" else found or "running"
     return found
-
-
-def _native_state(meta: dict, runtime: str, records: list[dict]) -> dict:
-    state = meta.get("native_backends", {}).get(runtime)
-    if state is not None:
-        if "input_accepted_through_turn" in state:
-            return state
-        # Earlier cursors conflated launch/input with history; none is evidence.
-        return {"data": state["data"], "through_turn": None, "input_accepted_through_turn": None}
-    native = meta.get("native", {}) if runtime == meta["runtime"] else {}
-    launched = any(r["type"] == "launch" and r.get("runtime", meta.get("original_runtime", meta["runtime"])) == runtime
-                   for r in records)
-    boundary = None if native or launched else 0
-    return {"data": native, "through_turn": boundary, "input_accepted_through_turn": boundary}

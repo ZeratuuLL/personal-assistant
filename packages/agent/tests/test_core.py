@@ -17,7 +17,7 @@ from unittest.mock import patch
 
 import httpx
 
-from kit import RECOVERY_SLEEP, REPO, Server, Workspace, asked, pid_alive, recovery_fixture_sleeper, replied, saved_turn, wait_until
+from kit import REPO, Server, Workspace, asked, pid_alive, replied, saved_turn, wait_until
 
 from packages.agent import procs, store
 
@@ -338,10 +338,7 @@ class RecoveryTests(CoreCase):
             [asked(1, prompt, "interrupted"), asked(2, "count say:next final"), replied(2, "turns=1next")], "user"))
 
     def test_restart_signals_nothing_without_a_matching_identity(self):
-        prompt, model, effort = "say:left hold:x", "model-x", "low"
-        server = self.serve(runtimes="bridge-recovery")
-        conversations = [server.create(model=model, effort=effort) for _ in range(4)]
-        sleeper = recovery_fixture_sleeper(self.ws, conversations[-1], prompt, model, effort)
+        sleeper = subprocess.Popen(["sleep", "300"], process_group=0)
         self.addCleanup(sleeper.wait)
         self.addCleanup(sleeper.kill)
         real = wait_until(lambda: procs.identity(sleeper.pid), "the sleeper's identity")
@@ -350,16 +347,18 @@ class RecoveryTests(CoreCase):
                  ("wrong group", {**real, "pgid": real["pgid"] + 1}, True),
                  ("no child recorded", None, True),
                  ("exact identity", real, False)]  # shows the check above is what spared the sleeper
-        for conversation, (label, child, survives) in zip(conversations, cases):
+        server = self.serve()
+        for label, child, survives in cases:
             with self.subTest(label):
+                conversation = server.create()
                 server.stop()
-                launch = {"seq": 2, "turn": 1, "type": "launch", "argv": list(RECOVERY_SLEEP), "model": model,
-                          "effort": effort, **({"child": child} if child else {})}
+                launch = {"seq": 2, "turn": 1, "type": "launch", "argv": ["stub-one"], "model": "model-x",
+                          "effort": "low", **({"child": child} if child else {})}
                 with open(self.ws.home / "conversations" / conversation / "turns.jsonl", "a") as log:
-                    for record in ({"seq": 1, "turn": 1, "type": "user", "text": prompt,
+                    for record in ({"seq": 1, "turn": 1, "type": "user", "text": "say:left hold:x",
                                     "next_actor": "agent"}, launch):
                         log.write(json.dumps(record) + "\n")
-                server = self.serve(runtimes="bridge-recovery")
+                server = self.serve()
                 if survives:
                     self.assertIsNone(sleeper.poll())
                 else:
@@ -370,12 +369,6 @@ class RecoveryTests(CoreCase):
                 self.assertEqual(self.ws.turn_log(conversation, 1), saved_turn("say:left hold:x", "interrupted"))
                 self.assertEqual(self.ws.invocations(), [])
         self.assertEqual(server.turn(conversation, "say:on final").names()[-1], "turn_completed")
-        records = self.ws.records(conversation)
-        [receipt] = [record for record in records if record["type"] == "history_evidence"]
-        self.assertEqual(receipt["target_turn"], 1)
-        self.assertTrue(receipt["evidence"]["complete"])
-        self.assertEqual(receipt["evidence"]["private_segments"], [])
-        self.assertFalse(any(record["turn"] == 1 and record["type"] == "admission_seal" for record in records))
 
 
 class BoundaryTests(CoreCase):

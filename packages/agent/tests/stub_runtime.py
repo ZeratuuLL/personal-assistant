@@ -74,133 +74,6 @@ def emit(**line) -> None:
     print(json.dumps(line), flush=True)
 
 
-BRIDGE_CONFIG = "PA_STUB_BRIDGE_CONFIG"
-RECOVERY_SLEEP = ("/bin/sleep", "300")
-FIXTURE_STATE_SIGNATURE = "synthetic-stub-session-v1"
-
-
-def bridge_json(value) -> str:
-    return json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":"))
-
-
-def fixture_state_block(session: str, state: dict) -> dict:
-    return {"type": "thinking", "signature": FIXTURE_STATE_SIGNATURE,
-            "thinking": bridge_json({"session": session, "state": state})}
-
-
-def write_bridge_json(path: Path, value) -> None:
-    pending = path.with_name(path.name + ".new")
-    fd = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as stream:
-        stream.write(bridge_json(value))
-        stream.flush()
-        os.fsync(stream.fileno())
-    os.replace(pending, path)
-
-
-def bridge_message(entry: dict) -> dict:
-    kind = entry["type"]
-    if kind in ("user", "assistant"):
-        return {"role": kind, "content": entry["text"]}
-    if kind == "tool_call":
-        return {"role": "assistant", "content": [{"type": "tool_use", "id": entry["call_id"],
-                "name": entry["name"], "input": entry["arguments"]}]}
-    if kind == "tool_result":
-        outcome = entry["outcome"]
-        value = entry["result"] if outcome == "completed" else {"result": entry["result"], "outcome": outcome}
-        return {"role": "user", "content": [{"type": "tool_result", "tool_use_id": entry["call_id"],
-                "content": value if isinstance(value, str) else bridge_json(value),
-                "is_error": outcome != "completed"}]}
-    if kind == "turn_end":
-        return {"role": "user", "content": [{"type": "text", "text": bridge_json({"fixture_turn_end": entry})}]}
-    raise ValueError("unknown fixture history entry")
-
-
-def bridge_request(history: list[dict], prompt: str, tools: list[dict]) -> dict:
-    # Consume the entries as history. Only the separate current prompt runs the fixture script.
-    messages, turn, ended, pending = [], 0, True, set()
-    for entry in history:
-        kind = entry["type"]
-        if kind == "user":
-            if not ended or entry["turn"] != turn + 1:
-                raise ValueError("misordered fixture user input")
-            turn, ended = entry["turn"], False
-        elif ended or entry["turn"] != turn:
-            raise ValueError("entry outside its fixture turn")
-        elif kind == "tool_call":
-            if entry["call_id"] in pending:
-                raise ValueError("duplicate fixture call")
-            pending.add(entry["call_id"])
-        elif kind == "tool_result":
-            pending.remove(entry["call_id"])
-        elif kind == "turn_end":
-            if pending:
-                raise ValueError("fixture turn has unsettled calls")
-            ended = True
-        messages.append(bridge_message(entry))
-    if not ended:
-        raise ValueError("fixture history is not finalized")
-    messages.append({"role": "user", "content": prompt})
-    return {"system": "Deterministic history fixture.", "tools": tools, "messages": messages}
-
-
-class BridgeChild:
-    """The child consumes the request and reports its actual response frames."""
-
-    def __init__(self, config: dict, prompt: str, session: str, resumed: bool, state: dict):
-        expected_session = config["session"] if resumed else None
-        if (config["user"] != prompt or config["session"] != expected_session
-                or resumed and session != expected_session or bridge_json(state) != bridge_json(config["state"])):
-            raise ValueError("fixture current input or saved state mismatch")
-        self.config, self.session, self.index = config, session, 0
-        self.prefix = bridge_request(config["history"], prompt, config["tools"])
-        self.frame("accepted", [], accepted_state=state, wait=True)
-
-    def frame(self, kind: str, output: list[dict], *, wait=False, **facts) -> None:
-        self.index += 1
-        emit(bridge={"nonce": self.config["nonce"], "index": self.index, "session": self.session,
-                     "kind": kind, "prefix": self.prefix, "output": output, **facts})
-        if wait:
-            deadline = time.monotonic() + 5
-            ack = Path(self.config["ack"])
-            while time.monotonic() < deadline:
-                if ack.exists() and json.loads(ack.read_text()) == [self.config["nonce"], self.index]:
-                    return
-                time.sleep(0.01)
-            raise ValueError("fixture frame was not durably acknowledged")
-
-    def checkpoint(self, saved: Path, state: dict) -> None:
-        write_bridge_json(saved, state)
-        persisted = json.loads(saved.read_text())
-        self.frame("state", [fixture_state_block(self.session, persisted)])
-
-    def text(self, text: str) -> None:
-        self.frame("text", [{"type": "text", "text": text}])
-        self.prefix["messages"].append(bridge_message({"type": "assistant", "text": text}))
-
-    def final(self, ok: bool, error: str | None = None) -> None:
-        self.frame("final", [], final=ok, error=error)
-
-    def load_weather(self) -> None:
-        sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-        from packages.domain_api.invocation_channel import Client, binding_for
-
-        call = {"type": "tool_call", "call_id": f"{self.config['nonce']}-{self.index + 1}",
-                "name": "expand_skill_details", "arguments": {"name": "weather"}}
-        message = bridge_message(call)
-        self.frame("call", message["content"], wait=True)
-        self.prefix["messages"].append(message)
-        client = Client.from_environment()
-        if client is None:
-            raise ValueError("fixture invocation channel unavailable")
-        reply = client.exchange("invoke", binding_for(client.scope, call["call_id"]),
-                                name=call["name"], arguments=call["arguments"])
-        result = {"type": "tool_result", "call_id": call["call_id"], "result": reply["result"],
-                  "outcome": reply["outcome"]}
-        self.prefix["messages"].append(bridge_message(result))
-        self.frame("result", [], terminal=result)
-
-
 class Sink:
     """The stub as a tool server: the turn's sink, the token line, then events."""
     connection = None
@@ -269,48 +142,12 @@ def catalog(stub_dir: Path, name: str, args: list[str]) -> int:
     return 0
 
 
-def managed_receipt(name: str) -> int:
-    request = json.load(sys.stdin)
-    history = request["history"]
-    prior, active = history[:-1], history[-1]
-    if (name != request["runtime"] or active["type"] != "user" or active["turn"] != request["turn"]
-            or active["text"].startswith("hold:") or request["turn"] != (prior[-1]["turn"] + 1 if prior else 1)):
-        return 3
-    prefix = bridge_request(prior, active["text"], [])
-    emit(request=request, projected_prefix=prefix, response={
-        "content": [{"type": "text", "text": "managed reply"}], "stop_reason": "end_turn"})
-    return 0
-
-
-def recovery_sleeper(stub_dir: Path) -> int:
-    """Observe the closed pre-input probe between receiving control and execing sleep."""
-    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-    from packages.agent import procs
-
-    control = json.load(sys.stdin)
-    if uuid.UUID(hex=control["conversation_id"]).hex != control["conversation_id"] or control["turn"] != 1:
-        return 3
-    child = procs.identity(os.getpid())
-    if child is None or child["pid"] != child["pgid"]:
-        return 3
-    folder = stub_dir / "recovery-source"
-    folder.mkdir(exist_ok=True, mode=0o700)
-    write_bridge_json(folder / f"{control['conversation_id']}.json",
-                      {"control": control, "child": child, "argv": list(RECOVERY_SLEEP), "entered_model": False})
-    os.execv(RECOVERY_SLEEP[0], RECOVERY_SLEEP)
-
-
 def main() -> int:
-    name, args = sys.argv[1], sys.argv[2:]
-    if args == ["--managed-receipt"]:
-        return managed_receipt(name)
     stub_dir = Path(os.environ["STUB_DIR"])
-    if args == ["--recovery-sleeper"]:
-        return recovery_sleeper(stub_dir)
+    name, args = sys.argv[1], sys.argv[2:]
     if args[:1] == ["--catalog"]:
         return catalog(stub_dir, name, args)
     prompt = sys.stdin.read()
-    bridge_path = os.environ.get(BRIDGE_CONFIG)
     resumed = "--resume" in args
     session = args[args.index("--resume") + 1] if resumed else uuid.uuid4().hex
     with open(stub_dir / "invocations.jsonl", "a", encoding="utf-8") as log:
@@ -330,32 +167,11 @@ def main() -> int:
         context = json.loads(saved.read_text())
     else:
         context = {"turns": 0}
-        if not bridge_path:
-            emit(session=session)
+        emit(session=session)
     earlier, memory = context["turns"], list(context.get("memory", []))
-    bridge = (BridgeChild(json.loads(Path(bridge_path).read_text()), prompt, session, resumed,
-                          {"turns": earlier, "memory": memory}) if bridge_path else None)
 
     def save() -> None:
-        state = {"turns": earlier + 1, "memory": memory}
-        if bridge is None:
-            saved.write_text(json.dumps(state))
-        else:
-            bridge.checkpoint(saved, state)
-
-    def output(text: str) -> None:
-        if bridge is None:
-            emit(text=text)
-        else:
-            bridge.text(text)
-
-    def finish(ok: bool, error: str | None = None) -> None:
-        if bridge is not None:
-            bridge.final(ok, error)
-        elif error is None:
-            emit(final=ok)
-        else:
-            emit(final=ok, error=error)
+        saved.write_text(json.dumps({"turns": earlier + 1, "memory": memory}))
 
     save()
     sink = Sink()
@@ -365,33 +181,31 @@ def main() -> int:
             sink.send(value)
         elif kind == "linger":
             sink.linger(float(value))
-        elif bridge is not None and step == "registry:weather":
-            bridge.load_weather()
         elif kind == "say":
-            output(value)
+            emit(text=value)
         elif kind == "text":
-            output(value.replace("_", " "))
+            emit(text=value.replace("_", " "))
         elif step == "nl":
-            output("\n")
+            emit(text="\n")
         elif step == "echo":
-            output(prompt)
+            emit(text=prompt)
         elif kind == "reply":
-            output((stub_dir / f"reply-{Path(value).name}.txt").read_text(encoding="utf-8"))
+            emit(text=(stub_dir / f"reply-{Path(value).name}.txt").read_text(encoding="utf-8"))
         elif kind == "count":
-            output(f"turns={earlier}")
+            emit(text=f"turns={earlier}")
         elif kind == "remember":
             memory.append(value)
             save()
         elif step == "recall":
-            output(",".join(memory) or "nothing")
+            emit(text=",".join(memory) or "nothing")
         elif kind == "hold":
             (stub_dir / f"hold-{value}.pid").write_text(str(os.getpid()))
             while not (stub_dir / f"release-{value}").exists():
                 time.sleep(0.02)
         elif kind == "final":
-            finish(True)
+            emit(final=True)
         elif kind == "fail":
-            finish(False, value)
+            emit(final=False, error=value)
         elif kind == "stderr":
             print(value.replace("_", " "), file=sys.stderr, flush=True)
         elif kind == "exit":
