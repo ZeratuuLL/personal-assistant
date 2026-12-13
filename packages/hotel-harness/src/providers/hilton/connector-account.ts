@@ -475,7 +475,7 @@ export class HiltonAccountDriver implements AccountDriver {
         if (inspection.state === 'pending' && ['sdk-missing', 'sdk-missing-login-app', 'sdk-missing-login-page', 'sdk-missing-app-shell'].includes(inspection.stage)) {
             const sdk = inspection;
             this.note(trace => trace.enter('native-read'));
-            const native = await this.nativeInspect(op, document, salt, sdk, outcomes, session);
+            const native = await this.nativeInspect(op, document, salt, sdk, outcomes, session, first.ready);
             // Absent metadata is not positive signed-out evidence: keep the SDK stage.
             inspection = !native.attempted && native.inspection.state === 'pending' && native.inspection.stage === 'native-session-missing' ? sdk : native.inspection;
             if (isStop(inspection)) return inspection;
@@ -558,7 +558,8 @@ export class HiltonAccountDriver implements AccountDriver {
         else outcomes.confirm(inspection);
         return inspection;
     }
-    private async nativeInspect(op: Phased, document: DocumentHandle, salt: string, original: HiltonInspection, outcomes: InspectionOutcomes, session: Observation): Promise<{inspection: HiltonInspection; attempted: boolean}> {
+    /** `ready`: the pinned document's readiness as this inspection observed it. */
+    private async nativeInspect(op: Phased, document: DocumentHandle, salt: string, original: HiltonInspection, outcomes: InspectionOutcomes, session: Observation, ready: TabState['ready']): Promise<{inspection: HiltonInspection; attempted: boolean}> {
         const passive = (inspection: HiltonInspection) => ({inspection: this.accept(op, outcomes, inspection), attempted: false});
         if (this.human && this.nativeDocuments.has(document.id)) return passive(pending('native-awaiting-login'));
         if (this.human && this.humanNativeChecks >= 2) return passive(pending('native-human-check-limit'));
@@ -568,6 +569,11 @@ export class HiltonAccountDriver implements AccountDriver {
         const kind = String(factOf(config, 'native-config.kind'));
         if (factOf(config, 'config.present') !== 'true' || factOf(config, 'config.own-data') !== 'true') return passive(pending('native-config-pending'));
         if (!['auth', 'guests', 'search'].includes(kind)) {
+            // Readiness first (observed 2026-12-13): an own-data configuration that fits no profile on a
+            // document that is still only interactive is not yet the page's answer. Like an absent one it
+            // is pending, so the same-tab proof polls within its page step; the compatibility case below
+            // is decided only on a complete document. Human mode keeps its original outcome.
+            if (!this.human && ready === 'interactive') return passive(pending('native-config-pending'));
             // The compatibility case is decided before its unsupported outcome is recorded: only an
             // authenticated supplement replaces it; anything else keeps exactly that outcome.
             const supplement = await this.searchSupplement(op, document, salt, original, outcomes, session);

@@ -165,6 +165,66 @@ test('a refusal on the search page read just before the page end stays the outco
     assert.equal(fixture.budget.captures.size, 0);
 });
 
+// Readiness (observed 2026-12-13): the unsupported own-data configuration read on a document that is
+// still only interactive waits on the same tab within the page step; only a complete document decides.
+const isConfiguration = (method: string, params: any) => method === 'sdk.read' && params.operation === 'hilton.configuration';
+const onAccount = (fixture: FixtureOperation, document: {id: string}) => (fixture as any).byDocument.get(document.id)?.win.location.pathname === accountPath;
+const interactivePins = (fixture: FixtureOperation) => fixture.calls.filter(c => c.method === 'tab.wait' && c.params.ready === 'interactive').length;
+/** Waiting is no recovery: the one account tab, never renavigated, and no credential submission. */
+function sameTabOnly(fixture: FixtureOperation): void {
+    assert.equal(fixture.calls.filter(c => c.method === 'tab.navigate').length, 0, 'no renavigation');
+    assert.equal(fixture.calls.filter(c => c.method === 'tab.create' && c.params.route === 'hilton.home').length, 1, 'one account tab');
+    assert.equal(fixture.calls.filter(c => String(c.method).startsWith('credentials')).length, 0, 'no credential submission');
+}
+
+test('an unsupported configuration on a still-interactive account document waits, then the complete document is supplemented', async t => {
+    let accountReads = 0, pins = 0;
+    const {fixture, op, driver} = harness(t, {native: true}, {
+        before: (method, params, f) => { if (isConfiguration(method, params) && onAccount(f, params.document)) accountReads++; },
+        after: (method, params, value) => { if (method === 'tab.wait' && params.ready === 'interactive' && ++pins === 1) value.ready = 'interactive'; },
+    });
+    assert.equal((await driver.prove(op, salt)).status, 'authenticated');
+    assert.equal(accountReads, 2, 'one pending read while interactive, then the complete one');
+    assert.equal(interactivePins(fixture), 2, 'one further poll of the same tab');
+    assert.equal(searchCreates(fixture).length, 1, 'the existing supplement runs once, on the complete document');
+    assert.equal(fixture.guestRequests.length, 1, 'only the supplement\'s guest read; none while waiting');
+    assert.equal(fixture.budget.captures.size, 0);
+    sameTabOnly(fixture);
+});
+
+test('an unsupported configuration on a complete account document is decided at once, as before', async t => {
+    let accountReads = 0;
+    const {fixture, op, driver} = harness(t, {native: true, onGuest: () => json({}, 401)}, {
+        before: (method, params, f) => { if (isConfiguration(method, params) && onAccount(f, params.document)) accountReads++; },
+    });
+    const error = await driver.prove(op, salt).then(() => undefined, (caught: unknown) => caught);
+    assert.equal(codeOf(error), 'SITE_CHANGED', String(error));
+    assert.equal((error as HotelError).step, 'hilton-account-native-config-unsupported');
+    assert.equal(accountReads, 1, 'no extra poll');
+    assert.equal(interactivePins(fixture), 1);
+    assert.equal(searchCreates(fixture).length, 1);
+    sameTabOnly(fixture);
+});
+
+test('an account document that stays interactive with an unsupported configuration ends at the existing page end', async t => {
+    const arm = cutoff(t);
+    let accountReads = 0;
+    const {fixture, op, driver} = harness(t, {native: true}, {
+        before: (method, params, f) => { if (isConfiguration(method, params) && onAccount(f, params.document)) accountReads++; },
+        after: (method, params, value) => {
+            if (method === 'tab.wait' && params.ready === 'interactive') value.ready = 'interactive';
+            if (isConfiguration(method, params) && accountReads === 3) arm();
+        },
+    });
+    const error = await driver.prove(op, salt).then(() => undefined, (caught: unknown) => caught);
+    assert.equal(codeOf(error), 'HOTEL_PAGE_TIMEOUT', String(error));
+    assert.equal(accountReads, 3, 'every poll waited; none decided the unsupported case');
+    assert.equal(searchCreates(fixture).length, 0, 'no supplement on an interactive document');
+    assert.equal(fixture.guestRequests.length, 0, 'no guest read while waiting');
+    assert.equal(fixture.budget.captures.size, 0, 'every read is still released');
+    sameTabOnly(fixture);
+});
+
 test('a failed secondary-tab cleanup or a cancellation overrides an otherwise authenticated supplement', async t => {
     let closes = 0;
     const cleanup = harness(t, {native: true}, {before: method => { if (method === 'tab.close' && ++closes === 1) throw new ConnectorError('cleanup-unconfirmed'); }});
