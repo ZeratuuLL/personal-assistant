@@ -4,10 +4,11 @@ import copy
 import json
 import threading
 import unittest
+from itertools import product
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 import httpx
-from packages.agent import auth, credentials
+from packages.agent import assistant_mode, auth, credentials
 from packages.agent.api import AnthropicRuntime, OpenAIRuntime, wire, usage
 from packages.agent.api.transport import ProviderError, Transport
 from packages.agent.context import public_history
@@ -78,11 +79,14 @@ def run(runtime, req=None, cancel=None, event=None, tool=None, child=None):
 
 class APITests(unittest.TestCase):
     def test_full_definitions_opaque_restart_v3_import_and_compatibility(self):
-        for cls in RUNTIMES:
+        current = assistant_mode.text_with_skills()
+        previous = current.replace("Copy returned URLs verbatim, including query parameters and fragments; do not\nreconstruct or shorten them.\n\n", "")
+        for cls, policy in product(RUNTIMES, (current, previous)):
             opaque = ({"type": "reasoning", "encrypted_content": "opaque", "summary": []} if cls.provider == "openai" else {"type": "thinking", "thinking": "", "signature": "opaque"})
             runtime = runtime_for(cls, reply(cls.provider, [opaque, ("w", "expand_skill_details", {"name": "weather"})]),
                                   reply(cls.provider, [("m", "expand_skill_details", {"name": "route-planning"})]), reply(cls.provider, ["done"]))
-            end, events = run(runtime)
+            with patch.object(assistant_mode, "text_with_skills", return_value=policy):
+                end, events = run(runtime)
             self.assertTrue(end.ok)
             for payload, loaded in zip(runtime.transport.requests, [[], ["weather"], ["weather", "route-planning"]]):
                 for actual, expected in zip(payload["tools"], visible_definitions(loaded)):
@@ -100,19 +104,34 @@ class APITests(unittest.TestCase):
             for response, sent in zip(legacy["responses"], runtime.transport.requests):
                 response.update(input=sent.get("input", sent.get("messages")), public=[wire.public_event(e) for e in (wire.openai_events(response["output"]) if cls.provider == "openai" else wire.anthropic_events(response["output"]))])
             legacy["input"] = legacy["responses"][-1]["input"]
-            for state in (saved, legacy):
+            for state, active_policy in product((saved, legacy), dict.fromkeys((policy, current))):
                 registry = Mock()
                 resumed = runtime_for(cls, reply(cls.provider, ["next answer"]), registry=registry)
                 req = request(resumed, history, state)
                 req.context_updates = clocks
-                self.assertTrue(run(resumed, req)[0].ok)
+                original = copy.deepcopy(state)
+                with patch.object(assistant_mode, "text_with_skills", return_value=active_policy):
+                    ending, continued = run(resumed, req)
+                self.assertTrue(ending.ok)
+                self.assertEqual(next({k: e.data[k] for k in ("bootstrap", "responses")} for e in continued if isinstance(e, Continuation)),
+                                 {k: saved[k] for k in ("bootstrap", "responses")})
+                self.assertEqual(state, original)
+                payload = resumed.transport.requests[0]
+                self.assertEqual(payload["input"][0]["content"] if cls.provider == "openai" else payload["system"], policy)
+                for unsupported in (current + "unknown policy", previous if policy == current else previous + "unknown policy"):
+                    refused = runtime_for(cls)
+                    with patch.object(assistant_mode, "text_with_skills", return_value=unsupported):
+                        self.assertFalse(run(refused, req)[0].ok)
+                    self.assertEqual(refused.transport.requests, [])
                 sent = json.dumps(resumed.transport.requests)
                 self.assertEqual(sent.count('"opaque"'), 1)
                 self.assertIn(CLOCK["text"].strip(), sent.replace('\\n', ''))
                 registry.begin.assert_not_called()
                 changes = [(('continuation', 'target', key), 'changed')
                            for key in ('credential_binding', 'model', 'protocol')]
-                changes += [(('continuation', 'provider'), 'changed'), (('history', 1, 'arguments', 'name'), True),
+                changes += [(('continuation', 'bootstrap'), {}),
+                            (('continuation', 'bootstrap'), wire.bootstrap('anthropic' if cls.provider == 'openai' else 'openai', previous)),
+                            (('continuation', 'provider'), 'changed'), (('history', 1, 'arguments', 'name'), True),
                             (('context_updates', 0, 'text'), 'changed'),
                             (('continuation', 'updates', 0, 'item', 'content') if state['version'] == 3 else
                              ('continuation', 'context_updates', 0, 'text'), 'changed'),

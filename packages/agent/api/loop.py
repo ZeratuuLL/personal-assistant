@@ -68,6 +68,7 @@ class APIRuntime:
             public, native, state = wire.initial(
                 self.provider, request.history, request.continuation, target=target, bootstrap=bootstrap,
                 context_updates=request.context_updates)
+            bootstrap = state["bootstrap"]
             seen = {entry["call_id"] for entry in public if entry["type"] == "tool_call"}
             model = next((m for m in self.models if m.id == request.model), None)
             if model is not None and request.effort not in model.efforts:

@@ -7,6 +7,11 @@ from ..runtimes.base import AssistantMessage, ToolCall
 from .transport import ProviderError, decode_json
 
 PROTOCOLS = {"openai": "responses-v1", "anthropic": "messages-2026-10-21"}
+# Exact 0a13e8b8 -> 4b1c5356 bootstrap transition; existing chats keep their policy.
+BOOTSTRAP_UPGRADES = {
+    "openai": ("d59b3ba501c0bfde82dd7bf29fc43727a626124ffdd80a001c6daf470772966b", "8b7f1c9ba006eea1cf8f0f4f282345f9523543273a763347729bd960b398bf88"),
+    "anthropic": ("207e8b230cb9a85126781b02d65363e3676a800eabe6d97ac55febcb4eadf246", "1017953769e6d83feeb422f8c5c08dfdef067eb02223db46e7561d06451bdde3"),
+}
 
 
 def loaded_skills(public):
@@ -118,6 +123,8 @@ def initial(provider, history, continuation, *, target, bootstrap, context_updat
                 or any(type(n) is not int or not isinstance(text, str) for n, text in updates.items())):
             _unavailable()
         old = continuation
+        if old is not None and (digest(old.get("bootstrap")), digest(bootstrap)) == BOOTSTRAP_UPGRADES[provider]:
+            bootstrap = old["bootstrap"]
         state = {"version": 5, "provider": provider, "target": copy.deepcopy(target),
                  "bootstrap": copy.deepcopy(bootstrap), "context_updates": copy.deepcopy(context_updates),
                  "responses": []}
