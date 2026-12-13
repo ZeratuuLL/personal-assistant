@@ -15,35 +15,11 @@ class InvocationTest(DispatchCase):
     def call(self, name, arguments, **options):
         return self.registry.begin(name, arguments, self.seen.append, **options).wait()
 
-    def test_registered_calls_work_once_each_before_and_after_exact_expansion(self):
-        arguments = {"operation": "read", "stdout_text": '{"facts":[1,2]}'}
-        expected = {"status": "ok", "data": {"facts": [1, 2]}}
-        first = self.registry.begin("probe", arguments)
-        self.assertEqual(first.wait(), expected)
-        self.assertEqual(first.wait(), expected)
-        text = self.call("expand_skill_details", {"name": "weather"})
-        self.assertEqual(text, (generate.SKILLS_DIR / "weather" / "SKILL.md").read_bytes().decode("utf-8"))
-        self.assertEqual(self.call("probe", arguments), expected)
-        self.assertEqual(len(self.launches()), 2)
-        self.assertEqual(invoke.loader_definition()["name"], "expand_skill_details")
-        self.assertNotIn("probe", str(invoke.loader_definition()))
-
-    def test_unknown_names_effect_escalation_and_invalid_fields_start_nothing(self):
-        for name, arguments in [
-            ("run_task", {"tool": "probe", "arguments": {"operation": "read"}}),
-            ("skill_text", {"skill": "weather"}),
-            ("mcp__pa__probe", {"operation": "read"}),
-            ("probe", {"operation": "write"}),
-            ("probe_write", {"operation": "read"}),
-            ("probe", {"operation": "unknown"}),
-            ("probe", {"operation": []}),
-        ]:
-            self.assertEqual(self.call(name, arguments), results.unsupported_operation())
-        self.assertEqual(self.call("probe", {"operation": "read", "exit_code": "bad"}),
-                         results.invalid_parameter("exit_code"))
-        self.assertEqual(self.call("probe", {"operation": "read", "unknown": 1}),
-                         results.invalid_parameter("unknown"))
-        self.assertEqual(self.launches(), [])
+    def test_wait_reuses_the_same_execution_result(self):
+        call = self.registry.begin("probe", {"operation": "read", "stdout_text": "once"})
+        self.assertEqual(call.wait(), {"status": "ok", "data": "once"})
+        self.assertEqual(call.wait(), {"status": "ok", "data": "once"})
+        self.assertEqual(len(self.launches()), 1)
 
     def test_loader_only_accepts_canonical_names_and_does_not_read_on_refusal(self):
         for name in ("../weather", "weather/SKILL.md", "Weather", "r11/weather", None, ["weather"]):

@@ -5,7 +5,6 @@ App-delegated discovery exposes the same complete inventory.
 Functional calls use the same registry as the API loop. App readiness uses the private sink;
 no intermediate progress is sent to the host/model protocol.
 """
-import argparse
 import json
 import os
 import signal
@@ -13,7 +12,6 @@ import socket
 import sys
 import threading
 import time
-import uuid
 
 import anyio
 import anyio.to_thread
@@ -21,12 +19,11 @@ import mcp.types as types
 from mcp.server.lowlevel import Server
 from mcp.server.stdio import stdio_server
 
-from . import events, execute, generate, invocation_channel, invoke, results
+from . import events, execute, generate, invoke, results
 
 SERVER_NAME = "pa"
 SINK_ENV, TOKEN_ENV = "PA_EVENT_SINK", "PA_EVENT_TOKEN"
 HOST_CALL_ID = "claudecode/toolUseId"
-SKILL_TEXT = invoke.EXPAND_SKILL_DETAILS
 # How long a stopping server stays for its commands to end: past the executor's last escalation step.
 STOP_SECONDS = execute.KILL_AFTER_SECONDS + 5
 
@@ -59,11 +56,7 @@ class ToolServer:
     own; ``sink`` is given every event and defaults to the environment's.
     """
 
-    def __init__(self, *, definitions: dict | None = None, root=None, sink=None, channel=None,
-                 require_invocation_channel: bool = False):
-        self._channel = channel if channel is not None else invocation_channel.Client.from_environment()
-        if require_invocation_channel and self._channel is None:
-            raise invocation_channel.ChannelError("channel_unavailable")
+    def __init__(self, *, definitions: dict | None = None, root=None, sink=None):
         self.registry = invoke.Registry(definitions=definitions, root=root)
         self._sink = sink if sink is not None else Sink(os.environ.get(SINK_ENV), os.environ.get(TOKEN_ENV))
         self._active: dict = {}     # each call in progress -> an event set when its command has ended
@@ -78,10 +71,7 @@ class ToolServer:
         """
         active = list(self._active.items())
         for call, _ in active:
-            try:
-                call.cancel()
-            except invocation_channel.ChannelError:
-                pass  # the runner still owns settlement/recovery; no local replay
+            call.cancel()
         deadline = time.monotonic() + wait
         for _, ended in active:
             ended.wait(max(0.0, deadline - time.monotonic()))
@@ -107,31 +97,7 @@ class ToolServer:
         meta = self.server.request_context.meta
         extra = (meta.model_extra or {}) if meta is not None else {}
         host_id = extra.get(HOST_CALL_ID)
-        if self._channel is not None:
-            # The alternate key is reserved for a trusted native bridge. Never use
-            # model arguments or a transport request counter as execution identity.
-            bridge_id = extra.get(invocation_channel.HOST_CALL_ID)
-            try:
-                supplied = [extra[key] for key in (HOST_CALL_ID, invocation_channel.HOST_CALL_ID) if key in extra]
-                if any(not isinstance(value, str) or not value.strip() for value in supplied):
-                    raise invocation_channel.ChannelError("invalid_call_identity")
-                if len(supplied) == 2 and host_id != bridge_id:
-                    raise invocation_channel.ChannelError("conflicting_call_identity")
-                # A missing vendor ID is ordinary MCP. Allocate once for this
-                # request, independently of JSON-RPC counters or model arguments.
-                # This ID proves local effect identity, never native delivery.
-                identity = supplied[0] if supplied else "app-mcp-" + uuid.uuid4().hex
-                origin = invocation_channel.NATIVE_IDENTITY if supplied else invocation_channel.APP_MCP_IDENTITY
-                call = self._channel.begin(name, arguments, identity, identity_origin=origin)
-            except invocation_channel.ChannelError:
-                raise RuntimeError("The request could not be acknowledged; it was not started.") from None
-        else:
-            if name == SKILL_TEXT:
-                return _result(invoke.expand_skill_details(arguments))
-            refused = self.registry.refusal(name, arguments)
-            if refused is not None:
-                return _result(refused)
-            call = await anyio.to_thread.run_sync(lambda: self.registry.begin(name, arguments, self._sink, host_id))
+        call = await anyio.to_thread.run_sync(lambda: self.registry.begin(name, arguments, self._sink, host_id))
         ended = self._active[call] = threading.Event()
 
         def wait() -> dict:
@@ -145,14 +111,8 @@ class ToolServer:
             result = await anyio.to_thread.run_sync(wait, abandon_on_cancel=True)
             return _result(result)
         except anyio.get_cancelled_exc_class():
-            try:
-                call.cancel()  # the caller went away; runner still records the terminal result
-            except invocation_channel.ChannelError:
-                pass
+            call.cancel()
             raise
-        except invocation_channel.ChannelError:
-            raise RuntimeError("The request could not finish. Its outcome is unconfirmed; "
-                               "do not repeat it automatically.") from None
 
 
 def _result(result: dict | str) -> types.CallToolResult:
@@ -171,16 +131,8 @@ async def serve(tool_server: ToolServer) -> None:
         tool_server.cancel_all(STOP_SECONDS)  # the input closed: the caller is gone
 
 
-def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description="Registered task tool server.")
-    parser.add_argument(invocation_channel.REQUIRE_CHANNEL_ARGUMENT, action="store_true",
-                        help="Require the private app invocation channel; never execute locally.")
-    arguments = parser.parse_args(argv)
-    try:
-        tool_server = ToolServer(require_invocation_channel=arguments.require_invocation_channel)
-    except invocation_channel.ChannelError:
-        print("Task invocation is unavailable.", file=sys.stderr)
-        return 1
+def main() -> int:
+    tool_server = ToolServer()
 
     def stop(*_) -> None:
         tool_server.cancel_all(STOP_SECONDS)
