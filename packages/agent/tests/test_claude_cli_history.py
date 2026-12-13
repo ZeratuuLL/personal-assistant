@@ -9,7 +9,7 @@ from kit import REPO, Workspace
 from packages.agent import assistant_mode
 from packages.agent.cli_history import observation_fields, reconcile_observations
 from packages.agent.context import NativeHistoryUnavailable
-from packages.agent.runtimes.base import (CatalogModel, Final, InvocationServices, NativeCLIInput,
+from packages.agent.runtimes.base import (Final, InvocationServices, NativeCLIInput,
                                           NativeInputReceipt, NativeObservation, NativeObservationGap, Text, TurnContext)
 from packages.agent.runtimes.claude_code_local import ClaudeCodeLocal
 
@@ -19,8 +19,6 @@ class ClaudeCLIHistoryTests(unittest.TestCase):
         self.ws = Workspace()
         self.addCleanup(self.ws.remove)
         self.runtime = ClaudeCodeLocal()
-        self.runtime.catalog_refresh_end(self.runtime.catalog_refresh_begin(),
-            (CatalogModel("sonnet", resolved_id="synthetic-model", efforts=("high",)),))
         self.context = TurnContext("c", 1, REPO, self.ws.home / "turns", "sink", "token",
             native_services=InvocationServices(invocation_env={
                 "PA_INVOCATION_ADDRESS":"127.0.0.1:1", "PA_INVOCATION_TOKEN":"synthetic-token",
@@ -228,28 +226,6 @@ class ClaudeCLIHistoryTests(unittest.TestCase):
         self.assertEqual(gap.session_id, "foreign-session", "runner must still reject a present session contradiction")
         self.assertEqual(gap.blocks[0]["tool_use_id"], "actual-call")
         self.assertEqual(gap.blocks[0]["is_error"], True)
-
-    def test_streamed_answer_with_missing_outer_id_is_not_rendered_twice(self):
-        self.parse({"type":"system", "subtype":"init", "session_id":"native-session"})
-        stream = lambda event: self.parse({"type":"stream_event", "event":event})
-        stream({"type":"message_start", "message":{"id":"provider-message-id"}})
-        self.assertEqual(stream({"type":"content_block_start", "index":0,
-                                 "content_block":{"type":"text", "text":"Answer"}}), [Text("Answer")])
-        self.assertEqual(stream({"type":"content_block_stop", "index":0}), [Text("\n\n")])
-        self.assertEqual(self.parse(self.frame("assistant", [{"type":"text", "text":"Answer"}], uuid=None)),
-            [NativeObservationGap("native-session", None, "assistant", ({"type":"text", "text":"Answer"},))])
-
-    def test_streamed_text_full_observation_and_terminal_are_independent(self):
-        self.parse({"type":"system","subtype":"init","session_id":"native-session"})
-        stream = lambda event: self.parse({"type":"stream_event","event":event})
-        stream({"type":"message_start","message":{"id":"provider-message-id"}})
-        self.assertEqual(stream({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}), [])
-        self.assertEqual(stream({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Answer"}}), [Text("Answer")])
-        self.assertEqual(stream({"type":"content_block_stop","index":0}), [Text("\n\n")])
-        self.assertEqual(self.parse(self.frame("assistant", [{"type":"text","text":"Answer"}])), [
-            NativeObservation("native-session","outer-event-id","assistant",({"type":"text","text":"Answer"},))])
-        self.assertEqual(self.parse({"type":"result","subtype":"success","is_error":False,"terminal_reason":"completed",
-                                     "isReplay":True,"uuid":"not-an-input","session_id":"native-session","result":"Answer"}), [Final(True)])
 
 
 if __name__ == "__main__":

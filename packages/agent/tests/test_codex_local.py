@@ -45,7 +45,9 @@ from unittest.mock import patch
 from kit import REASONS, REPO, Server, Workspace, asked, pid_alive, replied, saved_turn, wait_until
 
 from packages.agent.context import NativeHistoryUnavailable
-from packages.agent.runtimes.base import TurnContext
+from packages.agent.runtimes.base import Native, NativeCLIInput, TurnContext
+from packages.agent import assistant_mode
+from dataclasses import replace
 from packages.agent.runtimes.codex_local import CodexLocal
 from packages.domain_api import generate
 
@@ -241,8 +243,7 @@ class HistoryGuardTests(CodexCase):
                     history = [entry]
                     before = json.dumps([native, history])
                     context = TurnContext("guard", 2, REPO, self.ws.home / "turns",
-                                          "sink", "token", history=history,
-                                          history_through_turn=1, input_accepted_through_turn=1)
+                                          "sink", "token", history=history)
                     with patch("packages.agent.runtimes.codex_local.assistant_mode.server_command") as prepare:
                         with self.assertRaises(NativeHistoryUnavailable) as error:
                             CodexLocal().launch("model-x", "high", native, context)
@@ -252,16 +253,54 @@ class HistoryGuardTests(CodexCase):
         self.assertFalse((self.ws.home / "turns").exists())
         self.assertEqual(self.ws.invocations(), [])
 
-    def test_empty_imported_history_preserves_fresh_and_saved_session_launch(self):
-        context = TurnContext("ordinary", 2, REPO, self.ws.home / "turns", "sink", "token",
-                              history=[], history_through_turn=1, input_accepted_through_turn=1)
-        for session in (None, "existing-session"):
-            with self.subTest(session=session):
-                native = {"thread_id": session} if session else {}
-                launched = CodexLocal().launch("model-x", "high", native, context)
-                self.assertEqual(launched.argv, launch_line("model-x", "high", session))
-                self.assertEqual(native, {"thread_id": session} if session else {})
-        self.assertEqual(self.ws.invocations(), [])
+    def setUp(self):
+        super().setUp()
+        self.context = TurnContext("ordinary", 2, REPO, self.ws.home / "turns", "sink", "token")
+
+    def test_codex_prepared_input_preserves_exact_bytes_and_launch_controls(self):
+        from packages.agent.cli_history import HISTORY_INSTRUCTION
+        runtime = CodexLocal()
+        question = "Literal current question\nUnicode café\u2028last line\n"
+        envelope = json.dumps({"history":[{"type":"tool_result", "call_id":"prior-call",
+            "result":{"status":"ok", "data":{"count":1, "flag":True}}}],
+            "current_user":{"text":question}}, ensure_ascii=False)
+        clock = "Current date and time (UTC): 2026-12-12T23:30:00Z\n"
+        context = replace(self.context, context_update=clock)
+        for native in ({}, {"thread_id":"saved-session"}):
+            baseline = runtime.launch("model", "low", native, context)
+            self.assertIsNone(baseline.stdin)
+            for text, instruction in ((question, ""), (envelope, HISTORY_INSTRUCTION)):
+                with self.subTest(resume=bool(native), history=bool(instruction)):
+                    supplied = NativeCLIInput("", text, instruction)
+                    with patch.object(assistant_mode, "context_update", side_effect=AssertionError("no new clock")):
+                        launch = runtime.launch("model", "low", native, replace(context, native_input=supplied))
+                    self.assertEqual(launch.stdin.encode("utf-8"), text.encode("utf-8"))
+                    expected = list(baseline.argv)
+                    index = next(i for i, value in enumerate(expected) if value.startswith("developer_instructions="))
+                    policy = assistant_mode.text_for_turn(clock) + ("\n" + instruction if instruction else "")
+                    expected[index] = "developer_instructions=" + json.dumps(policy)
+                    self.assertEqual(launch.argv, expected, "history must not change model, resume, MCP or denied tools")
+                    self.assertEqual(policy.count(clock), 1)
+                    self.assertNotIn(text, policy)
+                    self.assertNotIn("--input-format", launch.argv)
+                    self.assertNotIn("--replay-user-messages", launch.argv)
+                    self.assertEqual(launch.env, baseline.env)
+                    self.assertEqual(launch.argv[-3:] if native else launch.argv[-1:],
+                                     ["resume", "saved-session", "-"] if native else ["-"])
+                    self.assertEqual(supplied, NativeCLIInput("", text, instruction))
+        self.assertEqual(runtime.parse('{"type":"thread.started","thread_id":"saved-session"}'),
+                         [Native({"thread_id":"saved-session"})])
+
+    def test_codex_invalid_prepared_input_and_unconsumed_history_refuse(self):
+        runtime = CodexLocal()
+        invalid = ({"text":"x"}, NativeCLIInput("invented-echo", "x"), NativeCLIInput(None, "x"),
+                   NativeCLIInput("", None), NativeCLIInput("", "x", None))
+        for supplied in invalid:
+            with self.subTest(input_type=type(supplied).__name__), self.assertRaises(NativeHistoryUnavailable):
+                runtime.launch("model", "low", {}, replace(self.context, native_input=supplied))
+        with self.assertRaises(NativeHistoryUnavailable):
+            runtime.launch("model", "low", {"thread_id":"saved"}, replace(self.context,
+                native_input=NativeCLIInput("", "new question"), history=[{"type":"assistant", "text":"not consumed"}]))
 
 
 class LaunchTests(CodexCase):

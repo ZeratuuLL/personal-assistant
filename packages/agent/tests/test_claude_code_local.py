@@ -51,7 +51,7 @@ from kit import REASONS, REPO, Server, Workspace, asked, pid_alive, replied, sav
 
 from packages.agent import cli_history
 from packages.agent.context import NativeHistoryUnavailable, public_history
-from packages.agent.runtimes.base import CatalogModel, TurnContext
+from packages.agent.runtimes.base import TurnContext
 from packages.agent.runtimes.claude_code_local import ClaudeCodeLocal
 from packages.domain_api import definition, generate
 
@@ -327,8 +327,7 @@ class HistoryGuardTests(unittest.TestCase):
                     history = [entry]
                     before = json.dumps([native, history])
                     context = TurnContext("guard", 2, REPO, self.ws.home / "turns",
-                                          "sink", "token", history=history,
-                                          history_through_turn=1, input_accepted_through_turn=1)
+                                          "sink", "token", history=history)
                     with patch("packages.agent.runtimes.claude_code_local.assistant_mode.write_config") as prepare:
                         with self.assertRaises(NativeHistoryUnavailable) as error:
                             ClaudeCodeLocal().launch("model-x", "high", native, context)
@@ -336,50 +335,6 @@ class HistoryGuardTests(unittest.TestCase):
                     prepare.assert_not_called()
                     self.assertEqual(json.dumps([native, history]), before)
         self.assertFalse((self.ws.home / "turns").exists())
-        self.assertEqual(self.ws.invocations(), [])
-
-    def test_empty_imported_history_preserves_fresh_and_saved_session_launch(self):
-        from packages.agent.runner import Turns, _Turn
-        from packages.agent.store import Store
-        store = Store(self.ws.home)
-        conversation = store.create("claude-code-local", "model-x", "high")["id"]
-        store.append(conversation, 1, "user", text="ordinary current input")
-        store.append(conversation, 1, "launch", runtime="claude-code-local", model="model-x", effort="high")
-        runner = object.__new__(Turns)
-        runner.store = store
-        turn = _Turn(conversation, 1)
-        turn.meta = store.meta(conversation)
-        turn.native_pair = ("anthropic", "anthropic-native-v1")
-        services = runner._native_services(turn, {
-            "PA_INVOCATION_ADDRESS": "127.0.0.1:1", "PA_INVOCATION_TOKEN": "synthetic-invocation",
-            "PA_INVOCATION_SCOPE": json.dumps(turn.invocation_scope)})
-        context = TurnContext(conversation, 1, REPO, self.ws.home / "turns", "sink", "token",
-                              native_services=services, history=[], history_through_turn=0)
-        runtime = ClaudeCodeLocal()
-        runtime.catalog_refresh_end(runtime.catalog_refresh_begin(),
-                                    (CatalogModel('model-x', resolved_id='model-x-20990101'),))
-        for session in (None, "existing-session"):
-            with self.subTest(session=session):
-                native = {"session_id": session} if session else {}
-                launched = runtime.launch("model-x", "high", native, context)
-                try:
-                    self.assertEqual(launched.command_prefix, ())
-                    self.assertIsNone(launched.close)
-                    self.assertNotIn("--plugin-dir", launched.argv)
-                    self.assertEqual(launched.argv[launched.argv.index("--model") + 1], "model-x")
-                    self.assertEqual(launched.argv[launched.argv.index("--effort") + 1], "high")
-                    self.assertEqual(launched.argv[launched.argv.index("--tools") + 1], "")
-                    if session:
-                        self.assertEqual(launched.argv[launched.argv.index("--resume") + 1], session)
-                    else:
-                        self.assertNotIn("--resume", launched.argv)
-                    self.assertEqual(launched.files, (turn_config(self.ws.home, conversation, 1),))
-                    self.assertTrue(launched.files[0].is_file())
-                    self.assertEqual(native, {"session_id": session} if session else {})
-                finally:
-                    for config in launched.files:
-                        config.unlink()
-                self.assertFalse(launched.files[0].exists())
         self.assertEqual(self.ws.invocations(), [])
 
 

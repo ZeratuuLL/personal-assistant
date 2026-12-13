@@ -338,17 +338,25 @@ function linkedSetupFixture(t:TestContext){
   return {...f,main,common,gitDir,outputFile,config,original};
 }
 
-test('linked worktree reuses the matching main-project registration without changing config',t=>{
-  const f=linkedSetupFixture(t), before=fs.readFileSync(f.config,'utf8');
-  const result=f.run();
-  assert.equal(result.status,0,result.stdout+result.stderr);
-  assert.match(result.stdout,/Claude Code: pa task tools already present; unchanged/);
-  assert.equal(fs.readFileSync(f.config,'utf8'),before);
-  assert.equal(f.calls().some(call=>call[0]==='claude'&&call[1]==='mcp'),false);
-  assert.deepEqual(f.calls().filter(call=>call[0]==='git'),[
-    ['git','rev-parse','--path-format=absolute','--git-dir','--git-common-dir','--show-toplevel'],
-  ]);
-});
+for(const empty of [false,true]){
+  test(`linked worktree shared registration (${empty?'new':'existing'}) is preserved and idempotent`,t=>{
+    const f=linkedSetupFixture(t);
+    if(empty){
+      const value=JSON.parse(fs.readFileSync(f.config,'utf8'));delete value.projects[f.main].mcpServers.pa;
+      fs.writeFileSync(f.config,JSON.stringify(value));
+    }
+    const before=fs.readFileSync(f.config,'utf8'), first=f.run();
+    assert.equal(first.status,0,first.stdout+first.stderr);
+    assert.match(first.stdout,empty?/Claude Code: registered pa task tools/:/Claude Code: pa task tools already present/);
+    const saved=fs.readFileSync(f.config,'utf8');
+    assert.deepEqual(JSON.parse(saved),f.original);
+    if(!empty)assert.equal(saved,before);
+    assert.deepEqual(f.calls().filter(call=>call[0]==='git'),[
+      ['git','rev-parse','--path-format=absolute','--git-dir','--git-common-dir','--show-toplevel']]);
+    assert.equal(f.run().status,0);assert.equal(fs.readFileSync(f.config,'utf8'),saved);
+    assert.equal(f.calls().filter(call=>call[0]==='claude'&&call[1]==='mcp').length,empty?1:0);
+  });
+}
 
 test('ordinary checkout keeps its current project key without invoking Git',t=>{
   const f=setupFixture(t,{platform:'linux'});
@@ -357,20 +365,6 @@ test('ordinary checkout keeps its current project key without invoking Git',t=>{
   const result=f.run();assert.equal(result.status,0,result.stdout+result.stderr);
   assert.equal(fs.readFileSync(config,'utf8'),before);
   assert.equal(f.calls().some(call=>call[0]==='git'||call[1]==='mcp'),false);
-});
-
-test('linked worktree registration is idempotent when the native client writes the shared project key',t=>{
-  const f=linkedSetupFixture(t);
-  const value=JSON.parse(fs.readFileSync(f.config,'utf8'));delete value.projects[f.main].mcpServers.pa;
-  fs.writeFileSync(f.config,JSON.stringify(value));
-  const first=f.run();assert.equal(first.status,0,first.stdout+first.stderr);
-  assert.match(first.stdout,/Claude Code: registered pa task tools/);
-  const before=fs.readFileSync(f.config,'utf8');
-  assert.deepEqual(JSON.parse(before),f.original);
-  const second=f.run();assert.equal(second.status,0,second.stdout+second.stderr);
-  assert.match(second.stdout,/Claude Code: pa task tools already present/);
-  assert.equal(fs.readFileSync(f.config,'utf8'),before);
-  assert.equal(f.calls().filter(call=>call[0]==='claude'&&call[1]==='mcp').length,1);
 });
 
 test('linked worktree refuses conflicts in either local project key and preserves every entry',t=>{
