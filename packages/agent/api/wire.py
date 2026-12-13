@@ -3,7 +3,6 @@ import copy
 import hashlib
 import json
 
-from ..context import history_digest, public_entry
 from ..runtimes.base import AssistantMessage, ToolCall
 from .transport import ProviderError, decode_json
 
@@ -102,373 +101,103 @@ def _unavailable():
     raise ProviderError("session_unavailable")
 
 
-def _source(provider, history, state, *, protocol):
-    """Validate source declarations without changing their JSON field order."""
-    if (not isinstance(state, dict) or state.get("version") != 3 or state.get("provider") != provider
-            or provider not in ("openai", "anthropic") or not isinstance(state["target"], dict)
-            or any(not isinstance(state["target"].get(k), str) or not state["target"][k]
-                   for k in ("model", "protocol"))
-            or any(not isinstance(state[k], list) for k in ("updates", "responses", "input"))):
-        _unavailable()
-    if state["target"]["protocol"] != protocol:
-        _unavailable()
-    bootstrap = state["bootstrap"]
-    keys = {"prefix", "tools"} if provider == "openai" else {"system", "tools"}
-    if (not isinstance(bootstrap, dict) or set(bootstrap) != keys or not isinstance(bootstrap["tools"], list)
-            or (provider == "openai" and not isinstance(bootstrap["prefix"], list))
-            or (provider == "anthropic" and not isinstance(bootstrap["system"], (str, list)))):
-        _unavailable()
-    anchors, count = {}, 0
-    for entry in history:
-        count += entry["type"] != "assistant"
-        if entry["type"] == "user" and "turn" in entry:
-            if entry["turn"] in anchors:
-                _unavailable()
-            anchors[entry["turn"]] = count
-    turns, previous_anchor, previous_turn = set(), 0, 0
-    for update in state["updates"]:
-        if (set(update) != {"turn", "anchor", "item"} or type(update["turn"]) is not int
-                or update["turn"] <= previous_turn or update["turn"] in turns
-                or type(update["anchor"]) is not int or update["anchor"] <= previous_anchor
-                or (anchors and update["turn"] not in anchors)
-                or (update["turn"] in anchors and update["anchor"] != anchors[update["turn"]])
-                or not isinstance(update["item"], dict) or set(update["item"]) != {"role", "content"}
-                or update["item"]["role"] != ("developer" if provider == "openai" else "system")
-                or not isinstance(update["item"]["content"], str)):
-            _unavailable()
-        users = [entry for entry in history if entry["type"] == "user"
-                 and entry.get("turn") == update["turn"]]
-        if users:
-            pair = [{"role": "user", "content": users[0]["text"]}, update["item"]]
-            if not any(state["input"][i:i + 2] == pair for i in range(len(state["input"]) - 1)):
-                _unavailable()
-        turns.add(update["turn"])
-        previous_anchor, previous_turn = update["anchor"], update["turn"]
-    declarations = state.get("context_updates", [])
-    if "context_updates" in state and declarations != _declarations(state):
-        _unavailable()
-    return declarations
+def initial(provider, history, continuation, *, target, bootstrap, context_updates):
+    """Render the owned ledger and saved provider outputs; never execute history.
 
-
-def _declarations(state):
-    return [{"turn": u["turn"], "text": u["item"]["content"]}
-            for u in sorted(state["updates"], key=lambda u: u["turn"])]
-
-
-def validate_source(provider, history, state):
-    """Pure saved-v3 validation/projection; no active user or clock capture.
-
-    Returns fresh ``input``, explicit ``context_updates`` and ``covered_turns``.
-    Coverage binds public model/action facts to this source, not provider
-    consumption or current credential/model compatibility. Saved
-    output digests retain their original insertion-order-sensitive format.
+    Version 3 is the deployed format. Its redundant input/projection witnesses
+    are checked once on import; version 5 stores only output blocks and clocks.
+    Native private state is never accepted as API continuation.
     """
     try:
-        declarations = _source(provider, history, state, protocol=PROTOCOLS[provider])
-        _, native, _, covered = _restore(provider, history, state)
-        return {"input": copy.deepcopy(native), "context_updates": copy.deepcopy(declarations),
-                "covered_turns": covered}
-    except (KeyError, TypeError, ValueError, AttributeError, ProviderError):
-        _unavailable()
-
-
-def snapshot_context(snapshot, history, *, provider, continuation):
-    """Accept only source coverage independently established by this backend."""
-    sources, covered = set(), set()
-    for origin, state in snapshot.source_continuations.items():
-        if isinstance(state, dict) and state.get("version") == 3:
-            validated = validate_source(origin, history, state)
-            covered.update(validated["covered_turns"])
-            sources.add(origin)
-    native_starts = {entry["turn"] for entry in snapshot.source_records if entry["type"] == "native_tool_start"}
-    allowed = {f"continuation:{origin}:source_not_established" for origin in sources}
-    allowed.update(f"turn:{turn}:capture_evidence_missing" for turn in covered - native_starts)
-    allowed.update(f"turn:{turn}:capture_incomplete" for turn in _cli_public_turns(snapshot, history))
-    if any(issue not in allowed for issue in snapshot.issues):
-        _unavailable()
-    selected = snapshot.source_continuations.get(provider)
-    if selected is not None and selected != continuation:
-        _unavailable()
-    responses = continuation.get("responses", []) if isinstance(continuation, dict) else []
-    captured = [{key: response[key] for key in ("anchor", "public", "output")} for response in responses]
-    if any(segment["response"] not in captured for segment in snapshot.private_segments):
-        # Native required material needs its original prefix; an API cannot
-        # silently present public text while dropping a required signed block.
-        _unavailable()
-    return snapshot.owned_context_updates
-
-
-def _cli_public_turns(snapshot, history):
-    """Consume Store-validated CLI facts, without promoting snapshot completeness.
-
-    The shared producer validates each runtime's app-public source and terminal
-    seal against raw records; a Codex fact is not a vendor receipt. Here each
-    fact still binds selected source references, ordered history and owned clock.
-    """
-    try:
-        facts = getattr(snapshot, "cli_public_sources", [])
-        if not isinstance(facts, list):
+        if not history or history[-1]["type"] != "user" or target["protocol"] != PROTOCOLS[provider]:
             _unavailable()
-        if not facts:
-            return set()
-        if history_digest(json.loads(snapshot.payload)) != snapshot.digest:
+        public = [{k: copy.deepcopy(v) for k, v in e.items() if k != "turn"} for e in history]
+        updates = {u["turn"]: u["text"] for u in context_updates}
+        turns = [e["turn"] for e in history if e["type"] == "user"]
+        if (len(updates) != len(context_updates) or set(updates) != set(turns)
+                or any(type(n) is not int or not isinstance(text, str) for n, text in updates.items())):
             _unavailable()
-        fields = {"version", "turn", "runtime", "launch_ref", "end_ref",
-                  "terminal_source_digest", "public_digest", "clock_digest"}
-        turns = set()
-        for fact in facts:
-            if (not isinstance(fact, dict) or set(fact) != fields
-                    or type(fact["version"]) is not int or fact["version"] != 1
-                    or type(fact["turn"]) is not int or not 0 < fact["turn"] <= snapshot.history_through_turn
-                    or fact["turn"] in turns
-                    or fact["runtime"] not in ("claude-code-local", "codex-local")):
+        old = continuation
+        state = {"version": 5, "provider": provider, "target": copy.deepcopy(target),
+                 "bootstrap": copy.deepcopy(bootstrap), "context_updates": copy.deepcopy(context_updates),
+                 "responses": []}
+        if old is not None:
+            if (type(old.get("version")) is not int or old["version"] not in (3, 5)
+                    or old["provider"] != provider or old["bootstrap"] != bootstrap):
                 _unavailable()
-            turn = fact["turn"]
-            for key in ("terminal_source_digest", "public_digest", "clock_digest"):
-                value = fact[key]
-                if (not isinstance(value, str) or len(value) != 64
-                        or any(c not in "0123456789abcdef" for c in value)):
+            prior = (old["context_updates"] if old["version"] == 5 else
+                     [{"turn": u["turn"], "text": u["item"]["content"]} for u in old["updates"]])
+            if any(updates.get(u["turn"]) != u["text"] for u in prior):
+                _unavailable()
+            if old["target"] != target:
+                opaque = any(b["type"] in ("reasoning", "thinking", "redacted_thinking")
+                             for r in old["responses"] for b in r["output"])
+                if opaque or {k: v for k, v in old["target"].items() if k != "model"} != {
+                        k: v for k, v in target.items() if k != "model"}:
                     _unavailable()
-            for key, kind in (("launch_ref", "launch"), ("end_ref", "end")):
-                ref = fact[key]
-                if (not isinstance(ref, dict) or set(ref) != {"seq", "digest"}
-                        or type(ref["seq"]) is not int):
+            state["responses"] = [{k: copy.deepcopy(r[k]) for k in ("anchor", "output", "output_digest")}
+                                  for r in old["responses"]]
+        native = copy.deepcopy(bootstrap.get("prefix", []))
+        cursor = anchor = 0
+        seen = set()
+
+        def append(entry, original):
+            native.extend(history_input(provider, [entry]))
+            if entry["type"] == "user":
+                native.append({"role": "developer" if provider == "openai" else "system",
+                               "content": updates[original["turn"]]})
+
+        for index, response in enumerate(state["responses"]):
+            at, output = response["anchor"], response["output"]
+            if type(at) is not int or at < anchor or digest(output) != response["output_digest"]:
+                _unavailable()
+            projected = [public_event(e) for e in (openai_events(output) if provider == "openai"
+                                                   else anthropic_events(output))]
+            while anchor < at and cursor < len(public):
+                append(public[cursor], history[cursor])
+                anchor += public[cursor]["type"] != "assistant"
+                cursor += 1
+            if anchor != at:
+                _unavailable()
+            if old["version"] == 3:
+                witness = old["responses"][index]
+                if encoded(witness["public"]) != encoded(projected) or encoded(witness["input"]) != encoded(native):
                     _unavailable()
-                matches = [entry for entry in snapshot.source_records
-                           if entry["turn"] == turn and entry["type"] == kind]
-                if (len(matches) != 1 or ref != {k: matches[0][k] for k in ("seq", "digest")}):
-                    _unavailable()
-            selected = [entry for entry in history if entry.get("turn") == turn]
-            clocks = [entry for entry in snapshot.owned_context_updates if entry["turn"] == turn]
-            if (fact["launch_ref"]["seq"] >= fact["end_ref"]["seq"] or not selected
-                    or history_digest(selected) != fact["public_digest"]
-                    or history_digest([entry for entry in snapshot.public_history if entry["turn"] == turn])
-                    != fact["public_digest"]
-                    or len(clocks) != 1 or history_digest(clocks[0]["text"]) != fact["clock_digest"]):
+            calls = {e["call_id"]: e for e in projected if e["type"] == "tool_call"}
+            ids = [e["call_id"] for e in projected if e["type"] == "tool_call"]
+            if len(calls) != len(ids) or seen.intersection(ids):
                 _unavailable()
-            turns.add(turn)
-        return turns
-    except (KeyError, TypeError, ValueError, AttributeError):
-        _unavailable()
-
-
-def initial(provider, history, continuation, *, target, bootstrap, turn, context_update,
-            owned_context_updates=()):
-    """Restore exact prefixes, projecting explicit foreign clocks once per turn."""
-    try:
-        if target["protocol"] != PROTOCOLS[provider]:
-            _unavailable()
-        return _initial(provider, history, continuation, target=target, bootstrap=bootstrap,
-                        turn=turn, context_update=context_update, owned_context_updates=owned_context_updates,
-                        validate=validate_source)
-    except (KeyError, TypeError, ValueError, AttributeError):
-        _unavailable()
-
-
-def initial_native_anthropic(history, continuation, *, target, bootstrap, turn, context_update: str,
-                             owned_context_updates=(), project_response):
-    """Pure Claude native reconstruction after the native owner's guards.
-
-    ``project_response(output_blocks)`` returns exact public assistant/tool-call
-    entries using the native owner's paragraph/name normalization. This proves
-    consistency only; the caller owns capture/account/model/required-state checks.
-    API entry points never select this protocol or this projector.
-    """
-    def validate(provider, history, state):
-        if (state["target"].get("runtime") != "claude-code-local" or not state["responses"]
-                or state["target"].get("provider", "anthropic") != "anthropic"):
-            _unavailable()
-        _source(provider, history, state, protocol="anthropic-native-v1")
-        _restore(provider, history, state, project_response=project_response)
-
-    try:
-        if (target.get("runtime") != "claude-code-local" or target.get("protocol") != "anthropic-native-v1"
-                or target.get("provider", "anthropic") != "anthropic"
-                or not isinstance(context_update, str) or not callable(project_response)):
-            _unavailable()
-        return _initial("anthropic", history, continuation, target=target, bootstrap=bootstrap, turn=turn,
-                        context_update=lambda: context_update, owned_context_updates=owned_context_updates,
-                        validate=validate, project_response=project_response)
-    except (KeyError, TypeError, ValueError, AttributeError, ProviderError):
-        _unavailable()
-
-
-def _initial(provider, history, continuation, *, target, bootstrap, turn, context_update, owned_context_updates,
-             validate, project_response=None):
-    if not history or history[-1]["type"] != "user":
-        _unavailable()
-    if continuation is None:
-        state = {"version": 3, "provider": provider, "target": copy.deepcopy(target),
-                 "bootstrap": copy.deepcopy(bootstrap), "updates": [], "context_updates": [],
-                 "responses": [], "input": []}
-    else:
-        validate(provider, history, continuation)
-        state = copy.deepcopy(continuation)
-        if state["bootstrap"] != bootstrap:
-            _unavailable()
-        if state["target"] != target:
-            opaque = any(block.get("type") in ("reasoning", "thinking", "redacted_thinking")
-                         for response in state["responses"] for block in response["output"])
-            if opaque or {k: v for k, v in state["target"].items() if k != "model"} != {
-                    k: v for k, v in target.items() if k != "model"}:
-                _unavailable()
-            state["target"] = copy.deepcopy(target)
-    anchors, count = {}, 0
-    for entry in history:
-        count += entry["type"] != "assistant"
-        if entry["type"] == "user" and "turn" in entry:
-            anchors[entry["turn"]] = count
-    if history[-1].get("turn", turn) != turn:
-        _unavailable()
-    anchors[turn] = count
-    updates = {u["turn"]: u for u in state["updates"]}
-    for declaration in owned_context_updates:
-        if (set(declaration) != {"turn", "text"} or type(declaration["turn"]) is not int
-                or declaration["turn"] not in anchors or not isinstance(declaration["text"], str)):
-            _unavailable()
-        number = declaration["turn"]
-        update = {"turn": number, "anchor": anchors[number],
-                  "item": {"role": "developer" if provider == "openai" else "system", "content": declaration["text"]}}
-        if number in updates and updates[number] != update:
-            _unavailable()
-        updates[number] = update
-    state["updates"] = sorted(updates.values(), key=lambda u: u["anchor"])
-    # Existing response inputs and final captured input still constrain the
-    # merged source. A new declaration cannot rewrite an old signed prefix.
-    public, native, anchor, _ = _restore(provider, history, state, project_response=project_response)
-    previous = updates.get(turn)
-    if previous is not None:
-        if previous["anchor"] != anchor:
-            _unavailable()
-    else:
-        if any(u["turn"] >= turn for u in state["updates"]):
-            _unavailable()
-        item = {"role": "developer" if provider == "openai" else "system", "content": context_update()}
-        state["updates"].append({"turn": turn, "anchor": anchor, "item": item})
-        native.append(copy.deepcopy(item))
-    state["context_updates"] = _declarations(state)
-    state["input"] = copy.deepcopy(native)
-    return public, native, state
-
-
-def restore_native_anthropic(history, state, *, project_response):
-    """Reconstruct an admitted native prefix, including the active tool exchange.
-
-    Unlike initial_native_anthropic this does not add a user or a clock. The
-    native owner supplies validated captures, declarations and actual outcomes.
-    """
-    try:
-        if (state["target"].get("runtime") != "claude-code-local"
-                or state["target"].get("provider", "anthropic") != "anthropic"):
-            _unavailable()
-        _source("anthropic", history, state, protocol="anthropic-native-v1")
-        public, messages, _, _ = _restore("anthropic", history, state,
-                                         project_response=project_response, strict_json=True)
-        return public, messages
-    except (KeyError, TypeError, ValueError, AttributeError, ProviderError):
-        _unavailable()
-
-
-def _restore(provider, history, state, *, project_response=None, strict_json=False):
-    def equal(left, right):
-        return left == right and (not strict_json or history_digest(left) == history_digest(right))
-
-    public = [public_entry(entry) for entry in history]
-    native, cursor, anchor = copy.deepcopy(state["bootstrap"].get("prefix", [])), 0, 0
-    updates = {}
-    for update in state["updates"]:
-        at = update["anchor"]
-        if type(at) is not int or at <= 0 or at in updates:
-            _unavailable()
-        updates[at] = update
-    applied, matched, seen_calls = set(), set(), set()
-    turn_at_anchor, count, active_turn = {}, 0, None
-    for entry in history:
-        if entry["type"] == "user":
-            active_turn = entry.get("turn")
-        count += entry["type"] != "assistant"
-        turn_at_anchor[count] = active_turn
-    candidates = {u["turn"] for u in state["updates"][-1:]}
-
-    def append_public(entry):
-        nonlocal anchor
-        native.extend(history_input(provider, [entry]))
-        anchor += entry["type"] != "assistant"
-        if anchor in updates and anchor not in applied:
-            if entry["type"] != "user":
-                _unavailable()
-            native.append(copy.deepcopy(updates[anchor]["item"]))
-            applied.add(anchor)
-
-    for response in state["responses"]:
-        if project_response is None:
-            events = openai_events(response["output"]) if provider == "openai" else anthropic_events(response["output"])
-            projected = [public_event(event) for event in events]
-        else:
-            projected = project_response(copy.deepcopy(response["output"]))
-        if (not isinstance(projected, list) or any(entry.get("type") not in ("assistant", "tool_call")
-                or public_entry(entry) != entry for entry in projected)):
-            _unavailable()
-        ids = [entry["call_id"] for entry in projected if entry["type"] == "tool_call"]
-        if project_response is not None and ids != [block["id"] for block in response["output"]
-                                                    if block.get("type") == "tool_use"]:
-            _unavailable()
-        if (not equal(projected, response["public"])
-                or digest(response["output"]) != response.get("output_digest")
-                or len(ids) != len(set(ids)) or seen_calls.intersection(ids)):
-            _unavailable()
-        seen_calls.update(ids)
-        at = response["anchor"]
-        if type(at) is not int or at < anchor:
-            _unavailable()
-        while anchor < at and cursor < len(public):
-            append_public(public[cursor])
-            cursor += 1
-        if anchor != at or not equal(native, response["input"]):
-            _unavailable()
-        if turn_at_anchor.get(at) is not None:
-            candidates.add(turn_at_anchor[at])
-        # Failed turns omit public assistant text. Stable anchors count only
-        # user/call/result/outcome entries, retaining their captured native output.
-        expected = response["public"]
-        calls = {e["call_id"]: e for e in expected if e["type"] == "tool_call"}
-        texts = [e for e in expected if e["type"] == "assistant"]
-        results, encountered = {}, set()
+            seen.update(ids)
+            texts = [e for e in projected if e["type"] == "assistant"]
+            encountered, results = set(), {}
+            while cursor < len(public):
+                entry = public[cursor]
+                if entry["type"] == "assistant" and texts and entry == texts[0]:
+                    texts.pop(0)
+                elif entry["type"] == "tool_call" and entry["call_id"] in calls:
+                    if encoded(entry) != encoded(calls[entry["call_id"]]):
+                        _unavailable()
+                    encountered.add(entry["call_id"])
+                elif entry["type"] == "tool_result" and entry["call_id"] in encountered:
+                    results[entry["call_id"]] = entry
+                else:
+                    break
+                anchor += entry["type"] != "assistant"
+                cursor += 1
+            paired = []
+            for identity in calls:
+                entry = results.get(identity, {"outcome": "uncertain" if identity in encountered else "cancelled",
+                                              "result": None if identity in encountered else {"status": "not_executed"}})
+                paired.append({"call_id": identity, "text": result_text(entry), "outcome": entry["outcome"]})
+            append_output(provider, native, output, paired)
         while cursor < len(public):
-            entry = public[cursor]
-            kind = entry["type"]
-            if kind == "assistant" and texts and entry == texts[0]:
-                texts.pop(0)
-            elif kind == "tool_call" and entry["call_id"] in calls:
-                if not equal(entry, calls[entry["call_id"]]):
-                    _unavailable()
-                encountered.add(entry["call_id"])
-            elif kind == "tool_result" and entry["call_id"] in encountered:
-                results[entry["call_id"]] = entry
-            else:
-                break
-            matched.add(cursor)
-            anchor += kind != "assistant"
+            append(public[cursor], history[cursor])
             cursor += 1
-        native_results = []
-        for call_id in calls:
-            entry = results.get(call_id)
-            if entry is None:
-                # Durable ToolCall precedes invocation. Missing persisted calls
-                # were not executed; a persisted call without result is uncertain.
-                entry = {"call_id": call_id, "outcome": "uncertain" if call_id in encountered else "cancelled",
-                         "result": None if call_id in encountered else {"status": "not_executed"}}
-            native_results.append({"call_id": call_id, "text": result_text(entry), "outcome": entry["outcome"]})
-        append_output(provider, native, response["output"], native_results)
-    for entry in public[cursor:]:
-        append_public(entry)
-    if applied != set(updates) or not equal(native[:len(state["input"])], state["input"]):
+        if old is not None and old["version"] == 3 and encoded(native[:len(old["input"])]) != encoded(old["input"]):
+            _unavailable()
+        return public, native, state
+    except (KeyError, TypeError, ValueError, AttributeError, ProviderError):
         _unavailable()
-    # Replaying public projection does not establish its source. Every model
-    # message/action in a covered turn must match captured output.
-    uncovered = {entry.get("turn") for i, entry in enumerate(history)
-                 if entry["type"] in ("assistant", "tool_call", "tool_result") and i not in matched}
-    return public, native, anchor, sorted(candidates - uncovered)
 
 
 def append_output(provider, wire, output, results):

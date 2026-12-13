@@ -8,7 +8,7 @@ import threading
 
 from .. import assistant_mode, credentials
 from ..runtimes.base import AssistantMessage, Continuation, Final, ToolCall, ToolResult, Usage
-from . import evidence as evidence_store, usage, wire
+from . import usage, wire
 from .anthropic import AnthropicStream
 from .models import MODELS
 from .openai import OpenAIStream
@@ -16,11 +16,10 @@ from .transport import ProviderError, Transport, check_cancel
 
 
 class APIRuntime:
-    def __init__(self, *, transport=None, registry=None, key_loader=None, evidence=None, models=None):
+    def __init__(self, *, transport=None, registry=None, key_loader=None, models=None):
         self.transport = transport if transport is not None else Transport()
         self.registry = registry
         self.key_loader = key_loader if key_loader is not None else credentials.get_api_key
-        self.evidence = evidence if evidence is not None else evidence_store.capture
         self.models = tuple(m for m in (MODELS if models is None else models) if m.provider == self.provider)
         self.catalog = tuple(m.catalog() for m in self.models)
         self.efforts = tuple(dict.fromkeys(e for m in self.models for e in m.efforts))
@@ -66,14 +65,9 @@ class APIRuntime:
             bootstrap = wire.bootstrap(self.provider, assistant_mode.text_with_skills())
             target = {"model": request.model, "protocol": self.history_wire_format,
                       "credential_binding": key.private_binding(self.provider)}
-            owned_updates = []
-            if request.snapshot is not None:
-                owned_updates = wire.snapshot_context(request.snapshot, request.history,
-                                                      provider=self.provider, continuation=request.continuation)
-            public, native, state = wire.initial(self.provider, request.history, request.continuation,
-                                                 target=target, bootstrap=bootstrap, turn=request.turn,
-                                                 context_update=assistant_mode.context_update,
-                                                 owned_context_updates=owned_updates)
+            public, native, state = wire.initial(
+                self.provider, request.history, request.continuation, target=target, bootstrap=bootstrap,
+                context_updates=request.context_updates)
             seen = {entry["call_id"] for entry in public if entry["type"] == "tool_call"}
             model = next((m for m in self.models if m.id == request.model), None)
             if model is not None and request.effort not in model.efforts:
@@ -91,9 +85,7 @@ class APIRuntime:
                 check_cancel(cancel)
                 payload = wire.payload(self.provider, request.model, request.effort, native, bootstrap, allowance,
                                        tools=wire.visible_tools(self.provider, public))
-                state["input"] = copy.deepcopy(native)
                 emit(Continuation(self.provider, copy.deepcopy(state)))
-                self.evidence(request, copy.deepcopy(payload))
                 check_cancel(cancel)
                 parser = OpenAIStream(emit) if self.provider == "openai" else AnthropicStream(emit)
                 attempts += 1
@@ -123,8 +115,7 @@ class APIRuntime:
                     raise ProviderError()
                 seen.update(ids)
                 state["responses"].append({"anchor": sum(e["type"] != "assistant" for e in public),
-                                           "public": [wire.public_event(e) for e in events],
-                                           "input": copy.deepcopy(native), "output": copy.deepcopy(parser.output),
+                                           "output": copy.deepcopy(parser.output),
                                            "output_digest": wire.digest(parser.output)})
                 # Persist complete opaque output before dispatch. Cancellation
                 # may leave proposed calls unexecuted, but cannot erase reasoning.
