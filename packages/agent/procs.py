@@ -13,15 +13,13 @@ import subprocess
 import sys
 import time
 
-# Never passed to a runtime: the runtimes use their own saved logins.
-STRIPPED_ENV = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY")
-
 TERM_WAIT_SECONDS = 3.0
 _IDENTITY_KEYS = ("pid", "pgid", "start_sec", "start_usec")
 
 
 def clean_env(env) -> dict:
-    return {key: value for key, value in env.items() if key not in STRIPPED_ENV}
+    from ..domain_api.execute import clean_env as task_clean_env
+    return task_clean_env(env)
 
 
 class _BsdInfo(ctypes.Structure):

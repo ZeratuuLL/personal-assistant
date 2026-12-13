@@ -6,7 +6,7 @@ description: Retrieve Google Maps opening hours, aggregate ratings, attributed r
 # Place information
 
 Use the registered `map` tool with `operation: "place"`; do not scrape Google
-Maps. The tool's declared schema defines the inputs. The backend owns provider access and credentials.
+Maps. The backend owns provider access and credentials.
 
 Choose exactly one location input:
 

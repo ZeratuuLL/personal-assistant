@@ -3,7 +3,10 @@
 Layout under the storage root (``PA_AGENT_HOME``, default the Mac application-data
 folder): ``server.lock``, ``conversations/<id>/meta.json`` and
 ``conversations/<id>/turns.jsonl``. Directories are 0700 and files 0600. Each turn
-record is one JSON line written in a single append. A runtime's own session data
+record is one complete JSON line flushed before execution proceeds. Log readers
+and writers share an OS lock. An incomplete crash tail is archived privately in
+the conversation's incomplete-records/ directory before log repair; completed
+records and their schema stay unchanged. A runtime's own session data
 lives wherever that runtime keeps it and is never touched here. A conversation
 exists for readers once its ``meta.json`` does; a new one gets its turn log first,
 so a folder without ``meta.json`` is not a conversation and is never listed.
@@ -11,20 +14,26 @@ so a folder without ``meta.json`` is not a conversation and is never listed.
 A turn's records, in order: ``user`` (``text``, ``next_actor``), ``launch`` when a
 runtime was started, and ``end`` (``status``, ``next_actor``, the ``error_code`` and
 ``reason`` of a turn that did not complete, the ``reply`` of one that did). Reply
-text is saved nowhere else, so a turn without a completed ``end`` has no reply.
+text is saved only in a completed ``end``, whose optional ``history`` retains
+ordered assistant segments and tools. Tool calls, full public results and usage
+also append during execution, preserving evidence even if a turn never completes.
 
 ``meta.json`` holds the conversation's runtime, its *current* model and effort
 (``set_settings``), the runtime's own session state (``native``) and, once a turn
 was dismissed, ``dismissed``: the numbers of turns the user chose to hide. What
-each turn actually ran with is its ``launch`` record (``turns``), so changing the
+each turn actually ran with is its ``user``/``launch`` record (``turns``), so changing the
 current settings never rewrites history. Every metadata change rereads the file
 and replaces it whole under one guard, so concurrent changes do not undo each other.
 """
+import base64
+import fcntl
+import hashlib
 import json
 import os
 import re
 import threading
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -68,16 +77,18 @@ class Store:
         _private_dir(self.root)
         _private_dir(self.conversations)
         self._guard = threading.Lock()
-        self._next_seq: dict[str, int] = {}
 
     def _dir(self, conversation_id: str) -> Path:
         if not isinstance(conversation_id, str) or not _ID.fullmatch(conversation_id):
             raise KeyError(conversation_id)
         return self.conversations / conversation_id
 
-    def create(self, runtime: str, model: str, effort: str) -> dict:
+    def create(self, runtime: str, model: str, effort: str, *,
+               model_family: str | None = None, model_identity: str | None = None) -> dict:
         meta = {"id": uuid.uuid4().hex, "runtime": runtime, "model": model, "effort": effort,
                 "created_at": datetime.now(timezone.utc).isoformat(timespec="microseconds"), "native": {}}
+        if model_identity is not None:
+            meta.update(model_family=model_family, model_identity=model_identity)
         folder = self._dir(meta["id"])
         with self._guard:
             _private_dir(folder)
@@ -110,9 +121,33 @@ class Store:
     def set_native(self, conversation_id: str, native: dict) -> None:
         self._change(conversation_id, lambda meta: meta.update(native=native))
 
-    def set_settings(self, conversation_id: str, model: str, effort: str) -> dict:
-        """Save the model and effort the next turn launches with; returns the metadata."""
-        return self._change(conversation_id, lambda meta: meta.update(model=model, effort=effort))
+    def continuation(self, conversation_id: str, provider: str) -> object:
+        """Opaque state for only this provider; never public model context."""
+        return self.meta(conversation_id).get("continuations", {}).get(provider)
+
+    def set_continuation(self, conversation_id: str, provider: str, data: object) -> None:
+        def change(meta: dict) -> None:
+            meta.setdefault("continuations", {})[provider] = data
+        self._change(conversation_id, change)
+
+    def set_settings(self, conversation_id: str, model: str, effort: str, *,
+                     model_family: str | None = None, model_identity: str | None = None) -> dict:
+        """Save next-turn settings without rewriting earlier turns."""
+        def change(meta: dict) -> None:
+            family, identity = meta.get("model_family"), meta.get("model_identity")
+            if family is not None and model_family is not None and model_family != family:
+                raise ValueError("model_family_fixed")
+            if identity is None:
+                # Earlier metadata records the selection but lacks historical alias resolution.
+                if model != meta["model"]:
+                    raise ValueError("model_family_unknown")
+            else:
+                if model_identity is None or (model_identity != identity and
+                                              (family is None or model_family != family)):
+                    raise ValueError("model_family_unknown")
+                meta["model_identity"] = model_identity
+            meta.update(model=model, effort=effort)
+        return self._change(conversation_id, change)
 
     def dismiss(self, conversation_id: str, turn: int) -> dict:
         """Mark a turn as dismissed; its records stay. Returns the metadata."""
@@ -122,44 +157,107 @@ class Store:
         return self._change(conversation_id, change)
 
     def preview(self, conversation_id: str) -> str:
-        """The start of the conversation's first user message; empty before any message."""
+        """The start of the first committed user message; empty before any message."""
+        records = self.records(conversation_id)
+        return records[0]["text"][:PREVIEW_CHARS] if records else ""
+
+    @contextmanager
+    def _log(self, conversation_id: str):
+        """One read/repair/append boundary, shared by threads and Store processes.
+
+        Lock the existing log inode and never replace it. A killed writer releases
+        the OS lock; the next reader can then preserve and repair its final tail.
+        """
         try:
-            with open(self._dir(conversation_id) / "turns.jsonl", encoding="utf-8") as log:
-                first = log.readline()
+            log = (self._dir(conversation_id) / "turns.jsonl").open("r+b")
         except FileNotFoundError:
             raise KeyError(conversation_id) from None
-        return json.loads(first)["text"][:PREVIEW_CHARS] if first.strip() else ""
+        with log:
+            fcntl.flock(log.fileno(), fcntl.LOCK_EX)
+            try:
+                yield log, self._read_log(log)
+            finally:
+                fcntl.flock(log.fileno(), fcntl.LOCK_UN)
+
+    def _read_log(self, log) -> list[dict]:
+        raw = log.read()
+        boundary = raw.rfind(b"\n") + 1
+        # Corruption inside the committed prefix is not a crash-tail repair.
+        records = [json.loads(line) for line in raw[:boundary].split(b"\n") if line]
+        tail = raw[boundary:]
+        if not tail:
+            return records
+        try:
+            final = json.loads(tail)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            # Preserve every byte and its origin durably BEFORE shortening the
+            # log. These private artifacts are never public history/model input.
+            folder = Path(log.name).parent
+            archive = folder / "incomplete-records"
+            _private_dir(archive)
+            evidence = {
+                "version": 1,
+                "source": "turns.jsonl",
+                "offset": boundary,
+                "source_size": len(raw),
+                "prefix_sha256": hashlib.sha256(raw[:boundary]).hexdigest(),
+                "fragment_sha256": hashlib.sha256(tail).hexdigest(),
+                "fragment_base64": base64.b64encode(tail).decode("ascii"),
+            }
+            _write_private(archive / (uuid.uuid4().hex + ".json"), json.dumps(evidence))
+            for directory in (archive, folder):
+                fd = os.open(directory, os.O_RDONLY)
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+            os.ftruncate(log.fileno(), boundary)
+            os.fsync(log.fileno())
+        else:
+            # Old complete JSON records without a final newline remain readable.
+            # Preserve complete facts even if a writer died before its delimiter.
+            log.seek(0, os.SEEK_END)
+            if os.write(log.fileno(), b"\n") != 1:
+                raise OSError("turn record delimiter write made no progress")
+            os.fsync(log.fileno())
+            records.append(final)
+        return records
 
     def records(self, conversation_id: str) -> list[dict]:
-        path = self._dir(conversation_id) / "turns.jsonl"
-        try:
-            lines = path.read_text(encoding="utf-8").splitlines()
-        except FileNotFoundError:
-            raise KeyError(conversation_id) from None
-        return [json.loads(line) for line in lines if line]
+        """Read complete records, repairing only an archived incomplete final tail."""
+        with self._log(conversation_id) as (_, records):
+            return records
 
     def append(self, conversation_id: str, turn: int, type_: str, **fields) -> dict:
-        """Append one record with the next sequence number and return it."""
-        with self._guard:
-            if conversation_id not in self._next_seq:
-                saved = self.records(conversation_id)
-                self._next_seq[conversation_id] = saved[-1]["seq"] + 1 if saved else 1
-            record = {"seq": self._next_seq[conversation_id], "turn": turn, "type": type_, **fields}
-            line = (json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8")
-            fd = os.open(self._dir(conversation_id) / "turns.jsonl", os.O_WRONLY | os.O_APPEND)
-            try:
-                os.write(fd, line)
-            finally:
-                os.close(fd)
-            self._next_seq[conversation_id] += 1
-            return record
+        """Append one durable record with the next sequence number."""
+        if type_ == "end" and fields.get("status") != "completed" and "reply" in fields:
+            raise ValueError("unsuccessful turns cannot save a reply")
+        with self._log(conversation_id) as (log, saved):
+            return self._append_log(log, saved, turn, type_, **fields)
+
+    def _append_log(self, log, saved: list[dict], turn: int, type_: str, **fields) -> dict:
+        """Append while the caller holds the existing complete-record boundary."""
+        sequence = saved[-1]["seq"] + 1 if saved else 1
+        record = {"seq": sequence, "turn": turn, "type": type_, **fields}
+        line = (json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8")
+        log.seek(0, os.SEEK_END)
+        remaining = memoryview(line)
+        while remaining:
+            written = os.write(log.fileno(), remaining)
+            if not written:
+                raise OSError("turn record write made no progress")
+            remaining = remaining[written:]
+        os.fsync(log.fileno())
+        return record
 
 
 def open_turn(records: list[dict]) -> dict | None:
     """``{turn, child}`` for a last turn that has no ``end`` record, else None."""
-    if not records or records[-1]["type"] == "end":
+    if not records:
         return None
     turn = records[-1]["turn"]
+    if any(record["turn"] == turn and record["type"] == "end" for record in records):
+        return None
     child = next((r.get("child") for r in records if r["turn"] == turn and r["type"] == "launch"), None)
     return {"turn": turn, "child": child}
 
@@ -187,20 +285,25 @@ def messages(records: list[dict]) -> list[dict]:
     return result
 
 
-def turns(records: list[dict], dismissed=()) -> list[dict]:
+def turns(records: list[dict], dismissed=(), *, default_runtime: str | None = None) -> list[dict]:
     """One ``{turn, model, effort, dismissed}`` per turn, in order.
 
-    Model and effort are the ones that turn's runtime was launched with, taken from
-    its ``launch`` record and None for a turn that never launched; they are not the
-    conversation's current settings.
+    Settings come from the accepted user record and are refined by launch.
+    Legacy records without runtime can use original_runtime from metadata as
+    default_runtime; never substitute the newly selected backend after a switch.
     """
     result: dict[int, dict] = {}
     for record in records:
         if record["type"] == "user":
-            result[record["turn"]] = {"turn": record["turn"], "model": None, "effort": None,
-                                      "dismissed": record["turn"] in dismissed}
+            result[record["turn"]] = {"turn": record["turn"], "model": record.get("model"),
+                                      "effort": record.get("effort"), "dismissed": record["turn"] in dismissed}
+            runtime = record.get("runtime", default_runtime)
+            if runtime is not None:
+                result[record["turn"]]["runtime"] = runtime
         elif record["type"] == "launch":
-            result[record["turn"]].update(model=record.get("model"), effort=record.get("effort"))
+            result[record["turn"]].update({key: record[key] for key in ("model", "effort") if key in record})
+            if "runtime" in record:
+                result[record["turn"]]["runtime"] = record["runtime"]
     return list(result.values())
 
 

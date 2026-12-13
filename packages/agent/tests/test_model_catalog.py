@@ -11,13 +11,11 @@ offers no catalog. No test reaches a real runtime, a login or a model.
     uv run --frozen python -m unittest discover -s packages/agent/tests -p "test_model_catalog.py" -v
 """
 import json
-import os
 import threading
 import time
 import unittest
-from contextlib import contextmanager
 
-from kit import SYNTHETIC, Server, Workspace, legacy_conversation, pid_alive, terminal_chat, wait_until
+from kit import AgentCase, SYNTHETIC, Server, legacy_conversation, pid_alive, terminal_chat, wait_until
 
 # The driver's one deadline, shortened for the tests that wait for it; the name is the catalog module's own.
 DEADLINE = 3.0
@@ -30,42 +28,14 @@ PROBED = "stub-probe"
 
 
 def ok(runtime: str, models) -> dict:
-    return {"runtime": runtime, "status": "ok", "reason": None, "models": [dict(entry) for entry in models]}
+    return {"runtime": runtime, "status": "ok", "reason": None,
+            "models": [{"family": None, **entry} for entry in models]}
 
 
-class CatalogCase(unittest.TestCase):
-    def setUp(self):
-        self.ws = Workspace()
-        self.addCleanup(self.ws.remove)
-        self.addCleanup(self.end_left_processes)
-        for name in ("stub-one", "stub-probe", "stub-probe-two", "stub-bare"):
-            self.ws.install_stub(name)
-
-    def end_left_processes(self):
-        for marker in (*self.ws.stub_dir.glob("hold-*.pid"), *self.ws.stub_dir.glob("catalog-hang-*.pids")):
-            for pid in marker.read_text().split():
-                try:
-                    os.kill(int(pid), 9)
-                except ProcessLookupError:
-                    pass
-
-    def serve(self, **options) -> Server:
-        server = Server(self.ws, runtimes="catalog", **options).start()
-        self.addCleanup(server.stop)
-        return server
-
-    def state(self, server: Server, *conversations) -> tuple:
-        """What a refusal must leave alone: saved bytes, turns launched and the list of conversations."""
-        return [self.ws.saved(c) for c in conversations], len(self.ws.invocations()), server.listed()
-
-    @contextmanager
-    def unchanged(self, server: Server, *conversations):
-        before = self.state(server, *conversations)
-        yield
-        self.assertEqual(self.state(server, *conversations), before)
-
-    def assert_refused(self, response, status: int, code: str):
-        self.assertEqual((response.status_code, response.json()["error"]["code"]), (status, code), response.text)
+class CatalogCase(AgentCase):
+    stubs = ("stub-one", "stub-probe", "stub-probe-two", "stub-bare")
+    held_pid_files = ("hold-*.pid", "catalog-hang-*.pids")
+    server_options = {"runtimes": "catalog"}
 
     def assert_unavailable(self, response, reason: str, runtime: str = PROBED):
         self.assertEqual(response.status_code, 200, response.text)
@@ -78,6 +48,21 @@ class CatalogCase(unittest.TestCase):
 
 
 class DriverTests(CatalogCase):
+    def test_family_uses_exact_canonical_identity_never_display_or_id_prefix(self):
+        from packages.agent.model_catalog import _clean
+        from packages.agent.runtimes.base import CatalogModel
+        for model, resolved, expected in (("gpt-6.2-sol", None, "gpt"),
+                ("sonnet", "claude-sonnet-5-5", "claude"), ("opus", "claude-opus-5-5", "claude"),
+                ("gpt-6.2-sol-custom", None, None), ("sonnet", "custom-deployment", None),
+                ("o3", None, None), ("custom", None, None)):
+            row = _clean([CatalogModel(model, label="claude-sonnet-5-5", resolved_id=resolved)])[0]
+            self.assertEqual((row["resolved_id"], row["family"]), (resolved, expected))
+        for resolved in (" claude-sonnet-5-5", "claude-sonnet-5-5\n", "claude-\x00sonnet-5-5", "", 1):
+            with self.subTest(resolved=resolved), self.assertRaises(ValueError):
+                _clean([CatalogModel("sonnet", resolved_id=resolved)])
+        with self.assertRaises(ValueError):
+            _clean([CatalogModel("gpt-6.2-sol", family="claude")])
+
     def test_a_probed_catalog_is_read_to_its_last_page_cached_and_refreshed(self):
         self.ws.catalog(PROBED, SYNTHETIC[:2], SYNTHETIC[2:3], SYNTHETIC[3:], extra=PRIVATE)
         server = self.serve(env=KEYS)
@@ -209,6 +194,37 @@ class DriverTests(CatalogCase):
 
 
 class ValidationTests(CatalogCase):
+    def test_saved_family_and_identity_come_only_from_catalog_and_lock_settings(self):
+        models = [{**entry, "family": "fixture"} for entry in SYNTHETIC]
+        self.ws.catalog(PROBED, models)
+        server = self.serve()
+        made = server.post("/v1/conversations", {"runtime": PROBED, "model": "nova-large", "effort": "medium",
+                                              "model_family": "forged", "model_identity": "forged"})
+        self.assertEqual(made.status_code, 201, made.text)
+        conversation = made.json()["id"]
+        meta = self.ws.meta(conversation)
+        self.assertEqual((meta["model_family"], meta["model_identity"]), ("fixture", "nvl-20260115"))
+        for value in (PROBED, "stub-one", None, ""):
+            with self.unchanged(server, conversation):
+                self.assert_refused(server.post(f"/v1/conversations/{conversation}/settings",
+                    {"runtime": value, "model": "nova-large", "effort": "high"}), 400, "runtime_fixed")
+        for family, code in (("other", "model_family_fixed"), (None, "model_family_unknown")):
+            self.ws.catalog(PROBED, [{**models[1], "family": family}])
+            server.models(PROBED, refresh=True)
+            with self.unchanged(server, conversation):
+                self.assert_refused(server.post(f"/v1/conversations/{conversation}/settings",
+                    {"model": "nova-small", "effort": "high", "model_family": "fixture",
+                     "model_identity": "nvl-20260115"}), 400, code)
+        unknown = {**models[0], "family": None}
+        self.ws.catalog(PROBED, [unknown])
+        server.models(PROBED, refresh=True)
+        conversation = server.create(PROBED, "nova-large", "medium")
+        self.assertEqual(server.settings(conversation, "nova-large", "high").status_code, 200)
+        self.ws.catalog(PROBED, [{**unknown, "resolved_id": "different-deployment"}])
+        server.models(PROBED, refresh=True)
+        with self.unchanged(server, conversation):
+            self.assert_refused(server.settings(conversation, "nova-large", "medium"), 400, "model_family_unknown")
+
     # (model, effort, refusal) against SYNTHETIC; every effort named here is one the runtime itself lists.
     REFUSED = [
         ("nova-medium", "low", "model_not_in_catalog"),          # not listed
@@ -343,14 +359,15 @@ class SavedChoiceTests(CatalogCase):
                         refused = server.settings(conversation, name, effort)
                         self.assertEqual(refused.status_code, 400, refused.text)
                         self.assertIn(refused.json()["error"]["code"], ("model_not_in_catalog", "effort_invalid"))
-                # Choosing a listed model with one of its efforts moves it into the catalog for good.
-                self.assertEqual(server.settings(conversation, "nova-small", "low").status_code, 200)
+                # A legacy chat has no family evidence; a listed replacement cannot invent it.
+                with self.unchanged(server, conversation):
+                    self.assert_refused(server.settings(conversation, "nova-small", "low"), 400, "model_family_unknown")
                 stream = server.turn(conversation, "recall final")
                 self.assertEqual(stream.text(), "quartz")
-                self.assertEqual(self.ws.invocations()[-1]["argv"], ["--model", "nova-small", "--effort", "low", "--resume", session])
+                self.assertEqual(self.ws.invocations()[-1]["argv"], ["--model", name, "--effort", "high", "--resume", session])
                 self.assertTrue(self.ws.saved(conversation)[1].startswith(before[1]))
                 self.assertEqual([(turn["model"], turn["effort"]) for turn in server.read(conversation)["turns"]],
-                                 [(name, "high")] * 3 + [("nova-small", "low")])
+                                 [(name, "high")] * 4)
                 with self.unchanged(server, conversation):
                     self.assert_refused(server.settings(conversation, "retired-model", "low"), 400, "model_not_in_catalog")
 

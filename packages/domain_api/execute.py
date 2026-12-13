@@ -21,6 +21,7 @@ import os
 import queue
 import signal
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -33,6 +34,54 @@ NOT_STARTED_EXIT_CODE = 127
 NOT_STARTED_LINE = "The command could not be started.\n"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 _OUTPUT_GRACE_SECONDS = 1.0
+# API credentials belong to the API transport, never to a utility or native child.
+STRIPPED_ENV = frozenset({"OPENAI_API_KEY", "ANTHROPIC_API_KEY"})
+# A private bootstrap waits for durable runner ownership. EOF (parent loss) exits
+# without running the utility; exec preserves the PID and OS process start time.
+_LAUNCH_BARRIER = """import os, signal, sys
+fd = int(sys.argv[1])
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+signal.signal(signal.SIGTERM, signal.SIG_DFL)
+ready = os.read(fd, 1)
+os.close(fd)
+if ready != b'1':
+    sys.exit(125)
+os.execvpe(sys.argv[2], sys.argv[2:], os.environ)
+"""
+
+
+def clean_env(env) -> dict:
+    return {key: value for key, value in env.items() if key not in STRIPPED_ENV}
+
+
+def _spawn(argv, cwd, payload, on_child, call_id):
+    options = dict(cwd=cwd, env=clean_env(os.environ),
+                   stdin=subprocess.DEVNULL if payload is None else subprocess.PIPE,
+                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    if on_child is None:
+        return subprocess.Popen(argv, preexec_fn=_default_signals, **options)
+    read_fd, write_fd = os.pipe()
+    process = None
+    try:
+        process = subprocess.Popen([sys.executable, "-I", "-S", "-c", _LAUNCH_BARRIER, str(read_fd), *argv],
+                                   pass_fds=(read_fd,), **options)
+        os.close(read_fd)
+        read_fd = None
+        on_child({"pid": process.pid, "pgid": process.pid, "call_id": call_id})
+        os.write(write_fd, b"1")
+        return process
+    except BaseException:
+        if process is not None:
+            process.kill()
+            process.wait()
+            for pipe in (process.stdin, process.stdout, process.stderr):
+                if pipe is not None:
+                    pipe.close()
+        raise
+    finally:
+        if read_fd is not None:
+            os.close(read_fd)
+        os.close(write_fd)
 
 
 def run(words, payload, sink, **options) -> dict:
@@ -40,10 +89,10 @@ def run(words, payload, sink, **options) -> dict:
 
 
 def start(words, payload, sink, *, call_id: str | None = None, readiness=(), effect: str = "read", root=None,
-          terminate_after: float = TERMINATE_AFTER_SECONDS, kill_after: float = KILL_AFTER_SECONDS) -> "Call":
+          terminate_after: float = TERMINATE_AFTER_SECONDS, kill_after: float = KILL_AFTER_SECONDS, on_child=None) -> "Call":
     """Start the command and return its ``Call``. ``root`` is the repository the launchers live in."""
     return Call(command_argv(words, root or REPO_ROOT), str(root or REPO_ROOT), payload,
-                events.Emitter(call_id or events.new_call_id(), sink), readiness, effect, (terminate_after, kill_after))
+                events.Emitter(call_id or events.new_call_id(), sink), readiness, effect, (terminate_after, kill_after), on_child)
 
 
 def command_argv(words, root) -> list[str]:
@@ -69,16 +118,14 @@ def output_value(data: bytes):
 class Call:
     """One running command."""
 
-    def __init__(self, argv, cwd, payload, emitter, readiness, effect, escalation):
+    def __init__(self, argv, cwd, payload, emitter, readiness, effect, escalation, on_child=None):
         self.call_id, self._emitter, self._effect, self._escalation = emitter.call_id, emitter, effect, escalation
         self._markers = {stream: [(item["marker"], item["message"]) for item in readiness if stream in item["streams"]]
                          for stream in ("stdout", "stderr")}
         self._items: queue.Queue = queue.Queue()
         self._cancelled, self._timers = False, []
         try:
-            self._process = subprocess.Popen(
-                argv, cwd=cwd, stdin=subprocess.DEVNULL if payload is None else subprocess.PIPE,
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True, preexec_fn=_default_signals)
+            self._process = _spawn(argv, cwd, payload, on_child, self.call_id)
         except OSError:
             self._process = None
             return
@@ -90,9 +137,12 @@ class Call:
 
     def _pump(self, name: str) -> None:
         pipe = getattr(self._process, name)
-        while chunk := os.read(pipe.fileno(), 65536):
-            self._items.put((name, chunk))
-        self._items.put((name, None))
+        try:
+            while chunk := os.read(pipe.fileno(), 65536):
+                self._items.put((name, chunk))
+        finally:
+            pipe.close()
+            self._items.put((name, None))
 
     def _feed(self, data: bytes) -> None:
         try:

@@ -109,17 +109,17 @@
       }
     },
     "not_found": "No place matched; give a more specific name with its city, or a place identifier.",
-    "setup_required": "Google Maps is not set up on this device; the person must follow docs/setup.md to enroll a Maps key, then run npm run setup.",
-    "invalid_key": "The saved Google Maps key was refused; the person must enroll a working key.",
-    "keychain_error": "The Google Maps key could not be read from the macOS Keychain.",
-    "keychain_unavailable": "The macOS Keychain is not available to read the Google Maps key.",
-    "keychain_access_denied": "This device's runtime is not yet allowed to read the saved Google Maps key; the person must run npm run setup in a terminal (see docs/setup.md) and allow access in the macOS dialog.",
-    "keychain_interaction_required": "Reading the saved Google Maps key needs macOS approval or an unlocked login Keychain; the person must run npm run setup in a terminal (see docs/setup.md) and allow access in the macOS dialog.",
-    "keychain_cancelled": "macOS access to the saved Google Maps key was cancelled; the person can run npm run setup again when ready (see docs/setup.md).",
-    "keychain_conflict": "The saved Google Maps key changed while it was being saved; the person must retry bin/route-plan auth enroll.",
-    "keychain_invalid_item": "The saved Google Maps key is unreadable; the person must enroll it again with bin/route-plan auth enroll.",
-    "unsupported_platform": "Google Maps key storage needs macOS.",
-    "dependency_incompatible": "A required local component is incompatible; the route planner cannot run.",
+    "setup_required": "Google Maps is not set up; the person must complete access setup first.",
+    "invalid_key": "The saved Google Maps credential was refused; the person must replace it.",
+    "keychain_error": {"line": "The saved Google Maps credential could not be read.", "public_code": "credential_access_error"},
+    "keychain_unavailable": {"line": "Access to the saved Google Maps credential is unavailable.", "public_code": "credential_access_unavailable"},
+    "keychain_access_denied": {"line": "Access to the saved Google Maps credential has not been authorized; the person must complete access setup and approve access.", "public_code": "credential_access_denied"},
+    "keychain_interaction_required": {"line": "Access to the saved Google Maps credential requires the person to complete access setup and approve or unlock access.", "public_code": "credential_interaction_required"},
+    "keychain_cancelled": {"line": "Access to the saved Google Maps credential was cancelled; the person can complete access setup again when ready.", "public_code": "credential_access_cancelled"},
+    "keychain_conflict": {"line": "The saved Google Maps credential changed while it was being saved; the person must retry credential enrollment.", "public_code": "credential_update_conflict"},
+    "keychain_invalid_item": {"line": "The saved Google Maps credential is unreadable; the person must enroll it again.", "public_code": "credential_unreadable"},
+    "unsupported_platform": {"line": "The Google Maps connection cannot support saved credential access.", "public_code": "maps_connection_unsupported"},
+    "dependency_incompatible": {"line": "The Google Maps connection needs an update before route planning can run.", "public_code": "maps_connection_incompatible"},
     "stale_departure": "The departure time is in the past; choose now or a future time.",
     "unsupported_time": "That time cannot be planned; choose a different time.",
     "timing_unknown": "Travel time could not be determined for that request.",
@@ -134,7 +134,7 @@
     "request_budget_exceeded": "The request needed more Google Maps calls than allowed.",
     "retry_budget_exceeded": "Google Maps kept failing after the allowed retries.",
     "cancelled": "The map request was cancelled.",
-    "internal_error": "The map utility failed unexpectedly."
+    "internal_error": "The map request failed unexpectedly."
   },
   "readiness": []
 }

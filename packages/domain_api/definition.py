@@ -55,8 +55,9 @@ also be a list of PARTs for one field that supplies several options.
 CONDITION: ``{"field": A, "present"|"equals"|"in"|"contains": V}`` or ``{"not": CONDITION}``.
 
 **Errors.** ``errors`` maps a code to the assistant's line, or to ``{"line", "uncertain",
-"details"}``; ``errors_from`` names a tool whose table this one shares. ``failure_paths``
-lists where a result in parts reports codes (``sections.failure.code``).
+"details", "public_code"}``; ``public_code`` is an optional model-facing alias;
+backend matching always uses the original code. ``errors_from`` names a tool whose table
+this one shares. ``failure_paths`` lists where a result in parts reports codes (``sections.failure.code``).
 
 The earlier long form (a ``command`` object and ``max_invocation_seconds`` on every
 operation, rules with ``"kind"``) still loads; it is what the short form expands to.
@@ -108,6 +109,7 @@ SCHEMA = {
         "errors": {"type": "object", "propertyNames": _NESTED_NAME, "additionalProperties": {"oneOf": [_TEXT, {
             "type": "object", "additionalProperties": False, "required": ["line"],
             "properties": {"line": _TEXT, "uncertain": {"type": "boolean"},
+                           "public_code": {"type": "string", "pattern": r"^[A-Za-z][A-Za-z0-9_]*$(?!\n)"},
                            "details": {"type": "object", "minProperties": 1,
                                        "propertyNames": _NESTED_NAME, "additionalProperties": _TEXT}}}]}},
         "readiness": {"type": "array", "items": {
@@ -223,6 +225,7 @@ class Definition:
     uncertain_errors: frozenset = frozenset()  # codes after which a write may already have happened
     error_details: dict = dataclasses.field(default_factory=dict)  # code -> {detail: line}
     failure_paths: tuple[str, ...] = ()  # where a result reports failure codes below its top level
+    public_error_codes: dict = dataclasses.field(default_factory=dict)  # backend code -> public alias
 
     @property
     def max_invocation_seconds(self) -> int | None:
@@ -272,6 +275,8 @@ def load(path, *, require_bound: bool = False) -> Definition:
         errors={code: entry if isinstance(entry, str) else entry["line"] for code, entry in entries.items()},
         readiness=tuple(document["readiness"]), path=path,
         failure_paths=tuple(document.get("failure_paths", ())),
+        public_error_codes={code: entry["public_code"] for code, entry in entries.items()
+                            if isinstance(entry, dict) and "public_code" in entry},
         error_details={code: dict(entry["details"]) for code, entry in entries.items()
                        if isinstance(entry, dict) and entry.get("details")},
         uncertain_errors=frozenset(code for code, entry in entries.items()

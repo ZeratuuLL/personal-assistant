@@ -5,11 +5,15 @@ description: Read and manage Google Calendar events and invitations with explici
 
 # Calendar events
 
-Use `calendar` for reads and `calendar_write` for authorized mutations. The declared tool schemas
-define operations and compatible fields. Resolve `profile` to the user's saved
+Use `calendar` for reads and `calendar_write` for authorized mutations. Select
+the action with `operation`. Resolve `profile` to the user's saved
 Google profile or its account email; do not substitute another account.
 Choose the intended calendar explicitly. `primary` selects this account's own
 calendar. The backend owns authentication and identity verification.
+
+Use the tool's declared schema for operation fields and types. Omit unchanged
+fields; use explicit clear fields, not null. For meeting creation decisions,
+use `meeting-scheduling`.
 
 ## Read events and availability
 
@@ -75,7 +79,11 @@ change, then proceed. Use the current etag from `get`, preserving its quotes.
 Resolve genuinely ambiguous targets before writing.
 
 `update` changes title, description, location, paired start/end or guests.
+Supply at least one of `title`, `description`, `clear_description`, `location`,
+`clear_location`, `start`, `add_attendees` or `remove_attendees`.
 Explicit clear fields remove description/location; omitted fields stay unchanged.
+Do not combine `description` with `clear_description`, `location` with
+`clear_location`, or reply `comment` with `clear_comment`.
 Retained guests keep their RSVP state and the organizer cannot be removed.
 Membership changes require a visible complete roster. Calendar write access does
 not itself establish event-specific rights: guests need modify permission to

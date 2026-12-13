@@ -4,7 +4,7 @@
 (``web/``) and says where they are (``WEB_DIR``); it imports nothing of the agent
 package. The agent server serves those files from that folder. This repository is
 used as a checkout, not as an installed package, so "moved" is checked the way it
-is used: a plain copy of the two package folders, placed outside this checkout, is
+is used: a plain copy of the two package folders under the ignored ``.dev/`` is
 started as its own server and must serve its own files, never this checkout's.
 
     uv run --frozen python -m unittest discover -s packages/app/tests -v
@@ -21,15 +21,17 @@ import shutil
 import socket
 import subprocess
 import sys
-import tempfile
 import time
 import unittest
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
 APP = REPO / "packages" / "app"
 AGENT = REPO / "packages" / "agent"
+WORK_ROOT = REPO / ".dev" / "app-layout-tests"
 # What the app cannot do without: the page, its style sheet and script, and the Markdown parser with the
 # licence it is distributed under. Other files may join them; their contents are free to change.
 REQUIRED = {"index.html", "app.css", "app.js", "commonmark.min.js", "commonmark.LICENSE"}
@@ -50,6 +52,16 @@ print(json.dumps({{
     "server_checkout": str(getattr(server, "SKILL_CHECKOUT", "")),
 }}))
 """
+
+
+@contextmanager
+def working_folder(name: str) -> Iterator[Path]:
+    folder = WORK_ROOT / f"{name}-{uuid.uuid4().hex}"
+    folder.mkdir(mode=0o700, parents=True)
+    try:
+        yield folder.resolve()
+    finally:
+        shutil.rmtree(folder)
 
 
 def clean_env(**extra: str) -> dict:
@@ -78,8 +90,8 @@ def get(port: int, target: str) -> tuple[int, str, bytes]:
 
 class AppPackageTests(unittest.TestCase):
     def test_the_app_package_finds_its_files_beside_itself_and_needs_nothing_of_the_agent(self):
-        with tempfile.TemporaryDirectory(prefix="pa-app-elsewhere-") as elsewhere:
-            facts = probe(REPO, Path(elsewhere))  # started in another folder: nothing may depend on the current one
+        with working_folder("elsewhere") as elsewhere:
+            facts = probe(REPO, elsewhere)  # started in another folder: nothing may depend on the current one
         self.assertEqual(Path(facts["app"]).resolve(), (APP / "__init__.py").resolve())
         self.assertEqual(Path(facts["web"]).resolve(), (APP / "web").resolve())  # beside the module that names it
         self.assertEqual(facts["agent_modules_after_app_alone"], [], "importing packages.app imported the agent")
@@ -104,14 +116,13 @@ class AppPackageTests(unittest.TestCase):
 
 
 class CopiedLayoutTests(unittest.TestCase):
-    """The two package folders copied outside this checkout, started as their own server."""
+    """The two package folders copied into a separate working layout and served there."""
 
     def setUp(self):
-        holder = tempfile.TemporaryDirectory(prefix="pa-app-layout-")
-        self.addCleanup(holder.cleanup)
-        self.root = Path(holder.name).resolve() / "copy"
-        self.home = Path(holder.name).resolve() / "home"   # its own empty storage, never the default one
-        self.log = Path(holder.name).resolve() / "server.log"
+        holder = self.enterContext(working_folder("layout"))
+        self.root = holder / "copy"
+        self.home = holder / "home"   # its own empty storage, never the default one
+        self.log = holder / "server.log"
         skip = shutil.ignore_patterns("tests", "__pycache__")
         shutil.copytree(AGENT, self.root / "packages" / "agent", ignore=skip)
         shutil.copytree(APP, self.root / "packages" / "app", ignore=skip)
@@ -146,14 +157,15 @@ class CopiedLayoutTests(unittest.TestCase):
                 time.sleep(0.05)
         raise AssertionError(f"the copied server never listened:\n{self.log.read_text()}")
 
-    def test_a_copy_outside_the_checkout_imports_and_serves_only_its_own_files(self):
-        self.assertNotIn(REPO.resolve(), [self.root, *self.root.parents])  # the copy really is outside this checkout
+    def test_a_separate_copy_imports_and_serves_only_its_own_files(self):
+        original_packages = (REPO / "packages").resolve()
+        self.assertNotIn(original_packages, [self.root, *self.root.parents])
         facts = probe(self.root, self.root)
         for what in ("app", "web", "server", "server_web"):
             with self.subTest(what):
                 found = Path(facts[what]).resolve()
                 self.assertIn(self.root, found.parents, f"{what} was found at {found}, not in the copy")
-                self.assertNotIn(REPO.resolve(), found.parents)
+                self.assertNotIn(original_packages, found.parents)
         self.assertEqual(Path(facts["web"]).resolve(), self.web)
         self.assertEqual((facts["server_uses_the_apps"], Path(facts["server_web"]).resolve()), (True, self.web))
         if facts["server_checkout"]:

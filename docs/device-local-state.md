@@ -22,6 +22,13 @@ A real connection conflict still makes setup fail, with the connection unresolve
 On macOS, normal setup also checks an enrolled Maps key and may request native
 consent for the current runtime; [Maps setup](route-planning.md#setup) owns that flow.
 
+Agent API keys use separate secure-store records; see
+[enrollment](../packages/agent/README.md#api-key-enrollment). Native credentials
+and full session/tool history remain vendor-owned. The app privately stores
+native visible text/status/SID and owned API typed history/continuation;
+see [storage](../packages/agent/README.md#where-the-transcript-is-saved).
+No keys or authenticated profiles are copied into worktrees or between devices.
+
 Old inactive browser profiles may remain in a worktree. What matters is that
 current tools use the device store and do not silently fall back to those copies.
 Archiving retained originals is optional maintenance, separate from verifying

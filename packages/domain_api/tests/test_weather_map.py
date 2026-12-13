@@ -5,6 +5,7 @@ import unittest
 
 from packages.domain_api import definition, errors, results
 from packages.domain_api.validate import Request, check_examples, validate
+from .test_dispatch import public_failure
 
 TOMORROW = (datetime.date.today() + datetime.timedelta(days=1)).isoformat()
 WEEK_AGO = (datetime.date.today() - datetime.timedelta(days=7)).isoformat()
@@ -65,22 +66,27 @@ class WeatherMapTest(unittest.TestCase):
         self.assertEqual(("needs_clarification", "area", []), (result["error"], result["detail"], result["partial"]["candidates"]))
         self.assertIn("its place identifier will not work either", result["message"])
 
-    def test_every_maps_keychain_failure_keeps_its_code_and_points_to_setup(self):
+    def test_maps_backend_failures_project_public_codes_and_recovery_meaning(self):
         loaded = DEFINITIONS["map"]
-        for code in ("keychain_access_denied", "keychain_interaction_required", "keychain_cancelled",
-                     "keychain_conflict", "keychain_invalid_item", "keychain_unavailable", "keychain_error", "setup_required"):
+        cases = {
+            "keychain_access_denied": ("credential_access_denied", ("not been authorized", "access setup", "approve")),
+            "keychain_interaction_required": ("credential_interaction_required", ("access setup", "approve or unlock")),
+            "keychain_cancelled": ("credential_access_cancelled", ("cancelled", "access setup", "when ready")),
+            "keychain_conflict": ("credential_update_conflict", ("changed while", "retry credential enrollment")),
+            "keychain_invalid_item": ("credential_unreadable", ("unreadable", "enroll it again")),
+            "keychain_unavailable": ("credential_access_unavailable", ("unavailable",)),
+            "keychain_error": ("credential_access_error", ("could not be read",)),
+            "setup_required": ("setup_required", ("not set up", "access setup")),
+        }
+        operator_message = "macOS Keychain access: run npm run setup in a terminal (see docs/setup.md)."
+        for code, (public_code, meaning) in cases.items():
             for schema in ("route-plan.v1", "place-info.v1"):
-                output = {"schema_version": schema, "status": code, "message": "Utility text"}
-                found = errors.detect_code(loaded, output, "")
-                result = errors.error_summary(found, loaded, partial=errors.partial_of(output, found, loaded))
-                self.assertEqual(code, result["error"])
-                self.assertNotIn("Utility text", str(result))
-                self.assertNotIn("Keychain Access", result["message"])
-                self.assertNotIn("--maps", result["message"])
-                self.assertNotIn("auth authorize", result["message"])
-                if code in ("keychain_access_denied", "keychain_interaction_required", "keychain_cancelled", "setup_required"):
-                    self.assertIn("npm run setup", result["message"])
-                    self.assertIn("docs/setup.md", result["message"])
+                with self.subTest(code=code, schema=schema):
+                    output = {"schema_version": schema, "status": code, "message": operator_message}
+                    result = public_failure(self, loaded, output, code)
+                    self.assertEqual(result["error"], public_code)
+                    for phrase in meaning:
+                        self.assertIn(phrase, result["message"])
 
 
 if __name__ == "__main__":

@@ -1,58 +1,39 @@
-"""Turn driver: one turn at a time per conversation, with one final outcome each.
-
-A user request launches its runtime exactly once; nothing here retries or resends.
-The outcome follows fixed rules (``_outcome``): only one ``Final(ok=True)`` together
-with exit code 0 completes a turn, and reply text never implies success. A
-conversation's lock is held from the turn's first record to its ``end`` record.
-
-A turn launches with the model and effort saved in the conversation's metadata at
-that moment and resumes the saved native session, so settings changed between
-turns (``Turns.when_idle``) take effect on the next turn of the same session and
-never on one already running. The ``launch`` record keeps what the turn ran with.
-
-Reply text is delivered as it arrives but kept in memory until the turn ends. Only
-a completed turn saves it, as ``reply`` in its ``end`` record, so the reply and its
-outcome are one append. A failed, cancelled or interrupted turn, and a server that
-dies mid-reply, leave the user message and no reply text.
-
-Each ``user`` and ``end`` record names who owns the next turn (``next_actor``): a
-user message hands it to the agent, and only a completed turn hands it back to the
-user. A turn that did not complete also saves the reason shown for it (``REASONS``).
-
-``recover`` runs once at startup, before the listener opens: every turn left open
-by an earlier server is closed as interrupted and never relaunched, and its
-runtime group is ended only when the recorded child identity still matches.
-
-Task-tool events: ``EventSink`` is one loopback listener. Each turn gets a random
-token; a tool server started for the turn writes ``{"sink": 1, "token": TOKEN}`` and
-then one event per line (``packages/domain_api/events.py``). They go on the turn's
-stream as ``tool_progress`` (a call started), ``tool_readiness`` (``message`` says
-what a person must do now) and ``tool_result`` (``status``), each with ``turn`` and
-``call_id``. A turn that ends by itself first waits, at most ``DRAIN_SECONDS``, for
-its tool server's connection to close, so a result written as the runtime exits
-comes before the final event. The outcome is then decided once: a stop accepted
-before that point, the wait included, is the outcome. A call still open then is
-ended as ``lost``, or ``cancelled`` when the turn was stopped. Events are not saved.
-"""
+"""Drive one cancellable turn and durably record its public facts."""
 import json
 import os
 import queue
 import secrets
+import select
 import shutil
+import signal
 import socket
 import sys
 import threading
 import time
-import traceback
+from contextlib import closing, contextmanager
 from pathlib import Path
+from subprocess import TimeoutExpired
 
-from . import procs
-from .runtimes.base import RUNTIME_ERROR_CODES, Final, Launch, Native, Text, TurnContext
+from . import assistant_mode, procs
+from .api.usage import summarize
+from .context import NativeHistoryUnavailable, owned_clocks, public_history
+from .model_catalog import MODEL_FAMILIES
+from .runtimes.base import (RUNTIME_ERROR_CODES, AssistantMessage, Cancellation, Continuation, Final,
+                            Launch, ManagedCallbacks, ManagedRequest, Native, Text, ToolCall, ToolResult,
+                            TurnContext, Usage)
 from .store import Store, open_turn
 
 STDERR_KEPT_CHARS = 65536
 SINK_ENV, TOKEN_ENV = "PA_EVENT_SINK", "PA_EVENT_TOKEN"
 DRAIN_SECONDS = 5.0
+SESSION_KEYS = {"claude-code-local": "session_id", "codex-local": "thread_id"}
+
+
+def _valid_session(native, runtime):
+    key = SESSION_KEYS[runtime]
+    value = native.get(key)
+    return (set(native) == {key} and isinstance(value, str) and bool(value) and not value.startswith("-")
+            and not any(char.isspace() for char in value))
 
 # The reason shown for a turn that did not complete: by error code for a failed turn, by status
 # for an interrupted one. It is saved in the ``end`` record and sent with the final event.
@@ -62,6 +43,9 @@ REASONS = {
     "model_or_effort_rejected": "model or effort rejected",
     "effort_unsupported": "model or effort rejected",
     "runtime_failed": "runtime failed",
+    "context_limit_exceeded": "context limit exceeded",
+    "api_key_required": "API key required",
+    "api_key_rejected": "API key rejected",
     "session_unavailable": "runtime session unavailable",
     "interrupted": "turn interrupted",
 }
@@ -79,12 +63,21 @@ class _Turn:
         self.guard = threading.Lock()   # orders stop requests against the spawn
         self.stop: str | None = None    # "cancelled" or "interrupted" once requested
         self.proc = None
-        self.reply: list[str] = []      # text delivered so far; saved only if the turn completes
+        self.cancel = Cancellation()
+        self.driver_done = self.settled = False
+        self.managed = False
+        self.pending = set()
+        self.called = set()
+        self.children = []
+        self.meta = {}
+        self.native = {}
+        self.ordinary = False
+        self.launch_acknowledged = False
+        self.reply = []
         self.done = threading.Event()
-        self.settled = False            # the outcome is decided; a stop request no longer changes it
-        self.token: str | None = None   # the turn's place at the event sink
-        self.files: tuple = ()          # per-turn files to remove when the turn ends
-        self.calls: set | None = set()  # tool calls that started and have no result; None once settled
+        self.token = None
+        self.files = ()
+        self.calls = set()
         self.calls_guard = threading.Lock()
 
     def tool_event(self, event: dict) -> None:
@@ -92,7 +85,7 @@ class _Turn:
         kind, call_id = event["kind"], event["call_id"]
         data = {"turn": self.number, "call_id": call_id}
         with self.calls_guard:
-            if self.calls is None or (kind == "progress" and event["stage"] != "started"):
+            if self.calls is None or self.stop or (kind == "progress" and event["stage"] != "started"):
                 return
             if kind == "result":
                 self.calls.discard(call_id)
@@ -120,7 +113,7 @@ class EventSink:
         self._turns: dict[str, _Turn] = {}
         # Every accepted connection not yet read to its end -> its token, or None until its first line is read.
         self._open: dict[socket.socket, str | None] = {}
-        self._marks: set = set()                    # the drain markers that have been read
+        self._marks: dict[str, bool] = {}           # outstanding markers and whether each was read
         self._changed = threading.Condition()
         threading.Thread(target=self._accept, daemon=True).start()
 
@@ -130,20 +123,20 @@ class EventSink:
         return token
 
     def drain(self, token: str, stopped) -> None:
-        """Wait until the turn's connections are read to their end, it is stopped, or time runs out.
-
-        A marker is connected first: once it is read, every earlier connection has been accepted and counted.
-        """
+        """Drain best-effort progress before settling the turn."""
         deadline, mark = time.monotonic() + DRAIN_SECONDS, secrets.token_hex(8)
+        with self._changed:
+            self._marks[mark] = False
         try:
             with socket.create_connection(self._server.getsockname(), DRAIN_SECONDS) as marker:
                 marker.sendall((json.dumps({"mark": mark}) + "\n").encode("utf-8"))
         except OSError:
-            self._marks.add(mark)  # no marker could be sent: wait for what is already counted
+            with self._changed:
+                self._marks[mark] = True
         with self._changed:
-            self._changed.wait_for(lambda: stopped() or (mark in self._marks and not any(
+            self._changed.wait_for(lambda: stopped() or (self._marks[mark] and not any(
                 owner in (None, token) for owner in self._open.values())), max(0.0, deadline - time.monotonic()))
-            self._marks.discard(mark)
+            del self._marks[mark]
         self._turns.pop(token, None)
 
     def wake(self) -> None:
@@ -160,10 +153,18 @@ class EventSink:
     def _read(self, connection: socket.socket) -> None:
         try:
             with connection, connection.makefile("r", encoding="utf-8") as reader:
-                hello = json.loads(reader.readline() or "{}")
+                try:
+                    hello = json.loads(reader.readline() or "{}")
+                except json.JSONDecodeError:
+                    return
+                if not isinstance(hello, dict):
+                    return
                 token, turn = hello.get("token"), self._turns.get(hello.get("token"))
                 if turn is None:
-                    self._marks.add(hello.get("mark"))  # a drain's marker, or nothing this server knows
+                    mark = hello.get("mark")
+                    with self._changed:
+                        if isinstance(mark, str) and mark in self._marks:
+                            self._marks[mark] = True
                     return
                 with self._changed:
                     self._open[connection] = token
@@ -242,7 +243,9 @@ class Turns:
         try:
             saved = self.store.records(conversation_id)
             turn = _Turn(conversation_id, saved[-1]["turn"] + 1 if saved else 1)
-            user = self.store.append(conversation_id, turn.number, "user", text=text, next_actor="agent")
+            turn.meta = self.store.meta(conversation_id)
+            user = self.store.append(conversation_id, turn.number, "user", text=text, next_actor="agent",
+                                     **{key: turn.meta[key] for key in ("runtime", "model", "effort")})
             with self._guard:
                 self._running[conversation_id] = turn
         except BaseException:
@@ -272,120 +275,389 @@ class Turns:
             turn = self._running.get(conversation_id)
         if turn is None:
             return False
+        stop_error = None
         with turn.guard:
             accepted = not turn.settled     # a stop is accepted until the outcome is decided
             if accepted and turn.stop is None:
                 turn.stop = status
-            proc = turn.proc
+                try:
+                    self.store.append(turn.conversation_id, turn.number, "stop", status=status)
+                except Exception as error:
+                    stop_error = error  # Still stop owned work if durable acknowledgment fails.
         if accepted:
+            turn.cancel.cancel()
             self.sink.wake()
-            if proc is not None:
-                procs.terminate(proc)
         turn.done.wait()
+        if stop_error is not None:
+            raise stop_error
         return accepted
 
     def _run(self, turn: _Turn, text: str, lock: threading.Lock) -> None:
         try:
             status, error_code = self._drive(turn, text)
-        except Exception:
-            traceback.print_exc(file=sys.stderr)
-            if turn.proc is not None:
-                procs.terminate(turn.proc)
-            status, error_code = turn.stop or "failed", None if turn.stop else "runtime_failed"
-        self.sink.drain(turn.token, lambda: turn.stop is not None)
-        with turn.guard:  # decided once: an accepted stop is the outcome, never a completion
+        except Exception as error:
+            status, error_code = "failed", ("session_unavailable" if isinstance(error, NativeHistoryUnavailable)
+                                             else "runtime_failed")
+        with turn.guard:
+            turn.driver_done = True
+        if turn.proc is not None:
+            proc = turn.proc
+            _signal_driven_group(proc, signal.SIGKILL)
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
+                stream.close()
+            try:
+                proc.wait(timeout=procs.TERM_WAIT_SECONDS)
+            except TimeoutExpired:
+                print("Agent child did not exit after cleanup.", file=sys.stderr)
+        for child in turn.children:
+            procs.terminate_owned(child)
+        if turn.token is not None:
+            self.sink.drain(turn.token, lambda: turn.stop is not None)
+        for path in turn.files:
+            try:
+                Path(path).unlink(missing_ok=True)
+            except OSError:
+                print("Agent launch file cleanup failed.", file=sys.stderr)
+        with turn.guard:
             if turn.stop:
                 status, error_code = turn.stop, None
             turn.settled = True
+            records = self.store.records(turn.conversation_id)
+            for call_id in sorted(turn.pending):
+                self.store.append(turn.conversation_id, turn.number, "tool_result",
+                                  call_id=call_id, result=None, outcome="uncertain")
+            ending = _ending(status, error_code, "".join(turn.reply))
+            if status == "completed" and turn.managed:
+                ending["reply"] = "".join(r["text"] for r in records if r["turn"] == turn.number
+                                           and r["type"] == "assistant")
+            if not turn.launch_acknowledged or (error_code == "api_key_required" and not turn.reply and not turn.pending):
+                ending["pre_launch"] = True
+            end = self.store.append(turn.conversation_id, turn.number, "end", **ending)
         turn.settle_calls("lost" if status in ("completed", "failed") else "cancelled")
-        for path in turn.files:
-            Path(path).unlink(missing_ok=True)
-        end = self.store.append(turn.conversation_id, turn.number, "end",
-                                **_ending(status, error_code, "".join(turn.reply)))
-        # The turn is over once its end record is saved: free the conversation before the client
-        # hears the outcome, so what it sends next (a turn, a settings change) is not refused as busy.
+        usage = summarize(self.store.records(turn.conversation_id))
         with self._guard:
             del self._running[turn.conversation_id]
         lock.release()
         turn.done.set()
-        if status != "interrupted":  # a stopping server sends no final event
-            turn.events.put((f"turn_{status}", {key: end[key] for key in (
-                "seq", "turn", "next_actor", "error_code", "reason") if key in end}))
+        if status != "interrupted":
+            fields = {key: end[key] for key in ("seq", "turn", "next_actor", "error_code", "reason") if key in end}
+            fields.update(usage=usage.get(turn.number))
+            turn.events.put((f"turn_{status}", fields))
         turn.events.put(None)
 
     def _drive(self, turn: _Turn, text: str) -> tuple[str, str | None]:
-        meta = self.store.meta(turn.conversation_id)
-        runtime = self.lookup(meta["runtime"])
+        meta = turn.meta
+        name = meta["runtime"]
+        runtime = self.lookup(name)
+        records = self.store.records(turn.conversation_id)
+        clock = assistant_mode.context_update()
+        if callable(getattr(runtime, "run", None)):
+            return self._managed(turn, runtime, records, clock)
         executable = shutil.which(runtime.executable) if runtime else None
         if not executable:
-            return turn.stop or "failed", None if turn.stop else "runtime_not_installed"
+            return "failed", "runtime_not_installed"
+        turn.native = dict(meta.get("native") or meta.get("native_backends", {}).get(name, {}).get("data", {}))
+        turn.ordinary = name in SESSION_KEYS
+        model = meta["model"]
+        if turn.ordinary:
+            family = meta.get("model_family")
+            if family is not None:
+                model = meta.get("model_identity")
+                if not isinstance(model, str) or MODEL_FAMILIES.get(model) != family:
+                    return "failed", "model_or_effort_rejected"
+            if turn.native and not _valid_session(turn.native, name):
+                raise NativeHistoryUnavailable()
+            if not turn.native and any(row["type"] == "launch" and row.get("runtime", meta.get("original_runtime", name)) == name
+                                       for row in records):
+                raise NativeHistoryUnavailable()
         turn.token = self.sink.open(turn)
         context = TurnContext(turn.conversation_id, turn.number, Path(self.cwd), self.store.root / "turns",
-                              self.sink.address, turn.token)
-        if hasattr(runtime, "launch"):
-            launch_with = runtime.launch(meta["model"], meta["effort"], dict(meta["native"]), context)
-        else:
-            launch_with = Launch(runtime.argv(meta["model"], meta["effort"], dict(meta["native"])))
+                              self.sink.address, turn.token, context_update=clock)
+        launch_with = (runtime.launch(model, meta["effort"], dict(turn.native), context)
+                       if hasattr(runtime, "launch") else Launch(runtime.argv(model, meta["effort"], turn.native)))
         turn.files = launch_with.files
         argv = [executable, *launch_with.argv]
-        env = {**procs.clean_env(os.environ), **launch_with.env, SINK_ENV: self.sink.address, TOKEN_ENV: turn.token}
+        env = procs.clean_env({**os.environ, **launch_with.env, SINK_ENV: self.sink.address, TOKEN_ENV: turn.token})
+        for key in ("PA_INVOCATION_ADDRESS", "PA_INVOCATION_TOKEN", "PA_INVOCATION_SCOPE"):
+            env.pop(key, None)
         with turn.guard:
             if turn.stop:
                 return turn.stop, None
             proc = procs.spawn(argv, self.cwd, env)
             turn.proc = proc
-        launch = {"argv": argv, "model": meta["model"], "effort": meta["effort"]}
-        child = procs.identity(proc.pid)
-        if child:
-            launch["child"] = child
-        self.store.append(turn.conversation_id, turn.number, "launch", **launch)
+            launch = {key: meta[key] for key in ("runtime", "model", "effort")}
+            child = procs.identity(proc.pid)
+            if turn.ordinary and (child is None or child["pgid"] != proc.pid):
+                raise RuntimeError("native child identity unavailable")
+            if child:
+                launch["child"] = child
+            self.store.append(turn.conversation_id, turn.number, "launch", **launch, argv=argv, clock=clock)
+            turn.launch_acknowledged = True
+        return self._read_cli(turn, proc, runtime, text)
 
-        stderr_tail: list[str] = []
-        threads = [threading.Thread(target=_feed, args=(proc, text), daemon=True),
-                   threading.Thread(target=_drain, args=(proc.stderr, stderr_tail), daemon=True)]
-        for thread in threads:
-            thread.start()
-        finals: list[Final] = []
-        native = dict(meta["native"])
-        for line in proc.stdout:
-            for item in runtime.parse(line.rstrip("\r\n")):
-                if isinstance(item, Final):
-                    finals.append(item)
-                elif isinstance(item, Native):
-                    native.update(item.data)
-                    self.store.set_native(turn.conversation_id, native)
-                elif isinstance(item, Text) and not turn.stop:
-                    turn.reply.append(item.text)
-                    turn.events.put(("text", {"turn": turn.number, "text": item.text}))
-        exit_code = proc.wait()
-        for thread in threads:
-            thread.join()
-        return _outcome(turn.stop, finals, exit_code,
-                        lambda: runtime.exit_error(exit_code, "".join(stderr_tail)))
+    def _read_cli(self, turn, proc, runtime, text):
+        # Keep the process-group leader unreaped until owned pipes have drained.
+        pipes = _OrdinaryCLIPipes(proc, text)
+        finals = []
+        error = None
+
+        def pump(wait):
+            nonlocal error
+            for line in pipes.poll(wait):
+                if error is not None:
+                    continue
+                try:
+                    for item in runtime.parse(line):
+                        if isinstance(item, Final):
+                            finals.append(item)
+                        elif isinstance(item, Native):
+                            if (turn.ordinary and not _valid_session(item.data, turn.meta["runtime"])
+                                    or any(k in turn.native and turn.native[k] != v for k, v in item.data.items())):
+                                raise NativeHistoryUnavailable()
+                            turn.native.update(item.data)
+                            self.store.set_native(turn.conversation_id, turn.native)
+                        else:
+                            self._event(turn, item)
+                except Exception as failure:
+                    error = failure
+
+        with _watch_unreaped_exit(proc) as exited:
+            def drain(seconds):
+                deadline = time.monotonic() + seconds
+                while (not pipes.eof or not exited()) and (remaining := deadline - time.monotonic()) > 0:
+                    pump(min(50, max(1, int(remaining * 1000))))
+
+            try:
+                while not turn.stop and error is None and not exited():
+                    pump(50)
+            finally:
+                stopping = turn.stop or error is not None
+                if stopping or turn.ordinary and not pipes.eof:
+                    _signal_driven_group(proc, signal.SIGTERM)
+                pipes.close_input()
+                budget = procs.TERM_WAIT_SECONDS
+                if turn.ordinary and stopping and not (pipes.eof and exited()):
+                    # Let the ordinary MCP server finish cancelling its own task groups.
+                    from ..domain_api.mcp_server import STOP_SECONDS
+                    budget = STOP_SECONDS
+                drain(budget)
+                if not (pipes.eof and exited()):
+                    _signal_driven_group(proc, signal.SIGKILL)
+                    drain(procs.TERM_WAIT_SECONDS)
+                proc.wait(timeout=procs.TERM_WAIT_SECONDS)
+                for stream in (proc.stdin, proc.stdout, proc.stderr):
+                    stream.close()
+                turn.proc = None
+        if error is not None:
+            raise error
+        if not pipes.eof:
+            return "failed", "runtime_failed"
+        return _outcome(turn.stop, finals, proc.returncode,
+                        lambda: runtime.exit_error(proc.returncode, pipes.stderr.decode("utf-8", errors="replace")))
+
+    def _managed(self, turn, runtime, records, clock):
+        meta = turn.meta
+        name = meta["runtime"]
+        original = meta.get("original_runtime", name)
+        if any(row["type"] == "user" and row.get("runtime", original) != name for row in records):
+            raise NativeHistoryUnavailable()
+        provider = getattr(runtime, "provider", None)
+        continuation = self.store.continuation(turn.conversation_id, provider) if provider else None
+        updates = owned_clocks(records, continuation)
+        turn.managed = True
+        with turn.guard:
+            if turn.stop:
+                return turn.stop, None
+            self.store.append(turn.conversation_id, turn.number, "launch", clock=clock,
+                              **{key: meta[key] for key in ("runtime", "model", "effort")})
+            turn.launch_acknowledged = True
+        updates.append({"turn": turn.number, "text": clock})
+        request = ManagedRequest(turn.conversation_id, turn.number, meta["runtime"], meta["model"], meta["effort"],
+                                 public_history(records), continuation, context_updates=updates)
+        callbacks = ManagedCallbacks(lambda item: self._event(turn, item), turn.tool_event,
+                                     lambda child: self._on_child(turn, child))
+        final = runtime.run(request, callbacks, turn.cancel)
+        if not isinstance(final, Final):
+            raise ValueError("managed driver did not return Final")
+        return _outcome(turn.stop, [final], 0, lambda: "runtime_failed")
+
+    def _event(self, turn: _Turn, item) -> None:
+        """Consume public runtime events synchronously, before the driver proceeds."""
+        with turn.guard:
+            if turn.settled or turn.driver_done:
+                return
+            # Results of already dispatched calls remain evidence during cancellation.
+            if turn.stop and not (isinstance(item, (Continuation, Usage)) or
+                                  isinstance(item, ToolResult) and item.call_id in turn.pending):
+                return
+            if turn.ordinary and not isinstance(item, (Text, Usage)):
+                raise ValueError("ordinary CLI tool events must use the invocation channel")
+            if isinstance(item, Text):
+                if turn.ordinary or turn.managed:
+                    self.store.append(turn.conversation_id, turn.number, "assistant_fragment", text=item.text)
+                turn.events.put(("text", {"turn": turn.number, "text": item.text}))
+                turn.reply.append(item.text)
+            elif isinstance(item, AssistantMessage):
+                self.store.append(turn.conversation_id, turn.number, "assistant", text=item.text)
+            elif isinstance(item, ToolCall):
+                if item.call_id in turn.called:
+                    raise ValueError("duplicate tool call")
+                self.store.append(turn.conversation_id, turn.number, "tool_call", call_id=item.call_id,
+                                  name=item.name, arguments=item.arguments)
+                turn.pending.add(item.call_id)
+                turn.called.add(item.call_id)
+            elif isinstance(item, ToolResult):
+                if item.call_id not in turn.pending:
+                    raise ValueError("unmatched tool result")
+                self.store.append(turn.conversation_id, turn.number, "tool_result", call_id=item.call_id,
+                                  result=item.result, outcome=item.outcome)
+                turn.pending.remove(item.call_id)
+            elif isinstance(item, Usage):
+                self.store.append(turn.conversation_id, turn.number, "usage", data=item.data)
+            elif isinstance(item, Continuation):
+                self.store.set_continuation(turn.conversation_id, item.provider, item.data)
+            else:
+                raise ValueError("unsupported runtime callback event")
+
+    def _on_child(self, turn: _Turn, child: dict) -> None:
+        """Durably own a still-blocked utility before its launch barrier releases."""
+        with turn.guard:
+            if turn.stop or turn.settled or turn.driver_done or child.get("call_id") not in turn.pending:
+                raise RuntimeError("utility launch refused")
+            identity = procs.identity(child["pid"])
+            if identity is None or identity["pgid"] != child["pgid"] or identity["pid"] != identity["pgid"]:
+                raise RuntimeError("utility identity unavailable")
+            self.store.append(turn.conversation_id, turn.number, "child", call_id=child["call_id"], child=identity)
+            turn.children.append(identity)
+            if not procs.owned(identity):
+                raise RuntimeError("utility identity changed")
 
 
-def _feed(proc, text: str) -> None:
+@contextmanager
+def _watch_unreaped_exit(proc):
+    """Observe process exit without releasing the leader's PID."""
+    if hasattr(os, "waitid"):
+        yield lambda: os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+        return
+    # Darwin Python exposes kqueue but does not expose waitid.
+    with closing(select.kqueue()) as watcher:
+        event = select.kevent(proc.pid, filter=select.KQ_FILTER_PROC,
+                              flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
+                              fflags=select.KQ_NOTE_EXIT)
+        try:
+            watcher.control([event], 0, 0)
+        except ProcessLookupError:
+            # The child exited before registration. It has not been reaped.
+            yield lambda: True
+        else:
+            exited = False
+
+            def observed_exit():
+                nonlocal exited
+                exited = exited or bool(watcher.control(None, 1, 0))
+                return exited
+
+            yield observed_exit
+
+
+class _OrdinaryCLIPipes:
+    """Nonblocking CLI stdin, JSON lines and a bounded stderr tail."""
+
+    def __init__(self, proc, text: str):
+        self.poller = select.poll()
+        self.input = proc.stdin
+        self.stdout_fd, self.stderr_fd = proc.stdout.fileno(), proc.stderr.fileno()
+        self.output_fds = {self.stdout_fd, self.stderr_fd}
+        self.prompt = memoryview(text.encode("utf-8"))
+        self.stdout = bytearray()
+        self.stderr = bytearray()
+        for fd in self.output_fds:
+            os.set_blocking(fd, False)
+            self.poller.register(fd, select.POLLIN)
+        os.set_blocking(self.input.fileno(), False)
+        self.poller.register(self.input.fileno(), select.POLLOUT)
+
+    @property
+    def eof(self):
+        return not self.output_fds
+
+    def close_input(self):
+        if not self.input.closed:
+            self.poller.unregister(self.input.fileno())
+            self.input.close()
+
+    def poll(self, timeout_ms):
+        for fd, _ in self.poller.poll(timeout_ms):
+            if fd not in self.output_fds:
+                try:
+                    self.prompt = self.prompt[os.write(fd, self.prompt):]
+                except BrokenPipeError:
+                    self.close_input()
+                except BlockingIOError:
+                    pass
+                else:
+                    if not self.prompt:
+                        self.close_input()
+                continue
+            try:
+                chunk = os.read(fd, 65536)
+            except BlockingIOError:
+                continue
+            if not chunk:
+                self.poller.unregister(fd)
+                self.output_fds.remove(fd)
+            if fd == self.stderr_fd:
+                self.stderr.extend(chunk)
+                del self.stderr[:max(0, len(self.stderr) - STDERR_KEPT_CHARS)]
+            else:
+                self.stdout.extend(chunk)
+                lines = self.stdout.split(b"\n")
+                self.stdout = lines.pop()
+                if not chunk and self.stdout:
+                    lines.append(self.stdout)
+                    self.stdout = bytearray()
+                for line in lines:
+                    yield line.decode("utf-8", errors="replace").rstrip("\r")
+
+
+def _signal_driven_group(proc, sig: signal.Signals) -> bool:
+    if proc.returncode is not None:
+        return False  # An already reaped leader no longer pins the group ID.
     try:
-        proc.stdin.write(text)
-        proc.stdin.close()
+        os.killpg(proc.pid, sig)
+    except ProcessLookupError:
+        pass
+    except PermissionError:
+        if sys.platform == "darwin":
+            # Darwin may return EPERM for a group containing only a zombie leader.
+            try:
+                os.getpgid(proc.pid)
+            except ProcessLookupError:
+                return True
+            except OSError:
+                pass
+        return False
     except OSError:
-        pass  # the runtime ended without reading its prompt; its exit decides the outcome
-
-
-def _drain(stream, tail: list[str]) -> None:
-    kept = 0
-    for line in stream:
-        tail.append(line)
-        kept += len(line)
-        while kept > STDERR_KEPT_CHARS and len(tail) > 1:
-            kept -= len(tail.pop(0))
+        return False
+    return True
 
 
 def recover(store: Store) -> None:
-    """Close turns left open by an earlier server as interrupted; relaunch nothing."""
+    """Close open turns with their saved stop intent or interruption; relaunch nothing."""
     for meta in store.all():
-        pending = open_turn(store.records(meta["id"]))
+        records = store.records(meta["id"])
+        pending = open_turn(records)
         if pending is None:
             continue
         procs.terminate_owned(pending["child"])
-        store.append(meta["id"], pending["turn"], "end", **_ending("interrupted"))
+        for record in records:
+            if record["turn"] == pending["turn"] and record["type"] == "child":
+                procs.terminate_owned(record["child"])
+        calls = {r["call_id"] for r in records if r["turn"] == pending["turn"] and r["type"] == "tool_call"}
+        results = {r["call_id"] for r in records if r["turn"] == pending["turn"] and r["type"] == "tool_result"}
+        for call_id in sorted(calls - results):
+            store.append(meta["id"], pending["turn"], "tool_result",
+                         call_id=call_id, result=None, outcome="uncertain")
+        stop = next((r["status"] for r in reversed(records)
+                     if r["turn"] == pending["turn"] and r["type"] == "stop"), "interrupted")
+        store.append(meta["id"], pending["turn"], "end", **_ending(stop))

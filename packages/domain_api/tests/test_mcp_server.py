@@ -14,19 +14,11 @@ import anyio
 from mcp.shared.memory import create_connected_server_and_client_session
 
 from packages.domain_api import definition, execute, generate, results, trace
-from packages.domain_api.dispatch import dispatch
 from packages.domain_api.mcp_server import Sink, ToolServer
 from packages.domain_api.tests.test_dispatch import PROBE, READY_MESSAGE, DispatchCase
+from packages.domain_api.tests.test_execute import alive
 
 WRITES = sorted(name for name, operation in PROBE["operations"].items() if operation["effect"] == "write")
-
-
-def _alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    return True
 EMIT = {"operation": "read", "stdout_text": '{"hours":[1,2]}', "stderr_text": "", "exit_code": 0}
 
 
@@ -68,40 +60,90 @@ class ServerCase(DispatchCase):
 
 
 class ToolServerTest(ServerCase):
-    def test_a_stub_client_lists_exactly_the_bindings_and_skill_text(self):
-        async def names(session):
-            return [tool.name for tool in (await session.list_tools()).tools]
-        self.assertEqual(self.with_client(names), ["probe", "probe_write", "skill_text"])
-        # The repository's own server: every binding the definitions give, then the documentation binding.
-        built = [binding["name"] for binding in generate.tools_document()["tools"]]
-        self.assertEqual(self.with_client(names, ToolServer(sink=Sink(None))), [*built, "skill_text"])
+    def test_a_stub_client_lists_all_bindings_and_canonical_skill_expansion(self):
+        async def listed(session):
+            return (await session.list_tools()).tools
+        self.assertEqual([tool.name for tool in self.with_client(listed)], ["probe", "probe_write", "expand_skill_details"])
+        expected = generate.tools_document()["tools"]
+        actual = self.with_client(listed, ToolServer(sink=Sink(None)))
+        self.assertEqual([tool.name for tool in actual], [*(entry["name"] for entry in expected), "expand_skill_details"])
         for name in ("calendar_write", "notion_write", "slack_write"):
-            self.assertIn(name, built)
+            self.assertIn(name, [tool.name for tool in actual])
+        self.assertEqual(len(actual), len(expected) + 1)
+        for tool, entry in zip(actual, expected):
+            self.assertEqual((tool.name, tool.description, tool.inputSchema),
+                             (entry["name"], entry["description"], entry["input_schema"]))
+            self.assertEqual(tool.annotations.readOnlyHint, entry["effect"] == "read")
+        self.assertTrue(actual[-1].annotations.readOnlyHint)
+
+    def test_standalone_weather_search_executes_without_loading_a_skill(self):
+        # Real maintained weather definition, registry, validator and executor;
+        # only the utility process is synthetic, so no provider/account is contacted.
+        launcher = self.scratch / "bin" / "weather"
+        launcher.parent.mkdir()
+        launcher.write_text("#!/usr/bin/env python3\nimport json, os, sys\nfrom pathlib import Path\n"
+                            "record = {'argv': sys.argv[1:], 'pid': os.getpid()}\n"
+                            "Path(os.environ['PA_FIXTURE_OUT'], 'launches.jsonl').write_text(json.dumps(record) + '\\n')\n"
+                            "print(json.dumps({'candidates': [{'name': 'Cambridge'}]}))\n")
+        launcher.chmod(0o700)
+        with patch.object(generate, "skill_text", side_effect=AssertionError("unexpected skill read")):
+            server = ToolServer(root=self.scratch, sink=Sink(None))
+            result = self.with_client(lambda session: session.call_tool(
+                "weather", {"operation": "search", "query": "Cambridge", "country": "US"}), server)
+        self.assertFalse(result.isError)
+        self.assertEqual(self.document(result), {"status": "ok", "data": {"candidates": [{"name": "Cambridge"}]}})
+        self.assertEqual([launch["argv"] for launch in self.launches()], [["search", "Cambridge", "--country", "US"]])
+
+    def test_calls_execute_before_and_after_expansion_with_unchanged_full_discovery(self):
+        async def work(session):
+            before = await session.call_tool("probe", EMIT)
+            expanded = await session.call_tool("expand_skill_details", {"name": "weather"})
+            after = await session.call_tool("probe", EMIT)
+            names = [tool.name for tool in (await session.list_tools()).tools]
+            return before, expanded, after, names
+        before, expanded, after, names = self.with_client(work)
+        self.assertEqual(self.document(before), self.document(after))
+        self.assertEqual(expanded.content[0].text, generate.skill_text("weather"))
+        self.assertEqual(names, ["probe", "probe_write", "expand_skill_details"])
+        self.assertEqual(len(self.launches()), 2)
 
     def test_a_call_returns_the_dispatchers_result(self):
         result = self.call("probe", EMIT)
-        expected = dispatch("probe", EMIT, None, definitions=self.definitions, root=self.root)
+        call = self.tools.registry.begin("probe", EMIT)
+        expected = call.wait()
+        self.assertEqual(call.wait(), expected)
+        self.assertEqual(len(self.launches()), 2)
         self.assertEqual((result.isError, result.content[0].text), (False, results.dumps(expected)))
-        failed = self.call("probe", {**EMIT, "stdout_text": "", "stderr_text": "INVALID_INPUT: bad\n", "exit_code": 2})
-        self.assertEqual((failed.isError, self.document(failed)["error"]), (True, "INVALID_INPUT"))
+        for code, stdout in (("INVALID_INPUT", ""),
+                             ("LOGIN_TIMEOUT", 'PA_READY sign in in the opened tab\n{"facts":[1]}')):
+            failed = self.call("probe", {**EMIT, "stdout_text": stdout, "stderr_text": code + ": detail", "exit_code": 2})
+            self.assertEqual((failed.isError, self.document(failed)["error"]), (True, code))
+            self.assertNotIn("PA_READY", failed.content[0].text)
+        self.assertEqual(self.document(failed)["partial"], {"facts": [1]})
+        self.assertTrue(self.wait_until(lambda: sum(line.get("kind") == "readiness" for line in self.lines) == 1))
 
     def test_an_unregistered_name_and_an_operation_outside_the_binding_are_refused(self):
         for name, arguments in [("nope", EMIT), ("PROBE", EMIT), ("probe_write", EMIT), ("probe", {}),
+                                ("run_task", {"tool": "probe", "arguments": EMIT}),
+                                ("skill_text", {"skill": "weather"}), ("mcp__pa__probe", EMIT),
+                                ("probe", {"operation": "unknown"}), ("probe", {"operation": []}),
                                 *(("probe", {"operation": operation, "text": "x", "seconds": 1}) for operation in WRITES)]:
             result = self.call(name, arguments)
             self.assertEqual((result.isError, self.document(result)), (True, results.unsupported_operation()), name)
+        for field, value in (("exit_code", "bad"), ("unknown", 1)):
+            self.assertEqual(self.document(self.call("probe", {**EMIT, field: value})), results.invalid_parameter(field))
         self.assertEqual(self.launches(), [])
         self.assertEqual(self.document(self.call("probe_write", {**EMIT, "operation": "write"}))["status"], "ok")
 
-    def test_skill_text_returns_a_declared_skill_and_refuses_everything_else(self):
-        result = self.call("skill_text", {"skill": "weather"})
+    def test_expansion_returns_a_canonical_skill_and_refuses_everything_else(self):
+        result = self.call("expand_skill_details", {"name": "weather"})
         self.assertEqual((result.isError, result.content[0].text), (False, generate.skill_text("weather")))
-        for arguments, field in [({"skill": "nope"}, "skill"), ({"skill": "../weather"}, "skill"), ({}, "skill"),
-                                 ({"skill": __file__}, "skill"), ({"skill": "weather", "path": __file__}, "path")]:
-            refused = self.call("skill_text", arguments)
+        for arguments, field in [({"name": "nope"}, "name"), ({"name": "../weather"}, "name"), ({}, "name"),
+                                 ({"name": __file__}, "name"), ({"name": "weather", "path": __file__}, "path")]:
+            refused = self.call("expand_skill_details", arguments)
             self.assertEqual((refused.isError, self.document(refused)), (True, results.invalid_parameter(field)))
 
-    def test_readiness_reaches_the_sink_and_the_host_before_the_result(self):
+    def test_readiness_reaches_only_the_app_sink_before_the_result(self):
         progress = []
 
         async def note(sequence, total, message):
@@ -125,8 +167,9 @@ class ToolServerTest(ServerCase):
         self.assertEqual(self.lines[0], {"sink": 1, "token": "turn-token"})
         self.assertEqual({line["call_id"] for line in self.lines[1:]}, {"toolu_1"})  # the host's own identifier
         self.assertEqual([line["sequence"] for line in self.lines[1:]], list(range(1, len(self.lines))))
-        self.assertEqual((progress[0], progress[-1]), ("started", "completed"))
-        self.assertIn(READY_MESSAGE, progress)
+        self.assertEqual(progress, [])
+        self.assertIn(READY_MESSAGE, [line.get("message") for line in self.lines])
+        self.assertEqual(self.document(outcome["result"]), {"status": "ok", "data": {"probe": True}})
 
     def test_a_closed_connection_stops_the_call_and_a_stopped_write_is_uncertain(self):
         async def work(session):
@@ -177,4 +220,4 @@ class ToolServerTest(ServerCase):
         self.assertTrue(1.1 <= took < 5, took)
         self.assertTrue((self.out / "interrupted").exists(), "the command itself ended at the interrupt")
         stubborn = json.loads((self.out / "stubborn.json").read_text())["pid"]
-        self.assertTrue(self.wait_until(lambda: not _alive(stubborn)), "the member left behind was killed")
+        self.assertTrue(self.wait_until(lambda: not alive(stubborn)), "the member left behind was killed")

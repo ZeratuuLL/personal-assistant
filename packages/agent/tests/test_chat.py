@@ -7,6 +7,9 @@ what it displays. Run from the repository root:
     uv run --frozen python -m unittest discover -s packages/agent/tests -v
 """
 import codecs
+import contextlib
+import io
+import json
 import fcntl
 import os
 import pty
@@ -25,7 +28,14 @@ from pathlib import Path
 
 import httpx
 
-from kit import REPO, WAIT_SECONDS, Server, Workspace, asked, free_port, pid_alive, replied, saved_turn, wait_until
+from packages.agent import chat
+from packages.agent.context import public_history
+from packages.agent.store import Store
+
+from kit import AgentCase, REPO, WAIT_SECONDS, Server, asked, free_port, pid_alive, replied, saved_turn, wait_until
+
+COMPLETE = {'requests':2, 'complete':True, 'input_tokens':300, 'cache_read_tokens':20,
+            'cache_write_tokens':10, 'output_tokens':40, 'reasoning_tokens':10, 'cost_usd':'0.000000001234'}
 
 NEW_HEADER = "New chat started.\n"
 RESUMED_HEADER = "Chat resumed.\n"
@@ -101,6 +111,10 @@ class Terminal:
             os.close(self.master)
 
 
+def usage(turn: int) -> str:
+    return f"[turn {turn}: cost unknown; usage unavailable]\n"
+
+
 def transcript(read: dict) -> str:
     """What a chat opened on an HTTP read displays after its header: saved turns and the prompt.
 
@@ -116,30 +130,16 @@ def transcript(read: dict) -> str:
             pieces.append(message["text"])
             if not message["text"].endswith("\n"):
                 pieces.append("\n")
+        if message["role"] == "assistant" or message.get("status") != "completed":
+            pieces.append(usage(message["turn"]))
     return "".join(pieces) + "you> "
 
 
-class ChatCase(unittest.TestCase):
+class ChatCase(AgentCase):
     def setUp(self):
-        self.ws = Workspace()
-        self.addCleanup(self.ws.remove)
-        self.addCleanup(self.end_held_stubs)
-        self.ws.install_stub("stub-one")
-        self.ws.install_stub("stub-two")
+        super().setUp()
         self.chat_home = self.ws.root / "chat-home"
         self.chat_home.mkdir()
-
-    def end_held_stubs(self):
-        for marker in self.ws.stub_dir.glob("hold-*.pid"):
-            try:
-                os.kill(int(marker.read_text()), 9)
-            except ProcessLookupError:
-                pass
-
-    def serve(self) -> Server:
-        server = Server(self.ws).start()
-        self.addCleanup(server.stop)
-        return server
 
     def chat(self, *args, columns: int | None = None) -> Terminal:
         terminal = Terminal(self.chat_home, *(str(arg) for arg in args), columns=columns)
@@ -166,6 +166,54 @@ class ChatCase(unittest.TestCase):
 
 
 class ConversationTests(ChatCase):
+    def test_saved_usage_survives_two_server_lifetimes_without_replay(self):
+        store = Store(self.ws.home)
+        cid = store.create("stub-one", "model", "low")["id"]
+        cases = [("completed", COMPLETE),
+                 ("failed", {**COMPLETE, "requests": 3, "complete": False, "cost_usd": None}),
+                 ("cancelled", {**COMPLETE, "complete": False, "cost_usd": None}),
+                 ("interrupted", {"requests": 1, "input_tokens": 7, "cost_usd": "0.1"}),
+                 ("completed", {**COMPLETE, "cost_usd": None}), ("completed", None)]
+        for turn, (status, usage) in enumerate(cases, 1):
+            store.append(cid, turn, "user", text="question", runtime="stub-one", model="model", effort="low")
+            if usage is not None:
+                store.append(cid, turn, "usage", data={**usage, "input_tokens": 1})
+                store.append(cid, turn, "usage", data=usage)  # latest cumulative row, never added
+            store.append(cid, turn, "end", status=status, next_actor="user" if status == "completed" else "agent",
+                         **({"reply": "answer"} if status == "completed" else {}))
+        before, reads = store.records(cid), []
+        for _ in range(2):
+            server = self.serve()
+            reads.append(server.read(cid))
+            terminal = self.chat("--port", server.port, "--resume", cid)
+            terminal.expect("[turn 6: cost unknown; usage unavailable]\nyou> ")
+            for turn, footer in enumerate(("cost USD 1.234E-9; requests 2; usage complete",
+                    "cost unknown; requests 3; usage incomplete", "cost unknown; requests 2; usage incomplete",
+                    "cost unknown; requests 1; usage incomplete", "cost unknown; requests 2; usage complete",
+                    "cost unknown; usage unavailable"), 1):
+                self.assertEqual(terminal.shown.count(f"[turn {turn}: {footer}]\n"), 1)
+            self.assertNotIn("[conversation", terminal.shown)
+            self.leave(terminal)
+            server.stop()
+        self.assertEqual(reads[0], reads[1])
+        self.assertNotIn("usage", reads[0])
+        saved = [turn["usage"] for turn in reads[0]["turns"]]
+        self.assertEqual([item and item["cost_usd"] for item in saved], ["1.234E-9", None, None, None, None, None])
+        self.assertEqual([item and item["complete"] for item in saved], [True, False, False, False, True, None])
+        self.assertEqual((saved[0]["input_tokens"], saved[1]["requests"]), (300, 3))
+        self.assertEqual(store.records(cid), before)
+        self.assertNotIn("cost_usd", json.dumps(public_history(before)))
+        self.assertEqual(self.ws.invocations(), [])
+
+    def test_streamed_terminal_prints_exact_server_accounting_after_answer(self):
+        for usage in (COMPLETE, {**COMPLETE,'complete':False,'cost_usd':None}, None):
+            events = [('text',{'text':'answer'}), ('turn_completed',{'turn':1,'usage':usage})]
+            body = ''.join('event: '+name+'\ndata: '+json.dumps(data)+'\n\n' for name,data in events)
+            with httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(200,text=body)),
+                              base_url='http://fixture') as client, contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertTrue(chat._turn(client,'conversation','question'))
+            self.assertEqual(out.getvalue(), 'answer\n'+chat._usage_line('turn 1',usage)+'\n')
+
     def test_activity_cue_does_not_wrap_in_narrow_or_nearly_full_rows(self):
         server = self.serve()
         for columns, reply, expected_cues in ((10, "hi", ["Agent is", "…"]),
@@ -195,7 +243,7 @@ class ConversationTests(ChatCase):
         # One line is one message; the input prompt returns after the reply.
         first.type("say:hel say:lo final")
         self.assertEqual(first.expect("you> "),
-                         "say:hel say:lo final\nhello\nyou> ")
+                         "say:hel say:lo final\nhello\n" + usage(1) + "you> ")
         self.assertIn("say:hel say:lo final\n" + ACTIVITY_SHOW + ACTIVITY_CLEAR + "hel", first.raw)
         self.assertEqual(first.raw.count(ACTIVITY_SHOW), first.raw.count(ACTIVITY_CLEAR))
 
@@ -210,19 +258,19 @@ class ConversationTests(ChatCase):
         self.assertEqual(first.raw.count(ACTIVITY_SHOW), first.raw.count(ACTIVITY_CLEAR) + 1)
         self.assertNotIn("[turn 2", first.shown)
         self.ws.release("mid")
-        self.assertEqual(first.expect("you> "), "late\nyou> ")
+        self.assertEqual(first.expect("you> "), "late\n" + usage(2) + "you> ")
         self.assertEqual(first.raw.count(ACTIVITY_SHOW), first.raw.count(ACTIVITY_CLEAR))
 
         # A failed turn: its text was displayed as it came, then the reason, and the agent is still next.
         first.type("say:part stderr:boom exit:2")
         self.assertEqual(first.expect("you> "), "say:part stderr:boom exit:2\npart\n[turn 3: runtime failed]\n"
-                                                "you> ")
+                                                + usage(3) + "you> ")
 
         first.key(b"\x04")  # Ctrl-D
         self.assertEqual(first.exit_code(), 0)
         resume = first.expect(f"chat --resume {conversation} --port {server.port}\n")
         self.assertIn("Resume with: ", resume)
-        self.assertEqual(first.shown.count("[turn "), 1)  # only the failed turn is labeled
+        self.assertEqual(first.shown.count("[turn "), 4)  # three usage labels plus the failure outcome
         first.close()
 
         # Turns sent over HTTP: one completed, one cancelled after some text, one still running.
@@ -243,13 +291,12 @@ class ConversationTests(ChatCase):
         # The reopened chat shows the read: replies for the completed turns only, in order.
         second = self.reopen(server, conversation)
         self.assertIn(RESUMED_HEADER +
-                      "you> say:hel say:lo final\nhello\n"
-                      "you> say:early hold:mid say:late final\nearlylate\n"
-                      "you> say:part stderr:boom exit:2\n[turn 3: runtime failed]\n"
-                      "you> say:http final\nhttp\n"
-                      "you> say:kept hold:c say:lost final\n[turn 5: cancelled]\n"
-                      "you> say:open hold:busy say:rest final\n[turn 6: running]\n"
-                      "you> ", second.shown)
+                      "you> say:hel say:lo final\nhello\n" + usage(1) +
+                      "you> say:early hold:mid say:late final\nearlylate\n" + usage(2) +
+                      "you> say:part stderr:boom exit:2\n[turn 3: runtime failed]\n" + usage(3) +
+                      "you> say:http final\nhttp\n" + usage(4) +
+                      "you> say:kept hold:c say:lost final\n[turn 5: cancelled]\n" + usage(5) +
+                      "you> say:open hold:busy say:rest final\n[turn 6: running]\n" + usage(6) + "you> ", second.shown)
 
         # The server refuses a message for a busy conversation; the chat says so and goes on.
         second.type("say:no final")
@@ -261,7 +308,7 @@ class ConversationTests(ChatCase):
         # The resumed chat continues the same runtime session: six turns came before this one.
         second.type("count say:again final")
         self.assertEqual(second.expect("you> "),
-                         "count say:again final\nturns=6again\nyou> ")
+                         "count say:again final\nturns=6again\n" + usage(7) + "you> ")
         self.leave(second)
 
         final = server.read(conversation)["messages"]
@@ -274,35 +321,35 @@ class ConversationTests(ChatCase):
         server = self.serve()
         first, conversation = self.new_chat(server)
         first.type("say:one final")
-        first.expect("\none\nyou> ")
+        first.expect("\none\n" + usage(1) + "you> ")
         first.type("count say:two final")
-        first.expect("\nturns=1two\nyou> ")
+        first.expect("\nturns=1two\n" + usage(2) + "you> ")
         self.leave(first)
         # After a completed turn the last saved record gives the next turn to the user.
         self.assertEqual(self.ws.records(conversation)[-1]["next_actor"], "user")
         self.assertEqual(server.read(conversation)["next_actor"], "user")
 
         second = self.reopen(server, conversation)
-        self.assertIn(f"{RESUMED_HEADER}you> say:one final\none\n"
-                      "you> count say:two final\nturns=1two\nyou> ",
+        self.assertIn(f"{RESUMED_HEADER}you> say:one final\none\n" + usage(1) +
+                      "you> count say:two final\nturns=1two\n" + usage(2) + "you> ",
                       second.shown)
         self.assertEqual(len(self.ws.invocations()), 2)  # reopening sent nothing
         # A new message continues the same runtime session; left unanswered, it leaves the agent next.
         second.type("count say:part exit:2")
         self.assertEqual(second.expect("you> "), "count say:part exit:2\nturns=2part\n[turn 3: runtime failed]\n"
-                                                 "you> ")
+                                                 + usage(3) + "you> ")
         self.leave(second)
         self.assertEqual(self.ws.records(conversation)[-1]["next_actor"], "agent")
         self.assertEqual(server.read(conversation)["next_actor"], "agent")
 
         third = self.reopen(server, conversation)
-        self.assertIn("\nturns=1two\nyou> count say:part exit:2\n[turn 3: runtime failed]\n"
-                      "you> ", third.shown)
+        self.assertIn("\nturns=1two\n" + usage(2) +
+                      "you> count say:part exit:2\n[turn 3: runtime failed]\n" + usage(3) + "you> ", third.shown)
         time.sleep(0.3)
         self.assertEqual(len(self.ws.invocations()), 3)  # the unanswered message was not sent again
         third.type("count say:three final")
         self.assertEqual(third.expect("you> "), "count say:three final\nturns=3three\n"
-                                                "you> ")
+                                                + usage(4) + "you> ")
         self.leave(third)
         self.assertEqual(self.ws.records(conversation)[-1]["next_actor"], "user")
         self.assertEqual(len(self.ws.invocations()), 4)  # one launch for each message typed
@@ -324,13 +371,13 @@ class ConversationTests(ChatCase):
 
         terminal, conversation = self.new_chat(server)
         terminal.type("say:hi final")
-        terminal.expect("\nhi\nyou> ")
+        terminal.expect("\nhi\n" + usage(1) + "you> ")
         self.leave(terminal)
         saved = server.read(conversation), self.ws.records(conversation)
         for setting, value in (("--runtime", "stub-two"), ("--model", "another"), ("--effort", "high")):
             with self.subTest(setting=setting):
                 changed = self.chat("--port", server.port, "--resume", conversation, setting, value)
-                changed.expect("--resume continues a saved conversation; its runtime, model and effort are fixed.\n")
+                changed.expect("--resume continues a saved conversation with its saved settings; change them through the settings request before continuing.\n")
                 self.assertEqual(changed.exit_code(), 2)
                 self.assertNotIn("you> ", changed.shown)
         self.assertEqual((server.read(conversation), self.ws.records(conversation)), saved)
@@ -351,7 +398,8 @@ class ConversationTests(ChatCase):
         self.assertIn(NEW_HEADER + "you> ", opening)
         self.assertNotIn(saved["id"], opening)
         asked.type("say:ok final")
-        asked.expect("\nok\nyou> ")
+        asked.expect("\nok\n[turn 1: cost unknown; usage unavailable]\n"
+                     "you> ")
         asked.key(b"\x04")
         self.assertEqual(asked.exit_code(), 0)
 
@@ -373,7 +421,8 @@ class ConversationTests(ChatCase):
         terminal, conversation = self.new_chat(server)
         message = "say:" + "长" * 1500 + " final"  # 4.5 kB; a plain terminal line stops at 1024 bytes
         terminal.type(message)
-        terminal.expect("\n" + "长" * 1500 + "\nyou> ")
+        terminal.expect("\n" + "长" * 1500 + "\n[turn 1: cost unknown; usage unavailable]\n"
+                        "you> ")
         self.assertEqual(server.read(conversation)["messages"][0]["text"], message)
 
 
@@ -397,24 +446,25 @@ class FailureTests(ChatCase):
                 terminal, conversation = self.new_chat(server, runtime)
                 terminal.type(message)
                 self.assertEqual(terminal.expect("you> "),
-                                 f"{message}\n{displayed}[turn 1: {reason}]\nyou> ")
+                                 f"{message}\n{displayed}[turn 1: {reason}]\n" + usage(1) + "you> ")
                 self.leave(terminal)
                 # Saved: the message and its outcome, and no reply, whatever was displayed before the failure.
                 read = server.read(conversation)
                 self.assertEqual((read["messages"], read["next_actor"]),
                                  ([asked(1, message, "failed", code)], "agent"))
-                self.assertEqual(self.ws.turn_log(conversation, 1),
-                                 saved_turn(message, "failed", code, launched=bool(launches)))
+                expected = saved_turn(message, "failed", code, launched=bool(launches))
+                if runtime == "stub-missing":
+                    expected[-1]["pre_launch"] = True
+                self.assertEqual(self.ws.turn_log(conversation, 1), expected)
 
                 # Reopened, the chat shows the message and the same reason, and nothing is sent again.
                 reopened = self.reopen(server, conversation)
-                self.assertIn(f"{RESUMED_HEADER}you> {message}\n[turn 1: {reason}]\nyou> ", reopened.shown)
+                self.assertIn(f"{RESUMED_HEADER}you> {message}\n[turn 1: {reason}]\n" + usage(1) + "you> ", reopened.shown)
                 time.sleep(0.3)
                 self.assertEqual(len(self.ws.invocations()), before + launches)
                 # Only a new message typed here reaches the runtime, once.
                 reopened.type("say:on final")
-                reopened.expect("\non\nyou> " if launches else
-                                f"\n[turn 2: {reason}]\nyou> ")
+                reopened.expect(("\non\n" if launches else f"\n[turn 2: {reason}]\n") + usage(2) + "you> ")
                 self.leave(reopened)
                 self.assertEqual(len(self.ws.invocations()), before + 2 * launches)
 
@@ -433,7 +483,7 @@ class FailureTests(ChatCase):
         restarted = self.serve()
         wait_until(lambda: not pid_alive(pid), "the interrupted runtime to be ended")
         reopened = self.reopen(restarted, conversation)
-        self.assertIn(f"{RESUMED_HEADER}you> {message}\n[turn 1: turn interrupted]\nyou> ", reopened.shown)
+        self.assertIn(f"{RESUMED_HEADER}you> {message}\n[turn 1: turn interrupted]\n" + usage(1) + "you> ", reopened.shown)
         # Saved: the unanswered message, no reply, and the agent still next.
         read = restarted.read(conversation)
         self.assertEqual((read["messages"], read["next_actor"]), ([asked(1, message, "interrupted")], "agent"))
@@ -445,7 +495,7 @@ class FailureTests(ChatCase):
 
         reopened.type("count say:next final")
         self.assertEqual(reopened.expect("you> "), "count say:next final\nturns=1next\n"
-                                                   "you> ")
+                                                   + usage(2) + "you> ")
         self.leave(reopened)
         self.assertEqual(len(self.ws.invocations()), 2)
 
@@ -453,9 +503,9 @@ class FailureTests(ChatCase):
         server = self.serve()
         first, conversation = self.new_chat(server)
         first.type("say:alpha final")
-        first.expect("\nalpha\nyou> ")
+        first.expect("\nalpha\n" + usage(1) + "you> ")
         first.type("count say:beta final")
-        first.expect("\nturns=1beta\nyou> ")
+        first.expect("\nturns=1beta\n" + usage(2) + "you> ")
         self.leave(first)
         read_before = server.read(conversation)
         [session] = (self.ws.stub_dir / "sessions").glob("*.json")
@@ -465,14 +515,14 @@ class FailureTests(ChatCase):
         shutil.rmtree(self.ws.stub_dir / "sessions")  # the runtime's own record of the session is gone
         self.assertEqual(server.read(conversation), read_before)
         second = self.reopen(server, conversation)
-        self.assertIn(f"{RESUMED_HEADER}you> say:alpha final\nalpha\n"
-                      "you> count say:beta final\nturns=1beta\nyou> ",
+        self.assertIn(f"{RESUMED_HEADER}you> say:alpha final\nalpha\n" + usage(1) +
+                      "you> count say:beta final\nturns=1beta\n" + usage(2) + "you> ",
                       second.shown)
         self.assertEqual(len(self.ws.invocations()), 2)  # neither the restart nor the reopening launched anything
         for turn in (3, 4):  # the first failure does not turn the next message into a fresh session either
             second.type("say:fabricated final")
-            self.assertEqual(second.expect("you> "), f"say:fabricated final\n[turn {turn}: runtime session unavailable]"
-                                                     "\nyou> ")
+            self.assertEqual(second.expect("you> "), f"say:fabricated final\n[turn {turn}: runtime session unavailable]\n"
+                                                     + usage(turn) + "you> ")
             self.assertEqual(self.ws.invocations()[-1]["argv"][-2:], ["--resume", session.stem])
         self.leave(second)
         self.assertEqual(len(self.ws.invocations()), 4)  # one launch per message, each resuming the lost session
@@ -486,21 +536,25 @@ class FailureTests(ChatCase):
 
 
 class LeavingTests(ChatCase):
-    def test_ctrl_c_leaves_without_cancelling_the_turn(self):
+    def test_ctrl_c_closes_stream_and_interrupts_unfinished_work(self):
         server = self.serve()
         terminal, conversation = self.new_chat(server)
         terminal.type("say:before hold:left say:after final")
         terminal.expect("final\n")
         terminal.expect("before")
-        self.ws.hold_pid("left")
+        pid = self.ws.hold_pid("left")
         terminal.key(b"\x03")  # Ctrl-C
-        terminal.expect("\n[left before the outcome; the turn keeps running on the server]\n"
+        terminal.expect("\n[left before the outcome; closing the stream interrupts unfinished work]\n"
                         f"Resume with: {REPO / 'bin' / 'agent'} chat --resume {conversation} --port {server.port}\n")
         self.assertEqual(terminal.exit_code(), 130)
-        self.assertEqual(server.read(conversation)["messages"][-1]["status"], "running")
+        wait_until(lambda: server.read(conversation)["messages"][-1]["status"] == "interrupted",
+                   "the closed terminal stream to interrupt the turn")
+        wait_until(lambda: not pid_alive(pid), "the interrupted runtime to exit")
+        self.assertEqual(server.read(conversation)["messages"],
+                         [asked(1, "say:before hold:left say:after final", "interrupted")])
+        self.assertNotIn("reply", self.ws.records(conversation)[-1])
         self.ws.release("left")
-        wait_until(lambda: server.read(conversation)["next_actor"] == "user", "the turn to finish")
-        self.assertEqual(server.read(conversation)["messages"][-1], replied(1, "beforeafter"))
+        self.assertEqual(len(self.ws.invocations()), 1)
 
     def test_server_stopping_mid_turn_then_gone(self):
         server = self.serve()
@@ -520,7 +574,7 @@ class LeavingTests(ChatCase):
         restarted = self.serve()
         resumed = self.reopen(restarted, conversation)
         self.assertIn(f"{RESUMED_HEADER}you> say:before hold:stop say:after final\n[turn 1: turn interrupted]\n"
-                      "you> ", resumed.shown)
+                      + usage(1) + "you> ", resumed.shown)
         self.assertEqual(self.ws.turn_log(conversation, 1),
                          saved_turn("say:before hold:stop say:after final", "interrupted"))
         self.leave(resumed)

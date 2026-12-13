@@ -5,14 +5,13 @@ description: Compare driving and public transit routes, straight-line and route 
 
 # Route planning
 
-Use the registered `map` tool with `operation: "route"`. Its
-declared schema defines inputs and compatibility rules. The backend owns provider calls, place
+Use the registered `map` tool with `operation: "route"`. The backend owns provider calls, place
 resolution, traffic, timing, retries and partial results. Do not scrape maps or
 reproduce routing calculations yourself.
 
 Resolve the user's relative date and local timezone before calling. Use an ISO
-date/time with UTC offset, or supply `time_zone` with an IANA zone. Never guess the
-host's timezone. A repeated daylight-saving time needs an explicit offset.
+date/time with UTC offset, or supply `time_zone` with an IANA zone. Clarify an
+unresolved timezone. A repeated daylight-saving time needs an explicit offset.
 
 Choose a precise endpoint input:
 - `origin_address` / `destination_address`: full street addresses.
@@ -27,8 +26,10 @@ are returned, clarify the endpoint and repeat with its place ID; do not guess.
 ```
 
 Departure defaults to now. `depart_at` and `arrive_by` are exclusive.
-`arrival_deadline` evaluates a known departure. Buffer defaults to zero and is
-subtracted from the deadline. `transit_preference: "rail"` is a preference;
+`arrival_deadline` evaluates a known departure and cannot accompany `arrive_by`.
+`earliest_departure` is supported only for driving with `arrive_by`.
+`buffer_minutes` is a number, defaults to zero, and is subtracted from the
+deadline. `transit_preference: "rail"` is a preference;
 `rail_only: true` strictly checks returned vehicles. Include both entries in
 `modes` to compare driving and transit.
 A single request may use several Google calls; request counts are returned.
@@ -65,6 +66,6 @@ other.
 
 Relay setup and access failures as returned. Do not enroll credentials, request
 an API key, inspect local state or initiate a separate authentication call.
-Keychain permission failure is separate from missing enrollment. Review links open
+Credential access failure is separate from missing enrollment. Review links open
 Maps for human inspection but do not preserve the selected planning time. This
 tool does not create reminders or select when an agent runs.

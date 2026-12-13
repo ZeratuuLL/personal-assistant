@@ -16,6 +16,10 @@ It works on a laptop or a phone through private Tailscale access.
 HTTP server and API, the terminal client and synthetic backend fixtures. The
 server serves this package's assets, and the browser uses its HTTP API.
 
+The [product boundary](../../docs/product.md) covers backend ownership.
+Chats keep their backend/model family; supported model/effort changes use the
+[settings API](../agent/README.md#per-turn-settings-api). Another backend needs a new chat.
+
 ## Run
 
 From the repository root:

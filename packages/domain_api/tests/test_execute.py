@@ -2,9 +2,12 @@
 import json
 import os
 import signal
+import subprocess
+import sys
+import threading
 import time
 
-from packages.domain_api import events, execute
+from packages.domain_api import events, execute, invoke
 
 from .test_dispatch import FIXTURE_ROOT, DispatchCase
 
@@ -64,6 +67,12 @@ class ExecuteTest(DispatchCase):
         self.assertEqual(self.start(["bin/fixture-tool", "emit", "--stdout", "ok"], sink=None).wait()["output"], "ok")
 
     def test_cancelling_ends_the_process_group(self):
+        for owned in (False, True):
+            with self.subTest(owned=owned):
+                self.cancel_process_group(owned)
+
+    def cancel_process_group(self, owned):
+        (self.out / "interrupted").unlink(missing_ok=True)
         def sink(event):
             self.seen.append(event)
             if event["kind"] == "readiness":
@@ -72,9 +81,9 @@ class ExecuteTest(DispatchCase):
             elif event["kind"] == "result":  # the result goes out at once, before the later signals
                 stubborn.update(alive_at_result=alive(stubborn["pid"]), result_after=time.monotonic() - stubborn["cancelled_at"])
 
-        stubborn = {}
+        stubborn, identities = {}, []
         call = self.start([*SLOW, "30", "--stubborn-child"], sink=sink, readiness=READINESS, effect="write",
-                          terminate_after=0.3, kill_after=0.8)
+                          terminate_after=0.3, kill_after=0.8, on_child=identities.append if owned else None)
         self.addCleanup(lambda: stubborn and alive(stubborn["pid"]) and os.killpg(stubborn["pgid"], signal.SIGKILL))
         result = call.wait()
         returned_after = time.monotonic() - stubborn["cancelled_at"]
@@ -84,7 +93,79 @@ class ExecuteTest(DispatchCase):
         self.assertEqual((result["status"], result["exit_code"], result["uncertain"]), ("cancelled", 130, True))
         self.assertTrue((self.out / "interrupted").exists())
         self.assertEqual([event.get("stage") or event.get("status") for event in self.seen][-2:], ["stopping", "cancelled"])
-        self.assertFalse(alive(self.launches()[0]["pid"]))
+        pid = self.launches()[-1]["pid"]
+        self.assertFalse(alive(pid))
+        if owned:
+            self.assertEqual(identities[0]["pid"], pid)
         self.assertTrue(self.wait_until(lambda: not alive(stubborn["pid"])))  # a process it started is killed too
         call.cancel()  # after the end: nothing happens
-        self.assertEqual(len(self.launches()), 1)
+        self.assertEqual(len(self.launches()), 2 if owned else 1)
+
+
+class OwnedChildTest(DispatchCase):
+    start = ExecuteTest.start
+    def test_ownership_hook_precedes_all_utility_work_and_pid_survives_exec(self):
+        reached, release = threading.Event(), threading.Event()
+        identities, outcome = [], {}
+
+        def own(identity):
+            identities.append(identity)
+            reached.set()
+            if not release.wait(5):
+                raise RuntimeError("ownership test did not release")
+
+        def start():
+            outcome["call"] = self.start(["bin/fixture-tool", "emit", "--stdout", "done"], on_child=own)
+
+        thread = threading.Thread(target=start)
+        thread.start()
+        try:
+            self.assertTrue(reached.wait(5))
+            self.assertEqual(self.launches(), [])
+            self.assertEqual(os.getpgid(identities[0]["pid"]), identities[0]["pgid"])
+        finally:
+            release.set()
+            thread.join(5)
+        self.assertFalse(thread.is_alive())
+        result = outcome["call"].wait()
+        self.assertEqual(result["output"], "done")
+        self.assertEqual(self.launches()[0]["pid"], identities[0]["pid"])
+        self.assertEqual(identities[0]["call_id"], result["call_id"])
+        self.assertNotIn("pid", str(self.seen))
+
+    def test_parent_death_before_ownership_release_does_not_launch_utility(self):
+        identity_file = self.out / "barrier-child.json"
+        code = """import json, os, sys
+from pathlib import Path
+from packages.domain_api import execute
+def own(identity):
+    Path(sys.argv[1]).write_text(json.dumps(identity))
+    os._exit(0)
+execute.start(['bin/fixture-tool', 'emit', '--stdout', 'ran'], None, None,
+              root=sys.argv[2], on_child=own)
+"""
+        parent = subprocess.run([sys.executable, "-c", code, str(identity_file), str(FIXTURE_ROOT)], timeout=10)
+        self.assertEqual(parent.returncode, 0)
+        child = json.loads(identity_file.read_text())["pid"]
+        self.addCleanup(lambda: alive(child) and os.killpg(child, signal.SIGKILL))
+        self.assertTrue(self.wait_until(lambda: not alive(child)))
+        self.assertEqual(self.launches(), [])
+
+    def test_owned_utility_never_inherits_api_credentials(self):
+        os.environ.update(OPENAI_API_KEY="fixture-openai-secret", ANTHROPIC_API_KEY="fixture-anthropic-secret",
+                          PA_FIXTURE_CONTROL="kept")
+        for hook in (None, lambda child: None):
+            self.start(["bin/fixture-tool", "emit"], on_child=hook).wait()
+            self.assertEqual(self.launches()[-1]["env"], {"OPENAI_API_KEY": None, "ANTHROPIC_API_KEY": None,
+                                                        "PA_FIXTURE_CONTROL": "kept"})
+        self.assertNotIn("fixture-openai-secret", str(self.seen))
+        self.assertNotIn("fixture-anthropic-secret", str(self.seen))
+
+    def test_registry_hook_failure_is_private_and_prevents_utility_execution(self):
+        def reject(identity):
+            raise RuntimeError("private ownership persistence failed")
+        registry = invoke.Registry(definitions=self.definitions, root=self.root)
+        result = registry.begin("probe_write", {"operation": "write"}, on_child=reject).wait()
+        self.assertEqual(result["error"], "unknown_error")
+        self.assertNotIn("private", str(result))
+        self.assertEqual(self.launches(), [])

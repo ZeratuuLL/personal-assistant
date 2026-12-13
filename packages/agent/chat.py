@@ -17,8 +17,8 @@ as a reply. Saved turns show messages in order and reasons for incomplete turns.
 The server still saves who owns the next turn, but that internal status is not
 printed in the chat. Nothing is sent automatically after an incomplete turn.
 
-Ctrl-D exits. Ctrl-C exits as well; it does not cancel a turn in progress, which
-can be read later with ``--resume``.
+Ctrl-D exits. Ctrl-C exits as well; closing the active stream interrupts
+unfinished work. Its recorded outcome can be read later with ``--resume``.
 """
 import argparse
 import json
@@ -63,6 +63,17 @@ def _body(response: httpx.Response, expected: int = 200) -> dict:
 
 def outcome_line(turn: int, status: str, reason: str | None = None) -> str:
     return f"[turn {turn}: {reason or status}]"
+
+
+def _usage_line(label: str, usage: dict | None) -> str:
+    """Show saved per-turn costs without repricing or presenting partial bills."""
+    if usage is None:
+        return f"[{label}: cost unknown; usage unavailable]"
+    complete = usage.get("complete") is True
+    cost = usage.get("cost_usd") if complete else None
+    amount = f"cost USD {cost}" if cost is not None else "cost unknown"
+    return (f"[{label}: {amount}; requests {usage.get('requests', 'unknown')}; "
+            f"usage {'complete' if complete else 'incomplete'}]")
 
 
 class _Reply:
@@ -143,7 +154,8 @@ def _create(client: httpx.Client, args) -> dict:
     return _body(created, 201)
 
 
-def _show_saved(messages: list[dict]) -> None:
+def _show_saved(messages: list[dict], turns=()) -> None:
+    by_turn = {turn["turn"]: turn for turn in turns}
     for message in messages:
         if message["role"] == "user":
             print(PROMPT + message["text"])
@@ -153,6 +165,10 @@ def _show_saved(messages: list[dict]) -> None:
             reply = _Reply()
             reply.text(message["text"])
             reply.end()
+        if message["role"] == "assistant" or message.get("status") != "completed":
+            turn = by_turn.get(message["turn"], {})
+            if "usage" in turn:
+                print(_usage_line("turn " + str(message["turn"]), turn["usage"]))
 
 
 def _events(response: httpx.Response):
@@ -190,10 +206,12 @@ def _turn(client: httpx.Client, conversation_id: str, text: str) -> bool:
                         activity.clear()
                         reply.end(None if name == "turn_completed" else
                                   outcome_line(data["turn"], FINALS[name], data.get("reason")))
+                        if "usage" in data:
+                            print(_usage_line("turn " + str(data["turn"]), data["usage"]))
                         return True
             except KeyboardInterrupt:
                 activity.clear()
-                reply.end("[left before the outcome; the turn keeps running on the server]")
+                reply.end("[left before the outcome; closing the stream interrupts unfinished work]")
                 return False
             activity.clear()
             reply.end("[no outcome: the server ended the stream before the turn finished]")
@@ -210,7 +228,7 @@ def _chat(client: httpx.Client, args) -> int:
         return 0
     conversation = _body(client.get(f"/v1/conversations/{conversation_id}"))
     print("New chat started." if args.resume is None else "Chat resumed.")
-    _show_saved(conversation["messages"])
+    _show_saved(conversation["messages"], conversation.get("turns", ()))
     code = 0
     try:
         while True:
@@ -238,7 +256,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--effort", help="effort for a new conversation")
     args = parser.parse_args(argv)
     if args.resume is not None and (args.runtime, args.model, args.effort) != (None, None, None):
-        parser.error("--resume continues a saved conversation; its runtime, model and effort are fixed.")
+        parser.error("--resume continues a saved conversation with its saved settings; change them through the settings request before continuing.")
     url = f"http://{HOST}:{args.port}"
     try:
         with httpx.Client(base_url=url, trust_env=False,

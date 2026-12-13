@@ -5,16 +5,16 @@ left behind. ``Catalogs.get(name)`` answers, for one runtime description::
 
     {"runtime": name, "status": "ok" | "unavailable" | "unsupported", "reason": ..., "models": [...]}
 
-- ``ok``: ``models`` is the whole catalog, each ``{id, label, resolved_id, efforts,
+- ``ok``: ``models`` is the whole catalog, each ``{id, label, resolved_id, family, efforts,
   default_effort}``. ``efforts`` is null when the runtime did not say which efforts
-  the model takes; nothing is filled in from another model or a runtime-wide list.
+  the model takes. ``family`` is null unless explicitly known from canonical metadata.
 - ``unavailable``: the catalog could not be read, and ``reason`` is one of
   ``REASONS``. ``models`` is empty.
 - ``unsupported``: the description offers no catalog at all. ``reason`` is null.
 
 How a catalog is obtained belongs to the description (see ``runtimes.base``): a
 ``catalog_probe()`` that talks to the installed runtime, or a fixed ``catalog``
-that a stand-in description declares. This module knows no vendor format. For a
+that a managed API runtime or stand-in declares, independent of enrollment. This module knows no vendor format. For a
 probe it owns the process and its limits:
 
 - the runtime starts in its own process group with the server's environment minus
@@ -60,6 +60,14 @@ MAX_EFFORTS = 32
 MAX_EFFORT_CHARS = 40
 REAP_SECONDS = 2.0
 
+# Exact canonical IDs only; aliases use the runtime's resolved_id, never their label.
+# Sources: API models.py and https://code.claude.com/docs/en/model-config.
+MODEL_FAMILIES = {
+    "gpt-6.2-sol": "gpt",
+    "claude-sonnet-5-5": "claude", "claude-opus-5-5": "claude", "claude-haiku-5-5": "claude",
+    "claude-fable-5-2": "claude", "claude-fable-5-1": "claude", "claude-fable-5": "claude",
+}
+
 _OVERFLOW = object()
 
 
@@ -104,6 +112,13 @@ def _clean(models) -> list[dict]:
         if not isinstance(model, CatalogModel) or len(cleaned) >= MAX_MODELS:
             raise ValueError("malformed catalog")
         model_id = _token(model.id, MAX_ID_CHARS)
+        resolved = None if model.resolved_id is None else _token(model.resolved_id, MAX_ID_CHARS)
+        family = model.family
+        if family is not None:
+            family = _token(family, MAX_ID_CHARS)
+        known = MODEL_FAMILIES.get(resolved or model_id)
+        if known is not None and family not in (None, known):
+            raise ValueError("conflicting model family")
         efforts = model.efforts
         if efforts is not None:
             if isinstance(efforts, str) or len(efforts) > MAX_EFFORTS:
@@ -113,7 +128,8 @@ def _clean(models) -> list[dict]:
         cleaned.setdefault(model_id, {
             "id": model_id,
             "label": _shown(model.label, MAX_LABEL_CHARS) or model_id,
-            "resolved_id": _shown(model.resolved_id, MAX_ID_CHARS),
+            "resolved_id": resolved,
+            "family": family or known,
             "efforts": efforts,
             # A default the model does not list is not a choice, so it is not passed on.
             "default_effort": default if efforts and isinstance(default, str) and default in efforts else None,
@@ -237,6 +253,7 @@ class Catalogs:
         A kept answer is returned while it is fresh unless ``refresh`` is set. A probe
         already running for this runtime is joined either way, never doubled.
         """
+        ends_at = time.monotonic() + self.deadline
         runtime = self.lookup(name) if isinstance(name, str) else None
         if runtime is None:
             return None
@@ -259,11 +276,16 @@ class Catalogs:
                 flight = self._flights[runtime.name] = _Flight()
         if not leads:
             # Longer than the leading request can take: its deadline, then ending the group and its readers.
-            flight.done.wait(self.deadline + procs.TERM_WAIT_SECONDS + 4 * REAP_SECONDS)
+            flight.done.wait(max(0, ends_at - time.monotonic()) + procs.TERM_WAIT_SECONDS + 4 * REAP_SECONDS)
             return flight.answer or _unavailable(runtime.name, "catalog_timeout")
         answer = _unavailable(runtime.name, "catalog_failed")
         try:
-            answer = self._probe(runtime, factory)
+            answer = self._probe(runtime, factory, ends_at)
+            with self._guard:
+                if self._closed:
+                    answer = _unavailable(runtime.name, "catalog_failed")
+        except Exception:
+            answer = _unavailable(runtime.name, "catalog_failed")
         finally:
             with self._guard:
                 self._cache[runtime.name] = (
@@ -281,14 +303,15 @@ class Catalogs:
         for proc in running:
             _end_group(proc)
 
-    def _probe(self, runtime, factory) -> dict:
-        executable = shutil.which(runtime.executable)
-        if not executable:
-            return _unavailable(runtime.name, "runtime_not_installed")
-        ends_at = time.monotonic() + self.deadline
+    def _probe(self, runtime, factory, ends_at) -> dict:
         try:
+            executable = shutil.which(runtime.executable)
+            if not executable:
+                return _unavailable(runtime.name, "runtime_not_installed")
             probe = factory()
             argv = [executable, *probe.argv()]
+            if time.monotonic() >= ends_at:
+                return _unavailable(runtime.name, "catalog_timeout")
             with self._guard:
                 if self._closed:
                     return _unavailable(runtime.name, "catalog_failed")
@@ -300,10 +323,12 @@ class Catalogs:
         stderr_tail: list[str] = []
         threads = [threading.Thread(target=_read_lines, args=(proc.stdout, lines), daemon=True),
                    threading.Thread(target=_keep_tail, args=(proc.stderr, stderr_tail), daemon=True)]
-        for thread in threads:
-            thread.start()
         answer = None
+        started = []
         try:
+            for thread in threads:
+                thread.start()
+                started.append(thread)
             answer = self._exchange(runtime.name, probe, proc, lines, ends_at)
         except CatalogFailed as failure:
             answer = _unavailable(runtime.name, failure.reason if failure.reason in CATALOG_PROBE_REASONS
@@ -311,7 +336,7 @@ class Catalogs:
         except Exception:
             answer = _unavailable(runtime.name, "catalog_failed")  # the probe could not read what it was given
         finally:
-            exit_code = self._end(proc, threads)
+            exit_code = self._end(proc, started)
         if answer is None:
             # The output ended without a result. The process is over and its stderr read to the end,
             # so the description can now say why from how it ended.

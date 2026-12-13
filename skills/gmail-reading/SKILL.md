@@ -5,14 +5,14 @@ description: Search and read Gmail through explicit source/profile aliases, with
 
 # Gmail reading
 
-Use the registered `gmail` tool and its declared parameter schema.
+Use the registered `gmail` tool with its declared operation schema.
 Select `profile` explicitly from the user's request or established context: a
 saved profile name or that account's email address. Ask when unresolved. A
 similarly named airline profile does not establish a Google connection.
 
 The backend owns credentials, identity verification, filtering, pagination and
-MIME decoding. Do not check login separately, inspect OAuth files, decode MIME or
-substitute another account.
+MIME decoding. Do not check login separately, inspect private connection state,
+decode MIME or substitute another account.
 
 ## Search and read
 
@@ -55,15 +55,16 @@ that could select another signed-in account.
 connection without starting sign-in; saved configuration alone does not prove
 live access.
 
-An ordinary task recovers an eligible expired saved connection inside the same
-call and resumes after verified consent. An unregistered account returns a setup
+An ordinary task owns connection recovery and returns its final result or
+terminal error. An unregistered account returns a setup
 error; do not enroll it or fall back to another account. Relay concise errors
 without reading credentials, logs or private backend state.
 
 After `LOGIN_TIMEOUT`, tell the user human login is still needed and the attempt
 timed out after 10 minutes. Do not retry automatically. Wait until the user is
 available to sign in before another attempt. Permission, scope, network and
-Keychain failures are distinct from expired consent; do not reset credentials.
+credential access failures are distinct from expired consent; do not reset
+credentials.
 
 For meeting coordination use the `meeting-scheduling` skill; for events and
 invitations use the `calendar-events` skill.

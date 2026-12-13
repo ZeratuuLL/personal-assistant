@@ -6,16 +6,18 @@ description: Search and read Slack messages, threads, and canvases; send message
 # Slack
 
 Use `slack` for reads and `slack_write` for authorized messages and canvas
-changes. The declared tool schemas define the fixed operations and their fields. Honor the user's intended
+changes. Select the action with `operation`. Honor the user's intended
 workspace and destination. Do not discover arbitrary provider tools or forward
 a raw provider request.
+
+Use the selected operation's declared fields. For canvas replacement/deletion,
+use an actual section ID from the current canvas and preserve unrelated sections.
 
 ## Connection and tools
 
 An ordinary task uses the saved connection, verifies its bound user/workspace,
-and owns eligible recovery before content dispatch. When the saved identity is
-bound, one consent flow can restore an unusable sign-in; the same request resumes
-only after identity verification. A first-time or unbound setup error needs
+and owns connection recovery. Use only its final task result or terminal error.
+A first-time or unbound setup error needs
 operator setup. Do not initiate a separate login or enrollment operation.
 
 A different-user/workspace error is not permission to switch accounts or replace
@@ -23,8 +25,7 @@ the binding. Preserve migration conflicts, busy state and uncertain outcomes;
 do not reset authorization. `connection_status` checks live access without
 starting consent. Saved configuration alone does not prove access.
 
-Relay the tool's progress and human-login prompt when provided. After
-`LOGIN_TIMEOUT`, relay that human login is still needed and the attempt timed
+After `LOGIN_TIMEOUT`, relay that human login is still needed and the attempt timed
 out after 10 minutes. Do not retry automatically; wait for renewed human
 availability. Never ask for tokens, passwords or verification codes in chat,
 inspect private credentials/logs, or investigate backend errors.

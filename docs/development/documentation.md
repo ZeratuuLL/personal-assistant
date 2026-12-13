@@ -24,6 +24,7 @@ history.
 | --- | --- |
 | Agent bootstrap and reading routes | Equivalent root `AGENTS.md` and `CLAUDE.md`; paired local routing only when justified |
 | Human introduction | Root `README.md`, retaining its concise three-link role |
+| Product design, scope and backend boundaries | `docs/product.md` |
 | Initial device installation and connection setup entry point | `docs/setup.md`; integration guides own their detailed credential procedures |
 | Change process, overrides, branches, integration, and PR lifecycle | `docs/development/workflow.md` |
 | Development principles | `docs/development/principles.md` |
@@ -39,7 +40,7 @@ history.
 | Procedure-specific commands | The document owning that procedure |
 | Cross-integration design principles | `docs/development/skill-design.md` |
 | Task execution, authorization, preferences, and task-time limits | `skills/<capability>/SKILL.md` and its references |
-| Shared assistant tool contract, host and decoder integration, events and errors | `packages/domain_api/README.md` |
+| Shared assistant tool contract, task-tool integration, events and errors | `packages/domain_api/README.md` |
 | Supported task tools, parameters, effects and private adapter mappings | `packages/domain_api/definitions/*.json`; schemas and the skill index are built in memory, and the parameter reference is generated from these definitions |
 | Repository-app assistant-mode instructions | `packages/agent/assistant-mode.md`, loaded only for personal-assistant sessions |
 | Concise capability and provider overview | `docs/capabilities.md` |

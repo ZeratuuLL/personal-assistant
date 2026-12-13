@@ -4,6 +4,7 @@
 stand-in ``npm`` first on ``PATH``, a scratch folder under ``.dev/``, and the private trace
 store pointed at a test home under the application folder.
 """
+import copy
 import itertools
 import json
 import os
@@ -13,7 +14,7 @@ import time
 import unittest
 from pathlib import Path
 
-from packages.domain_api import definition, dispatch as dispatch_module, results, trace
+from packages.domain_api import definition, dispatch as dispatch_module, errors, results, trace
 from packages.domain_api.dispatch import begin, dispatch
 
 FIXTURE_ROOT = Path(__file__).resolve().parent / "fixtures" / "exec"
@@ -27,8 +28,22 @@ NOTE = "A change may already have been made. Check before trying again; nothing 
 READY_MESSAGE = "Sign in in the Chrome window that just opened."
 FLIGHT_PROMPT = "Complete login or verification for profile '<alias>' with delta in the browser page."
 ADMISSION_LINE = "The extension is connected but did not start this request in time."
+BACKEND, PUBLIC = "KEYCHAIN_FIXTURE_FAILURE", "credential_access_error"
+OPERATOR = "macOS Keychain fixture diagnostic at /Users/synthetic/private-trace"
 _counter = itertools.count()
 _EMIT = ["stdout_text", "stderr_text", "exit_code"]
+
+
+def public_failure(test, loaded, output, code, **options):
+    original = copy.deepcopy(output)
+    test.assertEqual(errors.detect_code(loaded, output, ""), code)
+    result = errors.error_summary(code, loaded, partial=errors.partial_of(output, code, loaded), **options)
+    for word in ("keychain", "macos", "chrome", "browser", "extension", "device", "checkout", "environment",
+                 "client libraries", "file permissions", "/users/", "terminal", "npm", "docs/", "bin/",
+                 "--maps", "auth authorize"):
+        test.assertNotIn(word, json.dumps(result).lower(), (loaded.tool, code, options))
+    test.assertEqual(output, original)
+    return result
 
 
 def _text(option, description):
@@ -56,6 +71,8 @@ PROBE = {
                  "command": ["call", "tool", "--arguments-file", "-"], "payload": {"text": {"$field": "text"}}},
     },
     "errors": {
+        BACKEND: {"line": "Saved credential access failed.", "public_code": PUBLIC, "uncertain": True,
+                  "details": {"LOCKED": "Saved credentials are locked."}},
         "INVALID_INPUT": "The request could not be used as given.",
         "invalid_input": "The request was not accepted.",
         "LOGIN_TIMEOUT": SENTENCE,
@@ -157,17 +174,29 @@ class DispatchTest(DispatchCase):
             "LOGIN_TIMEOUT": dict(stderr="Open consent\n" + json.dumps({"error": {
                 "code": "LOGIN_TIMEOUT", "message": SENTENCE, "details": {"nextStep": "./bin/google auth login"}}}, indent=2)),
             "invalid_input": dict(stdout='{"status":"invalid_input","message":"Latitude must be -90..90."}'),
+            BACKEND: dict(stderr=f"{BACKEND}: {OPERATOR}\n"),
         }
         for code, output in outputs.items():
             with self.subTest(code):
                 result = self.failed(**output)
-                self.assertEqual(result, {"status": "error", "error": code, "message": self.definitions["probe"].errors[code]})
+                self.assertEqual(result, {"status": "error", "error": PUBLIC if code == BACKEND else code,
+                                          "message": self.definitions["probe"].errors[code]})
+                self.assertEqual(trace.lookup("host-call-1")["trace"]["code"], code)
+                self.assertEqual(trace.lookup("host-call-1")["call_id"], "host-call-1")
                 self.assert_private(result)
         self.assertEqual(results.dumps(self.failed(stdout=f"LOGIN_TIMEOUT: {SENTENCE}\nIHG: 2 hotels\n",
                                                    stderr=f"LOGIN_TIMEOUT: {SENTENCE}\n")).count(SENTENCE), 1)
-        detailed = self.failed(stderr="NOT_CONFIRMED: x\nError code: NOT_CONFIRMED\nError detail: SIGNED_OUT\n")
-        self.assertEqual((detailed["detail"], detailed["message"]), ("SIGNED_OUT", "The account is signed out."))
-        self.assertEqual(len(self.launches()), 6)  # each call started its command once and never again
+        for code, detail, message in (("NOT_CONFIRMED", "SIGNED_OUT", "The account is signed out."),
+                                      (BACKEND, "LOCKED", "Saved credentials are locked.")):
+            stderr = f"{code}: {OPERATOR}\nError code: {code}\nError detail: {detail}\n"
+            detailed = self.failed(json.dumps({"code": code, "message": OPERATOR, "facts": [1, 2]}),
+                                   stderr=stderr, operation="write")
+            extra = {"uncertain": True, "note": NOTE} if code == BACKEND else {}
+            self.assertEqual(detailed, {"status": "error", "error": PUBLIC if code == BACKEND else code,
+                "detail": detail, "message": message, "partial": {"facts": [1, 2]}, **extra})
+            self.assertEqual(errors.detect_detail(self.definitions["probe"], code, stderr), detail)
+            self.assertIn(OPERATOR, trace.lookup("host-call-1")["trace"]["stderr"])
+        self.assertEqual(len(self.launches()), 8)  # each call started its command once and never again
 
     def test_an_unlisted_code_is_unknown_error_with_a_private_record(self):
         for label, stderr in {"unlisted": "Probe RATE_LIMITED: slow down\n", "catch-all": "GOOGLE_INTERNAL_ERROR: x\n",
@@ -183,11 +212,13 @@ class DispatchTest(DispatchCase):
 
     def test_uncertain_writes(self):
         self.assertEqual(self.failed(stderr="RuntimeError: reset\n", operation="write"), {**UNKNOWN, "uncertain": True, "note": NOTE})
-        marked = self.failed(stderr="WRITE_OUTCOME_UNKNOWN: lost\n", operation="write")
-        self.assertEqual((marked["error"], marked["uncertain"], marked["note"]), ("WRITE_OUTCOME_UNKNOWN", True, NOTE))
+        for code, public in (("WRITE_OUTCOME_UNKNOWN", "WRITE_OUTCOME_UNKNOWN"), (BACKEND, PUBLIC)):
+            marked = self.failed(stderr=f"{code}: lost\n", operation="write")
+            self.assertEqual((marked["error"], marked["uncertain"], marked["note"]), (public, True, NOTE))
         self.assertNotIn("uncertain", self.failed(stderr="INVALID_INPUT: bad\n", operation="write"))
         self.assertNotIn("uncertain", self.failed(stderr="WRITE_OUTCOME_UNKNOWN: lost\n", operation="read"))
-        self.assertEqual(len(self.launches()), 4)
+        self.assertEqual(self.definitions["probe"].uncertain_errors, {"WRITE_OUTCOME_UNKNOWN", BACKEND})
+        self.assertEqual(len(self.launches()), 5)
 
     def test_events_arrive_in_order_and_the_expired_prompt_is_not_in_the_result(self):
         self.assertEqual(self.call({"operation": "slow_read", "seconds": 0.3}), {"status": "ok", "data": {"probe": True}})

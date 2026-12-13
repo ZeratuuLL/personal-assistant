@@ -33,7 +33,7 @@ def dispatch(tool, arguments, sink, call_id=None, **options) -> dict:
     return begin(tool, arguments, sink, call_id, **options).wait()
 
 
-def begin(tool, arguments, sink, call_id=None, *, definitions: dict | None = None, root=None) -> "Dispatched":
+def begin(tool, arguments, sink, call_id=None, *, definitions: dict | None = None, root=None, on_child=None) -> "Dispatched":
     """Validate, map and start one tool call; return it running, or already settled.
 
     ``definitions`` defaults to the repository's own and ``root`` to this checkout.
@@ -45,7 +45,7 @@ def begin(tool, arguments, sink, call_id=None, *, definitions: dict | None = Non
             return Dispatched(call_id, settled=request)
         command = request.definition.command(request.operation, request.arguments)
         call = execute.start(command.words, command.payload, sink, call_id=call_id, effect=request.effect,
-                             readiness=request.definition.readiness, root=root)
+                             readiness=request.definition.readiness, root=root, on_child=on_child)
         return Dispatched(call_id, call=call, request=request)
     except Exception as error:  # a fault of ours, never the model's: say nothing about it
         trace.record(call_id, error, {"stage": "before start", "traceback": traceback.format_exc()})
@@ -56,14 +56,14 @@ def begin(tool, arguments, sink, call_id=None, *, definitions: dict | None = Non
 class Dispatched:
     """One tool call. ``wait`` returns the assistant's result; ``cancel`` stops the command."""
 
-    def __init__(self, call_id: str, *, settled: dict | None = None, call=None, request: Request | None = None):
+    def __init__(self, call_id: str, *, settled: dict | str | None = None, call=None, request: Request | None = None):
         self.call_id, self._settled, self._call, self._request = call_id, settled, call, request
 
     def cancel(self) -> None:
         if self._call is not None:
             self._call.cancel()
 
-    def wait(self) -> dict:
+    def wait(self) -> dict | str:
         if self._settled is None:
             try:
                 self._settled = _shape(self._request, self._call.wait(), self.call_id)
@@ -90,7 +90,7 @@ def _shape(request: Request, outcome: dict, call_id: str) -> dict:
     if reported is not printed:
         reported = execute.output_value(reported.encode("utf-8"))
     unclassified = errors.unclassified_failures(reported, definition)
-    output = errors.curated_failures(reported, definition)
+    output = _public_output(request, errors.curated_failures(reported, definition))
     record = {"tool": request.tool, "operation": request.operation, "effect": request.effect,
               "fields": sorted(request.arguments), "outcome": outcome["status"], "exit_code": outcome["exit_code"],
               "unclassified_failures": unclassified, "stderr": stderr[-_TRACE_OUTPUT_LIMIT:]}
@@ -116,3 +116,37 @@ def _shape(request: Request, outcome: dict, call_id: str) -> dict:
         **record, "code": code, "returned": {key: result[key] for key in ("error", "uncertain") if key in result},
         "stdout": (printed if isinstance(printed, str) else json.dumps(printed, ensure_ascii=False))[-_TRACE_OUTPUT_LIMIT:]})
     return result
+
+
+def _public_output(request: Request, output):
+    """Project known utility-owned metadata by operation, never by matching task content.
+
+    These positions belong to the maintained list producers, not provider records.
+    Other operations and nested user data retain their original values.
+    """
+    if request.tool == "flight" and isinstance(output, str):
+        if request.operation == "list_sources":
+            # core.listSources emits identity, private authentication strategy, coverage.
+            def source_line(line):
+                fields = line.split(" · ", 2)
+                return " · ".join((fields[0], fields[2])) if len(fields) == 3 else line
+            return "\n".join(source_line(line) for line in output.split("\n"))
+        if request.operation == "list_profiles":
+            source = request.arguments["source"]
+            empty = (f"No profiles configured for {source}. "
+                     f"Use profile add --source {source} --profile NAME.")
+            if output.strip() == empty:
+                return (f"No saved accounts are configured for {source}. "
+                        "The person needs to set up an account before this airline can be used.")
+    if (request.tool in {"gmail", "calendar"} and request.operation == "list_profiles"
+            and isinstance(output, dict) and isinstance(output.get("profiles"), list)):
+        def profile_status(profile):
+            if not isinstance(profile, dict):
+                return profile
+            public = {key: value for key, value in profile.items() if key not in {"store", "version"}}
+            # This is an incomplete saved setup, not an in-flight sign-in event.
+            if public.get("status") == "pending":
+                public["status"] = "setup_required"
+            return public
+        return {**output, "profiles": [profile_status(profile) for profile in output["profiles"]]}
+    return output

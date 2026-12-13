@@ -7,11 +7,14 @@ reply text; only an explicit ``Final`` from ``parse`` can complete a turn.
 """
 from dataclasses import dataclass, field
 from pathlib import Path
+import threading
+from collections.abc import Callable
 from typing import Protocol
 
 # Codes a description may report through ``Final`` or ``exit_error``.
 RUNTIME_ERROR_CODES = ("runtime_not_logged_in", "model_or_effort_rejected", "effort_unsupported",
-                       "session_unavailable", "runtime_failed")
+                       "session_unavailable", "runtime_failed", "context_limit_exceeded",
+                       "api_key_required", "api_key_rejected")
 
 
 @dataclass(frozen=True)
@@ -42,13 +45,15 @@ class TurnContext:
     private_dir: Path
     sink_address: str
     sink_token: str
+    # Trusted app clock for this launch, separate from the user input.
+    context_update: str = ""
 
 
 @dataclass(frozen=True)
 class Launch:
     """What ``launch`` returns: arguments, added environment, and per-turn files the driver removes at the end."""
     argv: list[str]
-    env: dict[str, str] = field(default_factory=dict)
+    env: dict[str, str] = field(default_factory=dict, repr=False)
     files: tuple[Path, ...] = ()
 
 
@@ -71,6 +76,7 @@ class CatalogModel:
     resolved_id: str | None = None           # what an alias currently stands for, when the runtime says
     efforts: tuple[str, ...] | None = None
     default_effort: str | None = None        # one of ``efforts``, when the runtime names one
+    family: str | None = None               # family of the resolved ID, when independently known
 
 
 class CatalogFailed(Exception):
@@ -142,3 +148,131 @@ class Runtime(Protocol):
 
     def exit_error(self, exit_code: int, stderr: str) -> str:
         """Error code for a turn that ended without one clean ``Final``."""
+
+
+@dataclass(frozen=True)
+class AssistantMessage:
+    """One ordered public assistant segment, separate from streamed text deltas."""
+    text: str
+
+
+@dataclass(frozen=True)
+class ToolCall:
+    """A structured call with its public correlation ID and task arguments."""
+    call_id: str
+    name: str
+    arguments: dict
+
+
+@dataclass(frozen=True)
+class ToolResult:
+    """The full public result and its completed, failed, cancelled or uncertain outcome."""
+    call_id: str
+    result: object
+    outcome: str = "completed"
+
+
+@dataclass(frozen=True)
+class Usage:
+    """Normalized public token/cost accounting, without provider request metadata."""
+    data: dict
+
+
+@dataclass(frozen=True)
+class Continuation:
+    """Opaque state stored separately and reused only on a compatible provider exchange."""
+    provider: str
+    data: object
+
+
+RuntimeEvent = Text | AssistantMessage | ToolCall | ToolResult | Usage | Continuation | Native
+
+
+class Cancellation:
+    """Turn-owned cancellation shared by transport and tool execution.
+
+    Register abort callbacks before starting work. Registration racing with stop
+    calls the abort immediately. Callbacks must be thread-safe, nonblocking and
+    idempotent; unregister when work is finished. Stop is permanent and does not
+    settle a turn: the runner owns settlement and rejects late events.
+    """
+
+    def __init__(self):
+        self._guard = threading.Lock()
+        self._cancelled = False
+        self._callbacks: dict[object, Callable[[], None]] = {}
+
+    @property
+    def cancelled(self) -> bool:
+        with self._guard:
+            return self._cancelled
+
+    def register(self, callback: Callable[[], None]) -> Callable[[], None]:
+        key = object()
+        with self._guard:
+            cancelled = self._cancelled
+            if not cancelled:
+                self._callbacks[key] = callback
+        if cancelled:
+            callback()
+
+        def unregister() -> None:
+            with self._guard:
+                self._callbacks.pop(key, None)
+        return unregister
+
+    def cancel(self) -> None:
+        with self._guard:
+            if self._cancelled:
+                return
+            self._cancelled = True
+            callbacks = list(self._callbacks.values())
+            self._callbacks.clear()
+        for callback in callbacks:
+            try:
+                callback()
+            except Exception:
+                # One abort failure must not prevent the other owned work from stopping.
+                # The runner still waits for driver completion before settling.
+                continue
+
+
+@dataclass(frozen=True)
+class ManagedRequest:
+    """Public history through the current question, selected settings and separate private continuation."""
+    conversation_id: str
+    turn: int
+    runtime: str
+    model: str
+    effort: str
+    history: list[dict]
+    continuation: object = None
+    context_updates: list[dict] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class ManagedCallbacks:
+    """Runner-owned event and private execution hooks.
+
+    ``event`` is synchronous and ordered: persist calls before dispatch and results
+    before the next request. ``tool_event`` carries app-only progress and readiness.
+    ``on_child`` must durably record utility ownership before releasing launch.
+    """
+    event: Callable[[RuntimeEvent], None]
+    tool_event: Callable[[dict], None]
+    on_child: Callable[[dict], None]
+
+
+class ManagedRuntime(Protocol):
+    """App-owned driver with the existing runtime catalog contract.
+
+    ``run`` returns one Final after owned work stops. Cancellation aborts HTTP
+    and domain work and prevents new requests. History is inert and work never retries.
+    """
+    name: str
+    efforts: tuple[str, ...]
+    catalog: tuple[CatalogModel, ...]
+
+    def run(self, request: ManagedRequest, callbacks: ManagedCallbacks,
+            cancel: Cancellation) -> Final:
+        """Execute this turn once; historical calls/results are inert input data."""

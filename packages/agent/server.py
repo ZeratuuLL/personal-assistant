@@ -10,7 +10,7 @@ Routes (JSON bodies; errors are ``{"error": {"code", "message"}}``):
 - ``GET /v1/conversations`` -> ``{"conversations": [metadata plus preview]}``
 - ``GET /v1/conversations/{id}`` -> metadata plus ``next_actor``, ``messages`` and ``turns``
 - ``POST /v1/conversations/{id}/turns`` ``{text}`` -> ``text/event-stream``
-- ``POST /v1/conversations/{id}/settings`` ``{model, effort}`` -> 200 metadata
+- ``POST /v1/conversations/{id}/settings`` ``{model, effort, runtime?}`` -> 200 metadata
 - ``POST /v1/conversations/{id}/dismiss`` ``{turn}`` -> 200 ``{turn, dismissed}``
 - ``POST /v1/conversations/{id}/cancel`` -> 200 once the final record is written
 
@@ -21,14 +21,14 @@ saved owner of the next turn: ``user`` or ``agent``. Each user message carries i
 turn's ``status`` and, when the turn did not complete, the ``error_code`` and
 ``reason``; an assistant message exists only for a completed turn (see
 ``store.messages``). ``turns`` lists, per turn, the model and effort that turn was
-launched with (null when it never launched) and whether it was dismissed.
+accepted with (legacy records may lack these settings) and whether it was dismissed.
 
 A runtime's models are its catalog (see ``model_catalog``), read from the runtime
 only when asked for, never as part of ``GET /v1/runtimes``. ``status`` is ``ok``,
 ``unavailable`` (``reason`` then says why: ``runtime_not_installed``,
 ``runtime_not_logged_in``, ``catalog_timeout`` or ``catalog_failed``) or
 ``unsupported`` for a runtime that lists no models; ``reason`` is null otherwise.
-Each model is ``{id, label, resolved_id, efforts, default_effort}``, with
+Each model is ``{id, label, resolved_id, family, efforts, default_effort}``, with
 ``efforts`` null when the runtime does not say which efforts the model takes. An
 unknown runtime name is 404 ``not_found``.
 
@@ -43,15 +43,13 @@ not list or a model whose efforts are unknown. A refusal saves and launches
 nothing. The ``efforts`` in ``GET /v1/runtimes`` are every documented value and
 decide nothing.
 
-Settings change the model and effort the next turn launches with, in the same
-native runtime session; the runtime is fixed for the life of a conversation. Both
-values are required and are a new selection even when they repeat the saved ones.
-A refused change saves nothing: ``runtime_fixed`` for a ``runtime`` field, the
-selection refusals above, and 409 ``turn_in_progress`` while a turn runs, so a
-running turn keeps what it was launched with. A turn request itself never carries
-settings (``config_immutable``) and is not a selection: a saved conversation goes
-on with its saved model and effort unchanged, whether or not the catalog still
-lists them, and nothing rewrites them.
+Settings select the model and effort for the next turn. The backend and model
+family stay fixed; any runtime field is refused. Unknown family permits only the
+same canonical model. Model and effort are required. Validation
+and mutation run under the same idle lock, so busy or invalid requests save
+nothing. A running turn retains its accepted settings. A turn request itself
+never carries settings (``config_immutable``); saved settings remain usable even
+when a later catalog does not list them. Native continuations keep their saved session.
 
 Dismiss marks a failed, cancelled or interrupted turn as hidden for the browser
 UI. Nothing is removed: the turn's records and its place in ``messages`` stay.
@@ -91,6 +89,7 @@ from filelock import FileLock, Timeout
 from ..app import WEB_DIR
 from . import runtimes, store as storage
 from .model_catalog import Catalogs
+from .api.usage import summarize
 from .runner import Busy, Turns, recover
 
 HOST = "127.0.0.1"
@@ -132,7 +131,7 @@ def _hostname(url: str) -> str | None:
         return None
 
 
-def _selection(catalogs: Catalogs, runtime, body: dict) -> tuple[str, str]:
+def _selection(catalogs: Catalogs, runtime, body: dict) -> dict:
     """The model and effort a request newly selects, checked against the runtime's catalog.
 
     Every create and every settings change passes through here and nothing in a
@@ -156,7 +155,8 @@ def _selection(catalogs: Catalogs, runtime, body: dict) -> tuple[str, str]:
         raise _Reply(400, "effort_invalid", "The runtime does not say which efforts this model takes.")
     if not isinstance(effort, str) or effort not in efforts:
         raise _Reply(400, "effort_invalid", f"Effort for this model must be one of: {', '.join(efforts) or '(none)'}.")
-    return model, effort
+    return {"model": model, "effort": effort, "model_family": listed["family"],
+            "model_identity": listed["resolved_id"] or model}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -227,7 +227,7 @@ class Handler(BaseHTTPRequestHandler):
         if (method, parts) == ("GET", ["v1", "runtimes"]):
             return self._json(200, {"runtimes": [
                 {"name": runtime.name, "efforts": list(runtime.efforts),
-                 "installed": shutil.which(runtime.executable) is not None}
+                 "installed": callable(getattr(runtime, "run", None)) or shutil.which(runtime.executable) is not None}
                 for runtime in runtimes.available()]})
         if parts[:2] == ["v1", "runtimes"] and parts[3:4] == ["models"] and (
                 (method, parts[4:]) in (("GET", []), ("POST", ["refresh"]))):
@@ -247,9 +247,13 @@ class Handler(BaseHTTPRequestHandler):
                 raise _Reply(404, "not_found", "No such conversation.") from None
             if method == "GET" and len(parts) == 3:
                 records = store.records(meta["id"])
+                usage = summarize(records)
+                saved_turns = storage.turns(records, meta.get("dismissed", ()),
+                                            default_runtime=meta.get("original_runtime", meta["runtime"]))
                 return self._json(200, {**_public(meta), "next_actor": storage.next_actor(records),
                                         "messages": storage.messages(records),
-                                        "turns": storage.turns(records, meta.get("dismissed", ()))})
+                                        "turns": [{**turn, "usage": usage.get(turn["turn"])}
+                                                  for turn in saved_turns]})
             if method == "POST" and parts[3:] == ["turns"]:
                 return self._turn(meta["id"], self._body())
             if method == "POST" and parts[3:] == ["settings"]:
@@ -266,8 +270,8 @@ class Handler(BaseHTTPRequestHandler):
         runtime = runtimes.get(body.get("runtime")) if isinstance(body.get("runtime"), str) else None
         if runtime is None:
             raise _Reply(400, "runtime_unknown", "Unknown runtime; see GET /v1/runtimes.")
-        model, effort = _selection(self.server.catalogs, runtime, body)
-        self._json(201, _public(self.server.store.create(runtime.name, model, effort)))
+        selection = _selection(self.server.catalogs, runtime, body)
+        self._json(201, _public(self.server.store.create(runtime.name, **selection)))
 
     def _static(self, name: str) -> None:
         path = WEB_DIR / name
@@ -284,17 +288,26 @@ class Handler(BaseHTTPRequestHandler):
     def _settings(self, meta: dict, body: dict) -> None:
         if "runtime" in body:
             raise _Reply(400, "runtime_fixed", "A conversation keeps its runtime; start a new one for another runtime.")
-        runtime = runtimes.get(meta["runtime"])
-        if runtime is None:
-            raise _Reply(400, "runtime_unknown", "This server no longer offers the conversation's runtime.")
-        model, effort = _selection(self.server.catalogs, runtime, body)
         store, conversation_id = self.server.store, meta["id"]
+
+        def change():
+            current = store.meta(conversation_id)
+            name = current["runtime"]
+            runtime = runtimes.get(name) if isinstance(name, str) else None
+            if runtime is None:
+                raise _Reply(400, "runtime_unknown", "Unknown runtime; see GET /v1/runtimes.")
+            selection = _selection(self.server.catalogs, runtime, body)
+            return store.set_settings(conversation_id, **selection)
+
         try:
-            saved = self.server.turns.when_idle(
-                conversation_id, lambda: store.set_settings(conversation_id, model, effort))
+            saved = self.server.turns.when_idle(conversation_id, change)
         except Busy:
             raise _Reply(409, "turn_in_progress",
                          "Settings cannot change while this conversation has a turn in progress.") from None
+        except ValueError as error:
+            if str(error) not in ("model_family_fixed", "model_family_unknown"):
+                raise
+            raise _Reply(400, str(error), "A conversation keeps its model family; start a new one for another family.") from None
         self._json(200, _public(saved))
 
     def _dismiss(self, conversation_id: str, body: dict) -> None:
@@ -342,6 +355,8 @@ class Handler(BaseHTTPRequestHandler):
 
 class Server(ThreadingHTTPServer):
     daemon_threads = True
+    # Catalog selections can arrive together while existing streams remain open.
+    request_queue_size = 32
 
     def __init__(self, port: int, store: storage.Store, turns: Turns, allow_host: str | None = None,
                  catalogs: Catalogs | None = None):

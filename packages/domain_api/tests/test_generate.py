@@ -1,13 +1,14 @@
 """The builders and the parameter reference: bindings follow the definitions, reads stay apart
 from writes, the committed reference is current, and nothing needs a generated file on disk."""
 import contextlib
+import copy
 import io
 import unittest
 from unittest import mock
 
 import jsonschema
 
-from packages.domain_api import definition, generate
+from packages.domain_api import definition, generate, invoke, results
 from packages.domain_api.validate import check_examples
 
 
@@ -60,17 +61,68 @@ class BuilderTest(unittest.TestCase):
 
     def test_skill_index_and_skill_text(self):
         skills = generate.skills_document()["skills"]
+        registry = invoke.Registry(definitions=self.definitions)
         self.assertEqual(list(generate.SKILLS), [entry["id"] for entry in skills])
         self.assertEqual(skills[0]["text"], generate.skill_text(generate.SKILLS[0]))
-        for refused in ("unknown", "../weather", "skills/weather/SKILL.md", "/etc/passwd", None, ["weather"]):
-            with self.assertRaises(generate.UnknownSkill):
-                generate.skill_text(refused)
+        for refused in ("unknown", "../weather", "skills/weather/SKILL.md", "/etc/passwd", None,
+                        ["weather"], "weather/SKILL.md", "Weather", "r11/weather"):
+            with mock.patch("pathlib.Path.read_bytes", side_effect=AssertionError("unexpected read")):
+                with self.assertRaises(generate.UnknownSkill):
+                    generate.skill_text(refused)
+                self.assertEqual(registry.begin("expand_skill_details", {"name": refused}).wait(), results.invalid_parameter("name"))
+        for arguments, field in (({"name": "weather", "path": "private"}, "path"),
+                                 ({"name": "weather", None: "private"}, None), (None, None)):
+            self.assertEqual(registry.begin("expand_skill_details", arguments).wait(), results.invalid_parameter(field))
+        with mock.patch("pathlib.Path.read_bytes", side_effect=OSError("private/path")):
+            self.assertEqual(registry.begin("expand_skill_details", {"name": "weather"}).wait()["error"], "unknown_error")
+
+    def test_skill_associations_reference_all_bindings_named_in_authored_usage(self):
+        self.assertEqual(set(generate.SKILL_TOOLS), set(generate.SKILLS))
+        for skill, names in generate.SKILL_TOOLS.items():
+            text = generate.skill_text(skill)
+            self.assertEqual(len(names), len(set(names)))
+            for name in names:
+                self.assertIn(name, self.tools)
+                self.assertIn(f"`{name}`", text, skill)
+                domain = self.tools[name]["tool"]
+                self.assertTrue({entry["name"] for entry in self.tools.values() if entry["tool"] == domain}
+                                <= set(names), skill)
+        self.assertEqual({name for names in generate.SKILL_TOOLS.values() for name in names}, set(self.tools))
+
+    def test_skill_expansion_preserves_authored_line_endings_and_unicode(self):
+        authored = "---\r\nname: weather\r\n---\r\nInstructions 東京.\r\n\r\n"
+        with mock.patch("pathlib.Path.read_bytes", return_value=authored.encode("utf-8")):
+            self.assertEqual(generate.skill_text("weather"), authored)
 
     def test_builders_need_no_generated_file(self):
         self.assertFalse((generate.PACKAGE_DIR / "generated" / "tools.json").exists())
         self.assertFalse((generate.PACKAGE_DIR / "generated" / "skills.json").exists())
         with mock.patch("pathlib.Path.exists", side_effect=AssertionError("no file lookup")):
             self.assertEqual(len(self.tools), len(generate.tools_document(self.definitions)["tools"]))
+
+    def test_authoritative_skill_union_keeps_complete_schemas_in_canonical_order(self):
+        cases = [((), ()), (("weather",), ("weather",)),
+                 (("weather", "place-info", "weather"), ("map", "weather")),
+                 (("meeting-scheduling",), ("calendar", "calendar_write", "gmail")),
+                 (("place-info", "route-planning"), ("map",)), (generate.SKILLS, tuple(self.tools))]
+        for loaded, names in cases:
+            with self.subTest(loaded=loaded):
+                self.assertEqual(invoke.visible_definitions(loaded),
+                                 [invoke.loader_definition(), *(self.tools[name] for name in names)])
+        with self.assertRaises(generate.UnknownSkill):
+            invoke.visible_definitions(["not-a-skill"])
+
+    def test_direct_bindings_and_independent_fresh_results(self):
+        direct = copy.deepcopy(self.tools["weather"])
+        direct.update(name="direct_fixture", tool="direct_fixture")
+        with mock.patch.object(generate, "tools_document", return_value={"tools": [direct, *self.tools.values()]}):
+            self.assertEqual(invoke.visible_definitions([]), [invoke.loader_definition(), direct])
+            self.assertEqual(invoke.visible_definitions(["weather"])[1], direct)
+        visible = invoke.visible_definitions(["weather"])
+        visible[0]["input_schema"]["properties"]["name"]["enum"].clear()
+        visible[1]["input_schema"]["properties"].clear()
+        self.assertEqual(invoke.visible_definitions([]), [invoke.loader_definition()])
+        self.assertEqual(invoke.visible_definitions(["weather"])[1], self.tools["weather"])
 
 
 class ReferenceTest(unittest.TestCase):

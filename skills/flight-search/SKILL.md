@@ -5,11 +5,10 @@ description: Search Alaska, Delta, United and Expedia flights with explicit acco
 
 # Flight search
 
-Use the registered `flight` tool and its declared parameter schema.
+Use the registered `flight` tool with its declared operation schema.
 The backend owns provider access, identity checks, credential recovery, parsing,
-filters and saved results. Airline sources use everyday Chrome; Expedia uses
-its service directly. Do not navigate the provider site yourself, inspect
-browser storage or logs, or call a separate login/setup operation.
+filters and saved results. Do not access the provider site yourself, inspect
+private connection state or call a separate login/setup operation.
 
 Choose `source` and `profile` explicitly from the user or established context.
 There is no default source; `list_sources` reports installed support and
@@ -25,14 +24,18 @@ Alaska's parsed currency is unverified. Expedia supports cash searches with
 booking links, not airline points or account balances. Booking is unsupported.
 
 Expedia supports adult cash searches, one way or a complete round trip, with
-Main or First cabin requests. Children, points, operating-airline restrictions
-and the airlines' chosen-outbound/return-selection flow are unsupported. Its
-round-trip options are complete paired offers; keep each offer's segments and
+Main or First cabin requests. Children, points, Saver, `cabin_at_least`,
+operating-airline restrictions and the airlines' chosen-outbound/return-selection
+flow are unsupported. Its round-trip options are complete paired offers; keep each offer's segments and
 price scope together in the existing itinerary/fare presentation.
 
 Preserve booking links unchanged and treat them as opaque. Do not decode or
 interpret their contents to infer fare types or conditions; report those only
 when returned explicitly by the tool.
+
+Search dates use `YYYY-MM-DD`; airports use three-letter codes. Cash price
+limits are per person; duration and layover filters use minutes. Use the tool's
+schema for supported combinations and types.
 
 ## Search choices and filters
 
@@ -115,8 +118,8 @@ outbound/return quotes together.
 
 ## Saved results and concurrency
 
-Only one flight request can use the shared transport at a time. Wait for its
-pushed completion before starting another. A busy result starts no new work.
+Only one flight request can run at a time. Wait for its final result before
+starting another. A busy result starts no new work.
 Other domains have their own concurrency limits.
 
 Airline-source normalized captures are retained for one week, partitioned by
@@ -142,39 +145,28 @@ It does not start sign-in, read a password or show a login prompt. Preserve its
 returned classification; configuration or an unconfirmed session does not prove
 working access or confirmed sign-out.
 
-Ordinary searches own session reuse, one eligible saved-credential attempt and
-supported human fallback. Delta/United can restore the selected account through
-their backend's supported account-switching path; Alaska refuses an account
-mismatch. The assistant does not change accounts or bindings itself. Respect
-Remember me preferences; do not change browser/profile settings to repair a task.
+Ordinary searches own account verification and authentication recovery. An
+account mismatch is not permission to change the selected account or its binding.
+Use only the final task result or terminal error.
 
-Expedia can retrieve verification codes privately from an existing matching
-Gmail connection. Code retrieval and submission remain backend-owned.
-
-Relay actual pushed readiness promptly. The same request verifies the account
-and resumes after human completion; there is no extra finished acknowledgement
-or model-created login loop. Passwords and verification codes stay in the
-backend-owned login interface; never request them in chat.
-A closed challenge cannot be resumed.
-
-For airline sources, human login lasts 10 minutes from its first prompt.
-Expedia uses one ten-minute verification window, including automatic mail
-retrieval. Relay `LOGIN_TIMEOUT` and
-wait for renewed human availability before another attempt. Never retry
-automatically, submit alternate credentials or open enrollment.
+After `LOGIN_TIMEOUT`, report that human login is still needed and the attempt
+timed out after 10 minutes. Wait for renewed human availability before another
+attempt. Never retry automatically, submit alternate credentials or enroll an
+account. Never request passwords or verification codes in chat; verification
+and recovery remain backend-owned, including for Expedia.
 
 ## Failures
 
 Return the concise evidenced failure. An access challenge, HTTP 200 HTML,
 missing page data or search timeout does not establish expired consent or an
-incorrect password. Unknown pages, identity mismatches, Keychain restrictions
+incorrect password. Unknown pages, identity mismatches, credential access failures
 and connection failures remain distinct. An authenticated session followed by
 a search failure is not a reason to request another login.
 
-Do not investigate diagnostic files, capture pages, loop retries, recreate
-profiles, bypass challenges or substitute stale results. A missing enrollment
-or installation is an operator setup error. The backend saves private debugging
-evidence; the personal assistant is not responsible for investigating it.
+Do not investigate private backend state, loop retries, recreate
+profiles, bypass challenges or substitute stale results. An evidenced missing
+enrollment or setup-required error needs operator setup; preserve other returned
+failure meanings. Report the final error without a separate diagnostic operation.
 
 No booking, purchase, hold, cancellation, check-in or account modification is
 supported.

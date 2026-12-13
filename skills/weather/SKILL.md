@@ -5,7 +5,7 @@ description: Hourly weather for one local day at a chosen place (temperature, co
 
 # Weather
 
-Use the registered `weather` tool and its declared parameter schema. The backend owns providers, fallback,
+Use the registered `weather` tool. The backend owns providers, fallback,
 deadlines, time zones and unit conversion. Do not call providers yourself, convert
 units by hand or work around a failure.
 
@@ -43,9 +43,9 @@ loop or diagnostic investigation.
 
 - `date` is resolved in the place's own time zone: `today`, `tomorrow`, or
   `YYYY-MM-DD`. Turn "this Friday" or "the 12th" into a date from local today in that
-  zone, not the host's; across the date line, "today" there may differ from here.
-- Supported dates run from 1940-01-01 through 15 days after local today; the message
-  on exit 2 states the current range.
+  zone; across the date line, "today" there may differ from the user's local day.
+- Supported dates run from 1940-01-01 through 15 days after local today; an
+  out-of-range error states the current range.
 - Units default to metric. Use `units: "imperial"` when the user asks for Fahrenheit,
   miles or inches, or when that is their established preference. The document's
   `units` block states the labels in force; quote them in the answer.
@@ -166,5 +166,5 @@ require it. One run is a sample of what the providers answered at `retrieved_at`
 not a reliability claim. When a section is `unavailable`, report that it could not
 be retrieved and why (`reason`) and still give the sections that did come back; do
 not repeat the call or lengthen waits to recover. The backend owns waiting and
-fallback. Use only declared tool parameters when the user requests a different
-wait; do not construct a command or inspect backend state.
+fallback. Use `deadline` only when the user requests a different wait; do not
+construct a command or inspect backend state.

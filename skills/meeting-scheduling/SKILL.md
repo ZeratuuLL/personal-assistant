@@ -6,8 +6,7 @@ description: Coordinate meetings from Gmail and Google Calendar, check availabil
 # Meeting scheduling
 
 Compose the registered `gmail` and `calendar` read tools with
-`calendar_write` for authorized event changes. Their declared schemas define
-parameters and combinations. Use the `gmail-reading` and `calendar-events`
+`calendar_write` for authorized event changes. Use the `gmail-reading` and `calendar-events`
 skills for message interpretation, invitations, recurrence and conditional edits.
 Do not construct command lines or use raw provider operations.
 
@@ -57,6 +56,9 @@ Use `calendar_write` with `operation: "create"`. Ordinary nonrecurring
 events are supported. All-day events use paired dates without a time zone and
 an exclusive end. Leave description and attendees omitted for an empty event
 with no guests. Include attendees only when requested; at most 100 are supported.
+
+Use the declared creation fields. Timed endpoints require RFC3339 UTC offsets;
+an optional IANA `timezone` must agree. Use `calendar-events` for event semantics.
 
 Set `send_updates` deliberately: `all` for authorized invitations,
 `externalOnly` when requested, or `none` for a hold with no notifications.

@@ -2,12 +2,11 @@
 
 ## Assistant use
 
-Use the registered domain tools with their declared parameters. The
-[canonical skills](../../docs/capabilities.md) explain task selection,
-authorization and result interpretation. Each domain has its own parameter set;
-required fields and compatibility rules come from its generated schema.
-The [parameter reference](generated/parameters.md) is generated from the same
-definitions.
+Use registered domain tools with typed parameters. The
+[canonical skills](../../docs/capabilities.md) explain task selection, authorization and result interpretation. Each domain has its own
+parameter set. The shared definitions supply validation and the normal tool
+schemas exposed under the [mode-specific visibility contract](#tool-visibility-by-mode).
+Private utility mappings are never model input.
 
 An unsupported tool or operation returns `unsupported_operation`. Missing,
 unknown, mistyped or incompatible parameters return `invalid_parameter`, naming
@@ -25,15 +24,17 @@ when needed. The same call resumes after verified sign-in. There is no separate
 assistant login or enrollment operation, and an unregistered account does not
 silently use another account. A read-only connection check must not start login.
 
-Human sign-in has a 10-minute window from the first human prompt. On timeout,
+Human sign-in has a 10-minute window from the first human prompt. That prompt and
+intermediate progress go to the app and person, never model context. On timeout,
 `LOGIN_TIMEOUT` returns:
 
 > Human login is still needed. This attempt timed out after 10 minutes. Make sure
 > the person is available to sign in before calling this tool again.
 
-Do not retry automatically. Wait for renewed human availability. Progress,
-sign-in readiness and completion are pushed during the call; the assistant does
-not obtain a job identifier or poll for the result.
+Do not retry automatically. Wait for renewed human availability. The model
+receives only final task data or a terminal error; it does not obtain a job
+identifier, poll, relay prompts or coordinate sign-in. Resumed model context has
+the same boundary.
 
 Known failures have short summaries supported by the backend's evidence. An
 unclassified failure returns an unknown-error summary. The assistant does not
@@ -48,7 +49,9 @@ markers and private utility mappings. Schemas and the skill index are built in
 memory from committed sources; no generated JSON file is required on disk.
 Regenerate the parameter reference with
 `uv run --frozen python -m packages.domain_api.generate`; add `--check` to check
-it without writing. Keep canonical skills shared across hosts.
+it without writing. This [maintainer reference](generated/parameters.md) does not
+replace the instructions in canonical skills or become model input. Keep skills
+shared across hosts.
 
 Validation rejects unsupported names and invalid control fields before provider
 or credential access. Declared open task-data maps, such as Notion properties,
@@ -57,8 +60,11 @@ current schema before mutation. Provider discovery cannot add callable tools.
 
 `failure_paths` declares failure-code fields in a utility's structured result;
 arrays are traversed in order. Hotel uses `sections.failure.code`. At those
-positions, classified codes keep their names and curated messages; unlisted codes
-and catch-alls become `unknown_error`. The operator `step` is removed, while
+positions, classified failures use curated messages and any maintained
+`public_code` alias; unlisted codes and catch-alls become `unknown_error`.
+Original codes remain private for classification, failure selection, uncertainty
+and trace evidence. Public projection does not rewrite ordinary task data.
+The operator `step` is removed, while
 choices and structured hotel, room and rate-name subjects remain.
 
 An exit-zero result can contain both successful and failed provider sections. A
@@ -80,48 +86,41 @@ registered explicitly, without arbitrary namespace-prefix stripping.
 
 ## Hosts, events and private evidence
 
-Claude, Codex and a self-managed decoder use the same dispatcher and generated
-definitions. The repository app loads
-[assistant-mode instructions](../agent/assistant-mode.md) only for its assistant
-runtime. Native development sessions retain their coding tools.
+Native MCP and owned API loops share validation and dispatch; adapters translate
+calls/results, not task implementations. The app loads
+[assistant-mode instructions](../agent/assistant-mode.md). Follow
+[one-time host setup](../../docs/setup.md#connect-your-assistant) for standalone
+clients; the app's private per-turn connection is independent.
 
-The repository app registers the project server per turn. For another MCP host,
-launch `bin/pa-tools` as a local stdio server and register its generated bindings
-in that host's supported configuration. Set the host's call limit to cover the
-registered operations, including their human-login windows. No global client
-registration is performed automatically.
+### Tool visibility by mode
 
-### A self-managed loop
+Ordinary Claude Code and Codex expose all public task definitions at startup,
+both standalone and app-delegated. Skills teach usage; standalone clients retain
+their normal built-ins. The app denies generic command/code/file execution.
+Only the owned OpenAI/Anthropic API runtimes initially expose direct tools
+(currently `expand_skill_details`). Loading a skill adds its associated normal
+definitions cumulatively, retaining earlier definitions through later turns and
+restart. Unloaded skills expose no functional schemas or deferred inventories.
+The future local runtime follows the owned policy but is unimplemented.
 
-Load the trusted generated tool schemas and canonical skill text in your host.
-The model supplies a registered binding name and typed arguments, for example:
+Visibility never gates execution: complete valid registered calls work before
+loading, subject to operation, parameter and read/write authorization.
 
-```text
-<tool_call>{"name":"weather","arguments":{"operation":"search","query":"Cambridge","country":"US"}}</tool_call>
-```
+### Skill loading and structured calls
 
-`packages.domain_api.decoder.decode` accepts completed model text and dispatches
-recognized calls in order. Your host supplies the event sink and the code that
-returns public tool results to the model:
+`expand_skill_details` takes a canonical skill `name`, not a path, and returns
+the full authored text as a correlated result without appended instructions.
+The app bootstrap supplies skill names/descriptions. Provider adapters preserve
+structured call/result correlation; private dispatcher helpers are not tools.
 
-```python
-from packages.domain_api.decoder import decode
+The vendor CLI owns native MCP correlation and full tool/session history.
+The app keeps a visible copy, not native execution acknowledgements. Owned API
+loops retain complete typed calls/results. See [continuation limits](../agent/README.md#native-runtime-boundaries).
 
-for record in decode(model_output, sink=host_event_sink):
-    reply_to_model(record["result"])
-```
-
-`model_output`, `host_event_sink` and `reply_to_model` belong to your loop.
-Keep the record's private call ID and trace correlation in host records; do not
-feed the whole record to the assistant. A call starts with its opening tag
-outside a Markdown fence, followed by `{`. Calls in surrounding prose or inline
-single-backtick text are decoded; fenced examples are never dispatched or answered.
-Unsupported emitted calls and invalid emitted input receive concise rejections,
-without being executed. No string is evaluated as Python, JavaScript or shell.
-
-The host owns model context, authorized bindings and lifecycle delivery. Trusted
-definitions are local configuration, never model parameters. Preserve
-the read/write boundary when selecting the bindings to expose and execute.
+The host owns model context, authorized bindings and lifecycle delivery. Model
+data cannot change trusted definitions or their private utility mappings. Export
+normal schemas under the mode-specific visibility policy and preserve the
+read/write boundary when authorizing execution.
 
 ### Delivery and evidence
 
