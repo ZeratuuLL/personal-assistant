@@ -5,9 +5,9 @@ left behind. ``Catalogs.get(name)`` answers, for one runtime description::
 
     {"runtime": name, "status": "ok" | "unavailable" | "unsupported", "reason": ..., "models": [...]}
 
-- ``ok``: ``models`` is the whole catalog, each ``{id, label, resolved_id, efforts,
+- ``ok``: ``models`` is the whole catalog, each ``{id, label, resolved_id, family, efforts,
   default_effort}``. ``efforts`` is null when the runtime did not say which efforts
-  the model takes; nothing is filled in from another model or a runtime-wide list.
+  the model takes. ``family`` is null unless explicitly known from canonical metadata.
 - ``unavailable``: the catalog could not be read, and ``reason`` is one of
   ``REASONS``. ``models`` is empty.
 - ``unsupported``: the description offers no catalog at all. ``reason`` is null.
@@ -60,6 +60,14 @@ MAX_EFFORTS = 32
 MAX_EFFORT_CHARS = 40
 REAP_SECONDS = 2.0
 
+# Exact canonical IDs only; aliases use the runtime's resolved_id, never their label.
+# Sources: API models.py and https://code.claude.com/docs/en/model-config.
+MODEL_FAMILIES = {
+    "gpt-6.2-sol": "gpt",
+    "claude-sonnet-5-5": "claude", "claude-opus-5-5": "claude", "claude-haiku-5-5": "claude",
+    "claude-fable-5-2": "claude", "claude-fable-5-1": "claude", "claude-fable-5": "claude",
+}
+
 _OVERFLOW = object()
 
 
@@ -104,6 +112,13 @@ def _clean(models) -> list[dict]:
         if not isinstance(model, CatalogModel) or len(cleaned) >= MAX_MODELS:
             raise ValueError("malformed catalog")
         model_id = _token(model.id, MAX_ID_CHARS)
+        resolved = None if model.resolved_id is None else _token(model.resolved_id, MAX_ID_CHARS)
+        family = model.family
+        if family is not None:
+            family = _token(family, MAX_ID_CHARS)
+        known = MODEL_FAMILIES.get(resolved or model_id)
+        if known is not None and family not in (None, known):
+            raise ValueError("conflicting model family")
         efforts = model.efforts
         if efforts is not None:
             if isinstance(efforts, str) or len(efforts) > MAX_EFFORTS:
@@ -113,7 +128,8 @@ def _clean(models) -> list[dict]:
         cleaned.setdefault(model_id, {
             "id": model_id,
             "label": _shown(model.label, MAX_LABEL_CHARS) or model_id,
-            "resolved_id": _shown(model.resolved_id, MAX_ID_CHARS),
+            "resolved_id": resolved,
+            "family": family or known,
             "efforts": efforts,
             # A default the model does not list is not a choice, so it is not passed on.
             "default_effort": default if efforts and isinstance(default, str) and default in efforts else None,

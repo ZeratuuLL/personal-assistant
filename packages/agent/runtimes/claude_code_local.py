@@ -9,8 +9,7 @@ import json
 import threading
 
 from .. import assistant_mode
-from ..context import NativeHistoryUnavailable
-from .base import (CatalogFailed, CatalogModel, Final, Launch, Native, NativeCLIInput, Text, TurnContext)
+from .base import (CatalogFailed, CatalogModel, Final, Launch, Native, Text, TurnContext)
 
 DENIED_TOOLS = ("mcp__claude_ai_*", "Bash", "Read", "Edit", "Write", "NotebookEdit")
 DESCRIPTION_LIMIT = 20_000
@@ -43,15 +42,6 @@ class ClaudeCodeLocal:
         registered = [f"mcp__{assistant_mode.SERVER_NAME}__{name}" for name in assistant_mode.bindings()]
         session = ["--resume", native["session_id"]] if native else []
         policy = assistant_mode.text_for_turn(getattr(context, "context_update", ""))
-        supplied = context.native_input
-        stdin = None
-        if supplied is not None:
-            if (not isinstance(supplied, NativeCLIInput) or type(supplied.text) is not str
-                    or type(supplied.history_instruction) is not str):
-                raise NativeHistoryUnavailable()
-            stdin = supplied.text
-            if supplied.history_instruction:
-                policy += ("\n" if policy.endswith("\n") else "\n\n") + supplied.history_instruction
         config = assistant_mode.write_config(
             context.private_dir / f"{context.conversation_id}-{context.turn}.mcp.json",
             {"mcpServers": {assistant_mode.SERVER_NAME: {
@@ -71,7 +61,7 @@ class ClaudeCodeLocal:
                "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT": str(limit_ms),
                "CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH": str(DESCRIPTION_LIMIT),
                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
-        return Launch(argv, env, (config,), stdin=stdin)
+        return Launch(argv, env, (config,))
 
     def __init__(self):
         # Runtime objects are shared; each stdout reader owns its stream state.

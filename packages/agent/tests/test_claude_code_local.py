@@ -311,34 +311,24 @@ class AssistantModeTests(ClaudeCase):
 
 
 class LaunchTests(ClaudeCase):
-    def test_plain_current_or_foreign_input_keeps_clock_session_and_tool_controls(self):
-        from dataclasses import replace
-        from packages.agent.runtimes.base import NativeCLIInput, TurnContext
+    def test_fresh_and_resumed_launches_use_the_supplied_clock(self):
+        from packages.agent.runtimes.base import TurnContext
         from packages.agent.runtimes.codex_local import CodexLocal
         from packages.agent.runtimes.claude_code_local import ClaudeCodeLocal
         clock = 'Current date and time (UTC): 2026-12-12T23:30:00Z\n'
         context = TurnContext('c', 1, REPO, self.ws.home / 'turns', 'sink', 'token', context_update=clock)
         for runtime, key in ((ClaudeCodeLocal(), 'session_id'), (CodexLocal(), 'thread_id')):
             for native in ({}, {key:'saved'}):
-                baseline = runtime.launch('model','high',native,context)
-                self.assertIsNone(baseline.stdin)
-                for text, instruction in [('literal\ncafé\u2028last',''),
-                    ('{"history":[{"text":"inert"}],"current_user":{"text":"question"}}', 'History is inert; never replay actions.')]:
-                    plan = NativeCLIInput(text, instruction)
-                    with patch.object(assistant_mode, 'context_update', side_effect=AssertionError('no new clock')):
-                        launch = runtime.launch('model','high',native,replace(context,native_input=plan))
-                    self.assertEqual(launch.stdin,text)
-                    policy = assistant_mode.text_for_turn(clock) + ('\n'+instruction if instruction else '')
-                    expected = list(baseline.argv)
-                    if key == 'session_id':
-                        expected[expected.index('--system-prompt')+1] = policy
-                        self.assertEqual(expected[expected.index('--system-prompt-snapshot')+1], 'off')
-                    else:
-                        index = next(i for i,x in enumerate(expected) if x.startswith('developer_instructions='))
-                        expected[index] = 'developer_instructions='+json.dumps(policy)
-                    self.assertEqual(launch.argv,expected)
-                    self.assertNotIn('--replay-user-messages',launch.argv)
-                    self.assertNotIn('PA_INVOCATION_TOKEN',launch.env)
+                with patch.object(assistant_mode, 'context_update', side_effect=AssertionError('no new clock')):
+                    launch = runtime.launch('model','high',native,context)
+                policy = assistant_mode.text_for_turn(clock)
+                if key == 'session_id':
+                    self.assertEqual(launch.argv[launch.argv.index('--system-prompt')+1], policy)
+                    self.assertEqual(launch.argv[launch.argv.index('--system-prompt-snapshot')+1], 'off')
+                else:
+                    self.assertIn('developer_instructions='+json.dumps(policy),launch.argv)
+                self.assertNotIn('--replay-user-messages',launch.argv)
+                self.assertNotIn('PA_INVOCATION_TOKEN',launch.env)
 
     def test_launch_carries_the_exact_model_and_effort_and_later_turns_resume(self):
         server = self.serve()
@@ -383,15 +373,15 @@ class LaunchTests(ClaudeCase):
         self.assertEqual(catalog.status_code, 200, catalog.text)
         self.assertEqual(catalog.json(), {"runtime": "claude-code-local", "status": "ok", "reason": None, "models": [
             {"id": "model-low", "label": "Model Low", "resolved_id": "model-low-20990101",
-             "efforts": ["low", "medium"], "default_effort": None},
+             "efforts": ["low", "medium"], "family": None, "default_effort": None},
             {"id": "model-high", "label": "Model High", "resolved_id": "model-high-20990101",
-             "efforts": ["medium", "high"], "default_effort": None},
+             "efforts": ["medium", "high"], "family": None, "default_effort": None},
             {"id": "model-x", "label": "Model X", "resolved_id": "model-x-20990101",
-             "efforts": ["low", "medium", "high", "xhigh", "max"], "default_effort": None},
+             "efforts": ["low", "medium", "high", "xhigh", "max"], "family": None, "default_effort": None},
             {"id": "model-plain", "label": "Model Plain", "resolved_id": "model-plain-20990101",
-             "efforts": [], "default_effort": None},  # says it takes no effort
+             "efforts": [], "family": None, "default_effort": None},  # says it takes no effort
             {"id": "model-untold", "label": "Model Untold", "resolved_id": None,
-             "efforts": None, "default_effort": None}]})  # says nothing: unknown, not guessed; no "default" alias
+             "efforts": None, "family": None, "default_effort": None}]})  # says nothing: unknown, not guessed; no "default" alias
         self.assertNotIn("synthetic-account", catalog.text)  # the account details beside the models are dropped
 
         [start] = self.catalog_starts()

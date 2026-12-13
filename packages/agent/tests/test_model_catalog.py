@@ -30,7 +30,8 @@ PROBED = "stub-probe"
 
 
 def ok(runtime: str, models) -> dict:
-    return {"runtime": runtime, "status": "ok", "reason": None, "models": [dict(entry) for entry in models]}
+    return {"runtime": runtime, "status": "ok", "reason": None,
+            "models": [{"family": None, **entry} for entry in models]}
 
 
 class CatalogCase(unittest.TestCase):
@@ -78,6 +79,21 @@ class CatalogCase(unittest.TestCase):
 
 
 class DriverTests(CatalogCase):
+    def test_family_uses_exact_canonical_identity_never_display_or_id_prefix(self):
+        from packages.agent.model_catalog import _clean
+        from packages.agent.runtimes.base import CatalogModel
+        for model, resolved, expected in (("gpt-6.2-sol", None, "gpt"),
+                ("sonnet", "claude-sonnet-5-5", "claude"), ("opus", "claude-opus-5-5", "claude"),
+                ("gpt-6.2-sol-custom", None, None), ("sonnet", "custom-deployment", None),
+                ("o3", None, None), ("custom", None, None)):
+            row = _clean([CatalogModel(model, label="claude-sonnet-5-5", resolved_id=resolved)])[0]
+            self.assertEqual((row["resolved_id"], row["family"]), (resolved, expected))
+        for resolved in (" claude-sonnet-5-5", "claude-sonnet-5-5\n", "claude-\x00sonnet-5-5", "", 1):
+            with self.subTest(resolved=resolved), self.assertRaises(ValueError):
+                _clean([CatalogModel("sonnet", resolved_id=resolved)])
+        with self.assertRaises(ValueError):
+            _clean([CatalogModel("gpt-6.2-sol", family="claude")])
+
     def test_a_probed_catalog_is_read_to_its_last_page_cached_and_refreshed(self):
         self.ws.catalog(PROBED, SYNTHETIC[:2], SYNTHETIC[2:3], SYNTHETIC[3:], extra=PRIVATE)
         server = self.serve(env=KEYS)
@@ -209,6 +225,37 @@ class DriverTests(CatalogCase):
 
 
 class ValidationTests(CatalogCase):
+    def test_saved_family_and_identity_come_only_from_catalog_and_lock_settings(self):
+        models = [{**entry, "family": "fixture"} for entry in SYNTHETIC]
+        self.ws.catalog(PROBED, models)
+        server = self.serve()
+        made = server.post("/v1/conversations", {"runtime": PROBED, "model": "nova-large", "effort": "medium",
+                                              "model_family": "forged", "model_identity": "forged"})
+        self.assertEqual(made.status_code, 201, made.text)
+        conversation = made.json()["id"]
+        meta = self.ws.meta(conversation)
+        self.assertEqual((meta["model_family"], meta["model_identity"]), ("fixture", "nvl-20260115"))
+        for value in (PROBED, "stub-one", None, ""):
+            with self.unchanged(server, conversation):
+                self.assert_refused(server.post(f"/v1/conversations/{conversation}/settings",
+                    {"runtime": value, "model": "nova-large", "effort": "high"}), 400, "runtime_fixed")
+        for family, code in (("other", "model_family_fixed"), (None, "model_family_unknown")):
+            self.ws.catalog(PROBED, [{**models[1], "family": family}])
+            server.models(PROBED, refresh=True)
+            with self.unchanged(server, conversation):
+                self.assert_refused(server.post(f"/v1/conversations/{conversation}/settings",
+                    {"model": "nova-small", "effort": "high", "model_family": "fixture",
+                     "model_identity": "nvl-20260115"}), 400, code)
+        unknown = {**models[0], "family": None}
+        self.ws.catalog(PROBED, [unknown])
+        server.models(PROBED, refresh=True)
+        conversation = server.create(PROBED, "nova-large", "medium")
+        self.assertEqual(server.settings(conversation, "nova-large", "high").status_code, 200)
+        self.ws.catalog(PROBED, [{**unknown, "resolved_id": "different-deployment"}])
+        server.models(PROBED, refresh=True)
+        with self.unchanged(server, conversation):
+            self.assert_refused(server.settings(conversation, "nova-large", "medium"), 400, "model_family_unknown")
+
     # (model, effort, refusal) against SYNTHETIC; every effort named here is one the runtime itself lists.
     REFUSED = [
         ("nova-medium", "low", "model_not_in_catalog"),          # not listed
@@ -343,14 +390,15 @@ class SavedChoiceTests(CatalogCase):
                         refused = server.settings(conversation, name, effort)
                         self.assertEqual(refused.status_code, 400, refused.text)
                         self.assertIn(refused.json()["error"]["code"], ("model_not_in_catalog", "effort_invalid"))
-                # Choosing a listed model with one of its efforts moves it into the catalog for good.
-                self.assertEqual(server.settings(conversation, "nova-small", "low").status_code, 200)
+                # A legacy chat has no family evidence; a listed replacement cannot invent it.
+                with self.unchanged(server, conversation):
+                    self.assert_refused(server.settings(conversation, "nova-small", "low"), 400, "model_family_unknown")
                 stream = server.turn(conversation, "recall final")
                 self.assertEqual(stream.text(), "quartz")
-                self.assertEqual(self.ws.invocations()[-1]["argv"], ["--model", "nova-small", "--effort", "low", "--resume", session])
+                self.assertEqual(self.ws.invocations()[-1]["argv"], ["--model", name, "--effort", "high", "--resume", session])
                 self.assertTrue(self.ws.saved(conversation)[1].startswith(before[1]))
                 self.assertEqual([(turn["model"], turn["effort"]) for turn in server.read(conversation)["turns"]],
-                                 [(name, "high")] * 3 + [("nova-small", "low")])
+                                 [(name, "high")] * 4)
                 with self.unchanged(server, conversation):
                     self.assert_refused(server.settings(conversation, "retired-model", "low"), 400, "model_not_in_catalog")
 

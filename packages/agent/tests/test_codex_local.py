@@ -272,11 +272,11 @@ class LaunchTests(CodexCase):
         self.assertEqual(catalog.status_code, 200, catalog.text)
         self.assertEqual(catalog.json(), {"runtime": "codex-local", "status": "ok", "reason": None, "models": [
             {"id": "model-low", "label": "Model Low", "resolved_id": None,
-             "efforts": ["low", "medium"], "default_effort": "low"},
+             "efforts": ["low", "medium"], "family": None, "default_effort": "low"},
             {"id": "model-high", "label": "Model High", "resolved_id": None,
-             "efforts": ["medium", "high"], "default_effort": "medium"},
+             "efforts": ["medium", "high"], "family": None, "default_effort": "medium"},
             {"id": "model-x", "label": "Model X", "resolved_id": None,
-             "efforts": ["low", "medium", "high", "xhigh"], "default_effort": "medium"}]})  # the hidden model is not offered
+             "efforts": ["low", "medium", "high", "xhigh"], "family": None, "default_effort": "medium"}]})  # the hidden model is not offered
 
         [start] = self.catalog_starts()
         self.assertEqual((start["argv"], start["key_names"], Path(start["cwd"])), (["app-server"], [], REPO))
