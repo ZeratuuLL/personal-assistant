@@ -33,8 +33,15 @@ policy: the current session first, then at
 most one saved-password attempt on fresh positive signed-out evidence, then one bounded owned-tab human
 fallback when needed. There is no separate sign-in or session-check command: agents never check
 sign-in, and the human fallback reaches them only as the command's request that the user sign in in the
-tab it opened. There is no elapsed-time hold, privileged login mode or automatic command retry.
-A disconnected browser or access denial is terminal, not proof that a password is needed.
+tab it opened.
+
+The original request allows ten minutes for human sign-in. Keep the active
+sign-in page in place during verification. A tab disappearing does not establish
+that the user cancelled. Checking again or presenting another sign-in tab uses
+the time left in the same window. Once the tool verifies access, it resumes
+only the requested operation. Report `LOGIN_TIMEOUT` only when the window expires.
+Keep caller aborts, lost connections, access denials, identity mismatches and
+cleanup failures distinct. Never retry the whole command automatically.
 
 The Hotels extension runs in the user's existing Chrome profile. It creates and
 cleans up only tabs owned by the current operation. It does not launch a dedicated
