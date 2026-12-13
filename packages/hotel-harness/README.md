@@ -182,6 +182,11 @@ Never silently rewrite or choose between conflicting connections.
 Each provider owns its session proof. Saved sessions are tried first, one saved
 credential attempt second, and bounded human interaction third on every live call.
 
+Hilton hotel searches check membership on the page for the requested stay.
+If the session appears anonymous or its metadata is missing, the tool can check
+the home or login page once before deciding whether to start sign-in. Points,
+hotel details and rates start with the home page.
+
 When a fully loaded Hilton account page lacks the expected SDK and configuration,
 the harness can check member identity once per proof in a separate, operation-owned
 Hilton search tab without stay details. Only a verified member identity counts.
