@@ -160,7 +160,7 @@ class APITests(unittest.TestCase):
             native = [{"type": "native_tool_attempt", "call_id": "failed", "name": "weather", "arguments": {"x": True}}, {"type": "native_tool_result", "call_id": "failed", "content": "rejected", "is_error": True}]
             rendered = wire.history_input(cls.provider, native)
             self.assertEqual([json.loads(x['content']) for x in rendered], native)
-        self.assertIsNone(usage.summarize([{'turn': 1, 'type': 'end'}])['conversation']['totals'])
+        self.assertIsNone(usage.summarize([{'turn': 1, 'type': 'end'}])[1])
 
     def test_cancellation_closes_real_http_transport_without_retry(self):
         entered, closed, cancel, endings = threading.Event(), threading.Event(), Cancellation(), []

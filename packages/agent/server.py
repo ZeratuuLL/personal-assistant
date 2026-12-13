@@ -252,9 +252,8 @@ class Handler(BaseHTTPRequestHandler):
                                             default_runtime=meta.get("original_runtime", meta["runtime"]))
                 return self._json(200, {**_public(meta), "next_actor": storage.next_actor(records),
                                         "messages": storage.messages(records),
-                                        "turns": [{**turn, "usage": usage["turns"].get(turn["turn"])}
-                                                  for turn in saved_turns],
-                                        "usage": usage["conversation"]})
+                                        "turns": [{**turn, "usage": usage.get(turn["turn"])}
+                                                  for turn in saved_turns]})
             if method == "POST" and parts[3:] == ["turns"]:
                 return self._turn(meta["id"], self._body())
             if method == "POST" and parts[3:] == ["settings"]:

@@ -101,13 +101,8 @@ class Terminal:
             os.close(self.master)
 
 
-def usage(turn: int, *, summary: bool = True) -> str:
-    line = f"[turn {turn}: usage unavailable]\n"
-    return line + (conversation_usage(turn) if summary else "")
-
-
-def conversation_usage(turns: int) -> str:
-    return f"[conversation (reported turns 0; unreported turns {turns}): usage unavailable]\n"
+def usage(turn: int) -> str:
+    return f"[turn {turn}: cost unknown; usage unavailable]\n"
 
 
 def transcript(read: dict) -> str:
@@ -126,8 +121,8 @@ def transcript(read: dict) -> str:
             if not message["text"].endswith("\n"):
                 pieces.append("\n")
         if message["role"] == "assistant" or message.get("status") != "completed":
-            pieces.append(usage(message["turn"], summary=False))
-    return "".join(pieces) + conversation_usage(len(read["turns"])) + "you> "
+            pieces.append(usage(message["turn"]))
+    return "".join(pieces) + "you> "
 
 
 class ChatCase(unittest.TestCase):
@@ -254,11 +249,11 @@ class ConversationTests(ChatCase):
         # The reopened chat shows the read: replies for the completed turns only, in order.
         second = self.reopen(server, conversation)
         self.assertIn(RESUMED_HEADER +
-                      "you> say:hel say:lo final\nhello\n" + usage(1, summary=False) +
-                      "you> say:early hold:mid say:late final\nearlylate\n" + usage(2, summary=False) +
-                      "you> say:part stderr:boom exit:2\n[turn 3: runtime failed]\n" + usage(3, summary=False) +
-                      "you> say:http final\nhttp\n" + usage(4, summary=False) +
-                      "you> say:kept hold:c say:lost final\n[turn 5: cancelled]\n" + usage(5, summary=False) +
+                      "you> say:hel say:lo final\nhello\n" + usage(1) +
+                      "you> say:early hold:mid say:late final\nearlylate\n" + usage(2) +
+                      "you> say:part stderr:boom exit:2\n[turn 3: runtime failed]\n" + usage(3) +
+                      "you> say:http final\nhttp\n" + usage(4) +
+                      "you> say:kept hold:c say:lost final\n[turn 5: cancelled]\n" + usage(5) +
                       "you> say:open hold:busy say:rest final\n[turn 6: running]\n" + usage(6) + "you> ", second.shown)
 
         # The server refuses a message for a busy conversation; the chat says so and goes on.
@@ -293,7 +288,7 @@ class ConversationTests(ChatCase):
         self.assertEqual(server.read(conversation)["next_actor"], "user")
 
         second = self.reopen(server, conversation)
-        self.assertIn(f"{RESUMED_HEADER}you> say:one final\none\n" + usage(1, summary=False) +
+        self.assertIn(f"{RESUMED_HEADER}you> say:one final\none\n" + usage(1) +
                       "you> count say:two final\nturns=1two\n" + usage(2) + "you> ",
                       second.shown)
         self.assertEqual(len(self.ws.invocations()), 2)  # reopening sent nothing
@@ -306,7 +301,7 @@ class ConversationTests(ChatCase):
         self.assertEqual(server.read(conversation)["next_actor"], "agent")
 
         third = self.reopen(server, conversation)
-        self.assertIn("\nturns=1two\n" + usage(2, summary=False) +
+        self.assertIn("\nturns=1two\n" + usage(2) +
                       "you> count say:part exit:2\n[turn 3: runtime failed]\n" + usage(3) + "you> ", third.shown)
         time.sleep(0.3)
         self.assertEqual(len(self.ws.invocations()), 3)  # the unanswered message was not sent again
@@ -361,8 +356,8 @@ class ConversationTests(ChatCase):
         self.assertIn(NEW_HEADER + "you> ", opening)
         self.assertNotIn(saved["id"], opening)
         asked.type("say:ok final")
-        asked.expect("\nok\n[turn 1: usage unavailable]\n"
-                     "[conversation (reported turns 0; unreported turns 1): usage unavailable]\nyou> ")
+        asked.expect("\nok\n[turn 1: cost unknown; usage unavailable]\n"
+                     "you> ")
         asked.key(b"\x04")
         self.assertEqual(asked.exit_code(), 0)
 
@@ -384,8 +379,8 @@ class ConversationTests(ChatCase):
         terminal, conversation = self.new_chat(server)
         message = "say:" + "长" * 1500 + " final"  # 4.5 kB; a plain terminal line stops at 1024 bytes
         terminal.type(message)
-        terminal.expect("\n" + "长" * 1500 + "\n[turn 1: usage unavailable]\n"
-                        "[conversation (reported turns 0; unreported turns 1): usage unavailable]\nyou> ")
+        terminal.expect("\n" + "长" * 1500 + "\n[turn 1: cost unknown; usage unavailable]\n"
+                        "you> ")
         self.assertEqual(server.read(conversation)["messages"][0]["text"], message)
 
 
@@ -478,7 +473,7 @@ class FailureTests(ChatCase):
         shutil.rmtree(self.ws.stub_dir / "sessions")  # the runtime's own record of the session is gone
         self.assertEqual(server.read(conversation), read_before)
         second = self.reopen(server, conversation)
-        self.assertIn(f"{RESUMED_HEADER}you> say:alpha final\nalpha\n" + usage(1, summary=False) +
+        self.assertIn(f"{RESUMED_HEADER}you> say:alpha final\nalpha\n" + usage(1) +
                       "you> count say:beta final\nturns=1beta\n" + usage(2) + "you> ",
                       second.shown)
         self.assertEqual(len(self.ws.invocations()), 2)  # neither the restart nor the reopening launched anything

@@ -1,5 +1,5 @@
 """Disjoint token categories and decimal per-request pricing, then turn sums."""
-from decimal import Decimal, InvalidOperation, localcontext
+from decimal import Decimal, InvalidOperation
 
 COUNTS = ("input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens", "reasoning_tokens")
 
@@ -95,39 +95,11 @@ def _snapshot(data):
 
 
 def summarize(records):
-    """Last cumulative snapshot per turn and one honest conversation projection.
-
-    Returns {"turns": {int: snapshot | None}, "conversation":
-             {"reported_turns": int, "unreported_turns": int, "totals": snapshot | None}}.
-    Every recorded turn counts, independent of runtime, outcome or dismissal.
-    Optional counts are observed subtotals when incomplete; missing fields are
-    never invented zeros. Historical costs are added as saved, never repriced.
-    """
+    """Latest cumulative usage per turn; missing or partial bills stay unknown."""
     turns = {}
     for record in records:
         number = record["turn"]
         turns.setdefault(number, None)
         if record["type"] == "usage":
             turns[number] = _snapshot(record.get("data"))
-    reported = [snapshot for snapshot in turns.values() if snapshot is not None]
-    missing = len(turns) - len(reported)
-    totals = None
-    if reported:
-        totals = {}
-        for key in (*COUNTS, "requests"):
-            observed = [snapshot[key] for snapshot in reported if key in snapshot]
-            if observed:
-                totals[key] = sum(observed)
-        complete = missing == 0 and all(snapshot["complete"] for snapshot in reported)
-        cost = None
-        if complete and all(snapshot["cost_usd"] is not None for snapshot in reported):
-            costs = [Decimal(snapshot["cost_usd"]) for snapshot in reported]
-            # Preserve historical decimal precision, even beyond the ambient
-            # context; reasoning is already included in output and its price.
-            digits = max(value.adjusted() for value in costs) - min(value.as_tuple().exponent for value in costs) + 1
-            with localcontext() as context:
-                context.prec = max(context.prec, digits + len(str(len(costs))))
-                cost = str(sum(costs, Decimal(0)))
-        totals.update(complete=complete, cost_usd=cost)
-    return {"turns": turns, "conversation": {"reported_turns": len(reported),
-            "unreported_turns": missing, "totals": totals}}
+    return turns

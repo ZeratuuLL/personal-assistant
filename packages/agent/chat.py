@@ -65,29 +65,15 @@ def outcome_line(turn: int, status: str, reason: str | None = None) -> str:
     return f"[turn {turn}: {reason or status}]"
 
 
-def _usage_line(label: str, usage: dict | None, *, conversation: bool = False) -> str:
-    """Format saved server values only; never count, price or round in the client."""
+def _usage_line(label: str, usage: dict | None) -> str:
+    """Show saved per-turn costs without repricing or presenting partial bills."""
     if usage is None:
-        return f"[{label}: usage unavailable]"
-    status = "usage" if usage["complete"] else (
-        "observed usage subtotals; incomplete" if conversation else "observed usage; incomplete")
-    fields = [status]
-    for key, name in (("input_tokens", "uncached input"), ("cache_read_tokens", "cache read"),
-                      ("cache_write_tokens", "cache write"), ("output_tokens", "output"),
-                      ("requests", "requests")):
-        if key in usage:
-            fields.append(f"{name} {usage[key]}")
-    if "reasoning_tokens" in usage:
-        fields.append(f"reasoning {usage['reasoning_tokens']} (included in output)")
-    cost = usage.get("cost_usd")
-    fields.append(f"cost USD {cost}" if cost is not None else "cost unknown")
-    return f"[{label}: {'; '.join(fields)}]"
-
-
-def _conversation_usage(usage: dict) -> None:
-    label = (f"conversation (reported turns {usage['reported_turns']}; "
-             f"unreported turns {usage['unreported_turns']})")
-    print(_usage_line(label, usage["totals"], conversation=True))
+        return f"[{label}: cost unknown; usage unavailable]"
+    complete = usage.get("complete") is True
+    cost = usage.get("cost_usd") if complete else None
+    amount = f"cost USD {cost}" if cost is not None else "cost unknown"
+    return (f"[{label}: {amount}; requests {usage.get('requests', 'unknown')}; "
+            f"usage {'complete' if complete else 'incomplete'}]")
 
 
 class _Reply:
@@ -222,8 +208,6 @@ def _turn(client: httpx.Client, conversation_id: str, text: str) -> bool:
                                   outcome_line(data["turn"], FINALS[name], data.get("reason")))
                         if "usage" in data:
                             print(_usage_line("turn " + str(data["turn"]), data["usage"]))
-                        if "conversation_usage" in data:
-                            _conversation_usage(data["conversation_usage"])
                         return True
             except KeyboardInterrupt:
                 activity.clear()
@@ -245,8 +229,6 @@ def _chat(client: httpx.Client, args) -> int:
     conversation = _body(client.get(f"/v1/conversations/{conversation_id}"))
     print("New chat started." if args.resume is None else "Chat resumed.")
     _show_saved(conversation["messages"], conversation.get("turns", ()))
-    if args.resume is not None and "usage" in conversation:
-        _conversation_usage(conversation["usage"])
     code = 0
     try:
         while True:

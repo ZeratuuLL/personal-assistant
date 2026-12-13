@@ -485,7 +485,7 @@ class ReadTests(WebCase):
         conversation = server.create("stub-one", "model-a", "low")
         empty = server.read(conversation)
         self.assertEqual(set(empty), {"id", "runtime", "model", "effort", "created_at", "next_actor", "messages",
-                                      "turns", "usage"})
+                                      "turns"})
         self.assertEqual((empty["messages"], empty["turns"], empty["next_actor"]), ([], [], "user"))
 
         server.turn(conversation, "say:one final")

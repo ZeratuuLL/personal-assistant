@@ -341,7 +341,7 @@ class Turns:
         turn.done.set()
         if status != "interrupted":
             fields = {key: end[key] for key in ("seq", "turn", "next_actor", "error_code", "reason") if key in end}
-            fields.update(usage=usage["turns"].get(turn.number), conversation_usage=usage["conversation"])
+            fields.update(usage=usage.get(turn.number))
             turn.events.put((f"turn_{status}", fields))
         turn.events.put(None)
 
