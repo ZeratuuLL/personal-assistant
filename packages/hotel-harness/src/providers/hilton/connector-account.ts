@@ -399,9 +399,7 @@ export class HiltonAccountDriver implements AccountDriver {
                     // A search page that only showed anonymous or absent session metadata gave no sign-in
                     // answer: once per proof, the same tab moves to the account page, whose existing
                     // home/login classifier decides (and only it can find a signed-out session).
-                    if (this.homeFallback === 'requested') {
-                        this.homeFallback = 'used';
-                        this.searchRouteProof = false;
+                    if (this.takeHomeFallback()) {
                         this.note(trace => trace.enter('tab-navigate')); this.loginIntent = false;
                         await tabNavigate(op, this.tab!, 'hilton.home', hiltonHomeURL);
                         continue;
@@ -641,6 +639,14 @@ export class HiltonAccountDriver implements AccountDriver {
      * outcome. Observed stops (refusal, identity contradiction, network, cleanup and terminal
      * failures) enter the ledger with their existing precedence; signed-out or anonymous evidence
      * there is ignored and never a signed-out result, so it never makes recovery eligible. */
+    /** Takes a requested account-page fallback (the current value, set during the inspection):
+     * marks it used and ends the search-route proof. False when none was requested. */
+    private takeHomeFallback(): boolean {
+        if (this.homeFallback !== 'requested') return false;
+        this.homeFallback = 'used';
+        this.searchRouteProof = false;
+        return true;
+    }
     /** Search-route evidence that answers nothing about the sign-in, on a proof that created or
      * navigated to the search page and has not yet used its account-page fallback: an anonymous
      * visitor's metadata (app or tempLogin token, non-corporate, not legacy) that the classifier
