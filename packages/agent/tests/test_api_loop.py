@@ -110,27 +110,22 @@ class APITests(unittest.TestCase):
                 self.assertEqual(sent.count('"opaque"'), 1)
                 self.assertIn(CLOCK["text"].strip(), sent.replace('\\n', ''))
                 registry.begin.assert_not_called()
-                for fault in ("credential_binding", "model", "protocol", "provider", "call", "clock", "saved_clock", "output"):
-                    with self.subTest(provider=cls.provider, version=state["version"], fault=fault):
-                        bad = copy.deepcopy(req)
-                        if fault in ("credential_binding", "model", "protocol"):
-                            bad.continuation["target"][fault] = "changed"
-                        elif fault == "provider":
-                            bad.continuation["provider"] = "changed"
-                        elif fault == "call":
-                            call = next(row for row in bad.history if row["type"] == "tool_call")
-                            call["arguments"]["name"] = True
-                        elif fault == "clock":
-                            bad.context_updates[0]["text"] = "changed"
-                        elif fault == "saved_clock":
-                            if state["version"] == 3:
-                                bad.continuation["updates"][0]["item"]["content"] = "changed"
-                            else:
-                                bad.continuation["context_updates"][0]["text"] = "changed"
-                        else:
-                            bad.continuation["responses"][0]["output"] = []
+                changes = [(('continuation', 'target', key), 'changed')
+                           for key in ('credential_binding', 'model', 'protocol')]
+                changes += [(('continuation', 'provider'), 'changed'), (('history', 1, 'arguments', 'name'), True),
+                            (('context_updates', 0, 'text'), 'changed'),
+                            (('continuation', 'updates', 0, 'item', 'content') if state['version'] == 3 else
+                             ('continuation', 'context_updates', 0, 'text'), 'changed'),
+                            (('continuation', 'responses', 0, 'output'), [])]
+                for path, value in changes:
+                    with self.subTest(provider=cls.provider, version=state['version'], path=path):
+                        data = copy.deepcopy(vars(req))
+                        parent = data
+                        for key in path[:-1]:
+                            parent = parent[key]
+                        parent[path[-1]] = value
                         refused = runtime_for(cls)
-                        self.assertFalse(run(refused, bad)[0].ok)
+                        self.assertFalse(run(refused, SimpleNamespace(**data))[0].ok)
                         self.assertEqual(refused.transport.requests, [])
 
     def test_stopped_complete_output_reconciles_streamed_text_without_replay(self):
@@ -152,23 +147,20 @@ class APITests(unittest.TestCase):
                     for observed in (fragments, [paragraphs[0][:6]], ["".join(paragraphs)[:18], "".join(paragraphs)[18:]], ["contradictory"]):
                         rows = [{"turn": 1, "type": "user", "text": "question"}]
                         rows += [{"turn": 1, "type": "assistant_fragment", "text": text} for text in observed]
+                        # A separate interrupted turn shares a prefix but has no complete response.
                         rows += [{"turn": 1, "type": "end", "status": "cancelled"},
-                                 {"turn": 2, "type": "user", "text": "next"}]
+                                 {"turn": 2, "type": "user", "text": "separate"},
+                                 {"turn": 2, "type": "assistant_fragment", "text": paragraphs[0][:6] + " unrelated"},
+                                 {"turn": 2, "type": "end", "status": "interrupted"},
+                                 {"turn": 3, "type": "user", "text": "next"}]
                         before = copy.deepcopy(rows)
                         resumed = runtime_for(cls, reply(cls.provider, ["next answer"]), registry=registry)
                         req = request(resumed, public_history(rows), saved)
-                        req.context_updates = [CLOCK, {"turn": 2, "text": "second clock"}]
+                        req.context_updates = [CLOCK, {"turn": 2, "text": "second clock"}, {"turn": 3, "text": "third clock"}]
                         if observed == ["contradictory"]:
                             self.assertFalse(run(resumed, req)[0].ok)
                             self.assertEqual(resumed.transport.requests, [])
                             continue
-                        # A separate interrupted turn has no complete response:
-                        # its observation must remain, even when it shares a prefix.
-                        req.history[-1:] = [{"turn": 2, "type": "user", "text": "separate"},
-                                           {"turn": 2, "type": "assistant", "text": paragraphs[0][:6] + " unrelated"},
-                                           {"turn": 2, "type": "turn_end", "status": "interrupted"},
-                                           {"turn": 3, "type": "user", "text": "next"}]
-                        req.context_updates.append({"turn": 3, "text": "third clock"})
                         ending, continued = run(resumed, req)
                         self.assertTrue(ending.ok)
                         self.assertEqual(next(e.data["responses"] for e in continued if isinstance(e, Continuation)), saved["responses"])
