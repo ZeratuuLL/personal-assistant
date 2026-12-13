@@ -115,9 +115,8 @@ The conversation shows a settings label on its first turn and when model or
 effort changes, rather than repeating it on consecutive turns with the same
 settings. Every turn's original settings are still saved.
 
-The backend also accepts a runtime change for the next turn through the
-[settings API](#per-turn-settings-api). Browser controls are unchanged by this
-backend work; they do not add a backend-switching control to an existing chat.
+The backend and model family stay fixed. Supported model/effort changes use the
+[settings API](#per-turn-settings-api); another backend or family needs a new chat.
 
 Assistant replies display Markdown formatting and tappable links as they stream
 and when you reopen a saved chat. Saved transcripts retain the original reply
@@ -179,11 +178,9 @@ Substitute a model your own CLI supports if these names are not available to you
   that model's levels, and the server checks the pair before accepting a new chat
   or settings change.
 
-Use `bin/agent chat` and its catalog prompts to choose an API runtime, model and
-effort. You can change model and effort between turns in the browser UI, and
-runtime/model/effort through the settings API. A terminal continuation uses the
-session's current settings;
-the terminal does not offer settings changes with `--resume`.
+Use `bin/agent chat` and its catalog prompts to choose a runtime/model/effort.
+Between turns, browser or HTTP settings can change model/effort within the known
+family. Terminal `--resume` uses saved settings and rejects all three selection flags.
 
 The chat opens with `New chat started.` and a `you> ` prompt. Type a message and
 press Return. In an interactive terminal, a temporary `Agent is working...` cue
@@ -196,18 +193,14 @@ saved chat ID when you need it.
 
 ### Per-turn settings API
 
-Send `POST /v1/conversations/{id}/settings` with a JSON body containing `model`
-and `effort`, and optionally `runtime`. Use a canonical runtime ID from the list
-above and a model/effort pair listed for that runtime; `backend` is not an alias.
-Omitting `runtime` keeps the current runtime. A successful change applies to the
-next turn; earlier turns retain their own settings and conversation history.
-
-A settings change does not prove history compatibility. See
-[native runtime boundaries](#native-runtime-boundaries) for continuation limits.
-
-Settings cannot change while a turn is running. Invalid or busy requests save
-nothing. The `/turns` request remains a message submission and rejects settings
-fields; configure a change before submitting the next turn.
+Send `POST /v1/conversations/{id}/settings` with `model` and `effort` from the
+runtime's catalog. Any `runtime` field is refused. Changes apply to the next
+turn without rewriting history; busy/invalid requests save nothing. A different
+model requires the same known family; `family` may be null. Unknown transitions
+refuse, and legacy unchanged-model resume does not invent historical family data.
+Creation resolves canonical aliases; known-family native launches pin that
+identity on fresh and resumed turns rather than using a vendor default.
+Current API catalogs each contain one model ID. `/turns` rejects settings fields.
 
 ### Runtime task integration (developers)
 
@@ -218,24 +211,22 @@ The [domain API](../domain_api/README.md) owns validation, dispatch and
 complete history, typed outcomes and compatible private state; limits fail
 without truncation or replay.
 
-Usage includes token categories, attempted `requests` and `complete`.
-Unknown native counts are absent, not zero; `cost_usd` is a decimal estimate or
-null when usage/pricing is incomplete. API subtotals are not a mixed chat's bill.
-Conversation GET exposes `turns[].usage` and aggregate `usage`; final events expose
-`usage` and `conversation_usage`. Use the last cumulative snapshot per turn,
-never sum intermediate snapshots or put accounting into model history.
+Per-turn cost is reported in final-event `usage` and saved `turns[].usage`.
+Use the latest durable snapshot, with token categories, attempted `requests` and
+`complete`. Whole-turn `cost_usd` is known only when every attempt is complete and
+priced; otherwise it is null, never zero. Native usage stays unknown. Reopening
+uses stored costs without repricing. The terminal shows cost/request/completeness;
+there is no conversation rollup. Accounting never becomes model history.
 
 #### Native runtime boundaries
 
 Ordinary vendor CLIs receive app policy/model/effort and a private MCP connection
 with all public tools. Generic coding tools are disabled and ambient API-key
 variables removed for app invocations; standalone preferences remain untouched.
-The app saves visible text/status and a session ID/cursor, not full native tool
-history or delivery acknowledgements. Same-native resume uses that ID; it does
-not require exhaustive app observations and never silently resets or replays.
-Completed per-turn handoffs supply applicable history as inert records through
-CLI input. Incomplete/ambiguous foreign history or incompatible API state refuses
-with `session_unavailable`; a missing vendor session is not replaced.
+The app saves visible text/status and one session ID, not full native tool history
+or delivery acknowledgements. Resume sends only the current question using that
+ID; no history import, backend handoff, silent reset or replay occurs.
+A missing vendor session reports `session_unavailable` rather than being replaced.
 
 Missing executables report `runtime_not_installed`; recognized login/model
 refusals report `runtime_not_logged_in`/`model_or_effort_rejected`. Other launch,
@@ -263,8 +254,7 @@ The server saves each conversation under its storage folder, shown in the
   server.lock
   conversations/
     chat-id/       one folder per chat, named by its id
-      meta.json    current runtime/model/effort, per-backend native state/cursors,
-                   and dismissed turns
+      meta.json    fixed runtime/family, current model/effort, native SID, dismissed turns
       turns.jsonl  visible messages/status/settings; owned API calls/results/usage
   turns/           private per-turn launch configuration
 ```
@@ -272,8 +262,7 @@ The server saves each conversation under its storage folder, shown in the
 Only completed turns save a reply. Failed/cancelled turns retain the message and
 status; native partial text may be kept locally. Owned API records also retain
 full skill results and typed outcomes. Missing replies never authorize replay.
-Native full history stays with the vendor; legacy records are not automatically
-eligible for foreign handoff.
+Native full history stays with the vendor; chats never import another backend's history.
 
 The folder and files are readable only by you. Chat text is stored there in plain
 form, so treat it as private. The app stores its own transcripts locally and adds
@@ -328,10 +317,9 @@ Saved chats are read from the storage folder when needed, so they survive the
 restart. A turn that was still running when the server stopped is closed as
 `turn interrupted` and is not run again.
 
-A reopened chat keeps its current runtime, model and effort. Giving
-`--runtime`, `--model` or `--effort` with terminal `--resume` is an error. To change
-model or effort, open the session in the browser first; use the settings API to
-change the backend.
+A reopened chat keeps its backend/family and saved settings. Terminal `--resume`
+rejects `--runtime`, `--model` and `--effort`; use the settings API for supported
+within-family changes before continuing.
 
 ## Private access through Tailscale
 

@@ -25,7 +25,7 @@ consent for the current runtime; [Maps setup](route-planning.md#setup) owns that
 Agent API keys use separate secure-store records; see
 [enrollment](../packages/agent/README.md#api-key-enrollment). Native credentials
 and full session/tool history remain vendor-owned. The app privately stores
-native visible text/status/SID/cursors and owned API typed history/continuation;
+native visible text/status/SID and owned API typed history/continuation;
 see [storage](../packages/agent/README.md#where-the-transcript-is-saved).
 No keys or authenticated profiles are copied into worktrees or between devices.
 
