@@ -182,6 +182,12 @@ Never silently rewrite or choose between conflicting connections.
 Each provider owns its session proof. Saved sessions are tried first, one saved
 credential attempt second, and bounded human interaction third on every live call.
 
+When a fully loaded Hilton account page lacks the expected SDK and configuration,
+the harness can check member identity once per proof in a separate, operation-owned
+Hilton search tab without stay details. Only a verified member identity counts.
+An inconclusive check cannot trigger a password attempt. Sign-in prompts,
+challenges and refusals take precedence. Points still come from the account header.
+
 ## Owner credential setup
 
 Only the device owner runs these setup commands; agents do not run them.
