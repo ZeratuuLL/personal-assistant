@@ -1,4 +1,4 @@
-"""App-ledger handoffs through the configured CLI and the real invocation channel."""
+"""Visible handoffs and process lifetime through the ordinary CLI path."""
 import json
 import os
 import socket
@@ -7,11 +7,11 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from kit import REPO, Workspace
-from packages.agent import runtimes
+from kit import REPO, Workspace, wait_until
+from packages.agent import procs, runtimes
 from packages.agent.context import owned_clocks, public_history
 from packages.agent.runner import EventSink, Turns, _Turn
-from packages.agent.runtimes.base import AssistantMessage, Final, Text
+from packages.agent.runtimes.base import AssistantMessage, Final, Text, ToolCall, ToolResult
 from packages.agent.store import Store
 
 
@@ -22,13 +22,12 @@ class HandoffTests(unittest.TestCase):
         stored = ws.stub_dir / "input.jsonl"
         child = ws.bin / "codex"
         child.write_text(f'#!{sys.executable}\n' + '''import json, os, signal, sys, time
-from packages.domain_api.invocation_channel import Client
+assert not any(key.startswith('PA_INVOCATION_') for key in os.environ)
 prompt = sys.stdin.read()
 with open(os.environ['FIXTURE_INPUT'], 'a') as log:
     log.write(json.dumps([prompt, sys.argv[-3:]]) + '\\n')
 if prompt == 'first question':
     assert 'resume' not in sys.argv
-    assert Client.from_environment().begin('expand_skill_details', {'name': 'weather'}, 'actual-loader').wait()
 else:
     assert sys.argv[-3:] == ['resume', 'saved-thread', '-']
 for row in ({'type': 'thread.started', 'thread_id': 'saved-thread'},
@@ -55,6 +54,8 @@ if prompt == 'first question':
 
             def run(self, request, callbacks, cancel):
                 requests.append(request)
+                callbacks.event(ToolCall("api-call", "weather", {"hour": 16}))
+                callbacks.event(ToolResult("api-call", {"temperature": 70.5}))
                 for message in ("first API part", "second API part"):
                     callbacks.event(Text(message))
                     callbacks.event(AssistantMessage(message))
@@ -91,11 +92,96 @@ if prompt == 'first question':
                          "current_user": {"turn": 3, "type": "user", "text": "return to native"}})
         self.assertEqual([r["text"] for r in public if r["turn"] == 2 and r["type"] == "assistant"],
                          ["first API part", "second API part"])
-        self.assertEqual([r["name"] for r in public if r["type"] == "tool_call"], ["expand_skill_details"])
+        self.assertEqual([(r["turn"], r["name"]) for r in public if r["type"] == "tool_call"], [(2, "weather")])
         self.assertEqual(requests[0].history[:-1], public_history(original))
         self.assertEqual(requests[0].context_updates, owned_clocks(saved[:len(original) + 2], {}))
         self.assertEqual(saved[:len(original)], original)
         self.assertEqual(store.meta(conversation)["native"], {"thread_id": "saved-thread"})
+
+    def test_native_stop_gives_ordinary_mcp_time_to_end_its_separate_task_group(self):
+        ws = Workspace()
+        self.addCleanup(ws.remove)
+        marker = ws.stub_dir / "utility-pid"
+        utility = ws.bin / "fixture-utility"
+        utility.write_text(f'#!{sys.executable}\n' + '''import os, signal, time
+from pathlib import Path
+signal.signal(signal.SIGINT, signal.SIG_IGN)
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+signal.alarm(10)
+Path(os.environ['FIXTURE_UTILITY']).write_text(str(os.getpid()))
+time.sleep(10)
+''')
+        utility.chmod(0o700)
+        mcp_fixture = ws.stub_dir / "fixture_mcp_server.py"
+        mcp_fixture.write_text('''import os
+from pathlib import Path
+from packages.domain_api import execute, mcp_server
+
+class Registry(mcp_server.invoke.Registry):
+    def refusal(self, name, arguments):
+        assert name == 'weather' and arguments == {}
+
+    def begin(self, name, arguments, sink, call_id):
+        return execute.start(['bin/fixture-utility'], None, sink, call_id=call_id,
+                             root=Path(os.environ['FIXTURE_UTILITY']).parents[1], terminate_after=0, kill_after=.25)
+
+mcp_server.invoke.Registry = Registry
+raise SystemExit(mcp_server.main([]))
+''')
+        cli = ws.bin / "codex"
+        cli.write_text(f'#!{sys.executable}\n' + '''import json, os, subprocess, sys, time
+prompt = sys.stdin.read()
+if prompt == 'follow up after stop':
+    assert sys.argv[-3:] == ['resume', 'stop-thread', '-']
+    print(json.dumps({'type': 'thread.started', 'thread_id': 'stop-thread'}))
+    print(json.dumps({'type': 'turn.completed'}))
+    sys.exit(0)
+assert prompt == 'start fixture task'
+assert not any(key.startswith('PA_INVOCATION_') for key in os.environ)
+server = subprocess.Popen([sys.executable, os.environ['FIXTURE_MCP']], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, text=True)
+for msg in (
+    {'id': 1, 'method': 'initialize', 'params': {'protocolVersion': '2024-11-05', 'capabilities': {},
+                                               'clientInfo': {'name': 'fixture', 'version': '1'}}},
+    {'method': 'notifications/initialized'},
+    {'id': 2, 'method': 'tools/call', 'params': {'name': 'weather', 'arguments': {}}},
+):
+    server.stdin.write(json.dumps({'jsonrpc': '2.0', **msg}) + '\\n')
+    server.stdin.flush()
+    if msg.get('id') == 1:
+        assert 'result' in json.loads(server.stdout.readline())
+print(json.dumps({'type': 'thread.started', 'thread_id': 'stop-thread'}), flush=True)
+print(json.dumps({'type': 'item.completed', 'item': {'type': 'agent_message', 'text': 'visible partial'}}), flush=True)
+reply = json.loads(server.stdout.readline())
+assert not reply.get('error') and not reply['result'].get('isError'), reply
+time.sleep(10)
+''')
+        cli.chmod(0o700)
+        store = Store(ws.home)
+        conversation = store.create("codex-local", "fixture", "high")["id"]
+        turns = Turns(store, str(REPO), runtimes.get)
+        self.addCleanup(turns.shutdown)
+        with (patch.dict(os.environ, {"PATH": str(ws.bin) + os.pathsep + os.environ["PATH"],
+                                     "PYTHONPATH": str(REPO), "FIXTURE_MCP": str(mcp_fixture),
+                                     "FIXTURE_UTILITY": str(marker)}), patch.object(procs, "TERM_WAIT_SECONDS", .08)):
+            stream = turns.start(conversation, "start fixture task")
+            pid = int(wait_until(lambda: marker.exists() and marker.read_text(), "the task's identity", timeout=5))
+            identity = procs.identity(pid)
+            self.assertEqual(identity["pgid"], pid)
+            self.addCleanup(procs.terminate_owned, identity)
+            wait_until(lambda: any(row["type"] == "assistant_fragment" for row in store.records(conversation)),
+                       "visible partial reply", timeout=3)
+            self.assertTrue(turns.cancel(conversation))
+            followup = turns.start(conversation, "follow up after stop")
+            self.assertEqual(list(iter(lambda: followup.get(timeout=3), None))[-1][0], "turn_completed")
+        self.assertFalse(procs.owned(identity))
+        self.assertEqual(list(iter(lambda: stream.get(timeout=3), None))[-1][0], "turn_cancelled")
+        records = store.records(conversation)
+        self.assertNotIn("reply", next(row for row in records if row["type"] == "end"))
+        self.assertIn({"turn": 1, "type": "assistant", "text": "visible partial\n\n"}, public_history(records))
+        self.assertFalse(any(row["type"] in ("tool_call", "tool_result") for row in records))
+
+
 class EventSinkHandshakeTests(unittest.TestCase):
     def test_invalid_hello_closes_without_dispatch_and_valid_hello_still_delivers(self):
         class ManualAcceptSink(EventSink):

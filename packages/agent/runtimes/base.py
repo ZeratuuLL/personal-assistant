@@ -7,7 +7,6 @@ reply text; only an explicit ``Final`` from ``parse`` can complete a turn.
 """
 from dataclasses import dataclass, field
 from pathlib import Path
-import json
 import threading
 from collections.abc import Callable
 from typing import Protocol
@@ -33,35 +32,8 @@ class Native:
 @dataclass(frozen=True, repr=False)
 class NativeCLIInput:
     """Logical input the CLI adapter encodes in its supported input format."""
-    message_id: str
     text: str
     history_instruction: str = ""
-
-
-@dataclass(frozen=True, repr=False)
-class NativeInputReceipt:
-    """The CLI's echo of the submitted top-level user message."""
-    message_id: str
-    session_id: str
-    text: str
-
-
-@dataclass(frozen=True, repr=False)
-class NativeObservation:
-    """One full top-level host frame, without transport or private reasoning."""
-    session_id: str
-    message_id: str
-    kind: str
-    blocks: tuple[dict, ...]
-
-
-@dataclass(frozen=True, repr=False)
-class NativeObservationGap:
-    """One top-level host output frame lacking at least one source identifier."""
-    session_id: str | None
-    message_id: str | None
-    kind: str
-    blocks: tuple[dict, ...]
 
 
 @dataclass(frozen=True)
@@ -69,23 +41,6 @@ class Final:
     """The runtime's own end-of-turn indication. Exactly one per turn is expected."""
     ok: bool
     error_code: str | None = None
-
-
-@dataclass(frozen=True, init=False, repr=False)
-class InvocationServices:
-    """Child-only configuration for the app's scoped tool connection."""
-    _invocation_env: bytes = field(repr=False)
-
-    def __init__(self, *, invocation_env: dict[str, str]):
-        allowed = {"PA_INVOCATION_ADDRESS", "PA_INVOCATION_TOKEN", "PA_INVOCATION_SCOPE"}
-        if set(invocation_env) != allowed or any(not isinstance(v, str) or not v
-                                                for v in invocation_env.values()):
-            raise ValueError("invalid native invocation configuration")
-        object.__setattr__(self, "_invocation_env", json.dumps(invocation_env).encode("utf-8"))
-
-    @property
-    def invocation_env(self) -> dict[str, str]:
-        return json.loads(self._invocation_env)
 
 
 @dataclass(frozen=True)
@@ -97,9 +52,6 @@ class TurnContext:
     private_dir: Path
     sink_address: str
     sink_token: str
-    # Prior public history beyond proven coverage; current user input is separate.
-    history: list[dict] = field(default_factory=list)
-    native_services: InvocationServices | None = field(default=None, repr=False)
     # Trusted app clock for this launch, separate from the user input.
     context_update: str = ""
     native_input: NativeCLIInput | None = field(default=None, repr=False)
@@ -199,9 +151,7 @@ class Runtime(Protocol):
         one and never starts a fresh session for an existing conversation.
         """
 
-    def parse(
-        self, line: str,
-    ) -> list[Text | Native | NativeInputReceipt | NativeObservation | NativeObservationGap | Final]:
+    def parse(self, line: str) -> list[Text | Native | Final]:
         """Meaning of one stdout line, without its newline."""
 
     def exit_error(self, exit_code: int, stderr: str) -> str:

@@ -16,11 +16,10 @@ from subprocess import TimeoutExpired
 
 from . import assistant_mode, cli_history, procs
 from .api.usage import summarize
-from .context import (NativeHistoryUnavailable, grouped_turns, invocation_identity_origin,
+from .context import (NativeHistoryUnavailable, grouped_turns,
                       owned_clocks, public_history, require_transfer)
 from .runtimes.base import (RUNTIME_ERROR_CODES, AssistantMessage, Cancellation, Continuation, Final,
-                            InvocationServices, Launch, ManagedCallbacks, ManagedRequest, Native,
-                            NativeInputReceipt, NativeObservation, NativeObservationGap, Text, ToolCall, ToolResult,
+                            Launch, ManagedCallbacks, ManagedRequest, Native, Text, ToolCall, ToolResult,
                             TurnContext, Usage)
 from .store import Store, open_turn
 
@@ -65,9 +64,7 @@ class _Turn:
         self.meta = {}
         self.native = {}
         self.ordinary = False
-        self.invocation_server = None
         self.launch_acknowledged = False
-        self.launch_id = secrets.token_hex(16)
         self.reply = []
         self.done = threading.Event()
         self.token = None
@@ -76,7 +73,6 @@ class _Turn:
         self.calls_guard = threading.Lock()
         self.import_after = None
         self.input_finished = False
-        self.output_gap = False
 
     def tool_event(self, event: dict) -> None:
         """Put one task-tool event on the stream: a call's start, its readiness sentence or its result."""
@@ -102,60 +98,6 @@ class _Turn:
             self.calls = None
 
 
-class _InvocationLedger:
-    """One fsynced record binds execution deduplication and its public fact.
-
-    Private invocation identity is a sibling of the public envelope, excluded by
-    public_entry. Never acknowledge a separate private begin before its call fact.
-    """
-
-    def __init__(self, store: Store, turn: _Turn, scope):
-        self.store, self.turn, self.scope = store, turn, scope
-
-    def lookup(self, execution_id):
-        with self.turn.guard:
-            return self._lookup(execution_id)
-
-    def _lookup(self, execution_id):
-        return next((record["invocation"] for record in reversed(self.store.records(self.turn.conversation_id))
-                     if record.get("invocation", {}).get("execution_id") == execution_id), None)
-
-    def commit(self, record):
-        turn = self.turn
-        with turn.guard:
-            if turn.settled or (turn.driver_done and record["phase"] != "result"):
-                raise RuntimeError("invocation owner ended")
-            origin = invocation_identity_origin(record)
-            if origin is None:
-                raise ValueError("invalid invocation identity origin")
-            prior = self._lookup(record["execution_id"])
-            if prior == record:
-                return
-            call_id = record["binding"]["host_call_id"]
-            if record["binding"] != {**self.scope, "host_call_id": call_id}:
-                raise ValueError("invocation binding mismatch")
-            if record["phase"] == "begin":
-                if (turn.stop or prior is not None or call_id in turn.pending
-                        or not turn.launch_acknowledged):
-                    raise RuntimeError("invocation begin refused")
-                fields = {"call_id": call_id, "name": record["name"], "arguments": record["arguments"]}
-                kind = "tool_call"
-            elif record["phase"] == "result":
-                if prior is None or prior["phase"] != "begin":
-                    raise RuntimeError("invocation result refused")
-                if invocation_identity_origin(prior) != origin:
-                    raise ValueError("invocation identity origin changed")
-                fields = {"call_id": call_id, "result": record["result"], "outcome": record["outcome"]}
-                kind = "tool_result"
-            else:
-                raise ValueError("invalid invocation phase")
-            self.store.append(turn.conversation_id, turn.number, kind, **fields, invocation=record)
-            if kind == "tool_call":
-                turn.pending.add(call_id)
-            else:
-                turn.pending.discard(call_id)
-
-
 class EventSink:
     """The loopback listener for task-tool events; see the module text."""
 
@@ -174,35 +116,22 @@ class EventSink:
         self._turns[token] = turn
         return token
 
-    def drain(self, token: str, stopped, *, certify=False) -> bool:
-        """Confirm a sent marker was read and this turn's connections are drained.
-
-        Once the marker is read, every earlier connection has been accepted and
-        counted. A bridge uses the bounded wait even if Stop has been received.
-        """
+    def drain(self, token: str, stopped) -> None:
+        """Drain best-effort progress before settling the turn."""
         deadline, mark = time.monotonic() + DRAIN_SECONDS, secrets.token_hex(8)
         with self._changed:
             self._marks[mark] = False
-        sent = False
         try:
-            with socket.create_connection(self._server.getsockname(), max(0.0, deadline - time.monotonic())) as marker:
-                marker.settimeout(max(0.0, deadline - time.monotonic()))
+            with socket.create_connection(self._server.getsockname(), DRAIN_SECONDS) as marker:
                 marker.sendall((json.dumps({"mark": mark}) + "\n").encode("utf-8"))
-                sent = True
         except OSError:
-            pass  # Without a marker, wait for counted connections but cannot certify.
-
-        def drained():
-            return (not sent or self._marks[mark]) and not any(
-                owner in (None, token) for owner in self._open.values())
-
+            with self._changed:
+                self._marks[mark] = True
         with self._changed:
-            self._changed.wait_for(lambda: (not certify and stopped()) or drained(),
-                                   max(0.0, deadline - time.monotonic()))
-            confirmed = sent and (certify or not stopped()) and drained()
+            self._changed.wait_for(lambda: stopped() or (self._marks[mark] and not any(
+                owner in (None, token) for owner in self._open.values())), max(0.0, deadline - time.monotonic()))
             del self._marks[mark]
         self._turns.pop(token, None)
-        return confirmed
 
     def wake(self) -> None:
         with self._changed:
@@ -377,11 +306,8 @@ class Turns:
                 drained = False
         for child in turn.children:
             procs.terminate_owned(child)
-        if turn.invocation_server is not None:
-            drained = turn.invocation_server.close(timeout=DRAIN_SECONDS) and drained
         if turn.token is not None:
-            sink_drained = self.sink.drain(turn.token, lambda: turn.stop is not None, certify=turn.ordinary)
-            drained = drained and (sink_drained or not turn.ordinary)
+            self.sink.drain(turn.token, lambda: turn.stop is not None)
         for path in turn.files:
             try:
                 Path(path).unlink(missing_ok=True)
@@ -394,10 +320,10 @@ class Turns:
                 status, error_code = "failed", "session_unavailable"
             turn.settled = True
             records = self.store.records(turn.conversation_id)
-            complete = drained and not turn.pending and not turn.output_gap
+            complete = drained and not turn.pending
             for call_id in sorted(turn.pending):
                 self.store.append(turn.conversation_id, turn.number, "tool_result",
-                                  **_uncertain_fields(records, turn.number, call_id))
+                                  call_id=call_id, result=None, outcome="uncertain")
             ending = _ending(status, error_code, "".join(turn.reply))
             if status == "completed" and turn.managed:
                 ending["reply"] = "".join(r["text"] for r in records if r["turn"] == turn.number
@@ -435,25 +361,24 @@ class Turns:
             return "failed", "runtime_not_installed"
         turn.native = dict(meta.get("native", {}))
         turn.ordinary = name in cli_history.SESSION_KEYS
-        supplied, invocation_env = None, {}
+        supplied = None
         turn.token = self.sink.open(turn)
         if turn.ordinary:
             clocks = {update["turn"] for update in owned_clocks(records, meta.get("continuations", {}))}
             supplied, turn.import_after = cli_history.native_input(records, name, meta.get("original_runtime", name),
                                                                    turn.native, clocks)
-            invocation_env = self._open_invocations(turn)
         context = TurnContext(turn.conversation_id, turn.number, Path(self.cwd), self.store.root / "turns",
-                              self.sink.address, turn.token, context_update=clock, native_input=supplied,
-                              native_services=InvocationServices(invocation_env=invocation_env) if turn.ordinary else None)
+                              self.sink.address, turn.token, context_update=clock, native_input=supplied)
         launch_with = (runtime.launch(meta["model"], meta["effort"], dict(turn.native), context)
                        if hasattr(runtime, "launch") else Launch(runtime.argv(meta["model"], meta["effort"], turn.native)))
         turn.files = launch_with.files
         argv = [executable, *launch_with.argv]
         stdin = text if launch_with.stdin is None else launch_with.stdin
-        if supplied and turn.import_after is not None and launch_with.stdin is None:
+        if turn.import_after is not None and launch_with.stdin != supplied.text:
             raise NativeHistoryUnavailable()
-        env = procs.clean_env({**os.environ, **launch_with.env, **invocation_env,
-                               SINK_ENV: self.sink.address, TOKEN_ENV: turn.token})
+        env = procs.clean_env({**os.environ, **launch_with.env, SINK_ENV: self.sink.address, TOKEN_ENV: turn.token})
+        for key in ("PA_INVOCATION_ADDRESS", "PA_INVOCATION_TOKEN", "PA_INVOCATION_SCOPE"):
+            env.pop(key, None)
         with turn.guard:
             if turn.stop:
                 return turn.stop, None
@@ -465,22 +390,20 @@ class Turns:
                 raise RuntimeError("native child identity unavailable")
             if child:
                 launch["child"] = child
-            self.store.append(turn.conversation_id, turn.number, "launch", **launch, argv=argv,
-                              launch_id=turn.launch_id, clock=clock)
+            self.store.append(turn.conversation_id, turn.number, "launch", **launch, argv=argv, clock=clock)
             turn.launch_acknowledged = True
-        return self._drive_ordinary_cli(turn, proc, runtime, context, stdin)
+        return self._read_cli(turn, proc, runtime, stdin)
 
-    def _drive_ordinary_cli(self, turn, proc, runtime, context, text):
-        # The reader alone reaps the leader, after signalling its still-pinned group.
+    def _read_cli(self, turn, proc, runtime, text):
+        # Keep the process-group leader unreaped until owned pipes have drained.
         pipes = _OrdinaryCLIPipes(proc, text)
-        finals, messages = [], set()
-        receipt = None
-        thread_seen = False
+        finals = []
+        session_seen = False
         error = None
 
-        def pump(timeout):
-            nonlocal error, receipt, thread_seen
-            for line in pipes.poll(timeout):
+        def pump(wait):
+            nonlocal error, session_seen
+            for line in pipes.poll(wait):
                 if error is not None:
                     continue
                 try:
@@ -488,83 +411,51 @@ class Turns:
                         if isinstance(item, Final):
                             finals.append(item)
                         elif isinstance(item, Native):
-                            if turn.ordinary and not cli_history.session_id_valid(item.data, turn.meta["runtime"]):
-                                raise NativeHistoryUnavailable()
-                            if any(key in turn.native and turn.native[key] != value for key, value in item.data.items()):
+                            if (turn.ordinary and not cli_history.session_id_valid(item.data, turn.meta["runtime"])
+                                    or any(k in turn.native and turn.native[k] != v for k, v in item.data.items())):
                                 raise NativeHistoryUnavailable()
                             turn.native.update(item.data)
                             self.store.set_native(turn.conversation_id, turn.native)
-                            thread_seen |= bool(item.data.get("thread_id"))
-                        elif isinstance(item, NativeInputReceipt):
-                            planned = context.native_input
-                            if (receipt is not None or planned is None or item.text != planned.text
-                                    or item.message_id != planned.message_id):
-                                raise NativeHistoryUnavailable()
-                            receipt = item
-                        elif isinstance(item, (NativeObservation, NativeObservationGap)):
-                            if ((item.session_id is not None and item.session_id != turn.native.get("session_id"))
-                                    or item.message_id in messages):
-                                raise NativeHistoryUnavailable()
-                            if item.message_id is not None:
-                                messages.add(item.message_id)
-                            turn.output_gap |= isinstance(item, NativeObservationGap) or any(
-                                block["type"] == "unsupported" for block in item.blocks)
-                            kind = ("native_cli_observation_gap" if isinstance(item, NativeObservationGap)
-                                    else "native_cli_observation")
-                            self.store.append(turn.conversation_id, turn.number, kind, launch_id=turn.launch_id,
-                                              session_id=item.session_id, message_id=item.message_id,
-                                              kind=item.kind, blocks=item.blocks)
+                            session_seen = True
                         else:
                             self._event(turn, item)
                 except Exception as failure:
                     error = failure
 
-        def drain():
-            deadline = time.monotonic() + procs.TERM_WAIT_SECONDS
-            while not pipes.eof and (remaining := deadline - time.monotonic()) > 0:
-                pump(min(50, max(1, int(remaining * 1000))))
+        with _watch_unreaped_exit(proc) as exited:
+            def drain(seconds):
+                deadline = time.monotonic() + seconds
+                while (not pipes.eof or not exited()) and (remaining := deadline - time.monotonic()) > 0:
+                    pump(min(50, max(1, int(remaining * 1000))))
 
-        try:
-            with _watch_unreaped_exit(proc) as exited:
+            try:
                 while not turn.stop and error is None and not exited():
                     pump(50)
-        finally:
-            own_group = turn.ordinary or turn.stop or error is not None
-            if own_group:
-                _signal_driven_group(proc, signal.SIGTERM)
-            pipes.close_input()
-            drain()
-            signalled = True
-            if own_group or not pipes.eof:
-                signalled = _signal_driven_group(proc, signal.SIGKILL)
-                drain()
-            proc.wait(timeout=procs.TERM_WAIT_SECONDS)
-            for stream in (proc.stdin, proc.stdout, proc.stderr):
-                stream.close()
-            turn.proc = None
+            finally:
+                stopping = turn.stop or error is not None
+                if stopping or turn.ordinary and not pipes.eof:
+                    _signal_driven_group(proc, signal.SIGTERM)
+                pipes.close_input()
+                budget = procs.TERM_WAIT_SECONDS
+                if turn.ordinary and stopping and not (pipes.eof and exited()):
+                    # Let the ordinary MCP server finish cancelling its own task groups.
+                    from ..domain_api.mcp_server import STOP_SECONDS
+                    budget = STOP_SECONDS
+                drain(budget)
+                if not (pipes.eof and exited()):
+                    _signal_driven_group(proc, signal.SIGKILL)
+                    drain(procs.TERM_WAIT_SECONDS)
+                proc.wait(timeout=procs.TERM_WAIT_SECONDS)
+                for stream in (proc.stdin, proc.stdout, proc.stderr):
+                    stream.close()
+                turn.proc = None
         if error is not None:
             raise error
-        if not signalled or not pipes.eof:
+        if not pipes.eof:
             return "failed", "runtime_failed"
-        if receipt is not None and receipt.session_id != turn.native.get("session_id"):
-            raise NativeHistoryUnavailable()
-        turn.input_finished = pipes.input_written and (receipt is not None or thread_seen)
+        turn.input_finished = pipes.input_written and session_seen
         return _outcome(turn.stop, finals, proc.returncode,
                         lambda: runtime.exit_error(proc.returncode, pipes.stderr.decode("utf-8", errors="replace")))
-
-    def _open_invocations(self, turn: _Turn) -> dict[str, str]:
-        """Open one private native channel; cancellation permanently closes admission."""
-        from ..domain_api.invocation_channel import (ADDRESS_ENV, SCOPE_ENV, TOKEN_ENV as INVOCATION_TOKEN_ENV,
-                                                     Authority, Server as InvocationServer)
-
-        scope = {"conversation_id": turn.conversation_id, "turn": turn.number, "launch_id": turn.launch_id}
-        authority = Authority(scope=scope, ledger=_InvocationLedger(self.store, turn, scope),
-                              sink=turn.tool_event, on_child=lambda child: self._on_child(turn, child))
-        token = secrets.token_hex(32)
-        server = InvocationServer(authority, token)
-        turn.invocation_server = server
-        turn.cancel.register(authority.request_stop)
-        return {ADDRESS_ENV: server.address, INVOCATION_TOKEN_ENV: token, SCOPE_ENV: json.dumps(scope)}
 
     def _managed(self, turn, runtime, records, clock):
         meta = turn.meta
@@ -661,7 +552,14 @@ def _watch_unreaped_exit(proc):
             # The child exited before registration. It has not been reaped.
             yield lambda: True
         else:
-            yield lambda: bool(watcher.control(None, 1, 0))
+            exited = False
+
+            def observed_exit():
+                nonlocal exited
+                exited = exited or bool(watcher.control(None, 1, 0))
+                return exited
+
+            yield observed_exit
 
 
 class _OrdinaryCLIPipes:
@@ -748,16 +646,6 @@ def _signal_driven_group(proc, sig: signal.Signals) -> bool:
     return True
 
 
-def _uncertain_fields(records, turn, call_id):
-    fields = {"call_id": call_id, "result": None, "outcome": "uncertain"}
-    invocation = next((record.get("invocation") for record in reversed(records)
-                       if record["turn"] == turn and record["type"] == "tool_call"
-                       and record["call_id"] == call_id), None)
-    if invocation is not None:
-        fields["invocation"] = {**invocation, "phase": "result", "result": None, "outcome": "uncertain"}
-    return fields
-
-
 def recover(store: Store) -> None:
     """Close open turns with their saved stop intent or interruption; relaunch nothing."""
     for meta in store.all():
@@ -773,7 +661,7 @@ def recover(store: Store) -> None:
         results = {r["call_id"] for r in records if r["turn"] == pending["turn"] and r["type"] == "tool_result"}
         for call_id in sorted(calls - results):
             store.append(meta["id"], pending["turn"], "tool_result",
-                         **_uncertain_fields(records, pending["turn"], call_id))
+                         call_id=call_id, result=None, outcome="uncertain")
         stop = next((r["status"] for r in reversed(records)
                      if r["turn"] == pending["turn"] and r["type"] == "stop"), "interrupted")
         store.append(meta["id"], pending["turn"], "end", **_ending(stop))
