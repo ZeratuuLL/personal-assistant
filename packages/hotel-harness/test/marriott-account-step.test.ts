@@ -11,6 +11,8 @@ import { MarriottBrowser } from '../src/providers/marriott/connector-browser.js'
 import { marriottSignIn } from './fixtures/sign-in.js';
 import { labelMarriottAccountError,marriottAccountPhases,marriottErrorDisplay,marriottHttpClass,MarriottAccountTrace,marriottHttpClasses,marriottIdentityStatuses,marriottMemberClasses } from '../src/providers/marriott/errors.js';
 import { fastTiming,marriottEngineFixture,userDetails,member } from './fixtures/marriott-connector.js';
+import { humanLoginWindowMs } from '../src/connector/operation.js';
+import { simulatedWindow } from './fixtures/connector-operation.js';
 
 const prefix = 'marriott-account-';
 const home = () => ({ html: '<main><h1>Marriott Bonvoy</h1></main>' });
@@ -91,8 +93,13 @@ test('a home tab that never settles is the initial proof page timeout (contract 
 test('a human wait that times out names the wait, the last http class and the identity classes', async t => {
  const { error, progress } = await connect(t, { configure: f => {
   signedOut(f);
+  // The window's actual expiry, in simulated time: the wait is still outstanding when its end passes.
+  simulatedWindow(t);
   const dispatch = f.site.dispatch.bind(f.site);
-  f.site.dispatch = async (method, params) => { if (method === 'human.wait') throw Object.assign(new Error('timeout'), { code: 'timeout' }); return dispatch(method, params); };
+  f.site.dispatch = async (method, params) => {
+   if (method === 'human.wait') { t.mock.timers.tick(humanLoginWindowMs); throw Object.assign(new Error('timeout'), { code: 'timeout' }); }
+   return dispatch(method, params);
+  };
  } });
  assert.equal(error.code, 'LOGIN_TIMEOUT');
  assert.match(error.step!, /^marriott-account-human-wait-at-human-wait-code-timeout-http-2xx-identity-other-member-[a-z]+$/);

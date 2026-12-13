@@ -9,7 +9,8 @@ import {pageSeams} from '../src/connector/page-budget.js';
 import {HotelRecoveryPolicy} from '../src/connector/recovery.js';
 import type {LocalHotelOperation} from '../src/connector/operation.js';
 import {HotelError} from '../src/errors.js';
-import {HiltonAccountDriver} from '../src/providers/hilton/connector-account.js';
+import {HiltonAccountDriver, hiltonHomeURL} from '../src/providers/hilton/connector-account.js';
+import {shortPages} from './fixtures/page-guard.js';
 import type {ConnectorOperation as HiltonOperation} from '../src/providers/connector-observation.js';
 import {cookie, FixtureOperation, guest, json, member, salt, type Scenario} from './fixtures/hilton-connector.js';
 
@@ -69,6 +70,28 @@ test('an unsupported account configuration is proved once on the bare search pag
     assert.equal(fixture.closed.length, 2);
     await driver.settle(op);
     assert.equal(fixture.closed.length, 3, 'settle closes the account tab');
+});
+
+test('the human phase\'s in-place proof of an unsupported account page opens or navigates no tab; the ordinary proof keeps its supplement', async t => {
+    shortPages(t, 500);
+    const {fixture, op, driver} = harness(t);
+    // The human phase's owned sign-in tab, then the site (not the driver) lands it on the account page.
+    const tab = await driver.humanTab(op);
+    await fixture.call('tab.navigate', {tab, route: 'hilton.home', href: hiltonHomeURL} as never);
+    const tabCalls = () => fixture.calls.filter(c => ['tab.create', 'tab.navigate', 'tab.close'].includes(c.method)).length, before = tabCalls();
+    const result = await driver.manualProof(op, salt).then(value => value.status, (error: unknown) => error);
+    // Human mode keeps its original pending outcome: the step ends at its own page end, never authenticated.
+    assert.equal(codeOf(result), 'HOTEL_PAGE_TIMEOUT', String(result));
+    assert.equal(tabCalls(), before, 'no tab created, navigated or closed by the in-place proof');
+    assert.equal(searchCreates(fixture).length, 0, 'no supplementary search tab');
+    assert.equal(fixture.guestRequests.length, 0, 'no guest read anywhere');
+    assert.equal(fixture.budget.captures.size, 0, 'every read is released');
+    assert.equal(decisionOf(driver), undefined, 'no supplement decision is recorded for the in-place proof');
+    // The ordinary proof of the same unsupported page keeps its existing supplement: one secondary search tab.
+    const ordinary = harness(t);
+    assert.equal((await ordinary.driver.prove(ordinary.op, salt)).status, 'authenticated');
+    assert.equal(searchCreates(ordinary.fixture).length, 1);
+    assert.equal(ordinary.fixture.closed.length, 1, 'the secondary tab is closed');
 });
 
 test('a supported account configuration and an ordinary signed-out page never open the search page', async t => {
