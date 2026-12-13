@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import test, {type TestContext} from 'node:test';
 import {ConnectorError} from '../src/connector/client.js';
+import {pageSeams} from '../src/connector/page-budget.js';
 import {HotelRecoveryPolicy} from '../src/connector/recovery.js';
 import type {LocalHotelOperation} from '../src/connector/operation.js';
 import {HotelError} from '../src/errors.js';
@@ -115,6 +116,53 @@ test('an identity contradiction or a replaced search document is never success',
     assert.equal(codeOf(lost), 'SITE_CHANGED');
     assert.equal((lost as HotelError).step, 'hilton-account-native-config-unsupported');
     assert.equal(replaced.fixture.closed.length, 1);
+});
+
+/** The acceptance cutoff: once armed (after a read's result), the page clock still passes the call's
+ * own late-result check and reaches the page end at the very next check, the caller's clock check. */
+function cutoff(t: TestContext): () => void {
+    const real = pageSeams.clock;
+    let phase: 'idle' | 'armed' | 'passed' | 'ended' = 'idle';
+    pageSeams.clock = {wall: () => real.wall() + (phase === 'ended' ? 1e9 : 0), mono: () => {
+        if (phase === 'armed') phase = 'passed';
+        else if (phase === 'passed') phase = 'ended';
+        return real.mono() + (phase === 'ended' ? 1e9 : 0);
+    }};
+    t.after(() => { pageSeams.clock = real; });
+    return () => { if (phase === 'idle') phase = 'armed'; };
+}
+const refusal = (fixture: FixtureOperation, document: {id: string}) => (fixture as any).byDocument.get(document.id).win.document.body.insertAdjacentHTML('beforeend', '<h1>Access Denied</h1>');
+const isMetadata = (method: string, params: any) => method === 'sdk.read' && params.operation === 'hilton.native-metadata';
+
+test('a refusal on the account page read just before the page end stays the outcome', async t => {
+    const arm = cutoff(t);
+    let reads = 0;
+    // The account page shows the refusal only by its own metadata read (the session read was clear).
+    const {fixture, op, driver} = harness(t, {native: true}, {
+        before: (method, params, f) => { if (isMetadata(method, params) && ++reads === 1) refusal(f, params.document); },
+        after: (method, params) => { if (isMetadata(method, params) && reads === 1) arm(); },
+    });
+    const error = await driver.prove(op, salt).then(() => undefined, (caught: unknown) => caught);
+    assert.equal(codeOf(error), 'ACCESS_DENIED', String(error));
+    assert.equal(searchCreates(fixture).length, 0);
+    assert.equal(fixture.budget.captures.size, 0, 'the inspection still releases what it read');
+});
+
+test('a refusal on the search page read just before the page end stays the outcome and the tab is closed', async t => {
+    const arm = cutoff(t);
+    let reads = 0;
+    const {fixture, op, driver} = harness(t, {native: true}, {
+        after: (method, params, value, f) => {
+            if (method === 'tab.create' && params.route === 'hilton.search') refusal(f, value.document);
+            if (isMetadata(method, params) && ++reads === 2) arm();
+        },
+    });
+    const error = await driver.prove(op, salt).then(() => undefined, (caught: unknown) => caught);
+    assert.equal(codeOf(error), 'ACCESS_DENIED', String(error));
+    assert.equal(searchCreates(fixture).length, 1);
+    assert.equal(fixture.guestRequests.length, 0);
+    assert.equal(fixture.closed.length, 1, 'the secondary tab is closed');
+    assert.equal(fixture.budget.captures.size, 0);
 });
 
 test('a failed secondary-tab cleanup or a cancellation overrides an otherwise authenticated supplement', async t => {

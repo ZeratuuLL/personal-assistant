@@ -611,9 +611,11 @@ export class HiltonAccountDriver implements AccountDriver {
         if (!state?.document || state.ready !== 'complete' || state.route !== 'hilton.home') return undefined;
         // The session read has no challenge fact: the account page's own refusal/challenge facts must read false.
         const page = await this.read(op, home, salt, 'hilton.native-metadata');
+        // As in accept(): an observed refusal or challenge enters the ledger before the clock check.
+        const refused = ['reference-page.present', 'page.refusal', 'page.challenge'].some(id => factOf(page, id) === 'true');
+        if (refused) outcomes.observe({state: 'access-denied'});
         this.live(op);
-        if (['reference-page.present', 'page.refusal', 'page.challenge'].some(id => factOf(page, id) === 'true')) { outcomes.observe({state: 'access-denied'}); return undefined; }
-        if (!clear(page, ['reference-page.present', 'page.refusal', 'page.challenge'])) return undefined;
+        if (refused || !clear(page, ['reference-page.present', 'page.refusal', 'page.challenge'])) return undefined;
         this.supplemented = true;
         let tab: (Handle & {kind: 'tab'}) | undefined, result: HiltonInspection | undefined, guestRead = false;
         try {
@@ -628,6 +630,8 @@ export class HiltonAccountDriver implements AccountDriver {
                 this.live(op);
                 if (factOf(config, 'config.present') === 'true' && factOf(config, 'config.own-data') === 'true' && ['auth', 'guests', 'search'].includes(String(factOf(config, 'native-config.kind')))) {
                     const metadata = interpretNativeMetadata(await this.read(op, document, salt, 'hilton.native-metadata'));
+                    // As in accept(): an observed refusal or challenge enters the ledger before the clock check.
+                    if (metadata !== 'request' && metadata.state === 'access-denied') outcomes.observe(metadata);
                     this.live(op);
                     if (metadata === 'request') {
                         outcomes.nativeAttempted = true;
@@ -645,7 +649,7 @@ export class HiltonAccountDriver implements AccountDriver {
                             this.live(op);
                             if (last?.document?.id === document.id && last.route === 'hilton.search' && last.ready !== 'loading' && last.ready !== 'unavailable') result = answer;
                         } else if (answer.state !== 'signed-out') outcomes.observe(answer.state === 'pending' ? {state: 'network-error', stage: 'native-request-failed'} : answer);
-                    } else if (metadata.state === 'access-denied') outcomes.observe(metadata);
+                    }
                 }
             }
         } catch (error) {
