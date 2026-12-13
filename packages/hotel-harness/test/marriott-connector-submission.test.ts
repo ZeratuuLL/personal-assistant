@@ -11,6 +11,7 @@ import {MarriottAccountDriver} from '../src/providers/marriott/connector-account
 import {marriottMethods} from '../src/providers/marriott/layers.js';
 import {fastTiming, marriottEngineFixture, member, userDetails, type Page, type Router} from './fixtures/marriott-connector.js';
 import {simulatedWindow} from './fixtures/connector-operation.js';
+import {humanLoginWindowMs} from '../src/connector/operation.js';
 
 // N4: a saved-credential submission into the owned sign-in document, its signed receipt,
 // and the read-only post-click settlement that must end before the next account proof.
@@ -247,20 +248,23 @@ test('N4 re-review: a later answered GET does not hide a pending login POST', as
 
 test('N4 rejection and challenge: the notice settles the observation; no replay, the attempt record stays', async t => {
     for (const [name, text, notice] of [['rejection', 'The email or password you entered is incorrect.', 'credential-rejected'], ['challenge', 'Verify you are human', 'challenge']] as const) await t.test(name, async child => {
-        const f = await marriottEngineFixture(child, pages), clock = simulatedWindow(child);
-        f.site.onHuman = () => clock.human();
+        const f = await marriottEngineFixture(child, pages);
+        simulatedWindow(child);
+        // The sign-in page stays where it is (same URL, the notice shown): the lifecycle completes a wait
+        // only after the tab leaves the presented page, so this wait is still outstanding when the window's
+        // end passes (simulated time).
+        f.site.onHuman = () => { child.mock.timers.tick(humanLoginWindowMs); throw Object.assign(new Error('timeout'), {code: 'timeout'}); };
         const r = await run(f, page => {
             login(page, 20);
             setTimeout(() => { page.win.document.querySelector('main')!.insertAdjacentHTML('afterbegin', `<div role="alert">${text}</div>`); }, 60);
         });
-        // The notice fails the saved layer; the check enters the one human phase, whose wait completion
-        // is not a session: the proofs after it still see the signed-out page, an explicit unknown, until
-        // the window's actual end (in simulated time).
+        // The notice fails the saved layer; the check enters the one human phase, which ends at the window's
+        // actual end: never a session, never a credential verdict.
         await assert.rejects(r.result, (error: unknown) => error instanceof HotelError && error.code === 'LOGIN_TIMEOUT');
         assert.equal(r.seen.invokes, 1, 'exactly one submission, never replayed');
         const calls = f.site.calls.map(call => call.method), wait = calls.indexOf('human.wait');
         assert.equal(calls.filter(method => method === 'human.wait').length, 1, 'one bounded human wait');
-        assert.ok(wait > 0 && calls.slice(wait + 1).includes('fetch.read'), 'a fresh proof follows the wait');
+        assert.ok(wait > 0 && !calls.slice(wait + 1).includes('fetch.read'), 'no proof follows a wait that never completed');
         assert.doesNotMatch(String(await r.result.then(() => '', (error: Error) => error.message)), /wrong|incorrect/i);
         const settlement = r.driver.submission!.settlement!;
         assert.equal(settlement.outcome, 'notice'); assert.equal(settlement.facts['notice-class'], notice);

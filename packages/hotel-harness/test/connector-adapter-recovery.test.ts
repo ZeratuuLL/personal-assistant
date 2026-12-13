@@ -116,7 +116,14 @@ test('IHG: a signed-out read escalates with a fresh driver and recovers with sav
 });
 test('IHG: unavailable saved credentials enter the human fallback', async t => {
     const h = await ihg(t);
-    h.pages.onHuman = async () => h.pages.signInNow();
+    // The lifecycle completes a wait only after the tab left the page it presented and a registered
+    // provider page then completed: the person signs in and lands back on the account page as a new
+    // document (the site's navigation, not the driver's).
+    h.pages.onHuman = async tab => {
+        h.pages.signInNow();
+        await h.pages.call('tab.navigate', {tab, href: 'https://www.ihg.com/hotels/us/en/sign-in'} as never);
+        await h.pages.call('tab.navigate', {tab, route: 'ihg.home', href: 'https://www.ihg.com/hotels/us/en/reservation'} as never);
+    };
     await ihgPoints({assertWorker: noGate, sessions: h.f.sessions, connect: h.client.connect, credentials: unavailable()});
     assert.equal(h.pages.humanShown, 1); assert.equal(h.client.stats.admissions, 2);
 });

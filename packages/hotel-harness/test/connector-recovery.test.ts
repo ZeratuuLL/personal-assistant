@@ -586,6 +586,28 @@ test('a full stability gap that no longer fits the window retires its proof; LOG
     } finally {await op.close(true);}
 });
 
+test('a caller abort while a step retired at the window\'s end unwinds keeps its own outcome, never LOGIN_TIMEOUT', async t => {
+    const f = await localFixture(t, 'hilton'); windowClock(t, f);
+    const controller = new AbortController(), {driver} = phaseDriver(f), op = await f.open({signal: controller.signal});
+    // The person takes most of the window: the in-place proof starts with 15 s left, so the window's end
+    // (not the step's own 20 s) governs that step.
+    const clock = f.hooks.event;
+    f.hooks.event = async (event, params) => { if (event === 'human.wait') t.mock.timers.tick(humanLoginWindowMs - 15000); await clock?.(event, params); };
+    f.hooks.proof = async () => {
+        if (!f.events.includes('human.wait')) return {status: 'signed-out'};
+        // The proof is still pending when the window's end retires its step; the caller aborts during
+        // that unwind, before the phase reaches its expiry handling with the window already elapsed.
+        setImmediate(() => controller.abort());
+        t.mock.timers.tick(op.humanWindowEnd! - Date.now());
+        return new Promise<never>(() => {});
+    };
+    try {
+        const error = await rejection(new HotelRecoveryPolicy(op, driver, undefined).run(async () => assert.fail()));
+        assert.equal((error as {code?: string}).code, 'cancelled', String(error));
+        assert.equal(humanWaits(f), 1);
+    } finally {await op.close(true);}
+});
+
 test('only the in-place proof\'s own pending page end is "no answer yet": another page timeout ends the phase with its own outcome', async t => {
     const f = await localFixture(t, 'hilton'); windowClock(t, f);
     const {driver, used} = phaseDriver(f), op = await f.open();

@@ -14,6 +14,24 @@ import {marriottSignIn} from './fixtures/sign-in.js';
 import {verifyMarriottAccount} from '../src/providers/marriott/connector-account.js';
 import {consumer, fastTiming, marriottEngineFixture, member, signedIn, userDetails} from './fixtures/marriott-connector.js';
 import {simulatedWindow} from './fixtures/connector-operation.js';
+import {humanLoginWindowMs} from '../src/connector/operation.js';
+
+/** A sign-in that never completes, in simulated time: the person stays on the sign-in page for all but
+ * the last 10 s of the window (one jump at the first wait); the rest of the phase runs at the clock's
+ * one millisecond per event-loop turn, so the page reads keep their ordinary timing up to the window's
+ * actual end. Returns the hook the site calls at the wait. */
+function lateWindow(t: import('node:test').TestContext): () => void {
+    simulatedWindow(t);
+    let spent = false;
+    return () => { if (!spent) { spent = true; t.mock.timers.tick(humanLoginWindowMs - 10000); } };
+}
+/** A sign-in tab that never leaves the presented page: the lifecycle completes a wait only after that
+ * departure, so the wait is still outstanding when the window's end passes (simulated time). Returns
+ * the hook the site calls at the wait. */
+function outstandingWait(t: import('node:test').TestContext): () => never {
+    simulatedWindow(t);
+    return () => { t.mock.timers.tick(humanLoginWindowMs); throw Object.assign(new Error('timeout'), {code: 'timeout'}); };
+}
 
 const home = () => ({html: '<main><h1>Marriott Bonvoy</h1></main>'});
 const driver = () => new MarriottAccountDriver(fastTiming);
@@ -56,14 +74,18 @@ test('signed-out sessions go to the owned sign-in tab and need a fresh proof aft
 });
 test('unavailable, inconsistent and refused account reads are finite outcomes', async t => {
     const failure = {status: 200, body: {status: 'FAILURE'}};
+    // An unknown session enters the one human phase. The sign-in tab never leaves the presented page, so
+    // its wait ends only at the window's actual end (simulated). A refusal stays terminal at once.
     for (const [name, session, identity, code] of [
-        ['identity status', undefined, failure, 'SESSION_UNKNOWN'],
-        ['unauthenticated memState', {status: 200, body: {authenticated: true, data: {consumerID: consumer, AriesCommon: {memState: 'unauthenticated'}}}}, failure, 'SESSION_UNKNOWN'],
-        ['identity server error', undefined, {status: 500, body: {}}, 'SESSION_UNKNOWN'],
+        ['identity status', undefined, failure, 'LOGIN_TIMEOUT'],
+        ['unauthenticated memState', {status: 200, body: {authenticated: true, data: {consumerID: consumer, AriesCommon: {memState: 'unauthenticated'}}}}, failure, 'LOGIN_TIMEOUT'],
+        ['identity server error', undefined, {status: 500, body: {}}, 'LOGIN_TIMEOUT'],
         ['refused', undefined, {status: 403, body: {}}, 'ACCESS_DENIED'],
         ['refused session', {status: 403, body: {}}, failure, 'ACCESS_DENIED'],
     ] as const) await t.test(name, async child => {
-        const f = await marriottEngineFixture(child, home), op = await f.open('authentication');
+        const f = await marriottEngineFixture(child, home);
+        if (code === 'LOGIN_TIMEOUT') f.site.onHuman = outstandingWait(child);
+        const op = await f.open('authentication');
         if (session) f.site.session = () => session;
         if (identity) f.site.identity = () => identity;
         try { await rejects(verifyMarriottAccount(op, {driver: driver()}), code); } finally { await op.close(true); }
@@ -348,12 +370,15 @@ test('a sign-in tab that redirects because the browser is signed in resolves by 
         assert.ok([...f.site.tabs.values()].every(tab => tab.closed));
     });
 });
-test('a redirected sign-in tab without a confirming proof is an explicit unknown, never SIGNED_OUT', async t => {
-    for (const login of ['account', 'redirect'] as const) await t.test(login, async child => {
+// The unregistered account landing (4c) has no presentation: an explicit unknown. The registered home
+// page the other redirect lands on is handed to human.wait, which the connector refuses to present
+// (not the sign-in page): that refusal is the truthful outcome, never a human retry or a fresh proof.
+test('a redirected sign-in tab without a confirming proof is an explicit unknown or the connector\'s refusal, never SIGNED_OUT', async t => {
+    for (const [login, code] of [['account', 'SESSION_UNKNOWN'], ['redirect', 'unauthorized-action']] as const) await t.test(login, async child => {
         const f = await marriottEngineFixture(child, sitePages(login)), before = privateState(f), op = await f.open('authentication');
         f.site.identity = () => ({status: 200, body: {status: 'FAILURE'}});
         f.site.session = () => ({status: 200, body: {authenticated: false}});
-        try { await rejects(verifyMarriottAccount(op, {driver: driver()}), 'SESSION_UNKNOWN'); } finally { await op.close(true); }
+        try { await rejects(verifyMarriottAccount(op, {driver: driver()}), code); } finally { await op.close(true); }
         assert.deepEqual(privateState(f), before);
     });
 });
@@ -362,12 +387,12 @@ test('a human sign-in that lands on the account page counts only through the fre
     for (const after of ['positive', 'other'] as const) await t.test(after, async child => {
         const f = await marriottEngineFixture(child, sitePages('form'));
         // 'other' never confirms: the one human phase runs to its window's actual end, in simulated time.
-        const clock = after === 'other' ? simulatedWindow(child) : undefined;
+        const late = after === 'other' ? lateWindow(child) : undefined;
         const before = privateState(f), op = await f.open('authentication');
         f.site.identity = () => ({status: 200, body: {status: 'FAILURE'}});
         f.site.session = () => ({status: 500, body: {}});
         f.site.onHuman = () => {
-            clock?.human();
+            late?.();
             void f.site.load(loginTab(f.site)!, accountLanding);
             if (after === 'positive') f.site.identity = () => ({status: 200, body: userDetails(member)});
         };
@@ -446,10 +471,11 @@ test('a login sign-in tab redirected during presentation with a negative proof e
     ] as const) await t.test(name, async child => {
         // Saved credentials are unavailable, so the sign-in hands over to the human. The sign-in never
         // completes: the one human phase runs to its window's actual end, in simulated time.
-        const f = await marriottEngineFixture(child, sitePages('form')), c = savedCredentials(f, 'not-enrolled'), clock = simulatedWindow(child);
+        const f = await marriottEngineFixture(child, sitePages('form')), c = savedCredentials(f, 'not-enrolled'), late = lateWindow(child);
         f.site.identity = () => identity; f.site.session = () => session;
-        // The lifecycle's presentation race: the tab leaves the sign-in page while being activated, then settles.
-        f.site.onHuman = () => { clock.human(); void f.site.load(loginTab(f.site)!, accountLanding); };
+        // The lifecycle's presentation race: the tab leaves the sign-in page while being activated, then
+        // settles on the account landing (a registered sign-in landing, so the wait legally completes).
+        f.site.onHuman = () => { late(); void f.site.load(loginTab(f.site)!, accountLanding); };
         const dispatch = f.site.dispatch.bind(f.site);
         f.site.dispatch = async (method, params) => { const result = await dispatch(method, params); if (method === 'human.wait') await new Promise(resolve => setTimeout(resolve, 20)); return result; };
         await assert.rejects(connectWith(f, c.credentials), (error: unknown) => error instanceof HotelError && error.code === 'LOGIN_TIMEOUT');

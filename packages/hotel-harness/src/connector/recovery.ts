@@ -277,6 +277,9 @@ export class HotelRecoveryPolicy {
      * own end still end the wait with their own outcome), then stops the operation with
      * `LOGIN_TIMEOUT`. */
     private async expiry(end: number): Promise<never> {
+        // The caller's abort or an earlier operation stop keeps its own outcome, even when the window
+        // has already elapsed at entry.
+        this.operation.check();
         for (let left = end - Date.now(); left > 0; left = end - Date.now()) {
             await this.operation.outsideLocks(signal => new Promise<void>(resolve => {
                 const timer = setTimeout(resolve, left);
@@ -284,6 +287,7 @@ export class HotelRecoveryPolicy {
             }));
             this.operation.check();
         }
+        this.operation.check();
         throw this.operation.loginTimeout();
     }
     /** The driver's positive presentation observation of the owned human tab (none: not presentable). */
