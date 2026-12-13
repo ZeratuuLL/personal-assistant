@@ -16,16 +16,9 @@ from mcp.shared.memory import create_connected_server_and_client_session
 from packages.domain_api import definition, execute, generate, results, trace
 from packages.domain_api.mcp_server import Sink, ToolServer
 from packages.domain_api.tests.test_dispatch import PROBE, READY_MESSAGE, DispatchCase
+from packages.domain_api.tests.test_execute import alive
 
 WRITES = sorted(name for name, operation in PROBE["operations"].items() if operation["effect"] == "write")
-
-
-def _alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    return True
 EMIT = {"operation": "read", "stdout_text": '{"hours":[1,2]}', "stderr_text": "", "exit_code": 0}
 
 
@@ -227,4 +220,4 @@ class ToolServerTest(ServerCase):
         self.assertTrue(1.1 <= took < 5, took)
         self.assertTrue((self.out / "interrupted").exists(), "the command itself ended at the interrupt")
         stubborn = json.loads((self.out / "stubborn.json").read_text())["pid"]
-        self.assertTrue(self.wait_until(lambda: not _alive(stubborn)), "the member left behind was killed")
+        self.assertTrue(self.wait_until(lambda: not alive(stubborn)), "the member left behind was killed")
