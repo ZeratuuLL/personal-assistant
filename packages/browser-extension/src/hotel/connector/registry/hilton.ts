@@ -27,7 +27,7 @@ const identityPaths = {
 const sdkOperations = {
     'hilton.session': {provider: 'hilton', recipe: 'authClient.getIsLoggedIn + own-native-guestInfoPromise + getIsLoggedIn', timeoutMs: 4500, maxTimeoutMs: 10000, identities: ['hilton.member-sdk'], facts: ['sdk.receiver-before-kind', 'sdk.method-before-kind', 'sdk.method-after-kind', 'sdk.promise-before-descriptor', 'sdk.promise-after-descriptor', 'sdk.promise-before-kind', 'sdk.promise-after-kind', 'sdk.await', 'sdk.error-phase', 'sdk.member-nullish', 'page.refusal', 'reference-page.present', 'login-title.present', 'app-shell.present', 'sdk.present', 'sdk.callable', 'sdk.login-before', 'sdk.login-after', 'sdk.receiver-same', 'sdk.method-same', 'sdk.promise-own-data', 'sdk.promise-native', 'sdk.promise-same', 'document.same', 'page.password-visible', 'page.signin-visible'], publicPaths: [], continuity: 'one-invocation-before-after'},
     'hilton.native-metadata': {provider: 'hilton', recipe: 'fixed metadata envelope and negative-form observation; no request or identity export', timeoutMs: 2500, maxTimeoutMs: 5000, identities: [], facts: ['reference-page.present', 'page.refusal', 'page.challenge', 'metadata.envelope', 'metadata.token-kind', 'metadata.corporate', 'metadata.guest-valid', 'metadata.authentication-present', 'metadata.wso2-present', 'metadata.negative-form', 'document.same'], publicPaths: [], continuity: 'one-invocation-before-after'},
-    'hilton.configuration': {provider: 'hilton', recipe: 'own-data __ENV; never invoke getters', timeoutMs: 2500, maxTimeoutMs: 5000, identities: [], facts: ['native-config.kind', 'config.present', 'config.own-data', 'config.profile-auth', 'config.profile-guests', 'config.profile-search', 'config.profile-catalog', 'config.profile-pricing'], publicPaths: ['APP_NAME', 'APP_VER'], continuity: 'one-invocation-before-after'},
+    'hilton.configuration': {provider: 'hilton', recipe: 'own-data __ENV; never invoke getters', timeoutMs: 2500, maxTimeoutMs: 5000, identities: [], facts: ['native-config.kind', 'config.present', 'config.own-data', 'config.profile-auth', 'config.profile-guests', 'config.profile-search', 'config.profile-catalog', 'config.profile-pricing', 'config.endpoint-type', 'config.endpoint', 'config.endpoint-origin', 'config.endpoint-userinfo', 'config.endpoint-query', 'config.endpoint-fragment', 'config.endpoint-path', 'config.version-type', 'config.version'], publicPaths: ['APP_NAME', 'APP_VER', 'endpointPath'], continuity: 'one-invocation-before-after'},
 } as const;
 /** Registered read documents: underlying paths and argument signatures form authority.
  * Curated from the provider page readers; guest intentionally selects identity only.
@@ -123,9 +123,14 @@ const pricingValue = (source: string) => (path: readonly (string | number)[], va
     if (field === 'currencyCode') return value === null || typeof value === 'string' && /^[A-Z]{3}$/.test(value);
     return true;
 };
+/** The one configuration string the compatibility observation may retain: a
+ * same-origin GraphQL path (the capture already refused origin, credentials,
+ * query and fragment), bounded ASCII, no long opaque run or secret word. */
+export const hiltonEndpointPath = (value: unknown): value is string => typeof value === 'string' && /^\/[a-z0-9_/-]{1,64}$/.test(value) && !/[a-z0-9_-]{40,}/i.test(value) && !/token|secret|password|passcode|credential/i.test(value);
 const publicValueRules = {
     'hilton.availability': pricingValue('hilton.availability'), 'hilton.rooms': pricingValue('hilton.rooms'), 'hilton.payment': pricingValue('hilton.payment'),
-    'hilton.configuration': (path: readonly (string | number)[], value: unknown): boolean => path.join('.') === 'APP_NAME' ? typeof value === 'string' && (requestMetadata.appNames as readonly string[]).includes(value) : true,
+    'hilton.configuration': (path: readonly (string | number)[], value: unknown): boolean => path.join('.') === 'APP_NAME' ? typeof value === 'string' && (requestMetadata.appNames as readonly string[]).includes(value)
+        : path.join('.') === 'endpointPath' ? hiltonEndpointPath(value) : true,
 };
 /** guest.request-response-equal: the response guest IDs (every hilton.guest identity
  * value except the two metadata reads) against the guest ID read before the request. */

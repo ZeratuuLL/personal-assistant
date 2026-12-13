@@ -13,7 +13,7 @@ import {hiltonSignIn, marriottSignIn} from './fixtures/sign-in.js';
 import {hiltonLayers} from '../src/providers/hilton/layers.js';
 import {runWork} from '../src/providers/connector-run.js';
 import {hotelConnectionFixture} from './fixtures/host.js';
-import {localFixture} from './fixtures/connector-operation.js';
+import {localFixture, windowClock} from './fixtures/connector-operation.js';
 import {FixtureOperation} from './fixtures/hilton-connector.js';
 import {marriottEngineFixture} from './fixtures/marriott-connector.js';
 
@@ -80,15 +80,19 @@ test('ordinary commands never install, pair or repair: a missing discovery fails
     assert.equal(tree(f.root).some(entry => /hotels-connector|pins?|extension\/worker/.test(entry)), false);
 });
 test('a valid session needs no sealed worker; only the saved-credential branch checks it, before any reservation', async t => {
-    const f = await localFixture(t, 'hilton');
-    const home = process.env.HOME, isolated = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hotel-gate-home-')));
+    // The never-completed sign-in runs to its window's actual end, in simulated time.
+    const f = await localFixture(t, 'hilton'); windowClock(t, f);
+    // An ordinary unique working folder under the checkout's ignored .dev (never the system temp directory).
+    const work = path.resolve('.dev'), folder = path.join(work, `hotel-gate-home-${randomHex().slice(0, 16)}`);
+    fs.mkdirSync(work, {recursive: true}); fs.mkdirSync(folder, {mode: 0o700});
+    const home = process.env.HOME, isolated = fs.realpathSync(folder);
     process.env.HOME = isolated;
     try {
         const {runSignIn} = await import('./fixtures/sign-in.js');
         const run = {source: 'hilton', profile: 'transport', methods: ['human.wait'], driver: f.driver, seams: {sessions: f.sessions, connect: f.connect}} as const;
         await runSignIn(run);
         f.hooks.proof = async () => ({status: 'signed-out'});
-        await assert.rejects(runSignIn(run), codeOf('SIGNED_OUT'));
+        await assert.rejects(runSignIn(run), codeOf('LOGIN_TIMEOUT'));
         assert.equal(authAttemptState.readAuthAttempt(f.directory, 'hilton', 'transport'), undefined, 'nothing reserved');
         assert.equal(f.events.filter(event => event === 'human.wait').length, 1, 'pre-reservation unavailability enters the human layer');
     } finally { process.env.HOME = home; fs.rmSync(isolated, {recursive: true, force: true}); }
@@ -131,10 +135,11 @@ test('an unconfirmed cleanup of the shared search never reopens it', async t => 
     assert.equal(f.events.filter(event => event === 'admission').length, 1);
 });
 test('a recent attempt does not block a new saved attempt; failed recovery falls through to the human layer', async t => {
-    const f = await localFixture(t, 'hilton'); await f.suppress();
+    // The never-completed sign-in runs to its window's actual end, in simulated time.
+    const f = await localFixture(t, 'hilton'); await f.suppress(); windowClock(t, f);
     f.hooks.proof = async () => ({status: 'signed-out'});
     const s = spy();
-    await assert.rejects(runWork({source: 'hilton', profile: 'transport', methods: ['human.wait'], driver: f.driver, seams: {assertWorker: noGate, sessions: f.sessions, connect: f.connect, credentials: s.credentials}}, async () => assert.fail()), codeOf('SIGNED_OUT'));
+    await assert.rejects(runWork({source: 'hilton', profile: 'transport', methods: ['human.wait'], driver: f.driver, seams: {assertWorker: noGate, sessions: f.sessions, connect: f.connect, credentials: s.credentials}}, async () => assert.fail()), codeOf('LOGIN_TIMEOUT'));
     assert.equal(s.calls.invoked, 1); assert.equal(f.events.filter(event => event === 'human.wait').length, 1);
 });
 // ---- Hilton layered reads (the 1.0 15-minute cache is retired) ---------------------------------

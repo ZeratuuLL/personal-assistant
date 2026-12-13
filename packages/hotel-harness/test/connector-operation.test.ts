@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import {ConnectorError} from '../src/connector/client.js';
 import {LocalHotelOperation} from '../src/connector/operation.js';
 import {LocalHotelState} from '../src/connector/state.js';
 import {connectorSidecarName} from '../src/connector/client-discovery.js';
@@ -162,6 +163,39 @@ test('G4 human progress shares one absolute ten-minute window', async t => {
         t.mock.timers.tick(1001);
         await assert.rejects(op.waitForHuman({kind: 'tab', id: 'a'.repeat(32)}), {code: 'LOGIN_TIMEOUT'});
         assert.equal(durations.length, 2);
+    } finally {await op.close();}
+});
+test('N1 a remote timeout well before the window\'s fixed end keeps its own outcome and never stops the operation as LOGIN_TIMEOUT', async t => {
+    t.mock.timers.enable({apis: ['Date'], now: Date.now()});
+    const f = await localFixture(t, 'hilton'), op = await f.open();
+    f.hooks.event = async event => { if (event === 'human.wait') throw new ConnectorError('timeout'); };
+    try {
+        const end = op.beginHuman();
+        await assert.rejects(op.waitForHuman({kind: 'tab', id: 'a'.repeat(32)}), (error: unknown) => error instanceof ConnectorError && error.code === 'timeout');
+        assert.ok(Date.now() < end, 'the window had not ended');
+        op.check(); // nothing stopped the operation as an expired window
+        assert.equal(op.beginHuman(), end, 'the window is unchanged');
+    } finally {await op.close(true);}
+});
+test('N1 the human phase fixes one end, keeps the working clock still throughout and reports a closed wait without cancelling', async t => {
+    t.mock.timers.enable({apis: ['Date'], now: Date.now()});
+    const f = await localFixture(t, 'hilton');
+    // The connector reports the tab's confirmed disappearance.
+    const connect: typeof f.connect = async options => {
+        const client = await f.connect(options), call = client.call.bind(client) as (...args: unknown[]) => Promise<unknown>;
+        return {...client, call: (async (...args: unknown[]) => { const result = await call(...args); return args[1] === 'human.wait' ? {ended: 'closed'} : result; }) as unknown as typeof client.call};
+    };
+    const op = await f.open({connect});
+    try {
+        const working = op.deadline, end = op.beginHuman();
+        assert.equal(end, Date.now() + 600000);
+        t.mock.timers.tick(120000);
+        assert.equal(await op.waitForHuman({kind: 'tab', id: 'a'.repeat(32)}), 'closed');
+        op.check(); // a closed wait is an observation: the operation stays live
+        assert.equal(op.beginHuman(), end, 'the window is never restarted or extended');
+        t.mock.timers.tick(60000);
+        op.endHuman();
+        assert.equal(op.humanMs, 180000); assert.equal(op.deadline, working + 180000, 'the phase time is outside the working time');
     } finally {await op.close();}
 });
 test('G1/G4 N4 uses the real N1 typed client', async () => {

@@ -6,8 +6,8 @@ import {ReceiptConsumer} from '../src/connector/receipts.js';
 import {HotelError} from '../src/errors.js';
 import {runWork} from '../src/providers/connector-run.js';
 import type {AccountObservation} from '../src/connector/recovery.js';
-import type {LocalHotelOperation} from '../src/connector/operation.js';
-import {localFixture} from './fixtures/connector-operation.js';
+import {humanLoginWindowMs, type LocalHotelOperation} from '../src/connector/operation.js';
+import {localFixture, simulatedWindow} from './fixtures/connector-operation.js';
 import {runLayer, type Section} from '../src/layers/dispatch.js';
 import type {LayerReader} from '../src/layers/reader.js';
 import {searchQueries} from '../src/layers/request.js';
@@ -104,13 +104,19 @@ for (const source of ['ihg', 'marriott'] as const) {
     });
 
     test(`${source}: a failed recovery sequence stops every later stay with no second sequence`, async t => {
-        const f = await localFixture(t, source);
-        const h = harness(f, () => ({status: 'signed-out'}), {savedSignsIn: false, humanSignsIn: false});
+        // The sign-in is never completed: the one human phase runs to its window's actual end, in simulated time.
+        const f = await localFixture(t, source), clock = simulatedWindow(t);
+        let proofsBeforeWait = -1;
+        const h = harness(f, () => ({status: 'signed-out'}), {savedSignsIn: false, humanSignsIn: false, event: event => {
+            if (event !== 'human.wait') return;
+            clock.human();
+            if (proofsBeforeWait < 0) proofsBeforeWait = count(f, 'proof');
+        }});
         const result = await searchStays(f, {[source]: h.reader});
-        const code = source === 'marriott' ? 'SESSION_UNKNOWN' : 'SIGNED_OUT';
-        assert.deepEqual(statuses(result), [code, `not-run:${code}`, `not-run:${code}`]);
+        assert.deepEqual(statuses(result), ['LOGIN_TIMEOUT', 'not-run:LOGIN_TIMEOUT', 'not-run:LOGIN_TIMEOUT']);
         assert.equal(h.invokes(), 1); assert.equal(count(f, 'human.wait'), 1);
-        assert.equal(count(f, 'proof'), source === 'marriott' ? 5 : 4, 'shared, exclusive, post-submit and post-wait proofs; Marriott also proves at the human boundary');
+        assert.equal(proofsBeforeWait, source === 'marriott' ? 4 : 3, 'shared, exclusive and post-submit proofs; Marriott also proves at the human boundary');
+        assert.ok(count(f, 'proof') > proofsBeforeWait, 'in-place proofs follow the wait until the window ends');
         assert.equal(count(f, 'admission'), 2);
     });
 }
@@ -134,9 +140,12 @@ for (const [fault, code] of [['human-timeout', 'LOGIN_TIMEOUT'], ['cancel', 'LOG
         const f = await localFixture(t, 'marriott'), controller = new AbortController();
         const {ConnectorError} = await import('../src/connector/client.js');
         const {InvocationAuth} = await import('../src/connector/recovery.js');
+        // The window's actual expiry, in simulated time: the wait is still outstanding when its end passes.
+        if (fault === 'human-timeout') simulatedWindow(t);
+        const expired = () => { t.mock.timers.tick(humanLoginWindowMs); return new ConnectorError('timeout'); };
         const h = harness(f, (op, salt, _stay, session) => session.signedIn ? f.authenticated(op, salt) : {status: 'unavailable'}, {signal: controller.signal, event: (event, stay) => {
             if (stay !== 1) return;
-            if (event === 'human.wait' && fault === 'human-timeout') throw new ConnectorError('timeout');
+            if (event === 'human.wait' && fault === 'human-timeout') throw expired();
             if (event === 'human.wait' && fault === 'cancel') controller.abort();
             if (event === 'settle' && fault === 'cleanup') throw new ConnectorError('cleanup-unconfirmed');
         }});
@@ -147,7 +156,7 @@ for (const [fault, code] of [['human-timeout', 'LOGIN_TIMEOUT'], ['cancel', 'LOG
         const g = await localFixture(t, 'marriott'), direct = new AbortController(), invocation = new InvocationAuth();
         const d = harness(g, (op, salt, _stay, session) => session.signedIn ? g.authenticated(op, salt) : {status: 'unavailable'}, {signal: direct.signal, event: (event, stay) => {
             if (stay !== 1) return;
-            if (event === 'human.wait' && fault === 'human-timeout') throw new ConnectorError('timeout');
+            if (event === 'human.wait' && fault === 'human-timeout') throw expired();
             if (event === 'human.wait' && fault === 'cancel') direct.abort();
             if (event === 'settle' && fault === 'cleanup') throw new ConnectorError('cleanup-unconfirmed');
         }});

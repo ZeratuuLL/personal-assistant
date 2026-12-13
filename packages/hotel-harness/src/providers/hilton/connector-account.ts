@@ -4,7 +4,8 @@ import type {HotelAccountStage} from '../../../../browser-extension/src/hotel/pr
 import {HotelError} from '../../errors.js';
 import type {AccountDriver, AccountObservation} from '../../connector/recovery.js';
 import {inPage, isPageTimeout, operationLive, type PageGuard, type PageKind} from '../../connector/page-budget.js';
-import {HiltonAccountTrace} from './account-errors.js';
+import {HiltonAccountTrace, hiltonConfigurationSample, withHiltonSupplementDecision, type HiltonConfigurationSample, type HiltonSupplementDecision} from './account-errors.js';
+import {routeAllowed} from '../../../../browser-extension/src/hotel/connector/security-registry.js';
 import {debugEnabled, debugEvent} from '../../connector/debug-log.js';
 import {factOf, identityOf, truncated, type ConnectorOperation as HiltonOperation, type Observation} from '../connector-observation.js';
 import {delay, tabCreate, tabNavigate, tabReady} from '../connector-tab.js';
@@ -34,6 +35,8 @@ async function refusalView(op: HiltonOperation, document: Handle & {kind: 'docum
 
 export const hiltonHomeURL = 'https://www.hilton.com/en/hilton-honors/guest/my-account/';
 export const hiltonLoginURL = 'https://www.hilton.com/en/hilton-honors/login/';
+/** The registered search route with no stay: the compatibility supplement's only page. */
+const hiltonSearchPageURL = 'https://www.hilton.com/en/search/';
 /** Methods the account driver needs beyond the HotelRecoveryPolicy ones. */
 export const hiltonAccountMethods = ['tab.create', 'tab.navigate', 'tab.state', 'tab.wait', 'tab.close', 'sdk.read', 'fetch.read', 'document.probe', 'dom.read', 'private.release'] as const satisfies readonly Method[];
 
@@ -109,6 +112,8 @@ type TabState = Results<'tab.state'>;
 type DocumentHandle = Handle & {kind: 'document'};
 type PrivateResult = Params<'private.release'>['result'];
 export interface HiltonAccountOptions {
+    /** Search commands prove on their query's registered search page. Other commands use home. */
+    searchProofHref?: string;
     /** Stabilization pauses; tests inject shorter ones. Page ends come only from the shared page
      * guard (contract 4b): no Hilton-specific proof, form, completeness or human-tab window. */
     pause?: (ms: number, signal: AbortSignal) => Promise<void>;
@@ -220,11 +225,21 @@ export class HiltonAccountDriver implements AccountDriver {
     private proven = false;
     private readonly nativeDocuments = new Set<string>();
     private humanNativeChecks = 0;
+    /** The compatibility supplement ran in this proof (at most once per proof). */
+    private supplemented = false;
+    /** This proof reads the search page it created or navigated to (never a post-human page). */
+    private searchRouteProof = false;
+    /** Unresolved search evidence asked for the account page's own proof: at most once per proof. */
+    private homeFallback: 'requested' | 'used' | undefined;
+    /** The current proof is the human phase's in-place progress proof (`manualProof`). */
+    private inPlace = false;
     /** Results the current inspection received; all released when it ends. */
     private delivered: PrivateResult[] = [];
     /** How far the run got; read by the account and search entrypoints to label a failure. */
     readonly trace = new HiltonAccountTrace();
-    constructor(private readonly options: HiltonAccountOptions = {}) {}
+    constructor(private readonly options: HiltonAccountOptions = {}) {
+        if (options.searchProofHref !== undefined && !routeAllowed('hilton.search', options.searchProofHref)) throw new ConnectorError('invalid-input');
+    }
     private sleep(ms: number, signal: AbortSignal) { return (this.options.pause ?? delay)(ms, signal); }
     /** A full stabilization delay inside the page step, or the step stops: never a shortened delay. */
     private async hold(op: Phased, ms: number): Promise<void> { operationLive(op); await op.page.hold(ms, (wait, signal) => this.sleep(wait, signal), op.signal); operationLive(op); }
@@ -304,6 +319,31 @@ export class HiltonAccountDriver implements AccountDriver {
     /** The policy's human wait (or the saved-credential fill) follows the returned tab. */
     private waiting<T>(tab: T): T { this.note(trace => { trace.enter('human-wait'); trace.call('human.wait'); }); return tab; }
     submitted(): void { this.note(trace => trace.enter('credential-submitted')); }
+    /** The human phase's progress proof: the ordinary human-mode read of the owned tab as it stands,
+     * with every route to a navigation closed: no tab is created, the owned tab is never navigated
+     * (not to the query page, home or login), no account-page fallback runs and the compatibility
+     * supplement is off (it would create and navigate a secondary tab). Without an owned tab in
+     * human mode it completes as unknown. The SDK guards and stop precedence are those of `prove`. */
+    async manualProof(operation: HiltonOperation, salt: string): Promise<AccountObservation> {
+        this.inPlace = true;
+        try { return await this.prove(operation, salt); }
+        finally { this.inPlace = false; }
+    }
+    /** Whether the owned tab, observed as it stands, still meets `human.wait`'s presentation
+     * conditions: this driver's login intent and an interactive-or-better login document. */
+    async humanPresentable(operation: HiltonOperation): Promise<boolean> {
+        return this.step(operation, 'human-preparation', async op => {
+            if (!this.tab || !this.loginIntent) return false;
+            const state = await op.call('tab.state', {tab: this.tab});
+            this.live(op);
+            return state.route === 'hilton.login' && !!state.document && (state.ready === 'interactive' || state.ready === 'complete');
+        }, true);
+    }
+    /** `human.wait` confirmed this tab's disappearance: forget only that handle. */
+    humanClosed(tab: Params<'human.wait'>['tab']): void {
+        if (this.tab?.id !== tab.id) return;
+        this.tab = undefined; this.loginIntent = false;
+    }
     async settle(operation: HiltonOperation): Promise<void> {
         const op = this.traced(operation);
         this.note(trace => trace.enter('cleanup'));
@@ -360,11 +400,17 @@ export class HiltonAccountDriver implements AccountDriver {
     async prove(operation: HiltonOperation, salt: string): Promise<AccountObservation> {
         return this.step(operation, 'initial-proof', async op => {
             this.note(trace => trace.beginProof());
+            this.supplemented = false;
+            this.searchRouteProof = false;
+            this.homeFallback = undefined;
             let backoff = 150;
             try {
-                if (!this.tab) { this.note(trace => trace.enter('tab-create')); this.loginIntent = false; this.tab = (await tabCreate(op, 'hilton.home', hiltonHomeURL)).tab; }
+                // In place: no tab to read without creating or navigating one is a completed unknown.
+                if (this.inPlace && (!this.tab || !this.human || this.proven)) { op.page.complete(); return {status: 'unavailable'}; }
+                const route = this.options.searchProofHref ? 'hilton.search' : 'hilton.home', href = this.options.searchProofHref ?? hiltonHomeURL;
+                if (!this.tab) { this.note(trace => trace.enter('tab-create')); this.loginIntent = false; this.tab = (await tabCreate(op, route, href)).tab; this.searchRouteProof = route === 'hilton.search'; }
                 // A document that already gave a proof is never read again: later proofs start on a fresh account document.
-                else if (!this.human || this.proven) { this.note(trace => trace.enter('tab-navigate')); this.loginIntent = false; await tabNavigate(op, this.tab, 'hilton.home', hiltonHomeURL); }
+                else if (!this.human || this.proven) { this.note(trace => trace.enter('tab-navigate')); this.loginIntent = false; await tabNavigate(op, this.tab, route, href); this.searchRouteProof = route === 'hilton.search'; }
                 for (;;) {
                     const {inspection: state, document} = await this.inspection(operation, op, salt);
                     this.note(trace => trace.poll());
@@ -378,6 +424,14 @@ export class HiltonAccountDriver implements AccountDriver {
                         if (state.state === 'access-denied') await refusalView(operation, document, op.page);
                         const step = 'hilton-account' + (state.stage ? '-' + state.stage : '');
                         throw new HotelError(state.state === 'access-denied' ? 'ACCESS_DENIED' : state.state === 'challenge' ? 'VERIFICATION_REQUIRED' : state.state === 'network-error' ? 'NETWORK_ERROR' : 'SITE_CHANGED', step);
+                    }
+                    // A search page that only showed anonymous or absent session metadata gave no sign-in
+                    // answer: once per proof, the same tab moves to the account page, whose existing
+                    // home/login classifier decides (and only it can find a signed-out session).
+                    if (!this.inPlace && this.takeHomeFallback()) {
+                        this.note(trace => trace.enter('tab-navigate')); this.loginIntent = false;
+                        await tabNavigate(op, this.tab!, 'hilton.home', hiltonHomeURL);
+                        continue;
                     }
                     // Pending pause: 150 ms doubling to 1.5 s, reset each proof, clamped to the page end.
                     this.note(trace => trace.enter('pause'));
@@ -465,11 +519,12 @@ export class HiltonAccountDriver implements AccountDriver {
         const document = first.document;
         view.document = document;
         this.note(trace => trace.enter('session-read'));
-        inspection = this.accept(op, outcomes, interpretSession(await this.read(op, document, salt, 'hilton.session')));
+        const session = await this.read(op, document, salt, 'hilton.session');
+        inspection = this.accept(op, outcomes, interpretSession(session));
         if (inspection.state === 'pending' && ['sdk-missing', 'sdk-missing-login-app', 'sdk-missing-login-page', 'sdk-missing-app-shell'].includes(inspection.stage)) {
             const sdk = inspection;
             this.note(trace => trace.enter('native-read'));
-            const native = await this.nativeInspect(op, document, salt, sdk, outcomes);
+            const native = await this.nativeInspect(op, document, salt, sdk, outcomes, session, first.ready);
             // Absent metadata is not positive signed-out evidence: keep the SDK stage.
             inspection = !native.attempted && native.inspection.state === 'pending' && native.inspection.stage === 'native-session-missing' ? sdk : native.inspection;
             if (isStop(inspection)) return inspection;
@@ -552,16 +607,46 @@ export class HiltonAccountDriver implements AccountDriver {
         else outcomes.confirm(inspection);
         return inspection;
     }
-    private async nativeInspect(op: Phased, document: DocumentHandle, salt: string, original: HiltonInspection, outcomes: InspectionOutcomes): Promise<{inspection: HiltonInspection; attempted: boolean}> {
+    /** `ready`: the pinned document's readiness as this inspection observed it. */
+    private async nativeInspect(op: Phased, document: DocumentHandle, salt: string, original: HiltonInspection, outcomes: InspectionOutcomes, session: Observation, ready: TabState['ready']): Promise<{inspection: HiltonInspection; attempted: boolean}> {
         const passive = (inspection: HiltonInspection) => ({inspection: this.accept(op, outcomes, inspection), attempted: false});
         if (this.human && this.nativeDocuments.has(document.id)) return passive(pending('native-awaiting-login'));
         if (this.human && this.humanNativeChecks >= 2) return passive(pending('native-human-check-limit'));
         const config = await this.read(op, document, salt, 'hilton.configuration');
+        // Private compatibility evidence only: it never decides the outcome below.
+        // The base sample is this read's own (its phase, document and inspection), with the stage and
+        // entry facts of the session read it followed; a decision is attached to exactly this sample.
+        let sample: HiltonConfigurationSample | undefined;
+        this.note(trace => { sample = hiltonConfigurationSample(config, trace, {sdkStage: (original as {stage?: unknown}).stage, session}); trace.configuration = sample ?? trace.configuration; });
+        const decision: HiltonSupplementDecision = {};
+        const decide = () => this.note(trace => { if (sample && trace.configuration === sample) trace.configuration = withHiltonSupplementDecision(sample, decision) ?? sample; });
         const kind = String(factOf(config, 'native-config.kind'));
         if (factOf(config, 'config.present') !== 'true' || factOf(config, 'config.own-data') !== 'true') return passive(pending('native-config-pending'));
-        if (!['auth', 'guests', 'search'].includes(kind)) return passive(this.human ? original : siteChanged('native-config-unsupported'));
-        const metadata = interpretNativeMetadata(await this.read(op, document, salt, 'hilton.native-metadata'));
-        if (metadata !== 'request') return passive(metadata);
+        if (!['auth', 'guests', 'search'].includes(kind)) {
+            // The human phase's in-place proof creates and navigates nothing: no supplement, and human
+            // mode keeps its original outcome.
+            if (this.inPlace) return passive(original);
+            // Readiness first (observed 2026-12-13): an own-data configuration that fits no profile on a
+            // document that is still only interactive is not yet the page's answer. Like an absent one it
+            // is pending, so the same-tab proof polls within its page step; the compatibility case below
+            // is decided only on a complete document. Human mode keeps its original outcome.
+            if (!this.human && ready === 'interactive') { decision.reason = 'waiting'; decide(); return passive(pending('native-config-pending')); }
+            // The compatibility case is decided before its unsupported outcome is recorded: only an
+            // authenticated supplement replaces it; anything else keeps exactly that outcome.
+            let supplement: HiltonInspection | undefined;
+            // Diagnostics only: whatever the supplement returns or throws is passed on unchanged.
+            try { supplement = await this.searchSupplement(op, document, salt, original, outcomes, session, decision); }
+            finally { if (!decision.reason) { decision.reason = 'failed'; decision.stage = undefined; } decide(); }
+            return supplement ? {inspection: this.accept(op, outcomes, supplement), attempted: true} : passive(this.human ? original : siteChanged('native-config-unsupported'));
+        }
+        const metadataRead = await this.read(op, document, salt, 'hilton.native-metadata');
+        const metadata = interpretNativeMetadata(metadataRead);
+        if (metadata !== 'request') {
+            // Unresolved search evidence is no outcome: decided before it is recorded, it keeps the SDK
+            // stage and asks for the account page's proof (prove). Anything else is recorded as before.
+            if (this.unresolvedSearch(metadataRead, metadata, ready)) { this.homeFallback = 'requested'; return passive(original); }
+            return passive(metadata);
+        }
         this.live(op);
         outcomes.nativeAttempted = true;
         this.nativeDocuments.add(document.id);
@@ -576,5 +661,113 @@ export class HiltonAccountDriver implements AccountDriver {
         }
         const inspection = interpretNativeRequest(observation);
         return {inspection: this.accept(op, outcomes, inspection.state === 'pending' ? {state: 'network-error', stage: 'native-request-failed'} : inspection), attempted: true};
+    }
+    /** Compatibility supplement (reviewed): the account document is complete and unchanged, has no
+     * SDK, its own configuration fits no profile, and it positively shows no login, refusal or
+     * challenge evidence. Then, at most once per proof, the existing native guest proof runs on the
+     * registered bare search page in an owned secondary tab, which is always closed; the account tab
+     * is left as it is. It is positive-only: the authenticated inspection, after the search
+     * document's continuity and the tab's cleanup, or nothing, so the caller keeps its original
+     * outcome. Observed stops (refusal, identity contradiction, network, cleanup and terminal
+     * failures) enter the ledger with their existing precedence; signed-out or anonymous evidence
+     * there is ignored and never a signed-out result, so it never makes recovery eligible. */
+    /** Takes a requested account-page fallback (the current value, set during the inspection):
+     * marks it used and ends the search-route proof. False when none was requested. */
+    private takeHomeFallback(): boolean {
+        if (this.homeFallback !== 'requested') return false;
+        this.homeFallback = 'used';
+        this.searchRouteProof = false;
+        return true;
+    }
+    /** Search-route evidence that answers nothing about the sign-in, on a proof that created or
+     * navigated to the search page and has not yet used its account-page fallback: an anonymous
+     * visitor's metadata (app or tempLogin token, non-corporate, not legacy) that the classifier
+     * only rejected because no sign-in form is shown, or absent session metadata on a complete page.
+     * Refusals, challenges, invalid or corporate metadata and an incomplete page are not included. */
+    private unresolvedSearch(r: Observation, metadata: Settled, ready: TabState['ready']): boolean {
+        if (!this.searchRouteProof || this.homeFallback !== undefined) return false;
+        const f = (id: string) => String(factOf(r, id) ?? 'unobserved');
+        if (metadata.state === 'site-changed' && metadata.stage === 'native-session-unsupported')
+            return f('metadata.envelope') === 'valid' && f('metadata.authentication-present') !== 'true' && f('metadata.wso2-present') !== 'true'
+                && f('metadata.corporate') === 'false' && ['app', 'tempLogin'].includes(f('metadata.token-kind'));
+        return metadata.state === 'pending' && metadata.stage === 'native-session-missing' && ready === 'complete';
+    }
+    /** `decision` (private diagnostics only) receives the branch taken; it never changes a result. */
+    private async searchSupplement(op: Phased, home: DocumentHandle, salt: string, original: HiltonInspection, outcomes: InspectionOutcomes, session: Observation, decision: HiltonSupplementDecision): Promise<HiltonInspection | undefined> {
+        if (this.supplemented) { decision.reason = 'used'; return undefined; }
+        if (original.state !== 'pending' || original.stage !== 'sdk-missing') { decision.reason = 'stage'; return undefined; }
+        const clear = (r: Observation, ids: readonly string[]) => ids.every(id => factOf(r, id) === 'false');
+        if (factOf(session, 'sdk.present') !== 'false' || !clear(session, ['page.refusal', 'reference-page.present', 'login-title.present', 'page.signin-visible', 'page.password-visible', 'app-shell.present'])) { decision.reason = 'session'; return undefined; }
+        let state: TabState | undefined;
+        try { state = await op.call('tab.state', {tab: this.tab!}); }
+        catch (error) { if (!transient(error, op)) throw error; }
+        this.live(op);
+        if (state?.document && state.document.id !== home.id) { decision.reason = 'account-replaced'; this.note(trace => trace.replaced()); outcomes.observe(outcomes.changed()); return undefined; }
+        if (!state?.document || state.ready !== 'complete' || state.route !== 'hilton.home') { decision.reason = 'account-unsettled'; return undefined; }
+        // The session read has no challenge fact: the account page's own refusal/challenge facts must read false.
+        const page = await this.read(op, home, salt, 'hilton.native-metadata');
+        // As in accept(): an observed refusal or challenge enters the ledger before the clock check.
+        const refused = ['reference-page.present', 'page.refusal', 'page.challenge'].some(id => factOf(page, id) === 'true');
+        if (refused) { decision.reason = 'account-refused'; outcomes.observe({state: 'access-denied'}); }
+        this.live(op);
+        if (refused) return undefined;
+        if (!clear(page, ['reference-page.present', 'page.refusal', 'page.challenge'])) { decision.reason = 'account-unclear'; return undefined; }
+        this.supplemented = true;
+        let tab: (Handle & {kind: 'tab'}) | undefined, result: HiltonInspection | undefined, guestRead = false;
+        try {
+            tab = (await tabCreate(op, 'hilton.search', hiltonSearchPageURL)).tab;
+            let ready: TabState | undefined;
+            try { ready = await op.call('tab.wait', {tab, ready: 'complete'}); }
+            catch (error) { if (!transient(error, op)) throw error; }
+            this.live(op);
+            const document = ready?.document;
+            if (!(document && ready!.ready === 'complete' && ready!.route === 'hilton.search')) decision.reason = 'search-unsettled';
+            if (document && ready!.ready === 'complete' && ready!.route === 'hilton.search') {
+                const config = await this.read(op, document, salt, 'hilton.configuration');
+                this.live(op);
+                if (!(factOf(config, 'config.present') === 'true' && factOf(config, 'config.own-data') === 'true' && ['auth', 'guests', 'search'].includes(String(factOf(config, 'native-config.kind'))))) {
+                    decision.reason = 'search-config';
+                    decision.searchKind = factOf(config, 'native-config.kind') as HiltonSupplementDecision['searchKind'];
+                }
+                if (factOf(config, 'config.present') === 'true' && factOf(config, 'config.own-data') === 'true' && ['auth', 'guests', 'search'].includes(String(factOf(config, 'native-config.kind')))) {
+                    const metadata = interpretNativeMetadata(await this.read(op, document, salt, 'hilton.native-metadata'));
+                    if (metadata !== 'request') { decision.reason = 'search-metadata'; decision.stage = (metadata as {stage?: unknown}).stage as HiltonSupplementDecision['stage']; }
+                    // As in accept(): an observed refusal or challenge enters the ledger before the clock check.
+                    if (metadata !== 'request' && metadata.state === 'access-denied') outcomes.observe(metadata);
+                    this.live(op);
+                    if (metadata === 'request') {
+                        outcomes.nativeAttempted = true;
+                        if (this.human) this.humanNativeChecks++;
+                        guestRead = true;
+                        const observation = await op.call('fetch.read', {document, endpoint: 'hilton.guest', input: {language: 'en'}, salt});
+                        this.delivered.push(observation.result);
+                        guestRead = false;
+                        const answer = interpretNativeRequest(observation);
+                        if (answer.state === 'authenticated') {
+                            // Same-document continuity of the search page, as for the account page's own proof.
+                            let last: TabState | undefined;
+                            try { last = await op.call('tab.state', {tab}); }
+                            catch (error) { if (!transient(error, op)) throw error; }
+                            this.live(op);
+                            if (last?.document?.id === document.id && last.route === 'hilton.search' && last.ready !== 'loading' && last.ready !== 'unavailable') result = answer;
+                            decision.reason = result ? 'authenticated' : 'guest-continuity';
+                        } else {
+                            decision.reason = 'guest-not-authenticated';
+                            decision.stage = (answer as {stage?: unknown}).stage as HiltonSupplementDecision['stage'];
+                            if (answer.state !== 'signed-out') outcomes.observe(answer.state === 'pending' ? {state: 'network-error', stage: 'native-request-failed'} : answer);
+                        }
+                    }
+                }
+            }
+        } catch (error) {
+            decision.reason = 'failed'; decision.stage = undefined; decision.searchKind = undefined;
+            outcomes.failure(error, guestRead);
+            result = undefined;
+        } finally {
+            // Mandatory cleanup through the step's seam (its own bound); a failure supersedes the result.
+            if (tab) { try { await op.call('tab.close', {tab}); } catch (error) { decision.reason = 'cleanup-failed'; outcomes.cleanup(error); result = undefined; } }
+        }
+        if (outcomes.cleanupFailed()) { decision.reason = 'cleanup-failed'; return undefined; }
+        return result;
     }
 }

@@ -111,6 +111,40 @@ export class IhgAccountDriver implements AccountDriver {
             return tab;
         }, true);
     }
+    /** The human phase's progress proof: the owned tab's current document as it stands. It never
+     * navigates (not even home), clicks Sign In or acquires a tab. With no owned tab, or while the tab
+     * positively shows another page than home (the person may be signing in there), it completes as
+     * unknown. On home a positive stable inspection decides either way; a stop keeps its error. */
+    async manualProof(raw: IhgAccountOperation, salt: string): Promise<AccountObservation> {
+        return this.step(raw, 'post-human', async (op, page) => {
+            this.authenticated = false;
+            if (!this.tab || (await op.call('tab.state', {tab: this.tab})).route !== 'ihg.home') { page.complete(); return {status: 'unavailable'}; }
+            for (;;) {
+                const {state} = await this.inspect(op, page, salt, state => state.state === 'authenticated' || state.state === 'signed-out' || isStop(state));
+                if (state.state === 'authenticated') {
+                    this.authenticated = true;
+                    return {status: 'authenticated', owner: op.reference.owner, capturedAt: state.observation.capturedAt};
+                }
+                if (state.state === 'signed-out') return {status: 'signed-out'};
+                if (state.state !== 'pending') throw stopError(state);
+                await this.pause(op, page, 250);
+            }
+        });
+    }
+    /** Whether the owned tab, observed as it stands, is still on the home route `human.wait` presents. */
+    async humanPresentable(raw: IhgAccountOperation): Promise<boolean> {
+        return this.step(raw, 'human-preparation', async op => {
+            if (!this.tab) return false;
+            const state = await op.call('tab.state', {tab: this.tab});
+            return state.route === 'ihg.home' && !!state.document && (state.ready === 'interactive' || state.ready === 'complete');
+        }, true);
+    }
+    /** `human.wait` confirmed this tab's disappearance: forget only that handle. The next preparation
+     * acquires through the existing ledger path; the anchor store is left as it is. */
+    humanClosed(tab: Params<'human.wait'>['tab']): void {
+        if (this.tab?.id !== tab.id) return;
+        this.tab = undefined; this.authenticated = false;
+    }
     async settle(op: IhgAccountOperation): Promise<void> {
         const tab = this.tab;
         if (!tab || !this.authenticated) return;

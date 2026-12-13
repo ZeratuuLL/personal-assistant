@@ -204,32 +204,59 @@ export class LocalHotelOperation {
             return this.client.call({owner: this.referenceValue.owner, deadline: Math.min(end ?? Infinity, this.deadline)}, method, params, rest);
         }, end);
     }
-    /** The one human sign-in step: `humanLoginWindowMs` from the first time the tab is handed to the
-     * person. Nothing restarts or extends the window, and the working end does not cut it short:
-     * the wait is bounded by the window alone. A window that ends without a completed sign-in is
-     * `LOGIN_TIMEOUT` and stops the operation; every other ending keeps its own outcome. */
-    async waitForHuman(tab: Params<'human.wait'>['tab']): Promise<void> {
+    /** One human wait inside the phase (a direct call outside one is its own phase), bounded by the
+     * window's fixed end alone: the working end does not cut it short. It reports how the connector's
+     * wait ended: `completed`, or `closed` for the tab's confirmed disappearance. Neither is session
+     * proof, and `closed` is not a user cancellation. Reaching the end is `LOGIN_TIMEOUT` and stops the
+     * operation; every other failure keeps its own outcome. */
+    async waitForHuman(tab: Params<'human.wait'>['tab']): Promise<Results<'human.wait'>['ended']> {
         if (this.purpose === 'search') throw new ConnectorError('unauthorized-action');
         if (!this.hello.requiredCapabilities.includes(methods['human.wait'].capability)) throw new ConnectorError('update-required');
         this.check();
+        const own = this.humanStarted === undefined;
+        const end = this.beginHuman();
         const started = Date.now();
-        this.humanEnd ??= started + humanLoginWindowMs;
-        const end = this.humanEnd;
         try {
             if (end <= started) throw new ConnectorError('timeout');
             this.issued++;
-            this.humanStarted = started; // from here the working end does not bound the wait
             const result = await this.remote('human.wait', () => this.client.call({owner: this.referenceValue.owner, deadline: end}, 'human.wait', {tab, purpose: 'sign-in', durationMs: end - started}, {timeoutMs: end - started}), end);
-            if (result.ended !== 'completed') throw new ConnectorError('cancelled');
+            return result.ended;
         } catch (error) {
-            // The window is this call's only time limit, here and in the connector: nothing further runs.
-            if (!(error instanceof ConnectorError && error.code === 'timeout')) throw error;
-            this.terminal = true; this.stoppedBy ??= 'timeout';
-            this.controller.abort();
-            throw new HotelError('LOGIN_TIMEOUT');
+            // Only the window's actual expiry is LOGIN_TIMEOUT (then nothing further runs). A timeout
+            // before the fixed end (the connector's, or the operation's own end) keeps its own outcome.
+            if (!(error instanceof ConnectorError && error.code === 'timeout') || Date.now() < end) throw error;
+            throw this.loginTimeout();
         } finally {
-            this.humanSpent += Date.now() - started; this.humanStarted = undefined;
+            if (own) this.endHuman();
         }
+    }
+    /** Starts (or rejoins) the one human phase: `humanLoginWindowMs` is fixed once, by the first call,
+     * immediately before the first readiness notification, and nothing restarts or extends it. Until
+     * `endHuman` the working clock stands still for everything in the phase (waits, replacement
+     * preparation and proofs alike); the connector's own operation end still bounds it. Returns the
+     * fixed end. */
+    beginHuman(): number {
+        if (this.purpose === 'search') throw new ConnectorError('unauthorized-action');
+        this.check();
+        const now = Date.now();
+        this.humanEnd ??= now + humanLoginWindowMs;
+        this.humanStarted ??= now;
+        return this.humanEnd;
+    }
+    /** Ends the human phase (callers run it in `finally`): its time stays outside the working time. */
+    endHuman(): void {
+        if (this.humanStarted === undefined) return;
+        this.humanSpent += Date.now() - this.humanStarted;
+        this.humanStarted = undefined;
+    }
+    /** The human window's fixed end, once a phase began. */
+    get humanWindowEnd(): number | undefined { return this.humanEnd; }
+    /** The human window actually expired: `LOGIN_TIMEOUT`, and the operation stops (nothing further
+     * runs in it). Only reaching the fixed end calls this. */
+    loginTimeout(): HotelError {
+        this.terminal = true; this.stoppedBy ??= 'timeout';
+        this.controller.abort();
+        return new HotelError('LOGIN_TIMEOUT');
     }
     async retain(tab: Params<'tab.retain'>['tab']): Promise<RetainedReference> {
         const {resource} = await this.call('tab.retain', {tab, purpose: 'ihg-anchor'});

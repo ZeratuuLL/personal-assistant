@@ -127,9 +127,9 @@ Use updated code after promotion. Old code will no longer find its checkout-loca
 Slack settings. Do not create a second login there. Archives preserve original
 bytes but cannot make an old refresh token valid after provider rotation.
 
-Hilton, IHG and Marriott share one Hotels extension connection per profile name:
-`browser-profiles/hotels/<profile>/.hotel-browser-bridge`. Each provider profile of
-that name uses it directly; there are no routes between profiles. Searches verify
+Hilton, IHG and Marriott profiles with the same storage key share one Hotels
+extension connection at `browser-profiles/hotels/<profile>/.hotel-browser-bridge`.
+Renaming a profile leaves that connection in place. Searches verify
 the selected provider's own session before and after retrieval. Do not copy browser
 or account data between profiles. See the [hotel guide](../packages/hotel-harness/README.md).
 
@@ -148,8 +148,17 @@ The harness `src/session.ts` and `src/browser-connection.ts` supply paths, the
 neutral setup and public error mappings; credential recovery uses the same codec
 with worker errors. Callers own locks; the codecs acquire none.
 
+The `profile` field in each chain and shared Hotels marker is the stable storage
+key used in paths, locks, cache keys and credential lookups. The optional
+`canonicalAlias` field gives the name used to select and display the profile.
+Without it, the profile name is the storage key. The original key still selects
+the same profile after a rename, so existing directories, saved sessions and
+Keychain items remain usable. Within a source, an alias and a storage key must
+never resolve the same name to different profiles.
+
 `browser-profiles/hotels/<profile>/` holds `.harness-profile.json`
-(`{version: 1, source: "hotels", profile}`) and `.hotel-browser-bridge/` with
+(`{version: 1, source: "hotels", profile}` with an optional `canonicalAlias`)
+and `.hotel-browser-bridge/` with
 `connection.json` and `hotel.json` (`{version: 2, source: "hotels", profile}`). The
 installer creates the connection; `hotel browser setup --profile <profile>` writes
 `hotel.json` and the profile marker. Every read checks, without creating or

@@ -33,8 +33,15 @@ policy: the current session first, then at
 most one saved-password attempt on fresh positive signed-out evidence, then one bounded owned-tab human
 fallback when needed. There is no separate sign-in or session-check command: agents never check
 sign-in, and the human fallback reaches them only as the command's request that the user sign in in the
-tab it opened. There is no elapsed-time hold, privileged login mode or automatic command retry.
-A disconnected browser or access denial is terminal, not proof that a password is needed.
+tab it opened.
+
+The original request allows ten minutes for human sign-in. Keep the active
+sign-in page in place during verification. A tab disappearing does not establish
+that the user cancelled. Checking again or presenting another sign-in tab uses
+the time left in the same window. Once the tool verifies access, it resumes
+only the requested operation. Report `LOGIN_TIMEOUT` only when the window expires.
+Keep caller aborts, lost connections, access denials, identity mismatches and
+cleanup failures distinct. Never retry the whole command automatically.
 
 The Hotels extension runs in the user's existing Chrome profile. It creates and
 cleans up only tabs owned by the current operation. It does not launch a dedicated
@@ -110,8 +117,9 @@ updating is the deliberate `npm run hotel-connector -- install|upgrade` command 
 including the signed credential worker, belong to the operator
 [browser integration guide](../browser-extension/README.md));
 `restore-backup` rolls back. There is one installation per device, and tool runs never pair.
-One connection, `<profiles-root>/hotels/NAME/.hotel-browser-bridge`, serves the
-Hilton, IHG and Marriott profiles named NAME directly; there are no routes.
+Hilton, IHG and Marriott share the connection for their
+[stored profile](../../docs/device-local-state.md#hotel-state-contract).
+Changing its public name leaves the unpacked extension at the same absolute path.
 
 On macOS the installer opens its reload and installation pages in Chrome when
 possible; otherwise it prints the step to do by hand. Restoring a 1.0 backup
@@ -148,8 +156,15 @@ default is the existing sibling `pa-worktrees/run/debug` or `run/debug` director
 when available under the user's home, otherwise `runs/debug` beside the profile
 root. Logs use 0600 files in a directory created with 0700 permissions; the default
 never uses the OS temporary directory. Failures write timestamp-prefixed `*-diagnostic.json` files there and
-print its location before the debug-log location. Without `--debug`, no debug log
-is created and connector execution is unchanged.
+print its location before the debug-log location. Without `--debug`, the JSONL
+log stays off.
+
+If a Hilton request fails and the page supplied an unsupported configuration,
+the harness can save one private `hilton-*-configuration.json` file in the
+default diagnostic directory even without `--debug`. It records validated
+configuration facts and, when available, the failure code and step. It excludes
+account data and page contents. This diagnostic does not change sign-in
+decisions or the result returned to the assistant.
 
 ## Device state and setup
 
@@ -161,12 +176,29 @@ the neutral connection read-only. Provider transactions lock only their own
 profile; native recovery holds the target lock and then the shared `hotels` profile
 lock, and no provider is privileged.
 
+For a name change, use `Sessions.renameAlias(source, currentName, newName)`
+on each affected chain profile and the shared `hotels` profile. Each call
+updates one existing marker under lock. It refuses a missing profile or a
+name already in use by another profile. Profile lists and follow-up requests
+use the new name. Expedia manages its profile separately.
+
 Nothing detects or moves an installation from an earlier location; a one-time
 manual relocation is described in [device-local state](../../docs/device-local-state.md).
 Never silently rewrite or choose between conflicting connections.
 
 Each provider owns its session proof. Saved sessions are tried first, one saved
 credential attempt second, and bounded human interaction third on every live call.
+
+Hilton hotel searches check membership on the page for the requested stay.
+If the session appears anonymous or its metadata is missing, the tool can check
+the home or login page once before deciding whether to start sign-in. Points,
+hotel details and rates start with the home page.
+
+When a fully loaded Hilton account page lacks the expected SDK and configuration,
+the harness can check member identity once per proof in a separate, operation-owned
+Hilton search tab without stay details. Only a verified member identity counts.
+An inconclusive check cannot trigger a password attempt. Sign-in prompts,
+challenges and refusals take precedence. Points still come from the account header.
 
 ## Owner credential setup
 

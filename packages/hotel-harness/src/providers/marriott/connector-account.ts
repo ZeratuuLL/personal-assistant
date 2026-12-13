@@ -70,6 +70,8 @@ export class MarriottAccountDriver implements AccountDriver {
     private awaiting = false;
     /** The private results the current proof received; released when it is classified. */
     private delivered: PrivateResult[] = [];
+    /** The current proof is the human phase's in-place progress proof (`manualProof`). */
+    private inPlace = false;
     /** The latest submission's trace (diagnostics/tests only). */
     submission?: MarriottSubmissionTrace;
     private summary?: string;
@@ -90,6 +92,27 @@ export class MarriottAccountDriver implements AccountDriver {
             try { const result = await this.classified(op, page, salt); status = result.status; return result; }
             finally { if (trace) { trace.proof = status; this.summary = summarize(trace); } }
         });
+    }
+    /** The human phase's progress proof: the ordinary proof, which only reads the owned home and
+     * sign-in tabs as they stand, without creating either: a missing home tab completes as unknown and
+     * a missing sign-in tab gives no page evidence. Nothing is navigated or submitted. */
+    async manualProof(op: LocalHotelOperation, salt: string): Promise<AccountObservation> {
+        this.inPlace = true;
+        try { return await this.prove(op, salt); }
+        finally { this.inPlace = false; }
+    }
+    /** Whether the owned sign-in tab, observed as it stands, is still on the sign-in route `human.wait`
+     * presents. A positively observed unregistered landing is not presentable (4c). */
+    async humanPresentable(op: LocalHotelOperation): Promise<boolean> {
+        return this.step(op, 'human-preparation', async () => {
+            if (!this.human) return false;
+            const state = await new MarriottBrowser(op, this.timing).call('tab.state', {tab: this.human, observeUnregistered: true});
+            return state.pageDisposition !== 'unregistered' && state.route === 'marriott.login' && !!state.document && (state.ready === 'interactive' || state.ready === 'complete');
+        }, true);
+    }
+    /** `human.wait` confirmed this sign-in tab's disappearance: forget only that handle. */
+    humanClosed(tab: Params<'human.wait'>['tab']): void {
+        if (this.human?.id === tab.id) this.human = undefined;
     }
     /** One proof that releases every capture it received once it is classified: the
      * classification is the last consumer, and the page step is completed just before that
@@ -182,6 +205,8 @@ export class MarriottAccountDriver implements AccountDriver {
         // document an earlier proof read may continue through its exact-document probe.
         const home = {read: 'marriott.home' as const, ...(this.accountDocument ? {verified: this.accountDocument} : {})};
         let document: DocumentHandle;
+        // In place: no home tab to read without creating one is a completed unknown.
+        if (this.inPlace && !this.account) return {status: 'unavailable'};
         if (this.account) {
             trace.enter('home-ready');
             const state = await browser.ready(this.account, until, undefined, home);
@@ -294,6 +319,8 @@ export class MarriottAccountDriver implements AccountDriver {
      * proof then needs the independent identity or session evidence. */
     private async loginSample(browser: MarriottBrowser, page: PageGuard, previous?: DocumentHandle): Promise<LoginSample> {
         let state: Results<'tab.state'> | 'unregistered';
+        // In place: a sign-in tab is never created, so none gives no page evidence.
+        if (this.inPlace && !this.human) return null;
         try {
             if (!this.human) {
                 this.trace.enter('login-create');

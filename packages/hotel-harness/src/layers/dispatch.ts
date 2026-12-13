@@ -5,7 +5,7 @@ import { HotelError } from '../errors.js';
 import { validatedStep } from '../failure-steps.js';
 import { hotelProvider } from '../providers/index.js';
 import { Sessions } from '../session.js';
-import { hotelCapabilities,hotelSourceCatalog,type HotelSource } from '../sources.js';
+import { hotelCapabilities,hotelSourceCatalog,isChainSource,type HotelSource } from '../sources.js';
 import { LayerCache,layerCacheFile } from './cache.js';
 import { extractHotelInfo } from './hotel-info.js';
 import { hotelLabels,LayerError,normalName,rateLabels,resolve,roomLabels } from './names.js';
@@ -47,7 +47,7 @@ async function extracted(page:HotelPageRead,hotel:string,extract:typeof extractH
 }
 /** Every name of the command resolves against saved results before any provider loads a page. A provider
  * that cannot serve the command as asked refuses it first, as that provider's own failure. */
-function plan(args:LayerArgs,target:LayerTarget,reader:LayerReader,cache:LayerCache,extract:typeof extractHotelInfo):Call[] {
+function plan(args:LayerArgs,target:LayerTarget,publicTarget:LayerTarget,reader:LayerReader,cache:LayerCache,extract:typeof extractHotelInfo):Call[] {
  const {source,profile}=target,label=hotelSourceCatalog[source].label;
  const refused=hotelProvider(source).refuses?.(args.command,args.queries);
  if(refused)throw refused;
@@ -64,7 +64,7 @@ function plan(args:LayerArgs,target:LayerTarget,reader:LayerReader,cache:LayerCa
  const sameQuery=(request:LayerRequest)=>JSON.stringify([request.query,request.payments])===key;
  if(args.command==='open'){
   const parent=cache.get({command:'search',...input});
-  if(!parent)throw new LayerError('SEARCH_FIRST',`Run: ${commandLine('search',[target],{query})}`);
+  if(!parent)throw new LayerError('SEARCH_FIRST',`Run: ${commandLine('search',[publicTarget],{query})}`);
   const hotels=(parent.result as SearchPage).hotels,printed=hotelLabels(hotels);
   const chosen=args.hotels!.filter(entry=>entry.source===source).map(entry=>resolve(hotels,printed,entry.hotel,'UNKNOWN_HOTEL',`the saved ${label} search for this query`));
   return [{query,request:{command:'open',...input,hotels:chosen.map(hotel=>hotel.label)},
@@ -73,14 +73,14 @@ function plan(args:LayerArgs,target:LayerTarget,reader:LayerReader,cache:LayerCa
  }
  const pairs=args.rooms!.filter(entry=>entry.source===source).map(entry=>{
   const opened=cache.find(request=>request.command==='open'&&sameQuery(request)&&request.hotels!.some(hotel=>normalName(hotel)===normalName(entry.hotel)));
-  if(!opened)throw new LayerError('OPEN_FIRST',`Run: ${commandLine('open',[target],{query,hotels:[{source,hotel:entry.hotel}]})}`,{hotel:entry.hotel});
+  if(!opened)throw new LayerError('OPEN_FIRST',`Run: ${commandLine('open',[publicTarget],{query,hotels:[{source,hotel:entry.hotel}]})}`,{hotel:entry.hotel});
   // Saved open results are complete: every hotel page in them was read.
   const hotel=(opened.result as HotelPage[]).find(page=>normalName(page.hotel)===normalName(entry.hotel)) as HotelPage&{status:'read'};
   const room=resolve(hotel.rooms,roomLabels(hotel.rooms),entry.room,'UNKNOWN_ROOM',`the saved ${label} room types of ${hotel.hotel}`,{hotel:hotel.hotel});
   if(!entry.verify)return {hotel,room,verify:[]};
   const sameRoom=(page:{hotel:string;room:string})=>page.hotel===hotel.hotel&&page.room===room.label;
   const seen=cache.find(request=>request.command==='rooms'&&sameQuery(request)&&request.rooms!.some(sameRoom));
-  if(!seen)throw new LayerError('ROOMS_FIRST',`Run: ${commandLine('rooms',[target],{query,rooms:[{source,hotel:hotel.hotel,room:room.label}]})}`,{hotel:hotel.hotel,room:room.label});
+  if(!seen)throw new LayerError('ROOMS_FIRST',`Run: ${commandLine('rooms',[publicTarget],{query,rooms:[{source,hotel:hotel.hotel,room:room.label}]})}`,{hotel:hotel.hotel,room:room.label});
   // The saved rates stand; the provider performs only the deeper read for the named ones.
   const page=(seen.result as RoomPage[]).find(sameRoom)!,rates=page.status==='read'?page.rates:[];
   return {hotel,room,verify:entry.verify.map(wanted=>resolve(rates,rateLabels(rates),wanted,'UNKNOWN_RATE',`the saved ${label} rates of ${hotel.hotel} | ${room.label}`,{hotel:hotel.hotel,room:room.label})),listed:page as RoomPage&ListedRoom,since:seen.observedAt};
@@ -104,23 +104,31 @@ const failure=(error:unknown):SectionFailure=>{
  * cleanup included) resolved complete. A provider's failure stays in its own section. A source without
  * the cache (`hotelCapabilities`) is neither answered from it nor saved to it. */
 export async function runLayer(args:LayerArgs,options:LayerOptions={}):Promise<Section[]> {
- const sessions=options.sessions??new Sessions(),now=options.now??Date.now,readers=options.readers??(source=>hotelProvider(source).layers);
+ const sessions=options.sessions??options.context?.connector?.sessions??new Sessions(),now=options.now??Date.now,readers=options.readers??(source=>hotelProvider(source).layers);
  if(args.pageTimeout)pageSeams.stepMs=args.pageTimeout*1000;
- const planned=args.targets.map(target=>{
-  const cache=new LayerCache(layerCacheFile(sessions,target.source,target.profile),now);
-  try{return {target,cache,calls:plan(args,target,readers(target.source),cache,options.extract??extractHotelInfo)};}catch(error){return {target,cache,calls:[] as Call[],failed:failure(error)};}
+ const planned=args.targets.map(requested=>{
+  let publicTarget=requested;
+  try{
+   const selection=sessions.select(requested.source,requested.profile);
+   const target={source:requested.source,profile:selection.profile};
+   publicTarget={source:requested.source,profile:selection.canonicalAlias};
+   const pinned=sessions.pinned(selection),cache=new LayerCache(layerCacheFile(pinned,target.source,target.profile),now);
+   return {target:publicTarget,selection,pinned,cache,calls:plan(args,target,publicTarget,readers(target.source),cache,options.extract??extractHotelInfo)};
+  }catch(error){return {target:publicTarget,calls:[] as Call[],failed:failure(error)};}
  });
- return Promise.all(planned.map(async ({target,cache,calls,failed}):Promise<Section>=>{
+ return Promise.all(planned.map(async ({target,selection,pinned,cache,calls,failed}):Promise<Section>=>{
   const section:Section={...target,parts:[],failure:failed,notRun:[]};
-  const context={...options.context,invocation:new InvocationAuth()},saves=hotelCapabilities[target.source].cache;
+  const context={...options.context,...isChainSource(target.source)&&pinned?{connector:{...options.context?.connector,sessions:pinned}}:{},invocation:new InvocationAuth()},saves=hotelCapabilities[target.source].cache;
   for(const [index,call] of calls.entries()){
-   const saved=saves&&call.request&&!args.refresh?cache.get(call.request):undefined;
-   if(saved){section.parts.push({query:call.query,observedAt:saved.observedAt,cached:true,result:saved.result as Part['result']});continue;}
    const observedAt=new Date(now()).toISOString();
    try{
+    if(selection)sessions.assertSelection(selection);
+    const hit=saves&&call.request&&!args.refresh?cache!.get(call.request):undefined;
+    if(hit){section.parts.push({query:call.query,observedAt:hit.observedAt,cached:true,result:hit.result as Part['result']});continue;}
     const result=await call.read(context);
+    if(selection)sessions.assertSelection(selection);
     const saved=saves&&call.request&&savable(call.request,result);
-    if(saved)cache.put({...saved,observedAt:call.since&&call.since<observedAt?call.since:observedAt});
+    if(saved)cache!.put({...saved,observedAt:call.since&&call.since<observedAt?call.since:observedAt});
     section.parts.push({query:call.query,observedAt,cached:false,result});
    }catch(error){
     const failed=failure(error);

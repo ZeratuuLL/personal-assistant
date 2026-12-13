@@ -163,7 +163,29 @@ export function hiltonCapture(ctx: CaptureContext): CaptureHooks {
             }
             if (source === 'hilton.configuration') return {run: () => {
                 const env = own(window, '__ENV'), profiles = hiltonProfiles(env), name = own(env, 'APP_NAME');
-                out.value = copy({APP_NAME: ['dx_auth2_app', 'dx_guests_app', 'dx_shop_search_app', 'dx-res-ui'].includes(name) ? name : undefined, APP_VER: own(env, 'APP_VER')});
+                // Compatibility classes of the same two own-data fields the pricing
+                // profile already checks. Closed values only; the endpoint path is
+                // the one string kept, and only when it is a same-origin plain path in
+                // a bounded ASCII grammar. Never authority to fetch or to sign in.
+                const kind = (v: unknown) => v === undefined ? 'absent' : v === null ? 'null' : Array.isArray(v) ? 'array' : ['string', 'number', 'boolean', 'object'].includes(typeof v) ? typeof v : 'other';
+                const uri = own(env, 'DX_GRAPHQL_CLIENT_URI'), version = own(env, 'APP_VER');
+                let endpointPath: string | undefined;
+                fact('config.endpoint-type', kind(uri));
+                if (typeof uri === 'string') {
+                    let u: URL | undefined;
+                    try { if (uri.length <= 512) u = new URL(uri, location.origin); } catch { u = undefined; }
+                    fact('config.endpoint', uri.length > 512 ? 'over-limit' : !u ? 'invalid' : u.href === 'https://www.hilton.com/graphql/customer' ? 'valid' : 'different');
+                    if (u) {
+                        const sameOrigin = u.origin === 'https://www.hilton.com', userinfo = !!(u.username || u.password);
+                        const query = u.href.split('#')[0]!.includes('?'), fragment = u.href.includes('#'), samePath = u.pathname === '/graphql/customer';
+                        fact('config.endpoint-origin', sameOrigin ? 'same-origin' : 'foreign'); fact('config.endpoint-userinfo', truth(userinfo));
+                        fact('config.endpoint-query', truth(query)); fact('config.endpoint-fragment', truth(fragment)); fact('config.endpoint-path', samePath ? 'equal' : 'different');
+                        if (sameOrigin && !userinfo && !query && !fragment && !samePath && /^\/[a-z0-9_/-]{1,64}$/.test(u.pathname) && !/[a-z0-9_-]{40,}/i.test(u.pathname) && !/token|secret|password|passcode|credential/i.test(u.pathname)) endpointPath = u.pathname;
+                    }
+                }
+                fact('config.version-type', kind(version));
+                if (typeof version === 'string') fact('config.version', version.length > 96 ? 'over-limit' : /^[A-Za-z0-9][A-Za-z0-9._:+-]{0,95}$/.test(version) ? 'valid' : 'invalid');
+                out.value = copy({APP_NAME: ['dx_auth2_app', 'dx_guests_app', 'dx_shop_search_app', 'dx-res-ui'].includes(name) ? name : undefined, APP_VER: version, endpointPath});
                 fact('config.present', truth(env !== undefined)); fact('config.own-data', truth(!!env && typeof env === 'object' && Object.getPrototypeOf(env) === Object.prototype));
                 fact('native-config.kind', profiles.auth ? 'auth' : profiles.guests ? 'guests' : profiles.search ? 'search' : 'unsupported');
                 for (const [profile, valid] of Object.entries(profiles)) fact('config.profile-' + profile, truth(valid));
