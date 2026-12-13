@@ -117,35 +117,6 @@ The vendor CLI owns native MCP correlation and full tool/session history.
 The app keeps a visible copy, not native execution acknowledgements. Owned API
 loops retain complete typed calls/results. See [continuation limits](../agent/README.md#native-runtime-boundaries).
 
-### Legacy completed-text decoder
-
-The optional legacy decoder accepts completed tagged JSON, for example:
-
-```text
-<tool_call>{"name":"weather","arguments":{"operation":"search","query":"Cambridge","country":"US"}}</tool_call>
-```
-
-`packages.domain_api.decoder.decode` accepts completed model text and dispatches
-recognized calls in order. Your host supplies the event sink and the code that
-returns public tool results to the model:
-
-```python
-from packages.domain_api.decoder import decode
-
-for record in decode(model_output, sink=host_event_sink):
-    reply_to_model(record["result"])
-```
-
-`model_output`, `host_event_sink` and `reply_to_model` belong to your loop.
-The app-owned API runtimes use provider-native structured calls rather than this
-text decoder; it is not a fallback for an unsupported provider contract.
-Keep the record's private call ID and trace correlation in host records; do not
-feed the whole record to the assistant. A call starts with its opening tag
-outside a Markdown fence, followed by `{`. Calls in surrounding prose or inline
-single-backtick text are decoded; fenced examples are never dispatched or answered.
-Unsupported emitted calls and invalid emitted input receive concise rejections,
-without being executed. No string is evaluated as Python, JavaScript or shell.
-
 The host owns model context, authorized bindings and lifecycle delivery. Model
 data cannot change trusted definitions or their private utility mappings. Export
 normal schemas under the mode-specific visibility policy and preserve the
