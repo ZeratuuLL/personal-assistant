@@ -8,8 +8,7 @@ real Claude Code. Run from the repository root:
 
 The stand-in is this file run as ``test_claude_code_local.py --stand-in-claude ARGS...``.
 It answers in Claude Code's own output format, taken from ``profiles/claude.json``.
-Ordinary turns consume stream-JSON user input, echo the accepted input and keep
-their own session state. Profile replays preserve the recorded output shapes.
+Ordinary turns consume plain input and keep their own session state. Profile replays preserve the recorded output shapes.
 It appends its arguments, prompt, folder and which of the two key variables it was
 given (names only) to ``$STUB_DIR/invocations.jsonl``, and keeps a session file per
 session under ``$STUB_DIR/sessions/``; resuming a session whose file is gone fails
@@ -49,9 +48,7 @@ from unittest.mock import patch
 
 from kit import REASONS, REPO, Server, Workspace, asked, pid_alive, replied, saved_turn, wait_until
 
-from packages.agent.context import NativeHistoryUnavailable, public_history
-from packages.agent.runtimes.base import TurnContext
-from packages.agent.runtimes.claude_code_local import ClaudeCodeLocal
+from packages.agent.context import public_history
 from packages.domain_api import definition, generate
 
 STAND_IN = "--stand-in-claude"
@@ -111,21 +108,15 @@ def stand_in(argv: list[str]) -> int:
     if "--no-session-persistence" in argv:
         assert "--replay-user-messages" not in argv
         return list_models(argv, stub_dir)
-    assert argv[argv.index("--input-format") + 1] == "stream-json" and "--replay-user-messages" in argv
-    request = json.loads(sys.stdin.read())
-    assert set(request) == {"type", "uuid", "session_id", "parent_tool_use_id", "message"}
-    assert request["type"] == "user" and request["parent_tool_use_id"] is None
-    assert str(uuid.UUID(request["uuid"])) == request["uuid"]
-    assert set(request["message"]) == {"role", "content"} and request["message"]["role"] == "user"
-    prompt = request["message"]["content"]
-    assert isinstance(prompt, str)
+    assert "--input-format" not in argv and "--replay-user-messages" not in argv
+    prompt = sys.stdin.read()
     policy = argv[argv.index("--system-prompt") + 1]
     assert policy.startswith(MODE_TEXT + "\n")
     clock = policy[len(MODE_TEXT) + 1:]
     assert re.fullmatch(CLOCK_PATTERN, clock)
     config = Path(argv[argv.index("--mcp-config") + 1])
     with open(stub_dir / "invocations.jsonl", "a", encoding="utf-8") as log:
-        log.write(json.dumps({"argv": argv, "prompt": prompt, "request": request, "clock": clock,
+        log.write(json.dumps({"argv": argv, "prompt": prompt, "clock": clock,
                               "pid": os.getpid(), "cwd": os.getcwd(),
                               "key_names": [name for name in KEY_NAMES if name in os.environ],
                               "config": json.loads(config.read_text(encoding="utf-8")),
@@ -136,17 +127,14 @@ def stand_in(argv: list[str]) -> int:
     prior = []
     if "--resume" in argv:
         session = argv[argv.index("--resume") + 1]
-        assert request["session_id"] == session
         if not (sessions / f"{session}.json").exists():
             return _replay(PROFILE["runs"]["lost-session"], session)
         prior = json.loads((sessions / f"{session}.json").read_text())["inputs"]
     else:
-        assert request["session_id"] == ""
         session = str(uuid.uuid4())
     sessions.mkdir(exist_ok=True)
     state = {"inputs": [*prior, {"text": prompt, "clock": clock}]}
     (sessions / f"{session}.json").write_text(json.dumps(state))
-    _print({**request, "session_id": session, "isReplay": True})
 
     if prompt.startswith("replay:"):
         return _replay(PROFILE["runs"][prompt.strip()[len("replay:"):]], session)
@@ -205,7 +193,7 @@ def launch_line(config: Path, model: str, effort: str, clock: str,
     names = ["expand_skill_details", *(tool["name"] for tool in generate.tools_document()["tools"])]
     bindings = ["mcp__pa__" + name for name in names]
     resume = ["--resume", session] if session else []
-    return ["-p", *resume, "--input-format", "stream-json", "--replay-user-messages",
+    return ["-p", *resume,
             "--model", model, "--effort", effort, "--permission-mode", "dontAsk", "--permission-prompts", "none",
             "--setting-sources", "", "--system-prompt", MODE_TEXT + "\n" + clock, "--system-prompt-snapshot", "off",
             "--mcp-config", str(config), "--strict-mcp-config", "--tools", "", "--allowedTools", *bindings,
@@ -264,11 +252,8 @@ class ClaudeCase(unittest.TestCase):
             self.assertEqual(launch["clock"], clock)
 
     def public_turn_log(self, conversation, turn):
-        # Raw CLI source rows and the terminal proof are checked separately.
-        return [{key: value for key, value in r.items() if key not in ("native_cli_history", "handoff", "imported")}
-                for r in self.ws.turn_log(conversation, turn)
-                if r["type"] not in ("native_cli_input_accepted", "native_cli_observation",
-                                     "native_cli_observation_gap", "native_cli_text", "assistant_fragment")]
+        return [{key: value for key, value in r.items() if key not in ("handoff", "imported")}
+                for r in self.ws.turn_log(conversation, turn) if r["type"] != "assistant_fragment"]
 
 
 class AssistantModeTests(ClaudeCase):
@@ -293,49 +278,15 @@ class AssistantModeTests(ClaudeCase):
             self.assertEqual(call["config_mode"], "0o600")
             self.assertEqual(call["config"], {"mcpServers": {"pa": {
                 "command": str(REPO / "bin" / "pa-tools"),
-                "args": ["--require-invocation-channel"],
+                "args": [],
                 "timeout": CALL_LIMIT_MS, "env": config}}})
-        for number, config in enumerate(configs, 1):
-            self.assertEqual(set(config), {"PA_EVENT_SINK", "PA_EVENT_TOKEN", "PA_INVOCATION_ADDRESS",
-                                          "PA_INVOCATION_TOKEN", "PA_INVOCATION_SCOPE"})
-            scope = json.loads(config["PA_INVOCATION_SCOPE"])
-            self.assertEqual(scope, {"conversation_id":conversation, "turn":number,
-                                     "launch_id":self.launches(conversation)[number-1]["launch_id"]})
-            self.assertEqual((scope["conversation_id"],scope["turn"]), (conversation,number))
-            self.assertNotIn(config["PA_INVOCATION_TOKEN"], " ".join((first,second)[number-1]["argv"]))
-        self.assertNotEqual(configs[0]["PA_INVOCATION_TOKEN"], configs[1]["PA_INVOCATION_TOKEN"])
+        for config in configs:
+            self.assertEqual(set(config), {"PA_EVENT_SINK", "PA_EVENT_TOKEN"})
         self.assertEqual({first["env"][name] for name in ("MCP_TOOL_TIMEOUT", "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT")},
                          {str(CALL_LIMIT_MS)})
         self.assertEqual(first["env"]["ENABLE_CLAUDEAI_MCP_SERVERS"], "false")
         # The one limit, strictly above every bound a tool definition declares.
         definition.check_call_limit(CALL_LIMIT_MS // 1000, definition.load_all(require_bound=True))
-
-
-class HistoryGuardTests(unittest.TestCase):
-    def setUp(self):
-        # Launch construction has no model transport or native process to fake.
-        self.ws = Workspace()
-        self.addCleanup(self.ws.remove)
-
-    def test_imported_history_is_refused_before_launch_preparation(self):
-        entries = [{"type": "user", "text": "Prior question"},
-                   {"type": "tool_result", "call_id": "write-1",
-                    "result": {"event_id": "event-1"}, "outcome": "uncertain"}]
-        for native in ({}, {"session_id": "existing-session"}):
-            for entry in entries:
-                with self.subTest(native=native, entry=entry["type"]):
-                    history = [entry]
-                    before = json.dumps([native, history])
-                    context = TurnContext("guard", 2, REPO, self.ws.home / "turns",
-                                          "sink", "token", history=history)
-                    with patch("packages.agent.runtimes.claude_code_local.assistant_mode.write_config") as prepare:
-                        with self.assertRaises(NativeHistoryUnavailable) as error:
-                            ClaudeCodeLocal().launch("model-x", "high", native, context)
-                    self.assertEqual(error.exception.code, "session_unavailable")
-                    prepare.assert_not_called()
-                    self.assertEqual(json.dumps([native, history]), before)
-        self.assertFalse((self.ws.home / "turns").exists())
-        self.assertEqual(self.ws.invocations(), [])
 
 
 class LaunchTests(ClaudeCase):
@@ -449,17 +400,8 @@ class ConsumerEvidenceTests(ClaudeCase):
         self.assertEqual(self.ws.session(session)["inputs"], [
             {"text": prompt, "clock": call["clock"]} for prompt, call in zip(prompts, invocations)])
         for number, (prompt, call, launch) in enumerate(zip(prompts, invocations, self.launches(conversation)), 1):
-            with self.subTest(turn=number):
-                request = call["request"]
-                self.assertEqual(request["message"], {"role": "user", "content": prompt})
-                resumed = session if number == 2 else None
-                self.assertEqual(request["session_id"], resumed or "")
-                self.assert_launch(call, conversation, number, "model-x", "high", resumed, launch)
-                end = next(r for r in records if r["turn"] == number and r["type"] == "end")
-                self.assertTrue(end["handoff"])
-                observations = [r for r in records if r["turn"] == number and r["type"] == "native_cli_observation"]
-                self.assertTrue(all(r["session_id"] == session and launch["seq"] < r["seq"] < end["seq"]
-                                    for r in observations))
+            self.assertEqual(call["prompt"], prompt)
+            self.assert_launch(call, conversation, number, "model-x", "high", session if number == 2 else None, launch)
         self.assertEqual(self.ws.meta(conversation)["model"], "model-x")
         self.assertFalse(any(record["type"] in ("tool_call", "tool_result", "private_segment") for record in records))
 
@@ -557,12 +499,6 @@ class OutcomeTests(ClaudeCase):
                 [launch] = self.launches(conversation)
                 raw = self.ws.records(conversation)
                 self.assertEqual("".join(row["text"] for row in raw if row["type"] == "assistant_fragment"), text)
-                gaps = [row for row in raw if row["type"] == "native_cli_observation_gap"]
-                self.assertEqual(bool(gaps), prompt.startswith("replay:"))
-                if gaps:
-                    self.assertTrue(all(row["session_id"] == self.native(conversation)["session_id"]
-                                        and row["message_id"] is None for row in gaps))
-                    self.assertNotIn("handoff", raw[-1])
                 self.assertFalse(any(row["type"] in ("tool_call", "tool_result") for row in raw))
         self.assertEqual(len(self.ws.invocations()), len(cases))  # one launch per request, none retried
 
@@ -595,7 +531,6 @@ class LifecycleTests(ClaudeCase):
         self.assertEqual(held.finish().names(), ["turn_started", "text", "turn_cancelled"])
         stopped = self.ws.records(c)
         self.assertEqual([r["text"] for r in public_history(stopped) if r["type"] == "assistant"], [said("c1")])
-        self.assertNotIn("native_cli_history", stopped[-1])
 
         session = self.native(c)["session_id"]  # saved from Claude Code's first line, before the turn was cancelled
         after = server.turn(c, "count say:d final")

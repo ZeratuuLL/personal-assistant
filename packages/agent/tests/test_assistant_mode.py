@@ -50,12 +50,6 @@ class AssistantModeTest(unittest.TestCase):
         self.assertEqual(first_update, "Current date and time (UTC): 2026-12-09T00:00:00Z\n")
         self.assertEqual(second_update, "Current date and time (UTC): 2026-12-10T00:00:00Z\n")
 
-    def test_app_server_arguments_always_require_channel_and_return_a_fresh_list(self):
-        arguments = assistant_mode.server_arguments()
-        self.assertEqual(arguments, ["--require-invocation-channel"])
-        arguments.clear()
-        self.assertEqual(assistant_mode.server_arguments(), ["--require-invocation-channel"])
-
     def test_turn_policy_uses_supplied_clock_without_changing_prefix_or_reading_time(self):
         prefix = assistant_mode.text_with_skills()
         update = "Current date and time (UTC): 2026-12-12T23:30:00Z\n"

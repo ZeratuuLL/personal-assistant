@@ -5,14 +5,12 @@ policy and the full public task-tool inventory from startup, and preserves nativ
 session IDs and streamed text.
 History preparation and process cleanup belong to the shared turn driver.
 """
-import copy
 import json
 import threading
 
 from .. import assistant_mode
 from ..context import NativeHistoryUnavailable
-from .base import (CatalogFailed, CatalogModel, Final, Launch, Native, NativeCLIInput,
-                   NativeInputReceipt, NativeObservation, NativeObservationGap, Text, TurnContext)
+from .base import (CatalogFailed, CatalogModel, Final, Launch, Native, NativeCLIInput, Text, TurnContext)
 
 DENIED_TOOLS = ("mcp__claude_ai_*", "Bash", "Read", "Edit", "Write", "NotebookEdit")
 DESCRIPTION_LIMIT = 20_000
@@ -32,69 +30,6 @@ def _top_level(event):
             and event.get("isSynthetic", False) is False and event.get("isMeta", False) is False)
 
 
-def _input_receipt(event):
-    if event.get("isReplay") is not True or not _top_level(event) or "tool_use_result" in event:
-        return None
-    message = event.get("message")
-    if not isinstance(message, dict) or message.get("role") != "user":
-        return None
-    content = message.get("content")
-    if (isinstance(content, list) and len(content) == 1 and isinstance(content[0], dict)
-            and set(content[0]) == {"type", "text"} and content[0]["type"] == "text"):
-        content = content[0]["text"]
-    if (type(content) is str and type(event.get("uuid")) is str and event["uuid"]
-            and type(event.get("session_id")) is str and event["session_id"]):
-        return NativeInputReceipt(event["uuid"], event["session_id"], content)
-    return None
-
-
-def _observation(event):
-    if not _top_level(event) or event.get("isReplay", False) is not False:
-        return None
-    assistant = event["type"] == "assistant"
-    kind = "assistant" if assistant else "tool_results"
-    message = event.get("message")
-    content = message.get("content") if isinstance(message, dict) else None
-    session_id, message_id = event.get("session_id"), event.get("uuid")
-    if any(value is not None and (type(value) is not str or not value)
-           for value in (session_id, message_id)):
-        raise NativeHistoryUnavailable()
-    blocks = []
-    if (not isinstance(content, list) or not content
-            or message.get("role") not in (None, "assistant" if assistant else "user")):
-        blocks.append({"type": "unsupported"})
-    else:
-        for block in content:
-            value = {"type": "unsupported"}
-            if isinstance(block, dict):
-                tag = block.get("type")
-                if assistant and tag in ("thinking", "redacted_thinking"):
-                    value = {"type": tag}  # Never place private reasoning/signatures in public history.
-                elif (assistant and tag == "text" and set(block) == {"type", "text"}
-                      and type(block["text"]) is str):
-                    value = copy.deepcopy(block)
-                elif (assistant and tag == "tool_use"
-                      and (set(block) == {"type", "id", "name", "input"}
-                           or (set(block) == {"type", "id", "name", "input", "caller"}
-                               and block["caller"] == {"type": "direct"}))
-                      and type(block["id"]) is str and block["id"]
-                      and type(block["name"]) is str and block["name"] and isinstance(block["input"], dict)):
-                    # The documented direct caller denotes the same model-issued
-                    # call. Other caller variants need their own provenance; do
-                    # not treat server-issued calls as ordinary CLI tool calls.
-                    value = {key: copy.deepcopy(block[key]) for key in ("type", "id", "name", "input")}
-                elif (not assistant and tag == "tool_result"
-                      and not set(block) - {"type", "tool_use_id", "content", "is_error"}
-                      and type(block.get("tool_use_id")) is str and block["tool_use_id"]
-                      and isinstance(block.get("content"), (str, list))
-                      and type(block.get("is_error", False)) is bool):
-                    value = copy.deepcopy(block)
-                    value["is_error"] = block.get("is_error", False)
-            blocks.append(value)
-    observation = NativeObservationGap if None in (session_id, message_id) else NativeObservation
-    return observation(session_id, message_id, kind, tuple(blocks))
-
-
 class ClaudeCodeLocal:
     name = "claude-code-local"
     executable = "claude"
@@ -104,36 +39,27 @@ class ClaudeCodeLocal:
     efforts = ("low", "medium", "high", "xhigh", "max")
 
     def launch(self, model: str, effort: str, native: dict, context: TurnContext) -> Launch:
-        if context.history or context.native_services is None:
-            raise NativeHistoryUnavailable()
         limit_ms = assistant_mode.CALL_LIMIT_SECONDS * 1000
         registered = [f"mcp__{assistant_mode.SERVER_NAME}__{name}" for name in assistant_mode.bindings()]
         session = ["--resume", native["session_id"]] if native else []
         policy = assistant_mode.text_for_turn(getattr(context, "context_update", ""))
         supplied = context.native_input
         stdin = None
-        input_flags = []
         if supplied is not None:
-            if (not isinstance(supplied, NativeCLIInput) or type(supplied.message_id) is not str
-                    or not supplied.message_id or type(supplied.text) is not str
+            if (not isinstance(supplied, NativeCLIInput) or type(supplied.text) is not str
                     or type(supplied.history_instruction) is not str):
                 raise NativeHistoryUnavailable()
+            stdin = supplied.text
             if supplied.history_instruction:
                 policy += ("\n" if policy.endswith("\n") else "\n\n") + supplied.history_instruction
-            stdin = json.dumps({"type": "user", "uuid": supplied.message_id,
-                                "message": {"role": "user", "content": supplied.text},
-                                "parent_tool_use_id": None, "session_id": native.get("session_id", "")},
-                               ensure_ascii=False) + "\n"
-            input_flags = ["--input-format", "stream-json", "--replay-user-messages"]
         config = assistant_mode.write_config(
             context.private_dir / f"{context.conversation_id}-{context.turn}.mcp.json",
             {"mcpServers": {assistant_mode.SERVER_NAME: {
                 "command": assistant_mode.server_command(context.checkout),
-                "args": assistant_mode.server_arguments(),
-                "env": {assistant_mode.SINK_ENV: context.sink_address, assistant_mode.TOKEN_ENV: context.sink_token,
-                        **context.native_services.invocation_env},
+                "args": [],
+                "env": {assistant_mode.SINK_ENV: context.sink_address, assistant_mode.TOKEN_ENV: context.sink_token},
                 "timeout": limit_ms}}})
-        argv = ["-p", *session, *input_flags, "--model", model, "--effort", effort,
+        argv = ["-p", *session, "--model", model, "--effort", effort,
                 "--permission-mode", "dontAsk", "--permission-prompts", "none",
                 "--setting-sources", "", "--system-prompt", policy,
                 "--system-prompt-snapshot", "off",
@@ -151,7 +77,7 @@ class ClaudeCodeLocal:
         # Runtime objects are shared; each stdout reader owns its stream state.
         self._reader = threading.local()
 
-    def parse(self, line: str) -> list[Text | Native | NativeInputReceipt | NativeObservation | NativeObservationGap | Final]:
+    def parse(self, line: str) -> list[Text | Native | Final]:
         event = json.loads(line)
         kind = event.get("type")
         if kind == "system" and event.get("subtype") == "init":
@@ -159,12 +85,6 @@ class ClaudeCodeLocal:
             self._reader.text_blocks = set()
             self._reader.streamed = set()
             return [Native({"session_id": event["session_id"]})]
-        if kind == "user":
-            receipt = _input_receipt(event)
-            if receipt is not None:
-                return [receipt]
-            observation = _observation(event)
-            return [observation] if observation is not None else []
         if kind == "stream_event":
             if not _top_level(event):
                 return []
@@ -197,9 +117,7 @@ class ClaudeCodeLocal:
                 if isinstance(block, dict) and block.get("type") == "text" and type(block.get("text")) is str]
             streamed.discard(message.get("id"))
             failure = FAILURES.get(event.get("error"))
-            observation = _observation(event)
-            output = [*([observation] if observation is not None else []), *said]
-            return [*output, Final(False, failure)] if failure else output
+            return [*said, Final(False, failure)] if failure else said
         if kind == "result":
             completed = (event.get("subtype") == "success" and event.get("is_error") is False
                          and event.get("terminal_reason") == "completed")

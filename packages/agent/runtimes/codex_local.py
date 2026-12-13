@@ -96,14 +96,11 @@ class CodexLocal:
     efforts = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 
     def launch(self, model: str, effort: str, native: dict, context: TurnContext) -> Launch:
-        if context.history:
-            raise NativeHistoryUnavailable()
         policy = assistant_mode.text_for_turn(getattr(context, "context_update", ""))
         supplied = context.native_input
         stdin = None
         if supplied is not None:
-            if (not isinstance(supplied, NativeCLIInput) or type(supplied.message_id) is not str
-                    or supplied.message_id != "" or type(supplied.text) is not str
+            if (not isinstance(supplied, NativeCLIInput) or type(supplied.text) is not str
                     or type(supplied.history_instruction) is not str):
                 raise NativeHistoryUnavailable()
             stdin = supplied.text
@@ -112,9 +109,8 @@ class CodexLocal:
         server = f"mcp_servers.{assistant_mode.SERVER_NAME}"
         settings = {
             f"{server}.command": assistant_mode.server_command(context.checkout),
-            f"{server}.args": assistant_mode.server_arguments(),
-            f"{server}.env_vars": [assistant_mode.SINK_ENV, assistant_mode.TOKEN_ENV,
-                                    "PA_INVOCATION_ADDRESS", "PA_INVOCATION_TOKEN", "PA_INVOCATION_SCOPE"],
+            f"{server}.args": [],
+            f"{server}.env_vars": [assistant_mode.SINK_ENV, assistant_mode.TOKEN_ENV],
             f"{server}.enabled_tools": assistant_mode.bindings(),
             f"{server}.tool_timeout_sec": assistant_mode.CALL_LIMIT_SECONDS,
             f"{server}.startup_timeout_sec": SERVER_START_SECONDS,
@@ -132,8 +128,7 @@ class CodexLocal:
                 "-c", f"developer_instructions={json.dumps(policy)}",
                 *(word for feature in DISABLED_FEATURES for word in ("--disable", feature)),
                 "-C", str(context.checkout), *session, "-"]
-        return Launch(argv, context.native_services.invocation_env if context.native_services is not None else {},
-                      stdin=stdin)
+        return Launch(argv, stdin=stdin)
 
     def parse(self, line: str) -> list[Text | Native | Final]:
         event = json.loads(line)

@@ -43,11 +43,6 @@ from unittest.mock import patch
 
 from kit import REASONS, REPO, Server, Workspace, asked, pid_alive, replied, saved_turn, wait_until
 
-from packages.agent.context import NativeHistoryUnavailable
-from packages.agent.runtimes.base import Native, NativeCLIInput, TurnContext
-from packages.agent import assistant_mode
-from dataclasses import replace
-from packages.agent.runtimes.codex_local import CodexLocal
 from packages.domain_api import generate
 
 STAND_IN = "--stand-in-codex"
@@ -160,8 +155,8 @@ def launch_line(model: str, effort: str, thread: str | None = None, *, clock: st
     return ["exec", "--json", "--model", model, "-c", f'model_reasoning_effort="{effort}"',
             "--ignore-user-config", "--ignore-rules",
             "-c", f'mcp_servers.pa.command="{REPO}/bin/pa-tools"',
-            "-c", 'mcp_servers.pa.args=["--require-invocation-channel"]',
-            "-c", 'mcp_servers.pa.env_vars=["PA_EVENT_SINK", "PA_EVENT_TOKEN", "PA_INVOCATION_ADDRESS", "PA_INVOCATION_TOKEN", "PA_INVOCATION_SCOPE"]',
+            "-c", 'mcp_servers.pa.args=[]',
+            "-c", 'mcp_servers.pa.env_vars=["PA_EVENT_SINK", "PA_EVENT_TOKEN"]',
             "-c", "mcp_servers.pa.enabled_tools=" + json.dumps(BINDINGS),
             "-c", f"mcp_servers.pa.tool_timeout_sec={CALL_LIMIT_SECONDS}",
             "-c", "mcp_servers.pa.startup_timeout_sec=60",
@@ -229,77 +224,6 @@ class CodexCase(unittest.TestCase):
 
     def catalog_messages(self) -> list[dict]:
         return self._recorded("catalog-messages.jsonl")
-
-
-class HistoryGuardTests(CodexCase):
-    def test_imported_history_is_refused_before_launch_preparation(self):
-        entries = [{"type": "user", "text": "Prior question"},
-                   {"type": "tool_result", "call_id": "write-1",
-                    "result": {"event_id": "event-1"}, "outcome": "uncertain"}]
-        for native in ({}, {"thread_id": "existing-session"}):
-            for entry in entries:
-                with self.subTest(native=native, entry=entry["type"]):
-                    history = [entry]
-                    before = json.dumps([native, history])
-                    context = TurnContext("guard", 2, REPO, self.ws.home / "turns",
-                                          "sink", "token", history=history)
-                    with patch("packages.agent.runtimes.codex_local.assistant_mode.server_command") as prepare:
-                        with self.assertRaises(NativeHistoryUnavailable) as error:
-                            CodexLocal().launch("model-x", "high", native, context)
-                    self.assertEqual(error.exception.code, "session_unavailable")
-                    prepare.assert_not_called()
-                    self.assertEqual(json.dumps([native, history]), before)
-        self.assertFalse((self.ws.home / "turns").exists())
-        self.assertEqual(self.ws.invocations(), [])
-
-    def setUp(self):
-        super().setUp()
-        self.context = TurnContext("ordinary", 2, REPO, self.ws.home / "turns", "sink", "token")
-
-    def test_codex_prepared_input_preserves_exact_bytes_and_launch_controls(self):
-        from packages.agent.cli_history import HISTORY_INSTRUCTION
-        runtime = CodexLocal()
-        question = "Literal current question\nUnicode café\u2028last line\n"
-        envelope = json.dumps({"history":[{"type":"tool_result", "call_id":"prior-call",
-            "result":{"status":"ok", "data":{"count":1, "flag":True}}}],
-            "current_user":{"text":question}}, ensure_ascii=False)
-        clock = "Current date and time (UTC): 2026-12-12T23:30:00Z\n"
-        context = replace(self.context, context_update=clock)
-        for native in ({}, {"thread_id":"saved-session"}):
-            baseline = runtime.launch("model", "low", native, context)
-            self.assertIsNone(baseline.stdin)
-            for text, instruction in ((question, ""), (envelope, HISTORY_INSTRUCTION)):
-                with self.subTest(resume=bool(native), history=bool(instruction)):
-                    supplied = NativeCLIInput("", text, instruction)
-                    with patch.object(assistant_mode, "context_update", side_effect=AssertionError("no new clock")):
-                        launch = runtime.launch("model", "low", native, replace(context, native_input=supplied))
-                    self.assertEqual(launch.stdin.encode("utf-8"), text.encode("utf-8"))
-                    expected = list(baseline.argv)
-                    index = next(i for i, value in enumerate(expected) if value.startswith("developer_instructions="))
-                    policy = assistant_mode.text_for_turn(clock) + ("\n" + instruction if instruction else "")
-                    expected[index] = "developer_instructions=" + json.dumps(policy)
-                    self.assertEqual(launch.argv, expected, "history must not change model, resume, MCP or denied tools")
-                    self.assertEqual(policy.count(clock), 1)
-                    self.assertNotIn(text, policy)
-                    self.assertNotIn("--input-format", launch.argv)
-                    self.assertNotIn("--replay-user-messages", launch.argv)
-                    self.assertEqual(launch.env, baseline.env)
-                    self.assertEqual(launch.argv[-3:] if native else launch.argv[-1:],
-                                     ["resume", "saved-session", "-"] if native else ["-"])
-                    self.assertEqual(supplied, NativeCLIInput("", text, instruction))
-        self.assertEqual(runtime.parse('{"type":"thread.started","thread_id":"saved-session"}'),
-                         [Native({"thread_id":"saved-session"})])
-
-    def test_codex_invalid_prepared_input_and_unconsumed_history_refuse(self):
-        runtime = CodexLocal()
-        invalid = ({"text":"x"}, NativeCLIInput("invented-echo", "x"), NativeCLIInput(None, "x"),
-                   NativeCLIInput("", None), NativeCLIInput("", "x", None))
-        for supplied in invalid:
-            with self.subTest(input_type=type(supplied).__name__), self.assertRaises(NativeHistoryUnavailable):
-                runtime.launch("model", "low", {}, replace(self.context, native_input=supplied))
-        with self.assertRaises(NativeHistoryUnavailable):
-            runtime.launch("model", "low", {"thread_id":"saved"}, replace(self.context,
-                native_input=NativeCLIInput("", "new question"), history=[{"type":"assistant", "text":"not consumed"}]))
 
 
 class LaunchTests(CodexCase):

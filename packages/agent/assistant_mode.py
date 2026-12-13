@@ -59,12 +59,6 @@ def server_command(checkout: Path) -> str:
     return str(Path(checkout) / "bin" / "pa-tools")
 
 
-def server_arguments() -> list[str]:
-    """Arguments required for every app-managed native task server launch."""
-    from ..domain_api.invocation_channel import REQUIRE_CHANNEL_ARGUMENT
-    return [REQUIRE_CHANNEL_ARGUMENT]
-
-
 def write_config(path: Path, document: dict) -> Path:
     """Write one per-turn configuration file, readable by this user only."""
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
