@@ -10,9 +10,30 @@ import {connectorSidecarName, signConnectorDiscovery} from '../../src/connector/
 import {LocalHotelOperation, type LocalOperationOptions, type OperationClient} from '../../src/connector/operation.js';
 import {LocalHotelState} from '../../src/connector/state.js';
 import type {AccountDriver, AccountObservation} from '../../src/connector/recovery.js';
-import {completePage} from '../../src/connector/page-budget.js';
+import {completePage, pageSeams} from '../../src/connector/page-budget.js';
 import {hotelConnectionFixture, writePrivateJSON} from './host.js';
 import {freePort} from './credential-admission.js';
+
+/** A simulated clock for a run that reaches the human window's actual end: Date, setTimeout and the
+ * page clock (wall and monotonic) read one mocked time, and no real time is waited for. It moves 1 ms
+ * per event-loop turn until `human()` is called (at the first human wait), then 500 ms per turn, so the
+ * 600 s window passes in simulated time only. Enable it before the run starts. */
+export function simulatedWindow(t: TestContext): {human(): void} {
+    t.mock.timers.enable({apis: ['setTimeout', 'Date'], now: Date.now()});
+    const real = pageSeams.clock;
+    pageSeams.clock = {wall: () => Date.now(), mono: () => Date.now()};
+    let step = 1, stopped = false;
+    const pump = () => { if (stopped) return; t.mock.timers.tick(step); setImmediate(pump); };
+    setImmediate(pump);
+    t.after(() => { stopped = true; pageSeams.clock = real; });
+    return {human: () => { step = 500; }};
+}
+/** `simulatedWindow` switched by a local fixture's own `human.wait` event. Call it before setting any
+ * other `hooks.event` (a later hook chains to this one). */
+export function windowClock(t: TestContext, f: {hooks: {event?: (event: string, params?: unknown) => Promise<void>}}): void {
+    const clock = simulatedWindow(t);
+    f.hooks.event = async event => { if (event === 'human.wait') clock.human(); };
+}
 
 export const identity = {salt: 'b'.repeat(64), identityDigest: 'c'.repeat(64)};
 /** Ruling 6: the one stored 64-hex installation value, shared by discovery, IHG

@@ -13,6 +13,7 @@ import {marriottAccountMethods} from '../src/providers/marriott/connector-browse
 import {marriottSignIn} from './fixtures/sign-in.js';
 import {verifyMarriottAccount} from '../src/providers/marriott/connector-account.js';
 import {consumer, fastTiming, marriottEngineFixture, member, signedIn, userDetails} from './fixtures/marriott-connector.js';
+import {simulatedWindow} from './fixtures/connector-operation.js';
 
 const home = () => ({html: '<main><h1>Marriott Bonvoy</h1></main>'});
 const driver = () => new MarriottAccountDriver(fastTiming);
@@ -359,15 +360,19 @@ test('a redirected sign-in tab without a confirming proof is an explicit unknown
 
 test('a human sign-in that lands on the account page counts only through the fresh proof after it', async t => {
     for (const after of ['positive', 'other'] as const) await t.test(after, async child => {
-        const f = await marriottEngineFixture(child, sitePages('form')), before = privateState(f), op = await f.open('authentication');
+        const f = await marriottEngineFixture(child, sitePages('form'));
+        // 'other' never confirms: the one human phase runs to its window's actual end, in simulated time.
+        const clock = after === 'other' ? simulatedWindow(child) : undefined;
+        const before = privateState(f), op = await f.open('authentication');
         f.site.identity = () => ({status: 200, body: {status: 'FAILURE'}});
         f.site.session = () => ({status: 500, body: {}});
         f.site.onHuman = () => {
+            clock?.human();
             void f.site.load(loginTab(f.site)!, accountLanding);
             if (after === 'positive') f.site.identity = () => ({status: 200, body: userDetails(member)});
         };
         const run = verifyMarriottAccount(op, {driver: driver()});
-        try { if (after === 'positive') await run; else await rejects(run, 'SESSION_UNKNOWN'); } finally { await op.close(true); }
+        try { if (after === 'positive') await run; else await rejects(run, 'LOGIN_TIMEOUT'); } finally { await op.close(true); }
         assert.deepEqual(privateState(f), before);
         assert.equal(humanWaits(f.site.calls), 1);
     });
@@ -434,19 +439,20 @@ test('the live path: a signed-in browser checks through the session alone, with 
 });
 
 // ---- N3 review 2: a redirect during presentation that lets human.wait complete ----------------
-test('a login sign-in tab redirected during presentation with a negative proof is SESSION_UNKNOWN, never SIGNED_OUT', async t => {
+test('a login sign-in tab redirected during presentation with a negative proof ends at the window\'s end as LOGIN_TIMEOUT, never SIGNED_OUT', async t => {
     for (const [name, identity, session] of [
         ['identity 401', {status: 401, body: {}}, {status: 500, body: {}}],
         ['session false', {status: 200, body: {status: 'FAILURE'}}, {status: 200, body: {authenticated: false}}],
     ] as const) await t.test(name, async child => {
-        // Saved credentials are unavailable, so the sign-in hands over to the human.
-        const f = await marriottEngineFixture(child, sitePages('form')), c = savedCredentials(f, 'not-enrolled');
+        // Saved credentials are unavailable, so the sign-in hands over to the human. The sign-in never
+        // completes: the one human phase runs to its window's actual end, in simulated time.
+        const f = await marriottEngineFixture(child, sitePages('form')), c = savedCredentials(f, 'not-enrolled'), clock = simulatedWindow(child);
         f.site.identity = () => identity; f.site.session = () => session;
         // The lifecycle's presentation race: the tab leaves the sign-in page while being activated, then settles.
-        f.site.onHuman = () => { void f.site.load(loginTab(f.site)!, accountLanding); };
+        f.site.onHuman = () => { clock.human(); void f.site.load(loginTab(f.site)!, accountLanding); };
         const dispatch = f.site.dispatch.bind(f.site);
         f.site.dispatch = async (method, params) => { const result = await dispatch(method, params); if (method === 'human.wait') await new Promise(resolve => setTimeout(resolve, 20)); return result; };
-        await assert.rejects(connectWith(f, c.credentials), (error: unknown) => error instanceof HotelError && error.code === 'SESSION_UNKNOWN');
+        await assert.rejects(connectWith(f, c.credentials), (error: unknown) => error instanceof HotelError && error.code === 'LOGIN_TIMEOUT');
         assert.equal(humanWaits(f.site.calls), 1); assert.equal(c.seen.invokes, 1);
         assert.ok(attempt(f), 'the reserved attempt survives');
     });

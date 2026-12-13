@@ -6,11 +6,10 @@ import type {CredentialTicket, SubmissionReceipt} from '../../browser-extension/
 import {randomHex} from '../../browser-extension/src/hotel/connector/transport/wire.js';
 import {authAttemptName, authAttemptState} from '../../hotel-state/src/auth-attempt.js';
 import {ConnectorError} from '../src/connector/client.js';
-import {pageSeams} from '../src/connector/page-budget.js';
 import {HotelRecoveryPolicy, InitialRecovery, InvocationAuth, type AccountDriver, type CredentialRecovery} from '../src/connector/recovery.js';
 import {ReceiptConsumer, type ReceiptAccess} from '../src/connector/receipts.js';
 import {HotelError} from '../src/errors.js';
-import {localFixture} from './fixtures/connector-operation.js';
+import {localFixture, windowClock} from './fixtures/connector-operation.js';
 
 // The three-layer profile-session policy (auth/merged.md §1, §3–§5, §8 cases 1–7): any signed-in
 // session works; positive signed-out evidence allows one durably reserved saved attempt per
@@ -57,20 +56,6 @@ function credentialFixture(f: Fixture, options: {modify?: (receipt: SubmissionRe
 const signedInAfterHuman = (f: Fixture, before: 'signed-out' | 'unavailable' | 'context-changed' = 'signed-out') =>
     async (operation: Parameters<typeof f.authenticated>[0], salt: string) => f.events.includes('human.wait') ? f.authenticated(operation, salt) : {status: before};
 
-/** A simulated clock for runs that reach the human window's actual end: Date, setTimeout and the page
- * clock (wall and monotonic) read one mocked time, and no real time is waited for. It moves 1 ms per
- * event-loop turn until the first human wait, then 500 ms per turn, so the 600 s window passes in
- * simulated time only. Call it before setting any other `hooks.event`. */
-function windowClock(t: import('node:test').TestContext, f: Fixture): void {
-    t.mock.timers.enable({apis: ['setTimeout', 'Date'], now: Date.now()});
-    const real = pageSeams.clock;
-    pageSeams.clock = {wall: () => Date.now(), mono: () => Date.now()};
-    let step = 1, stopped = false;
-    f.hooks.event = async event => { if (event === 'human.wait') step = 500; };
-    const pump = () => { if (stopped) return; t.mock.timers.tick(step); setImmediate(pump); };
-    setImmediate(pump);
-    t.after(() => { stopped = true; pageSeams.clock = real; });
-}
 /** The fixture driver with the human phase's seams; every use is recorded. `presentable` answers the
  * presentation observation; the in-place proof is the fixture's own proof (it never navigates). */
 function phaseDriver(f: Fixture, presentable: () => boolean = () => false) {
@@ -525,8 +510,14 @@ test('the human phase keeps one fixed window across waits, a disappearance, its 
     const {driver, used} = phaseDriver(f, () => true), s = scriptedWaits(f, ['completed', 'closed', 'completed']);
     const invocation = new InvocationAuth(), op = await f.open({connect: s.connect}), c = credentialFixture(f, {outcome: 'vault-locked'});
     let notices = 0, work = 0, deadlineBefore = 0;
-    const clock = f.hooks.event;
-    f.hooks.event = async (event, params) => { if (event === 'human-tab' && !deadlineBefore) deadlineBefore = op.deadline; await clock?.(event, params); };
+    // The fixture's waits and proofs settle within microtasks, so no simulated time would pass in the
+    // phase; each wait stands for 5 s of the person's time (well inside every page and window bound).
+    const clock = f.hooks.event, personMs = 5000;
+    f.hooks.event = async (event, params) => {
+        if (event === 'human-tab' && !deadlineBefore) deadlineBefore = op.deadline;
+        if (event === 'human.wait') t.mock.timers.tick(personMs);
+        await clock?.(event, params);
+    };
     // Signed out until the second in-place proof (after the replacement's wait), then signed in.
     f.hooks.proof = async (operation, salt) => !f.events.includes('human.wait') || used.inPlace === 1 ? {status: 'signed-out'} : f.authenticated(operation, salt);
     try {
@@ -538,7 +529,8 @@ test('the human phase keeps one fixed window across waits, a disappearance, its 
         assert.deepEqual(used.closed, [a], 'only the disappeared handle is forgotten');
         assert.equal(f.events.filter(event => event === 'human-tab').length, 2, 'the replacement comes from the existing preparation');
         assert.deepEqual([used.inPlace, used.presentable], [2, 1], 'in-place proofs only; presentation observed once, after the signed-out proof');
-        assert.ok(op.humanMs > 0); assert.equal(op.deadline, deadlineBefore + op.humanMs, 'the working clock stood still for the whole phase');
+        assert.ok(op.humanMs >= 3 * personMs, 'the person\'s time in all three waits counts as human time');
+        assert.equal(op.deadline, deadlineBefore + op.humanMs, 'the working clock stood still for the whole phase');
     } finally {await op.close();}
     await noLayerLeft(f, invocation, c);
 });
