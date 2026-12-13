@@ -119,6 +119,30 @@ function sameTaskServer(entry, command) {
     Object.keys(entry).every(key => ['command','args','env','type'].includes(key));
 }
 
+async function claudeProjectKeys(root, run) {
+  const marker = path.join(root, '.git');
+  let stat;
+  try { stat = fs.lstatSync(marker); }
+  catch (error) { if (error.code === 'ENOENT') return [root]; throw error; }
+  if (stat.isDirectory()) return [root];
+  if (!stat.isFile() || stat.isSymbolicLink()) throw new Error('Unsafe Git metadata');
+  const result = await run('Resolve Claude Code worktree project', 'git',
+    ['rev-parse','--path-format=absolute','--git-dir','--git-common-dir','--show-toplevel'],
+    {capture:true, privateOutput:true, timeoutMs:5000});
+  if (result.status !== 0 || typeof result.stdout !== 'string') throw new Error('Unresolved Git metadata');
+  const parts = result.stdout.trimEnd().split('\n');
+  if (parts.length !== 3 || parts.some(value => !path.isAbsolute(value))) throw new Error('Invalid Git metadata');
+  const [gitDir, common, top] = parts.map(value => fs.realpathSync(value));
+  // A submodule or separate git directory is not a linked worktree. Do not
+  // guess a shared project key from its parent directory.
+  if (top !== fs.realpathSync(root) || path.basename(common) !== '.git' ||
+      path.dirname(gitDir) !== path.join(common, 'worktrees') ||
+      fs.realpathSync(fs.readFileSync(path.join(gitDir, 'gitdir'), 'utf8').trimEnd()) !== fs.realpathSync(marker)) {
+    throw new Error('Unverified linked worktree');
+  }
+  return [...new Set([root, path.dirname(common)])];
+}
+
 export async function setupTaskTools({root, home, run, notify = message => console.log(message)}) {
   const command = path.join(root, 'bin/pa-tools');
   const outcomes = [];
@@ -150,9 +174,10 @@ export async function setupTaskTools({root, home, run, notify = message => conso
           status = 'registered';
         }
       } else {
+        const projectKeys = await claudeProjectKeys(root, run);
         const config = readConfig(path.join(home, '.claude.json'), JSON.parse).value;
         const project = readConfig(path.join(root, '.mcp.json'), JSON.parse).value;
-        const existing = [taskEntry(config, ['projects',root,'mcpServers','pa']),
+        const existing = [...projectKeys.map(key => taskEntry(config, ['projects',key,'mcpServers','pa'])),
           taskEntry(project, ['mcpServers','pa']), taskEntry(config, ['mcpServers','pa'])]
           .filter(x => x !== undefined);
         if (existing.some(entry => !sameTaskServer(entry, command))) status = 'conflict';
@@ -233,13 +258,18 @@ async function main(argv) {
   };
   process.once('SIGINT', interrupt); process.once('SIGTERM', interrupt);
   const env = {PATH:process.env.PATH ?? '/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin', HOME:home, LANG:'en_US.UTF-8', TMPDIR:os.tmpdir()};
-  const run = async (label, file, args, {capture = false, privateOutput = false, allowMissing = false} = {}) => {
+  const run = async (label, file, args, {capture = false, privateOutput = false, allowMissing = false, timeoutMs} = {}) => {
     if (interrupted) throw new Error('Setup cancelled');
     console.log(label + '…');
     fs.writeSync(log, '\n' + label + '\n');
     return await new Promise((resolve, reject) => {
       const child = spawn(file, args, {cwd:repository, env, stdio:['ignore',capture ? 'pipe' : log,capture ? 'pipe' : log]});
       current = child;
+      let timedOut = false;
+      const deadline = timeoutMs === undefined ? undefined : setTimeout(() => {
+        timedOut = true;
+        child.kill('SIGKILL');
+      }, timeoutMs);
       const chunks = {stdout:[], stderr:[]};
       const bytes = {stdout:0, stderr:0};
       for (const stream of ['stdout','stderr']) {
@@ -251,13 +281,15 @@ async function main(argv) {
       }
       const output = stream => bytes[stream] <= 65_536 ? Buffer.concat(chunks[stream]).toString('utf8') : undefined;
       child.once('error', error => {
+        clearTimeout(deadline);
         if (allowMissing && error.code === 'ENOENT') resolve({missing:true});
         else reject(new Error(label));
       });
       child.once('close', code => {
+        clearTimeout(deadline);
         current = undefined;
         clearTimeout(killTimer); killTimer = undefined;
-        if (capture && !interrupted) resolve({status:code, stdout:output('stdout'), stderr:output('stderr')});
+        if (capture && !interrupted) resolve({status:timedOut ? null : code, stdout:output('stdout'), stderr:output('stderr')});
         else code === 0 && !interrupted ? resolve() : reject(new Error(label));
       });
     });

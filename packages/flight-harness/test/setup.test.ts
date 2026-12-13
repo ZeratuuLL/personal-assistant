@@ -74,8 +74,10 @@ process.stdout.write(JSON.stringify({schema_version:'route-plan.v1',status,messa
     executable('fake-bin/codex',`process.stdout.write('fixture client');`);
     executable('fake-bin/claude',`if(process.argv[2]==='mcp'){
 const file=process.env.HOME+'/.claude.json';const value=fs.existsSync(file)?JSON.parse(fs.readFileSync(file,'utf8')):{};
-value.projects??={};value.projects[process.cwd()]??={};value.projects[process.cwd()].mcpServers??={};
-value.projects[process.cwd()].mcpServers.pa={type:'stdio',command:process.argv.at(-1),args:[],env:{}};
+const keyFile=process.cwd()+'/claude-project-key';const key=fs.existsSync(keyFile)?fs.readFileSync(keyFile,'utf8'):process.cwd();
+value.projects??={};value.projects[key]??={};value.projects[key].mcpServers??={};
+if(value.projects[key].mcpServers.pa)process.exit(1);
+value.projects[key].mcpServers.pa={type:'stdio',command:process.argv.at(-1),args:[],env:{}};
 fs.writeFileSync(file,JSON.stringify(value));}process.stdout.write('fixture client');`);
   }
   if(registration==='present'){
@@ -315,6 +317,111 @@ test('normal setup adds only project task entries and a second run is byte-ident
   assert.match(second.stdout,/Claude Code: pa task tools already present; unchanged\./);
   assert.deepEqual([codex,userCodex,claude].map(file=>fs.readFileSync(file,'utf8')),before);
   assert.equal(f.calls().filter(call=>call[0]==='claude'&&call[1]==='mcp').length,1);
+});
+
+function linkedSetupFixture(t:TestContext){
+  const f=setupFixture(t,{platform:'linux'});
+  const main=path.join(f.root,'main'), common=path.join(main,'.git'), gitDir=path.join(common,'worktrees','linked');
+  fs.mkdirSync(gitDir,{recursive:true});
+  fs.writeFileSync(path.join(f.root,'.git'),`gitdir: ${gitDir}\n`);
+  fs.writeFileSync(path.join(gitDir,'gitdir'),path.join(f.root,'.git')+'\n');
+  fs.writeFileSync(path.join(f.root,'claude-project-key'),main);
+  const outputFile=path.join(f.root,'git-output');
+  fs.writeFileSync(outputFile,[gitDir,common,f.root].join('\n')+'\n');
+  fs.writeFileSync(path.join(f.root,'fake-bin/git'),'#!/usr/bin/env node\n'+
+    `import fs from 'node:fs';fs.appendFileSync(${JSON.stringify(path.join(f.root,'calls.jsonl'))},JSON.stringify(['git',...process.argv.slice(2)])+'\\n');`+
+    `process.stdout.write(fs.readFileSync(${JSON.stringify(outputFile)},'utf8'));`,{mode:0o700});
+  const config=path.join(f.home,'.claude.json');
+  const original={account:{marker:'SYNTHETIC_ACCOUNT_UNCHANGED'},projects:{[main]:{hasTrustDialogAccepted:false,
+    mcpServers:{other:{command:'other'},pa:{command:f.command,args:[],env:{},type:'stdio'}}}}};
+  fs.writeFileSync(config,JSON.stringify(original,null,2));
+  return {...f,main,common,gitDir,outputFile,config,original};
+}
+
+test('linked worktree reuses the matching main-project registration without changing config',t=>{
+  const f=linkedSetupFixture(t), before=fs.readFileSync(f.config,'utf8');
+  const result=f.run();
+  assert.equal(result.status,0,result.stdout+result.stderr);
+  assert.match(result.stdout,/Claude Code: pa task tools already present; unchanged/);
+  assert.equal(fs.readFileSync(f.config,'utf8'),before);
+  assert.equal(f.calls().some(call=>call[0]==='claude'&&call[1]==='mcp'),false);
+  assert.deepEqual(f.calls().filter(call=>call[0]==='git'),[
+    ['git','rev-parse','--path-format=absolute','--git-dir','--git-common-dir','--show-toplevel'],
+  ]);
+});
+
+test('ordinary checkout keeps its current project key without invoking Git',t=>{
+  const f=setupFixture(t,{platform:'linux'});
+  fs.mkdirSync(path.join(f.root,'.git'));
+  const config=path.join(f.home,'.claude.json'), before=fs.readFileSync(config,'utf8');
+  const result=f.run();assert.equal(result.status,0,result.stdout+result.stderr);
+  assert.equal(fs.readFileSync(config,'utf8'),before);
+  assert.equal(f.calls().some(call=>call[0]==='git'||call[1]==='mcp'),false);
+});
+
+test('linked worktree registration is idempotent when the native client writes the shared project key',t=>{
+  const f=linkedSetupFixture(t);
+  const value=JSON.parse(fs.readFileSync(f.config,'utf8'));delete value.projects[f.main].mcpServers.pa;
+  fs.writeFileSync(f.config,JSON.stringify(value));
+  const first=f.run();assert.equal(first.status,0,first.stdout+first.stderr);
+  assert.match(first.stdout,/Claude Code: registered pa task tools/);
+  const before=fs.readFileSync(f.config,'utf8');
+  assert.deepEqual(JSON.parse(before),f.original);
+  const second=f.run();assert.equal(second.status,0,second.stdout+second.stderr);
+  assert.match(second.stdout,/Claude Code: pa task tools already present/);
+  assert.equal(fs.readFileSync(f.config,'utf8'),before);
+  assert.equal(f.calls().filter(call=>call[0]==='claude'&&call[1]==='mcp').length,1);
+});
+
+test('linked worktree refuses conflicts in either local project key and preserves every entry',t=>{
+  for(const conflict of ['main','current']){
+    const f=linkedSetupFixture(t), value=JSON.parse(fs.readFileSync(f.config,'utf8'));
+    const key=conflict==='main'?f.main:f.root;
+    value.projects[key]={mcpServers:{pa:{command:'SYNTHETIC_PRIVATE_COMMAND',env:{TOKEN:'SYNTHETIC_PRIVATE_TOKEN'}}}};
+    const before=JSON.stringify(value);fs.writeFileSync(f.config,before);
+    const result=f.run();assert.equal(result.status,1,result.stdout+result.stderr);
+    assert.match(result.stdout,/Claude Code: different pa entry left untouched/);
+    assert.equal(fs.readFileSync(f.config,'utf8'),before);
+    assert.equal(f.calls().some(call=>call[0]==='claude'&&call[1]==='mcp'),false);
+    assert.doesNotMatch(result.stdout+result.stderr,/SYNTHETIC_PRIVATE/);
+  }
+});
+
+test('unverified linked metadata refuses registration without guessing a project or exposing Git output',t=>{
+  for(const defect of ['malformed','failed','wrong-root','submodule','backlink','missing-git']){
+    const f=linkedSetupFixture(t), before=fs.readFileSync(f.config,'utf8');
+    if(defect==='malformed')fs.writeFileSync(f.outputFile,'SYNTHETIC_PRIVATE_GIT_OUTPUT\n');
+    if(defect==='failed')fs.appendFileSync(path.join(f.root,'fake-bin/git'),'process.exitCode=1;');
+    if(defect==='wrong-root')fs.writeFileSync(f.outputFile,[f.gitDir,f.common,f.main].join('\n'));
+    if(defect==='submodule'){
+      const module=path.join(f.common,'modules','submodule');fs.mkdirSync(module,{recursive:true});
+      fs.writeFileSync(f.outputFile,[module,module,f.root].join('\n'));
+    }
+    if(defect==='backlink')fs.writeFileSync(path.join(f.gitDir,'gitdir'),path.join(f.main,'.git'));
+    if(defect==='missing-git')fs.unlinkSync(path.join(f.root,'fake-bin/git'));
+    const result=f.run();assert.equal(result.status,1,result.stdout+result.stderr);
+    assert.match(result.stdout,/Claude Code: task-tool registration could not be confirmed/);
+    assert.equal(fs.readFileSync(f.config,'utf8'),before);
+    assert.equal(f.calls().some(call=>call[0]==='claude'&&call[1]==='mcp'),false);
+    assert.doesNotMatch(result.stdout+result.stderr,/SYNTHETIC_PRIVATE/);
+    const log=result.stdout.match(/Setup log: (.+)/)?.[1];assert.ok(log);
+    assert.doesNotMatch(fs.readFileSync(log,'utf8'),/SYNTHETIC_PRIVATE/);
+  }
+});
+
+test('linked metadata deadline terminates the owned Git child and never attempts registration',t=>{
+  const f=linkedSetupFixture(t), before=fs.readFileSync(f.config,'utf8');
+  const pidFile=path.join(f.root,'git-pid');
+  fs.writeFileSync(path.join(f.root,'fake-bin/git'),'#!/usr/bin/env node\n'+
+    `import fs from 'node:fs';fs.writeFileSync(${JSON.stringify(pidFile)},String(process.pid));setInterval(()=>{},1000);`,{mode:0o700});
+  const started=Date.now(), result=f.run();
+  assert.equal(result.status,1,result.stdout+result.stderr);
+  assert.ok(Date.now()-started<15_000,'metadata command must not hang setup');
+  assert.match(result.stdout,/Claude Code: task-tool registration could not be confirmed/);
+  assert.equal(fs.readFileSync(f.config,'utf8'),before);
+  assert.equal(f.calls().some(call=>call[0]==='claude'&&call[1]==='mcp'),false);
+  const pid=Number(fs.readFileSync(pidFile,'utf8'));
+  assert.throws(()=>process.kill(pid,0),{code:'ESRCH'});
 });
 
 for(const scope of ['project','personal'] as const){
