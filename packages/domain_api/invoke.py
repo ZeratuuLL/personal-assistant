@@ -86,11 +86,3 @@ class Registry:
         definition, _ = self.bindings[name]
         return dispatch.begin(definition.tool, arguments, sink, call_id,
                               definitions=self.definitions, root=self.root, on_child=on_child)
-
-
-def begin(name, arguments, sink=None, call_id=None, *, definitions=None, root=None, on_child=None):
-    return Registry(definitions=definitions, root=root).begin(name, arguments, sink, call_id, on_child=on_child)
-
-
-def invoke(name, arguments, sink=None, call_id=None, **options) -> dict | str:
-    return begin(name, arguments, sink, call_id, **options).wait()
