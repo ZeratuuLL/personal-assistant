@@ -6,7 +6,7 @@ import {ReceiptConsumer} from '../src/connector/receipts.js';
 import {HotelError} from '../src/errors.js';
 import {runWork} from '../src/providers/connector-run.js';
 import type {AccountObservation} from '../src/connector/recovery.js';
-import type {LocalHotelOperation} from '../src/connector/operation.js';
+import {humanLoginWindowMs, type LocalHotelOperation} from '../src/connector/operation.js';
 import {localFixture, simulatedWindow} from './fixtures/connector-operation.js';
 import {runLayer, type Section} from '../src/layers/dispatch.js';
 import type {LayerReader} from '../src/layers/reader.js';
@@ -140,9 +140,12 @@ for (const [fault, code] of [['human-timeout', 'LOGIN_TIMEOUT'], ['cancel', 'LOG
         const f = await localFixture(t, 'marriott'), controller = new AbortController();
         const {ConnectorError} = await import('../src/connector/client.js');
         const {InvocationAuth} = await import('../src/connector/recovery.js');
+        // The window's actual expiry, in simulated time: the wait is still outstanding when its end passes.
+        if (fault === 'human-timeout') simulatedWindow(t);
+        const expired = () => { t.mock.timers.tick(humanLoginWindowMs); return new ConnectorError('timeout'); };
         const h = harness(f, (op, salt, _stay, session) => session.signedIn ? f.authenticated(op, salt) : {status: 'unavailable'}, {signal: controller.signal, event: (event, stay) => {
             if (stay !== 1) return;
-            if (event === 'human.wait' && fault === 'human-timeout') throw new ConnectorError('timeout');
+            if (event === 'human.wait' && fault === 'human-timeout') throw expired();
             if (event === 'human.wait' && fault === 'cancel') controller.abort();
             if (event === 'settle' && fault === 'cleanup') throw new ConnectorError('cleanup-unconfirmed');
         }});
@@ -153,7 +156,7 @@ for (const [fault, code] of [['human-timeout', 'LOGIN_TIMEOUT'], ['cancel', 'LOG
         const g = await localFixture(t, 'marriott'), direct = new AbortController(), invocation = new InvocationAuth();
         const d = harness(g, (op, salt, _stay, session) => session.signedIn ? g.authenticated(op, salt) : {status: 'unavailable'}, {signal: direct.signal, event: (event, stay) => {
             if (stay !== 1) return;
-            if (event === 'human.wait' && fault === 'human-timeout') throw new ConnectorError('timeout');
+            if (event === 'human.wait' && fault === 'human-timeout') throw expired();
             if (event === 'human.wait' && fault === 'cancel') direct.abort();
             if (event === 'settle' && fault === 'cleanup') throw new ConnectorError('cleanup-unconfirmed');
         }});

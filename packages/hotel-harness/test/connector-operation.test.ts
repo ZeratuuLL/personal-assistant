@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import {ConnectorError} from '../src/connector/client.js';
 import {LocalHotelOperation} from '../src/connector/operation.js';
 import {LocalHotelState} from '../src/connector/state.js';
 import {connectorSidecarName} from '../src/connector/client-discovery.js';
@@ -163,6 +164,18 @@ test('G4 human progress shares one absolute ten-minute window', async t => {
         await assert.rejects(op.waitForHuman({kind: 'tab', id: 'a'.repeat(32)}), {code: 'LOGIN_TIMEOUT'});
         assert.equal(durations.length, 2);
     } finally {await op.close();}
+});
+test('N1 a remote timeout well before the window\'s fixed end keeps its own outcome and never stops the operation as LOGIN_TIMEOUT', async t => {
+    t.mock.timers.enable({apis: ['Date'], now: Date.now()});
+    const f = await localFixture(t, 'hilton'), op = await f.open();
+    f.hooks.event = async event => { if (event === 'human.wait') throw new ConnectorError('timeout'); };
+    try {
+        const end = op.beginHuman();
+        await assert.rejects(op.waitForHuman({kind: 'tab', id: 'a'.repeat(32)}), (error: unknown) => error instanceof ConnectorError && error.code === 'timeout');
+        assert.ok(Date.now() < end, 'the window had not ended');
+        op.check(); // nothing stopped the operation as an expired window
+        assert.equal(op.beginHuman(), end, 'the window is unchanged');
+    } finally {await op.close(true);}
 });
 test('N1 the human phase fixes one end, keeps the working clock still throughout and reports a closed wait without cancelling', async t => {
     t.mock.timers.enable({apis: ['Date'], now: Date.now()});

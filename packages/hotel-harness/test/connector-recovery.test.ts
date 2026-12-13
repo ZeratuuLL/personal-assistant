@@ -9,7 +9,9 @@ import {ConnectorError} from '../src/connector/client.js';
 import {HotelRecoveryPolicy, InitialRecovery, InvocationAuth, type AccountDriver, type CredentialRecovery} from '../src/connector/recovery.js';
 import {ReceiptConsumer, type ReceiptAccess} from '../src/connector/receipts.js';
 import {HotelError} from '../src/errors.js';
-import {localFixture, windowClock} from './fixtures/connector-operation.js';
+import {humanLoginWindowMs} from '../src/connector/operation.js';
+import {currentPage} from '../src/connector/page-budget.js';
+import {localFixture, simulatedWindow, windowClock} from './fixtures/connector-operation.js';
 
 // The three-layer profile-session policy (auth/merged.md §1, §3–§5, §8 cases 1–7): any signed-in
 // session works; positive signed-out evidence allows one durably reserved saved attempt per
@@ -349,10 +351,13 @@ for (const [name, fault] of Object.entries(humanFallbacks)) test(`after ${name} 
 
 // Case 5: human lifecycle failures stay terminal and are latched for the invocation.
 for (const fault of ['human-timeout', 'cancel', 'cleanup'] as const) test(`human ${fault} stays terminal and never grants another submission or wait`, async t => {
-    const f = await localFixture(t, 'ihg'), invocation = new InvocationAuth(), controller = new AbortController(), op = await f.open({signal: controller.signal}); let reads = 0;
+    const f = await localFixture(t, 'ihg'), invocation = new InvocationAuth(), controller = new AbortController();
+    // The window's actual expiry, in simulated time: the wait is still outstanding when its end passes.
+    if (fault === 'human-timeout') simulatedWindow(t);
+    const op = await f.open({signal: controller.signal}); let reads = 0;
     f.hooks.proof = async (operation, salt) => ++reads <= 2 ? {status: 'signed-out'} : f.authenticated(operation, salt);
     f.hooks.event = async event => {
-        if (event === 'human.wait' && fault === 'human-timeout') throw new ConnectorError('timeout');
+        if (event === 'human.wait' && fault === 'human-timeout') { t.mock.timers.tick(humanLoginWindowMs); throw new ConnectorError('timeout'); }
         if (event === 'human.wait' && fault === 'cancel') controller.abort();
         if (event === 'settle' && fault === 'cleanup') throw new ConnectorError('cleanup-unconfirmed');
     };
@@ -555,6 +560,44 @@ for (const late of [false, true]) test(`a sign-in that never ${late ? 'authentic
         assert.ok(proofsAt.every(at => at < end), 'no proof starts after the end');
         if (late) assert.equal(used.inPlace, 1);
         else assert.ok(proofsAt.at(-1)! > end - 30000 && used.inPlace > 1, 'in-place proofs continued until the end, never an early stop');
+    } finally {await op.close(true);}
+});
+
+test('a full stability gap that no longer fits the window retires its proof; LOGIN_TIMEOUT comes only at the actual end', async t => {
+    const f = await localFixture(t, 'hilton'); windowClock(t, f);
+    const {driver} = phaseDriver(f), op = await f.open(), gapMs = 6000;
+    let holds = 0, stoppedAt = 0;
+    const loginTimeout = op.loginTimeout.bind(op);
+    op.loginTimeout = () => { stoppedAt = Date.now(); return loginTimeout(); };
+    f.hooks.proof = async () => {
+        const end = op.humanWindowEnd;
+        if (f.events.includes('human.wait') && end !== undefined && end - Date.now() <= gapMs) {
+            holds++;
+            // The provider's full identity gap, as its proofs take it: never shortened.
+            await currentPage()!.hold(gapMs, (ms, signal) => new Promise<void>(resolve => { const timer = setTimeout(resolve, ms); signal.addEventListener('abort', () => clearTimeout(timer), {once: true}); }), op.signal);
+        }
+        return {status: 'signed-out'};
+    };
+    try {
+        await assert.rejects(new HotelRecoveryPolicy(op, driver, undefined, new InvocationAuth()).run(async () => assert.fail()), {code: 'LOGIN_TIMEOUT'});
+        assert.ok(holds >= 1, 'a proof needed a full gap longer than the window had left');
+        assert.ok(stoppedAt >= op.humanWindowEnd!, 'stopped at the window\'s actual end, never a gap early');
+        assert.equal(humanWaits(f), 1);
+    } finally {await op.close(true);}
+});
+
+test('only the in-place proof\'s own pending page end is "no answer yet": another page timeout ends the phase with its own outcome', async t => {
+    const f = await localFixture(t, 'hilton'); windowClock(t, f);
+    const {driver, used} = phaseDriver(f), op = await f.open();
+    f.hooks.proof = async () => {
+        if (!f.events.includes('human.wait')) return {status: 'signed-out'};
+        throw new HotelError('HOTEL_PAGE_TIMEOUT', 'page-search-load-timeout');
+    };
+    try {
+        const error = await rejection(new HotelRecoveryPolicy(op, driver, undefined).run(async () => assert.fail()));
+        assert.ok(error instanceof HotelError); assert.deepEqual([error.code, error.step], ['HOTEL_PAGE_TIMEOUT', 'page-search-load-timeout']);
+        assert.ok(Date.now() < op.humanWindowEnd!, 'the phase ended at once, not at the window\'s end');
+        assert.deepEqual([humanWaits(f), used.inPlace], [1, 1], 'no further proof or wait');
     } finally {await op.close(true);}
 });
 

@@ -321,9 +321,9 @@ export class HiltonAccountDriver implements AccountDriver {
     submitted(): void { this.note(trace => trace.enter('credential-submitted')); }
     /** The human phase's progress proof: the ordinary human-mode read of the owned tab as it stands,
      * with every route to a navigation closed: no tab is created, the owned tab is never navigated
-     * (not to the query page, home or login) and no account-page fallback runs. Without an owned tab
-     * in human mode it completes as unknown. The SDK guards, the bounded compatibility supplement
-     * (its own secondary tab, never this one) and stop precedence are those of `prove`. */
+     * (not to the query page, home or login), no account-page fallback runs and the compatibility
+     * supplement is off (it would create and navigate a secondary tab). Without an owned tab in
+     * human mode it completes as unknown. The SDK guards and stop precedence are those of `prove`. */
     async manualProof(operation: HiltonOperation, salt: string): Promise<AccountObservation> {
         this.inPlace = true;
         try { return await this.prove(operation, salt); }
@@ -623,6 +623,9 @@ export class HiltonAccountDriver implements AccountDriver {
         const kind = String(factOf(config, 'native-config.kind'));
         if (factOf(config, 'config.present') !== 'true' || factOf(config, 'config.own-data') !== 'true') return passive(pending('native-config-pending'));
         if (!['auth', 'guests', 'search'].includes(kind)) {
+            // The human phase's in-place proof creates and navigates nothing: no supplement, and human
+            // mode keeps its original outcome.
+            if (this.inPlace) return passive(original);
             // Readiness first (observed 2026-12-13): an own-data configuration that fits no profile on a
             // document that is still only interactive is not yet the page's answer. Like an absent one it
             // is pending, so the same-tab proof polls within its page step; the compatibility case below

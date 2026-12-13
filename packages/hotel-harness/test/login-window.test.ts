@@ -77,7 +77,7 @@ test('a sign-in that never completes ends as LOGIN_TIMEOUT 600 s after the promp
     assert.deepEqual(calls.filter(call => call.at >= endedAt && call.method !== 'human.wait'), []);
 });
 
-test('a wait that ends before the sign-in keeps the live page: the in-place proof navigates nothing, and the next wait carries the same end', async t => {
+test('a wait that completes before the sign-in is done: the in-place proof navigates nothing, and the next wait carries the same end', async t => {
     // The same simulated clock, moving one millisecond per event-loop turn.
     t.mock.timers.enable({apis: ['setTimeout', 'Date'], now: Date.now()});
     const realPageClock = pageSeams.clock;
@@ -90,6 +90,13 @@ test('a wait that ends before the sign-in keeps the live page: the in-place proo
     const f = await localFixture(t, 'ihg'), pages = new IhgFixtureOperation({account: 'signed-out'});
     t.after(() => pages.close());
     const calls: string[] = [], notices: string[] = [], waits: {deadline: number; at: number}[] = [];
+    // The lifecycle's completion contract: a wait completes only after the tab's URL left the page it
+    // presented and a registered provider page then completed. Here the person's sign-in attempt leaves
+    // the account page and lands back on it as a new document (site navigation, not the driver's).
+    const departAndReturn = async (tab: unknown) => {
+        await (pages.call as any)('tab.navigate', {tab, href: 'https://www.ihg.com/hotels/us/en/sign-in'});
+        await (pages.call as any)('tab.navigate', {tab, route: 'ihg.home', href: 'https://www.ihg.com/hotels/us/en/reservation'});
+    };
     const connect = async (options: {hello: {clientId: string}}) => {
         const reference = {owner: {clientId: options.hello.clientId, operationId: randomHex(), epoch: randomHex()}, resumeProof: 'f'.repeat(64), deadline: 0};
         const mine = new Set<string>();
@@ -100,8 +107,10 @@ test('a wait that ends before the sign-in keeps the live page: the in-place proo
                 if (params?.tab && !mine.has(params.tab.id)) throw new ConnectorError('ownership-mismatch');
                 if (method === 'human.wait') {
                     waits.push({deadline: request.deadline, at: calls.length - 1});
-                    // The first wait ends with the person not yet signed in; they sign in during the second.
+                    // The first attempt lands back signed out; during the second the person signs in. Each
+                    // wait completes only after its departure and the completed landing.
                     if (waits.length === 2) pages.signInNow();
+                    await departAndReturn(params.tab);
                     return {ended: 'completed'};
                 }
                 const result: any = await (pages.call as any)(method, params, callOptions);

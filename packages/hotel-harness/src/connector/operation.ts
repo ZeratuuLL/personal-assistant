@@ -222,8 +222,9 @@ export class LocalHotelOperation {
             const result = await this.remote('human.wait', () => this.client.call({owner: this.referenceValue.owner, deadline: end}, 'human.wait', {tab, purpose: 'sign-in', durationMs: end - started}, {timeoutMs: end - started}), end);
             return result.ended;
         } catch (error) {
-            // The window is this call's only time limit, here and in the connector: nothing further runs.
-            if (!(error instanceof ConnectorError && error.code === 'timeout')) throw error;
+            // Only the window's actual expiry is LOGIN_TIMEOUT (then nothing further runs). A timeout
+            // before the fixed end (the connector's, or the operation's own end) keeps its own outcome.
+            if (!(error instanceof ConnectorError && error.code === 'timeout') || Date.now() < end) throw error;
             throw this.loginTimeout();
         } finally {
             if (own) this.endHuman();

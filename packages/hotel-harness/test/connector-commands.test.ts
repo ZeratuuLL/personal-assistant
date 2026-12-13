@@ -82,7 +82,10 @@ test('ordinary commands never install, pair or repair: a missing discovery fails
 test('a valid session needs no sealed worker; only the saved-credential branch checks it, before any reservation', async t => {
     // The never-completed sign-in runs to its window's actual end, in simulated time.
     const f = await localFixture(t, 'hilton'); windowClock(t, f);
-    const home = process.env.HOME, isolated = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hotel-gate-home-')));
+    // An ordinary unique working folder under the checkout's ignored .dev (never the system temp directory).
+    const work = path.resolve('.dev'), folder = path.join(work, `hotel-gate-home-${randomHex().slice(0, 16)}`);
+    fs.mkdirSync(work, {recursive: true}); fs.mkdirSync(folder, {mode: 0o700});
+    const home = process.env.HOME, isolated = fs.realpathSync(folder);
     process.env.HOME = isolated;
     try {
         const {runSignIn} = await import('./fixtures/sign-in.js');

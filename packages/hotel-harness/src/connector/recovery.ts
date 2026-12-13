@@ -88,6 +88,12 @@ export class PreparedOutcome extends Error {
 export class HumanTabUnavailable extends HotelError {
     constructor() { super('SESSION_UNKNOWN'); }
 }
+/** Internal to the human phase: one of its page steps met the window's fixed end before its own work
+ * could finish (for example a full identity gap that no longer fits). The phase retires that step and
+ * stops only at the window's actual expiry; this is never an outcome by itself. */
+class HumanWindowReached extends HotelError {
+    constructor() { super('LOGIN_TIMEOUT'); }
+}
 
 /** One provider/profile budget for an entire top-level invocation. It is deliberately
  * in-memory: independent commands start fresh, while handoffs and one command's stays share it.
@@ -128,11 +134,12 @@ export class HotelRecoveryPolicy {
     /** The original work replaced the operation (IHG rotation, after the retained handoff
      * confirmed the previous cleanup): the final proof and settlement run in the replacement. */
     follow(operation: LocalHotelOperation): void { this.operation = operation; }
-    /** `humanEnd`: inside the human phase every step is capped by the window's fixed end, whose
-     * actual expiry is `LOGIN_TIMEOUT`. */
+    /** `humanEnd`: inside the human phase every step is capped by the window's fixed end. A step that
+     * meets it stops with `HumanWindowReached`, never the operation: only the phase, after the actual
+     * expiry, stops it with `LOGIN_TIMEOUT`. */
     private guard(kind: PageKind, humanEnd?: number): PageGuard {
         return new PageGuard({kind, provider: this.operation.snapshot.source, operationEnd: this.operation.deadline, onRestrict: cause => this.veto(cause, kind),
-            ...humanEnd !== undefined ? {enclosing: {end: humanEnd, error: () => this.operation.loginTimeout()}} : {}});
+            ...humanEnd !== undefined ? {enclosing: {end: humanEnd, error: () => new HumanWindowReached()}} : {}});
     }
     /** Value-free path diagnostics; recording never changes an outcome. */
     private note(record: PathStep): void {
@@ -218,9 +225,11 @@ export class HotelRecoveryPolicy {
      * meets the presentation conditions; else a paced in-place proof. A `completed` or `closed` wait is
      * an observation, never proof or user cancellation; only `closed` forgets that exact handle, and its
      * replacement comes from the driver's existing owned preparation. Every step is capped by the fixed
-     * end, whose actual expiry is `LOGIN_TIMEOUT`. A connector refusal, an authority, ownership,
-     * identity or cleanup failure, a terminal provider stop and the caller's abort all end the phase
-     * with their own outcome. */
+     * end, whose actual expiry is `LOGIN_TIMEOUT`: a step that meets the end first (a full stability gap
+     * that no longer fits) is retired with its mandatory cleanup, and the phase waits out the actual
+     * remaining window, still subject to the caller's abort and the operation's own end. A connector
+     * refusal, an authority, ownership, identity or cleanup failure, a terminal provider stop and the
+     * caller's abort all end the phase with their own outcome. */
     private async manual(salt: string, first: HumanTab, marriott: boolean): Promise<Authenticated> {
         const end = this.operation.beginHuman();
         try {
@@ -245,13 +254,37 @@ export class HotelRecoveryPolicy {
                 wait = proof !== 'unresolved' && proof.status === 'signed-out' && tab !== undefined && await this.presentable(end);
                 if (!wait) await this.pace(end);
             }
+        } catch (error) {
+            if (error instanceof HumanWindowReached) return await this.expiry(end);
+            throw error;
         } finally { this.operation.endHuman(); }
     }
-    /** One non-navigating progress proof of the phase. A proof step that ended pending at its own page
-     * end gave no answer yet (`unresolved`); every other failure keeps its outcome. */
+    /** One non-navigating progress proof of the phase. Only this proof's own step, pending at its own
+     * 20 s page end with its cleanup settled, gave no answer yet (`unresolved`). Any other failure keeps
+     * its outcome, including a page timeout that is not this step's own expiry and a connector,
+     * authority, identity or cleanup failure that became the step's first cause. */
     private async manualProof(salt: string, end: number): Promise<Outcome | 'unresolved'> {
-        try { return await this.prove(salt, this.guard('post-human', end), undefined, true); }
-        catch (error) { if (isPageTimeout(error)) return 'unresolved'; throw error; }
+        const guard = this.guard('post-human', end);
+        try { return await this.prove(salt, guard, undefined, true); }
+        catch (error) {
+            const own = isPageTimeout(error) && guard.state === 'stopped' && guard.cause === error && guard.expired() && guard.cleanupFailure === undefined
+                && (error as HotelError).step?.startsWith(`page-${guard.kind}-`) === true;
+            if (own) return 'unresolved';
+            throw error;
+        }
+    }
+    /** The window's actual expiry: waits out what is left of it (the caller's abort and the operation's
+     * own end still end the wait with their own outcome), then stops the operation with
+     * `LOGIN_TIMEOUT`. */
+    private async expiry(end: number): Promise<never> {
+        for (let left = end - Date.now(); left > 0; left = end - Date.now()) {
+            await this.operation.outsideLocks(signal => new Promise<void>(resolve => {
+                const timer = setTimeout(resolve, left);
+                signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, {once: true});
+            }));
+            this.operation.check();
+        }
+        throw this.operation.loginTimeout();
     }
     /** The driver's positive presentation observation of the owned human tab (none: not presentable). */
     private presentable(end: number): Promise<boolean> {
