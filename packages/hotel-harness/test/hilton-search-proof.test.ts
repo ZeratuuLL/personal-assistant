@@ -10,7 +10,10 @@ import {runWork} from '../src/providers/connector-run.js';
 import {HotelError} from '../src/errors.js';
 import {ConnectorError} from '../src/connector/client.js';
 import {hiltonEntry, hiltonChrome, signedInSdk} from './fixtures/account-diagnostics.js';
-import {salt, member} from './fixtures/hilton-connector.js';
+import {cookie, FixtureOperation, guest, salt, member, type Scenario} from './fixtures/hilton-connector.js';
+import {pageSeams} from '../src/connector/page-budget.js';
+import type {ConnectorOperation as HiltonOperation} from '../src/providers/connector-observation.js';
+import type {TestContext} from 'node:test';
 
 const query = {destination: 'Miami, FL', checkIn: '2099-11-23', checkOut: '2099-11-26', adults: 2, currency: 'USD', payments: ['cash' as const]};
 const href = hiltonSearchURL(query);
@@ -68,6 +71,83 @@ test('registered search chooses search proof; other entrypoints retain home and 
     const points = await hiltonEntry(t, scenario);
     await assert.rejects(hiltonLayers.points({profile: 'transport'}, {connector: points.connector}), (error: unknown) => error instanceof HotelError && error.code === 'SITE_CHANGED');
     assert.equal(points.pages.calls[0]!.params.route, 'hilton.home');
+});
+
+// Recovery through the actual classifiers: a search page that shows only an anonymous visitor's
+// metadata or no session metadata at all gives no sign-in answer; the account page's existing
+// home/login proof decides, once per proof, on the same tab.
+type After = (method: string, params: any, value: any, fixture: FixtureOperation) => void;
+function searchProof(t: TestContext, scenario: Scenario, after?: After) {
+    const fixture = new FixtureOperation(scenario);
+    t.after(() => fixture.close());
+    const op: HiltonOperation = {
+        call: (async (method: string, params: any, options: any) => { const value = await fixture.call(method as any, params, options); after?.(method, params, value, fixture); return value; }) as HiltonOperation['call'],
+        remaining: () => fixture.remaining(), get signal() { return fixture.signal; }, get deadline() { return fixture.deadline; }, reference: fixture.reference,
+    };
+    const driver = new HiltonAccountDriver({searchProofHref: href, pause: async () => {}});
+    return {fixture, op, driver, outcome: () => driver.prove(op, salt).then(value => value.status as string, (error: unknown) => error as HotelError)};
+}
+const routes = (fixture: FixtureOperation) => fixture.calls.filter(c => c.method === 'tab.create' || c.method === 'tab.navigate').map(c => c.params.route);
+const winOf = (fixture: FixtureOperation, document: {id: string}) => (fixture as any).byDocument.get(document.id).win;
+/** Runs `set` on the search page this proof creates. */
+const onSearch = (set: (win: any) => void): After => (method, params, value, fixture) => { if (method === 'tab.create' && params.route === 'hilton.search') set(winOf(fixture, value.document)); };
+const anonymousToken = (kind: string) => (win: any) => { win.document.cookie = cookie(guest, {webGuestTokenType: kind}); };
+
+for (const kind of ['app', 'tempLogin']) test(`an anonymous ${kind} search session reaches the account page, whose own classifier finds signed out`, async t => {
+    const h = searchProof(t, {signedIn: false}, onSearch(anonymousToken(kind)));
+    assert.equal(await h.outcome(), 'signed-out');
+    assert.deepEqual(routes(h.fixture), ['hilton.search', 'hilton.home'], 'one fallback on the same tab');
+    assert.equal(h.fixture.guestRequests.length, 0, 'anonymous metadata never runs the guest read');
+    assert.equal(h.fixture.budget.captures.size, 0);
+});
+
+test('absent session metadata on a complete search page reaches the account page', async t => {
+    const h = searchProof(t, {signedIn: false});
+    assert.equal(await h.outcome(), 'signed-out');
+    assert.deepEqual(routes(h.fixture), ['hilton.search', 'hilton.home']);
+    assert.equal(h.fixture.budget.captures.size, 0);
+});
+
+test('a signed-in search page still proves there, with no account-page fallback', async t => {
+    const h = searchProof(t, {native: true});
+    assert.equal(await h.outcome(), 'authenticated');
+    assert.deepEqual(routes(h.fixture), ['hilton.search']);
+    assert.equal(h.fixture.guestRequests.length, 1);
+});
+
+test('an unresolved account page after the fallback is never made signed out, and there is no second fallback', async t => {
+    const h = searchProof(t, {native: true}, (method, params, value, fixture) => {
+        if ((method === 'tab.create' && params.route === 'hilton.search') || (method === 'tab.navigate' && params.route === 'hilton.home')) anonymousToken('app')(winOf(fixture, value.document));
+    });
+    const error = await h.outcome() as HotelError;
+    assert.ok(error instanceof HotelError, String(error));
+    assert.equal(error.code, 'SITE_CHANGED');
+    assert.equal(error.step, 'hilton-account-native-session-unsupported');
+    assert.deepEqual(routes(h.fixture), ['hilton.search', 'hilton.home']);
+    assert.equal(h.fixture.guestRequests.length, 0);
+});
+
+test('a refusal on the search page stays the outcome; no fallback', async t => {
+    const h = searchProof(t, {native: true}, onSearch(win => win.document.body.insertAdjacentHTML('beforeend', '<h1>Access Denied</h1>')));
+    assert.equal(((await h.outcome()) as HotelError).code, 'ACCESS_DENIED');
+    assert.deepEqual(routes(h.fixture), ['hilton.search']);
+});
+
+test('absent metadata on a still-interactive search page keeps waiting to the existing page end', async t => {
+    const real = pageSeams.clock;
+    let phase: 'idle' | 'armed' | 'passed' | 'ended' = 'idle', reads = 0;
+    pageSeams.clock = {wall: () => real.wall() + (phase === 'ended' ? 1e9 : 0), mono: () => {
+        if (phase === 'armed') phase = 'passed'; else if (phase === 'passed') phase = 'ended';
+        return real.mono() + (phase === 'ended' ? 1e9 : 0);
+    }};
+    t.after(() => { pageSeams.clock = real; });
+    const h = searchProof(t, {signedIn: false}, (method, params, value) => {
+        if (method === 'tab.wait' && params.ready === 'interactive') value.ready = 'interactive';
+        if (method === 'sdk.read' && params.operation === 'hilton.native-metadata' && ++reads === 2 && phase === 'idle') phase = 'armed';
+    });
+    assert.equal(((await h.outcome()) as HotelError).code, 'HOTEL_PAGE_TIMEOUT');
+    assert.deepEqual(routes(h.fixture), ['hilton.search'], 'no fallback before the page is complete');
+    assert.equal(h.fixture.budget.captures.size, 0);
 });
 
 test('proof URL remains confined to the registered Hilton search route', () => {
