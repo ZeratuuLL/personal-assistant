@@ -8,7 +8,7 @@ import {immutableAccountSnapshot} from '../verified-account-work.js';
 import {ConnectorError} from './client.js';
 import {LocalHotelOperation} from './operation.js';
 import {ReceiptConsumer} from './receipts.js';
-import {PageGuard, withPage, type PageKind} from './page-budget.js';
+import {isPageTimeout, PageGuard, withPage, type PageKind} from './page-budget.js';
 import {recordPath, type HumanReason, type PathRecord, type PathStep, type SavedOutcome, type VetoCause} from './path-records.js';
 import type {SubmissionStage} from '../../../browser-extension/src/hotel/connector/contract.js';
 
@@ -33,6 +33,16 @@ export interface AccountDriver {
     humanTab(operation: LocalHotelOperation): Promise<Params<'human.wait'>['tab']>;
     /** Diagnostics only: the policy is about to request the human sign-in window. */
     humanWaiting?(): void;
+    /** The human phase's progress proof: a fresh, identity-bound proof of the owned tabs and
+     * documents as they stand. Unlike `prove` it never navigates, creates a tab, clicks a sign-in
+     * control or otherwise restarts a sign-in; with nothing it may read it completes as unknown. */
+    manualProof?(operation: LocalHotelOperation, salt: string): Promise<AccountObservation>;
+    /** Positive observation, without navigation, of whether the owned human tab's current document
+     * still meets the existing presentation conditions of `human.wait`. Completes no page step. */
+    humanPresentable?(operation: LocalHotelOperation): Promise<boolean>;
+    /** `human.wait` confirmed this exact tab's disappearance: forget that cached handle (and nothing
+     * else; it proves no cleanup and grants no adoption or deletion). */
+    humanClosed?(tab: Params<'human.wait'>['tab']): void;
     /** Confirm cleanup of account resources before original work and before publishing.
      * Unconfirmed cleanup throws. */
     settle(operation: LocalHotelOperation): Promise<void>;
@@ -104,6 +114,9 @@ export class InvocationAuth {
 /** A completed proof outcome, as the policy selects on it. */
 type Outcome = Authenticated | {status: 'signed-out'} | {status: 'human-required'; code: 'VERIFICATION_REQUIRED' | 'SESSION_UNKNOWN'};
 const challenged = (error: unknown) => error instanceof HotelError && error.code === 'VERIFICATION_REQUIRED';
+type HumanTab = Params<'human.wait'>['tab'];
+/** The pause between two in-place progress proofs of the human phase when no wait is presentable. */
+const manualPaceMs = 3000;
 
 /** Request-scoped profile-session policy. Each instance runs original work at most once
  * and consumes the invocation's one saved slot and one human slot at most once. Every automated
@@ -115,8 +128,11 @@ export class HotelRecoveryPolicy {
     /** The original work replaced the operation (IHG rotation, after the retained handoff
      * confirmed the previous cleanup): the final proof and settlement run in the replacement. */
     follow(operation: LocalHotelOperation): void { this.operation = operation; }
-    private guard(kind: PageKind): PageGuard {
-        return new PageGuard({kind, provider: this.operation.snapshot.source, operationEnd: this.operation.deadline, onRestrict: cause => this.veto(cause, kind)});
+    /** `humanEnd`: inside the human phase every step is capped by the window's fixed end, whose
+     * actual expiry is `LOGIN_TIMEOUT`. */
+    private guard(kind: PageKind, humanEnd?: number): PageGuard {
+        return new PageGuard({kind, provider: this.operation.snapshot.source, operationEnd: this.operation.deadline, onRestrict: cause => this.veto(cause, kind),
+            ...humanEnd !== undefined ? {enclosing: {end: humanEnd, error: () => this.operation.loginTimeout()}} : {}});
     }
     /** Value-free path diagnostics; recording never changes an outcome. */
     private note(record: PathStep): void {
@@ -136,10 +152,12 @@ export class HotelRecoveryPolicy {
     /** One proof page step. Only a timely completed outcome leaves it; a challenge counts only when
      * the provider completed the step before throwing it. Completed unknowns and challenges set the
      * saved veto. */
-    private async prove(salt: string, kind: PageKind | PageGuard, prepare?: () => Promise<void>): Promise<Outcome> {
+    private async prove(salt: string, kind: PageKind | PageGuard, prepare?: () => Promise<void>, manual = false): Promise<Outcome> {
         const guard = kind instanceof PageGuard ? kind : this.guard(kind);
         let evidence: AccountObservation;
-        try { evidence = await this.page(guard, async () => { await prepare?.(); return this.driver.prove(this.operation, salt); }); }
+        // The human phase reads through the driver's non-navigating seam (drivers without one only prove).
+        const read = (op: LocalHotelOperation, value: string) => manual && this.driver.manualProof ? this.driver.manualProof(op, value) : this.driver.prove(op, value);
+        try { evidence = await this.page(guard, async () => { await prepare?.(); return read(this.operation, salt); }); }
         catch (error) {
             if (challenged(error) && guard.state === 'completed') {
                 this.note({step: 'proof', kind: guard.kind, verdict: 'challenge', reason: 'challenge'});
@@ -164,9 +182,9 @@ export class HotelRecoveryPolicy {
         if (evidence.status !== 'authenticated') throw new HotelError(evidence.status === 'signed-out' ? 'SIGNED_OUT' : evidence.code);
         return evidence;
     }
-    /** The bounded owned-tab human sign-in, then a fresh proof decides. When this invocation
-     * already spent its one human fallback no layer remains: the target stops with the fixed
-     * outcome of the fresh evidence that needed recovery (`exhausted`). */
+    /** The bounded owned-tab human sign-in. When this invocation already spent its one human fallback
+     * no layer remains: the target stops with the fixed outcome of the fresh evidence that needed
+     * recovery (`exhausted`). */
     private async human(salt: string, exhausted: HotelError['code']): Promise<Authenticated> {
         if (this.operation.purpose === 'search') throw new ConnectorError('unauthorized-action');
         if (!this.invocation.takeHuman()) throw new HotelError(exhausted);
@@ -176,31 +194,81 @@ export class HotelRecoveryPolicy {
         // before asking for human input, under the preparation step's same fixed end. Its
         // non-presentable landing (4c) also goes through this proof without a human wait.
         const preparation = this.guard('human-preparation');
-        let tab: Params<'human.wait'>['tab'] | undefined;
-        const prepare = async () => {
-            try { tab = await this.driver.humanTab(this.operation); }
-            catch (error) { if (!marriott || !(error instanceof HumanTabUnavailable)) throw error; }
-        };
+        let tab: HumanTab | undefined;
+        const prepare = async () => { tab = await this.humanTab(marriott); };
         if (marriott) {
             const before = await this.prove(salt, preparation, prepare);
             if (before.status === 'authenticated') return before;
             if (!tab) throw new HotelError('SESSION_UNKNOWN');
         } else await this.page(preparation, async guard => { await prepare(); guard.complete(); });
-        // Marriott only (Hilton/IHG keep a refused presentation terminal): the connector refuses to
-        // present a sign-in tab that already left its sign-in page, and a wait can complete because
-        // the tab redirected while being presented (a signed-in browser). Either way only a fresh
-        // proof decides, and a negative one is an explicit unknown, never SIGNED_OUT.
-        if (tab) {
+        if (!tab) throw new HotelError('SESSION_UNKNOWN');
+        return this.manual(salt, tab, marriott);
+    }
+    /** The driver's existing owned sign-in tab preparation; Marriott's positively observed
+     * non-presentable landing (4c) is no tab rather than a failure. */
+    private async humanTab(marriott: boolean): Promise<HumanTab | undefined> {
+        try { return await this.driver.humanTab(this.operation); }
+        catch (error) { if (!marriott || !(error instanceof HumanTabUnavailable)) throw error; return undefined; }
+    }
+    /** The one human phase. Its 600 s window is fixed immediately before the one readiness notification
+     * and the working clock stands still until it ends (restored in `finally`). Inside it: the owned
+     * tab's wait, then a fresh non-navigating proof; a positive proof accepted before the window's end
+     * authenticates. Otherwise the phase continues on the live tab and document: another wait on the
+     * same handle only when the proof found the session signed out and the tab, observed again, still
+     * meets the presentation conditions; else a paced in-place proof. A `completed` or `closed` wait is
+     * an observation, never proof or user cancellation; only `closed` forgets that exact handle, and its
+     * replacement comes from the driver's existing owned preparation. Every step is capped by the fixed
+     * end, whose actual expiry is `LOGIN_TIMEOUT`. A connector refusal, an authority, ownership,
+     * identity or cleanup failure, a terminal provider stop and the caller's abort all end the phase
+     * with their own outcome. */
+    private async manual(salt: string, first: HumanTab, marriott: boolean): Promise<Authenticated> {
+        const end = this.operation.beginHuman();
+        try {
             this.driver.humanWaiting?.();
             this.onHuman?.();
-            try { await this.operation.waitForHuman(tab); }
-            catch (error) { if (!marriott || !(error instanceof ConnectorError && error.code === 'unauthorized-action')) throw error; }
-        }
-        // Human completion and a settled departure are not session proof; the fresh proof's page
-        // step begins after the human window returned.
-        const after = await this.prove(salt, 'post-human');
-        if (marriott && after.status !== 'authenticated') throw new HotelError('SESSION_UNKNOWN');
-        return this.authenticated(after);
+            let tab: HumanTab | undefined = first, wait = true;
+            for (;;) {
+                if (wait && tab) {
+                    if (await this.operation.waitForHuman(tab) === 'closed') {
+                        this.driver.humanClosed?.(tab);
+                        tab = undefined;
+                        await this.page(this.guard('human-preparation', end), async guard => { tab = await this.humanTab(marriott); guard.complete(); });
+                        continue;
+                    }
+                }
+                const proof = await this.manualProof(salt, end);
+                if (proof !== 'unresolved' && proof.status === 'authenticated') {
+                    // A proof is accepted only inside the window: no late success.
+                    if (Date.now() >= end) throw this.operation.loginTimeout();
+                    return proof;
+                }
+                wait = proof !== 'unresolved' && proof.status === 'signed-out' && tab !== undefined && await this.presentable(end);
+                if (!wait) await this.pace(end);
+            }
+        } finally { this.operation.endHuman(); }
+    }
+    /** One non-navigating progress proof of the phase. A proof step that ended pending at its own page
+     * end gave no answer yet (`unresolved`); every other failure keeps its outcome. */
+    private async manualProof(salt: string, end: number): Promise<Outcome | 'unresolved'> {
+        try { return await this.prove(salt, this.guard('post-human', end), undefined, true); }
+        catch (error) { if (isPageTimeout(error)) return 'unresolved'; throw error; }
+    }
+    /** The driver's positive presentation observation of the owned human tab (none: not presentable). */
+    private presentable(end: number): Promise<boolean> {
+        return this.page(this.guard('human-preparation', end), async guard => {
+            const value = this.driver.humanPresentable ? await this.driver.humanPresentable(this.operation) : false;
+            guard.complete();
+            return value === true;
+        });
+    }
+    /** The pause before the next in-place proof, never past the window's end or the caller's abort. */
+    private async pace(end: number): Promise<void> {
+        const ms = Math.min(manualPaceMs, end - Date.now());
+        if (ms <= 0) return;
+        await this.operation.outsideLocks(signal => new Promise<void>(resolve => {
+            const timer = setTimeout(resolve, ms);
+            signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, {once: true});
+        }));
     }
     /** Positive signed-out evidence under exclusive authentication: at most one saved attempt. */
     private async signIn(salt: string): Promise<Authenticated> {

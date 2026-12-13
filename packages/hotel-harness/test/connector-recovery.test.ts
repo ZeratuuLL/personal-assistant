@@ -6,7 +6,8 @@ import type {CredentialTicket, SubmissionReceipt} from '../../browser-extension/
 import {randomHex} from '../../browser-extension/src/hotel/connector/transport/wire.js';
 import {authAttemptName, authAttemptState} from '../../hotel-state/src/auth-attempt.js';
 import {ConnectorError} from '../src/connector/client.js';
-import {HotelRecoveryPolicy, InitialRecovery, InvocationAuth, type CredentialRecovery} from '../src/connector/recovery.js';
+import {pageSeams} from '../src/connector/page-budget.js';
+import {HotelRecoveryPolicy, InitialRecovery, InvocationAuth, type AccountDriver, type CredentialRecovery} from '../src/connector/recovery.js';
 import {ReceiptConsumer, type ReceiptAccess} from '../src/connector/receipts.js';
 import {HotelError} from '../src/errors.js';
 import {localFixture} from './fixtures/connector-operation.js';
@@ -55,6 +56,48 @@ function credentialFixture(f: Fixture, options: {modify?: (receipt: SubmissionRe
 /** Not signed in until the human wait completes, then signed in (the human layer's success). */
 const signedInAfterHuman = (f: Fixture, before: 'signed-out' | 'unavailable' | 'context-changed' = 'signed-out') =>
     async (operation: Parameters<typeof f.authenticated>[0], salt: string) => f.events.includes('human.wait') ? f.authenticated(operation, salt) : {status: before};
+
+/** A simulated clock for runs that reach the human window's actual end: Date, setTimeout and the page
+ * clock (wall and monotonic) read one mocked time, and no real time is waited for. It moves 1 ms per
+ * event-loop turn until the first human wait, then 500 ms per turn, so the 600 s window passes in
+ * simulated time only. Call it before setting any other `hooks.event`. */
+function windowClock(t: import('node:test').TestContext, f: Fixture): void {
+    t.mock.timers.enable({apis: ['setTimeout', 'Date'], now: Date.now()});
+    const real = pageSeams.clock;
+    pageSeams.clock = {wall: () => Date.now(), mono: () => Date.now()};
+    let step = 1, stopped = false;
+    f.hooks.event = async event => { if (event === 'human.wait') step = 500; };
+    const pump = () => { if (stopped) return; t.mock.timers.tick(step); setImmediate(pump); };
+    setImmediate(pump);
+    t.after(() => { stopped = true; pageSeams.clock = real; });
+}
+/** The fixture driver with the human phase's seams; every use is recorded. `presentable` answers the
+ * presentation observation; the in-place proof is the fixture's own proof (it never navigates). */
+function phaseDriver(f: Fixture, presentable: () => boolean = () => false) {
+    const used = {inPlace: 0, presentable: 0, closed: [] as string[]};
+    const driver: AccountDriver = {...f.driver,
+        manualProof: async (op, salt) => { used.inPlace++; f.events.push('in-place'); return f.driver.prove(op, salt); },
+        humanPresentable: async () => { used.presentable++; return presentable(); },
+        humanClosed: tab => { used.closed.push(tab.id); },
+    };
+    return {driver, used};
+}
+/** The fixture connector with scripted `human.wait` endings ('completed' once the script is empty);
+ * every wait's tab and request deadline (the window's end it carries) is recorded. */
+function scriptedWaits(f: Fixture, endings: ('completed' | 'closed')[]) {
+    const waits: {tab: string; deadline: number}[] = [];
+    const connect: typeof f.connect = async options => {
+        const client = await f.connect(options), call = client.call.bind(client) as (...args: unknown[]) => Promise<unknown>;
+        const scripted = async (reference: {deadline: number}, method: string, params: {tab?: {id: string}}, callOptions?: unknown) => {
+            const result = await call(reference, method, params, callOptions);
+            if (method !== 'human.wait') return result;
+            waits.push({tab: params.tab!.id, deadline: reference.deadline});
+            return {ended: endings.shift() ?? 'completed'};
+        };
+        return {...client, call: scripted as unknown as typeof client.call};
+    };
+    return {connect, waits};
+}
 
 /** After an invocation's human layer was used, a later stay on the same budget never recovers. */
 async function noLayerLeft(f: Fixture, invocation: InvocationAuth, c: ReturnType<typeof credentialFixture>) {
@@ -160,12 +203,13 @@ for (const source of sources) test(`${source}: a reserved record survives a rest
 });
 
 test('concurrent commands: the loser of the reservation cannot send credentials', async t => {
-    const f = await localFixture(t, 'marriott'), first = await f.open(), second = await f.open();
+    const f = await localFixture(t, 'marriott'); windowClock(t, f);
+    const first = await f.open(), second = await f.open();
     f.hooks.proof = async () => ({status: 'signed-out'});
     const a = credentialFixture(f), b = credentialFixture(f);
     try {
-        // The winner's saved attempt does not sign in; its one human wait does not either (Marriott: unknown).
-        await assert.rejects(new HotelRecoveryPolicy(first, f.driver, a.credentials).run(async () => assert.fail()), {code: 'SESSION_UNKNOWN'});
+        // The winner's saved attempt does not sign in; its one human phase does not either and ends at the window's end.
+        await assert.rejects(new HotelRecoveryPolicy(first, f.driver, a.credentials).run(async () => assert.fail()), {code: 'LOGIN_TIMEOUT'});
         await assert.rejects(new HotelRecoveryPolicy(second, f.driver, b.credentials).run(async () => assert.fail()), {code: 'PROFILE_MISMATCH'});
         assert.equal(a.invokes() + b.invokes(), 1); assert.equal(record(f)?.attemptId, a.ticket().ticket.id);
         assert.equal(humanWaits(f), 1, 'the lost race is terminal, never a human wait');
@@ -227,16 +271,20 @@ for (const [fault, modify] of Object.entries(invalidReceipts)) test(`a ${fault} 
 
 for (const mechanical of ['submitted', 'not-submitted', 'unknown'] as const) for (const after of ['signed-out', 'unavailable'] as const)
     test(`a ${mechanical} attempt followed by ${after} enters the human layer once and is never called a wrong password`, async t => {
-        const f = await localFixture(t, 'marriott'), op = await f.open(); let reads = 0;
+        const f = await localFixture(t, 'marriott'); windowClock(t, f);
+        const op = await f.open(); let reads = 0, readsAtWait = 0;
         f.hooks.proof = async () => ({status: ++reads === 1 ? 'signed-out' : after});
+        const previous = f.hooks.event;
+        f.hooks.event = async (event, params) => { if (event === 'human.wait') readsAtWait = reads; await previous?.(event, params); };
         const c = credentialFixture(f, {modify: r => ({...r, mechanical})});
         try {
             const error = await rejection(new HotelRecoveryPolicy(op, f.driver, c.credentials).run(async () => assert.fail()));
-            // Marriott: a negative post-wait proof is an explicit unknown, never SIGNED_OUT.
-            assert.ok(error instanceof HotelError); assert.equal(error.code, 'SESSION_UNKNOWN');
+            // A negative post-wait proof is no outcome: the phase continues and ends only at the window's actual end, never SIGNED_OUT.
+            assert.ok(error instanceof HotelError); assert.equal(error.code, 'LOGIN_TIMEOUT');
             assert.doesNotMatch(error.message, /wrong|rejected/i);
             assert.equal(humanWaits(f), 1); assert.equal(c.invokes(), 1); assert.equal(record(f)?.attemptId, c.ticket().ticket.id);
-            assert.equal(reads, mechanical === 'submitted' ? 4 : 3, 'initial, human-boundary and post-wait proofs; submitted also has its post-submit proof');
+            assert.equal(readsAtWait, mechanical === 'submitted' ? 3 : 2, 'initial and human-boundary proofs before the wait; submitted also has its post-submit proof');
+            assert.ok(reads > readsAtWait, 'post-wait proofs follow');
         } finally {await op.close(true);}
     });
 
@@ -337,26 +385,19 @@ for (const fault of ['human-timeout', 'cancel', 'cleanup'] as const) test(`human
     assert.equal(c.invokes(), 1); assert.equal(humanWaits(f), 1);
 });
 
-// N3: the connector refuses to present a Marriott sign-in tab that already left its page; only a
-// fresh proof decides. For Hilton and IHG a refused presentation stays terminal.
-for (const [after, code] of [['authenticated', undefined], ['signed-out', 'SESSION_UNKNOWN'], ['unavailable', 'SESSION_UNKNOWN']] as const)
-    test(`Marriott with a refused presentation re-proves: ${after}`, async t => {
-        const f = await localFixture(t, 'marriott'), op = await f.open(); let reads = 0, work = 0;
-        f.hooks.proof = async (operation, salt) => ++reads <= 2 ? {status: 'unavailable'} : after === 'authenticated' ? f.authenticated(operation, salt) : {status: after};
-        f.hooks.event = async event => {if (event === 'human.wait') throw new ConnectorError('unauthorized-action');};
-        try {
-            const run = new HotelRecoveryPolicy(op, f.driver, forbidden).run(async () => {work++;});
-            if (code) { await assert.rejects(run, {code}); assert.equal(work, 0); } else { await run; assert.equal(work, 1); }
-            assert.equal(reads, after === 'authenticated' ? 4 : 3);
-            assert.equal(humanWaits(f), 1);
-        } finally {await op.close(true);}
-    });
-for (const source of ['hilton', 'ihg'] as const) test(`${source} with a refused presentation stays terminal`, async t => {
-    const f = await localFixture(t, source), op = await f.open(); let reads = 0;
-    f.hooks.proof = async (operation, salt) => ++reads === 1 ? {status: 'unavailable'} : f.authenticated(operation, salt);
+// A connector refusal of the presentation is a truthful operation failure for every provider: never
+// presentation ineligibility, a disappearance, a replacement or permission for another proof or wait.
+for (const source of sources) test(`${source} with a refused presentation stays terminal, creating and forgetting nothing`, async t => {
+    const f = await localFixture(t, source), op = await f.open(), {driver, used} = phaseDriver(f, () => true); let reads = 0, work = 0;
+    f.hooks.proof = async (operation, salt) => { reads++; return f.events.includes('human.wait') ? f.authenticated(operation, salt) : {status: 'unavailable'}; };
     f.hooks.event = async event => {if (event === 'human.wait') throw new ConnectorError('unauthorized-action');};
-    try { await assert.rejects(new HotelRecoveryPolicy(op, f.driver, forbidden).run(async () => assert.fail()), {code: 'unauthorized-action'}); assert.equal(reads, 1); }
-    finally {await op.close(true);}
+    try {
+        await assert.rejects(new HotelRecoveryPolicy(op, driver, forbidden).run(async () => {work++;}), {code: 'unauthorized-action'});
+        assert.equal(work, 0); assert.equal(humanWaits(f), 1);
+        assert.equal(reads, source === 'marriott' ? 2 : 1, 'the initial proof (and Marriott\'s human-boundary proof) only');
+        assert.equal(f.events.filter(event => event === 'human-tab').length, 1, 'no replacement tab');
+        assert.deepEqual([used.inPlace, used.presentable, used.closed], [0, 0, []]);
+    } finally {await op.close(true);}
 });
 
 // Review cea6f21 [P1]: a challenge the driver throws, or a failed saved branch, hands every command
@@ -422,7 +463,8 @@ test('terminal provider refusal is not converted into human fallback', async t =
 });
 
 test('a failed auth sequence is latched for later stays in the same invocation', async t => {
-    const f = await localFixture(t, 'hilton'), invocation = new InvocationAuth(), first = await f.open();
+    const f = await localFixture(t, 'hilton'); windowClock(t, f);
+    const invocation = new InvocationAuth(), first = await f.open();
     f.hooks.proof = async () => ({status: 'unavailable'});
     let failure: unknown;
     try { failure = await new HotelRecoveryPolicy(first, f.driver, undefined, invocation).run(async () => assert.fail()).catch(error => error); }
@@ -475,4 +517,68 @@ for (const [evidence, code] of [['signed-out', 'SIGNED_OUT'], ['unavailable', 'S
         const third = await f.open();
         try { await assert.rejects(new HotelRecoveryPolicy(third, f.driver, saved.credentials, invocation).run(async () => assert.fail()), error => error === failure); }
         finally { await third.close(true); }
+    });
+
+// N1: the one human phase. Fixtures support the implementation only; they prove no live sign-in.
+test('the human phase keeps one fixed window across waits, a disappearance, its replacement and the proofs, with one notice, slot, saved attempt and work', async t => {
+    const f = await localFixture(t, 'hilton'); windowClock(t, f);
+    const {driver, used} = phaseDriver(f, () => true), s = scriptedWaits(f, ['completed', 'closed', 'completed']);
+    const invocation = new InvocationAuth(), op = await f.open({connect: s.connect}), c = credentialFixture(f, {outcome: 'vault-locked'});
+    let notices = 0, work = 0, deadlineBefore = 0;
+    const clock = f.hooks.event;
+    f.hooks.event = async (event, params) => { if (event === 'human-tab' && !deadlineBefore) deadlineBefore = op.deadline; await clock?.(event, params); };
+    // Signed out until the second in-place proof (after the replacement's wait), then signed in.
+    f.hooks.proof = async (operation, salt) => !f.events.includes('human.wait') || used.inPlace === 1 ? {status: 'signed-out'} : f.authenticated(operation, salt);
+    try {
+        await new HotelRecoveryPolicy(op, driver, c.credentials, invocation, () => notices++).run(async () => {work++;});
+        assert.deepEqual([notices, work, c.invokes(), humanWaits(f)], [1, 1, 1, 3], 'one notice, one work run, one saved attempt; three waits in the one phase');
+        const [a, b] = [s.waits[0]!.tab, s.waits[2]!.tab];
+        assert.deepEqual(s.waits.map(wait => wait.tab), [a, a, b]); assert.notEqual(a, b);
+        assert.deepEqual(new Set(s.waits.map(wait => wait.deadline)), new Set([op.humanWindowEnd]), 'every wait carries the one fixed end');
+        assert.deepEqual(used.closed, [a], 'only the disappeared handle is forgotten');
+        assert.equal(f.events.filter(event => event === 'human-tab').length, 2, 'the replacement comes from the existing preparation');
+        assert.deepEqual([used.inPlace, used.presentable], [2, 1], 'in-place proofs only; presentation observed once, after the signed-out proof');
+        assert.ok(op.humanMs > 0); assert.equal(op.deadline, deadlineBefore + op.humanMs, 'the working clock stood still for the whole phase');
+    } finally {await op.close();}
+    await noLayerLeft(f, invocation, c);
+});
+
+for (const late of [false, true]) test(`a sign-in that never ${late ? 'authenticates in time' : 'authenticates'} ends as LOGIN_TIMEOUT at the window's actual end`, async t => {
+    const f = await localFixture(t, 'hilton'); windowClock(t, f);
+    const {driver, used} = phaseDriver(f), op = await f.open(), proofsAt: number[] = [];
+    let work = 0, notices = 0;
+    f.hooks.proof = async (operation, salt) => {
+        if (!f.events.includes('human.wait')) return {status: 'signed-out'};
+        proofsAt.push(Date.now());
+        if (!late) return {status: 'signed-out'};
+        // The positive result arrives only after the window's end: never accepted.
+        t.mock.timers.tick(op.humanWindowEnd! - Date.now() + 1);
+        return f.authenticated(operation, salt);
+    };
+    try {
+        await assert.rejects(new HotelRecoveryPolicy(op, driver, undefined, new InvocationAuth(), () => notices++).run(async () => {work++;}), {code: 'LOGIN_TIMEOUT'});
+        const end = op.humanWindowEnd!;
+        assert.ok(Date.now() >= end, 'never before the end');
+        assert.deepEqual([work, notices, humanWaits(f)], [0, 1, 1]);
+        assert.ok(proofsAt.every(at => at < end), 'no proof starts after the end');
+        if (late) assert.equal(used.inPlace, 1);
+        else assert.ok(proofsAt.at(-1)! > end - 30000 && used.inPlace > 1, 'in-place proofs continued until the end, never an early stop');
+    } finally {await op.close(true);}
+});
+
+for (const fault of ['abort', 'ACCESS_DENIED', 'ownership-mismatch', 'cleanup-unconfirmed'] as const)
+    test(`a ${fault} inside the human phase ends it with its own outcome, never a timeout or a retry`, async t => {
+        const f = await localFixture(t, 'ihg'), controller = new AbortController(), op = await f.open({signal: controller.signal});
+        const {driver, used} = phaseDriver(f, () => true);
+        let work = 0;
+        f.hooks.proof = async () => {
+            if (!f.events.includes('human.wait')) return {status: 'signed-out'};
+            if (fault === 'abort') { controller.abort(); return {status: 'signed-out'}; }
+            throw fault === 'ACCESS_DENIED' ? new HotelError('ACCESS_DENIED') : new ConnectorError(fault);
+        };
+        try {
+            const error = await rejection(new HotelRecoveryPolicy(op, driver, undefined).run(async () => {work++;}));
+            assert.equal((error as {code?: string}).code, fault === 'abort' ? 'cancelled' : fault);
+            assert.deepEqual([work, humanWaits(f), used.inPlace, used.closed.length], [0, 1, 1, 0], 'no further wait, proof or replacement');
+        } finally {await op.close(true);}
     });

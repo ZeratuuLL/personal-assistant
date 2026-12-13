@@ -231,6 +231,8 @@ export class HiltonAccountDriver implements AccountDriver {
     private searchRouteProof = false;
     /** Unresolved search evidence asked for the account page's own proof: at most once per proof. */
     private homeFallback: 'requested' | 'used' | undefined;
+    /** The current proof is the human phase's in-place progress proof (`manualProof`). */
+    private inPlace = false;
     /** Results the current inspection received; all released when it ends. */
     private delivered: PrivateResult[] = [];
     /** How far the run got; read by the account and search entrypoints to label a failure. */
@@ -317,6 +319,31 @@ export class HiltonAccountDriver implements AccountDriver {
     /** The policy's human wait (or the saved-credential fill) follows the returned tab. */
     private waiting<T>(tab: T): T { this.note(trace => { trace.enter('human-wait'); trace.call('human.wait'); }); return tab; }
     submitted(): void { this.note(trace => trace.enter('credential-submitted')); }
+    /** The human phase's progress proof: the ordinary human-mode read of the owned tab as it stands,
+     * with every route to a navigation closed: no tab is created, the owned tab is never navigated
+     * (not to the query page, home or login) and no account-page fallback runs. Without an owned tab
+     * in human mode it completes as unknown. The SDK guards, the bounded compatibility supplement
+     * (its own secondary tab, never this one) and stop precedence are those of `prove`. */
+    async manualProof(operation: HiltonOperation, salt: string): Promise<AccountObservation> {
+        this.inPlace = true;
+        try { return await this.prove(operation, salt); }
+        finally { this.inPlace = false; }
+    }
+    /** Whether the owned tab, observed as it stands, still meets `human.wait`'s presentation
+     * conditions: this driver's login intent and an interactive-or-better login document. */
+    async humanPresentable(operation: HiltonOperation): Promise<boolean> {
+        return this.step(operation, 'human-preparation', async op => {
+            if (!this.tab || !this.loginIntent) return false;
+            const state = await op.call('tab.state', {tab: this.tab});
+            this.live(op);
+            return state.route === 'hilton.login' && !!state.document && (state.ready === 'interactive' || state.ready === 'complete');
+        }, true);
+    }
+    /** `human.wait` confirmed this tab's disappearance: forget only that handle. */
+    humanClosed(tab: Params<'human.wait'>['tab']): void {
+        if (this.tab?.id !== tab.id) return;
+        this.tab = undefined; this.loginIntent = false;
+    }
     async settle(operation: HiltonOperation): Promise<void> {
         const op = this.traced(operation);
         this.note(trace => trace.enter('cleanup'));
@@ -378,6 +405,8 @@ export class HiltonAccountDriver implements AccountDriver {
             this.homeFallback = undefined;
             let backoff = 150;
             try {
+                // In place: no tab to read without creating or navigating one is a completed unknown.
+                if (this.inPlace && (!this.tab || !this.human || this.proven)) { op.page.complete(); return {status: 'unavailable'}; }
                 const route = this.options.searchProofHref ? 'hilton.search' : 'hilton.home', href = this.options.searchProofHref ?? hiltonHomeURL;
                 if (!this.tab) { this.note(trace => trace.enter('tab-create')); this.loginIntent = false; this.tab = (await tabCreate(op, route, href)).tab; this.searchRouteProof = route === 'hilton.search'; }
                 // A document that already gave a proof is never read again: later proofs start on a fresh account document.
@@ -399,7 +428,7 @@ export class HiltonAccountDriver implements AccountDriver {
                     // A search page that only showed anonymous or absent session metadata gave no sign-in
                     // answer: once per proof, the same tab moves to the account page, whose existing
                     // home/login classifier decides (and only it can find a signed-out session).
-                    if (this.takeHomeFallback()) {
+                    if (!this.inPlace && this.takeHomeFallback()) {
                         this.note(trace => trace.enter('tab-navigate')); this.loginIntent = false;
                         await tabNavigate(op, this.tab!, 'hilton.home', hiltonHomeURL);
                         continue;

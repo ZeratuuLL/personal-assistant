@@ -164,6 +164,27 @@ test('G4 human progress shares one absolute ten-minute window', async t => {
         assert.equal(durations.length, 2);
     } finally {await op.close();}
 });
+test('N1 the human phase fixes one end, keeps the working clock still throughout and reports a closed wait without cancelling', async t => {
+    t.mock.timers.enable({apis: ['Date'], now: Date.now()});
+    const f = await localFixture(t, 'hilton');
+    // The connector reports the tab's confirmed disappearance.
+    const connect: typeof f.connect = async options => {
+        const client = await f.connect(options), call = client.call.bind(client) as (...args: unknown[]) => Promise<unknown>;
+        return {...client, call: (async (...args: unknown[]) => { const result = await call(...args); return args[1] === 'human.wait' ? {ended: 'closed'} : result; }) as unknown as typeof client.call};
+    };
+    const op = await f.open({connect});
+    try {
+        const working = op.deadline, end = op.beginHuman();
+        assert.equal(end, Date.now() + 600000);
+        t.mock.timers.tick(120000);
+        assert.equal(await op.waitForHuman({kind: 'tab', id: 'a'.repeat(32)}), 'closed');
+        op.check(); // a closed wait is an observation: the operation stays live
+        assert.equal(op.beginHuman(), end, 'the window is never restarted or extended');
+        t.mock.timers.tick(60000);
+        op.endHuman();
+        assert.equal(op.humanMs, 180000); assert.equal(op.deadline, working + 180000, 'the phase time is outside the working time');
+    } finally {await op.close();}
+});
 test('G1/G4 N4 uses the real N1 typed client', async () => {
     const f = await transportFixture();
     const sessions = new TrackedSessions(path.join(f.root, 'profiles'));
