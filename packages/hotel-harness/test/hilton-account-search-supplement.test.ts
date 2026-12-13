@@ -10,7 +10,7 @@ import {HotelRecoveryPolicy} from '../src/connector/recovery.js';
 import type {LocalHotelOperation} from '../src/connector/operation.js';
 import {HotelError} from '../src/errors.js';
 import {HiltonAccountDriver, hiltonHomeURL} from '../src/providers/hilton/connector-account.js';
-import {shortPages} from './fixtures/page-guard.js';
+import {pageClock, shortPages} from './fixtures/page-guard.js';
 import type {ConnectorOperation as HiltonOperation} from '../src/providers/connector-observation.js';
 import {cookie, FixtureOperation, guest, json, member, salt, type Scenario} from './fixtures/hilton-connector.js';
 
@@ -74,7 +74,10 @@ test('an unsupported account configuration is proved once on the bare search pag
 
 test('the human phase\'s in-place proof of an unsupported account page opens or navigates no tab; the ordinary proof keeps its supplement', async t => {
     shortPages(t, 500);
-    const {fixture, op, driver} = harness(t);
+    // Page time moves only with this driver's own poll pauses, so the pending polls reach the 500 ms
+    // page end deterministically instead of spinning on the real clock.
+    const clock = pageClock(t, Date.now()), {fixture, op} = harness(t);
+    const driver = new HiltonAccountDriver({pause: async ms => { clock.advance(ms); }});
     // The human phase's owned sign-in tab, then the site (not the driver) lands it on the account page.
     const tab = await driver.humanTab(op);
     await fixture.call('tab.navigate', {tab, route: 'hilton.home', href: hiltonHomeURL} as never);
