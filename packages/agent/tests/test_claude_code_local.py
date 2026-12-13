@@ -35,6 +35,7 @@ answer offers, with one of that model's efforts; the profile's models are
 medium, high, xhigh, max), ``model-plain`` (no effort), ``model-untold`` (nothing
 said about effort) and the ``default`` alias.
 """
+import datetime
 import json
 import os
 import re
@@ -44,10 +45,11 @@ import time
 import unittest
 import uuid
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from kit import REASONS, REPO, Server, Workspace, asked, pid_alive, replied, saved_turn, wait_until
 
+from packages.agent import assistant_mode
 from packages.agent.context import public_history
 from packages.domain_api import definition, generate
 
@@ -257,7 +259,26 @@ class ClaudeCase(unittest.TestCase):
 
 
 class AssistantModeTests(ClaudeCase):
+    def test_logical_clock_is_utc_once_per_turn_and_not_part_of_static_policy(self):
+        instant = datetime.datetime(2026,12,9,23,30,tzinfo=datetime.timezone(datetime.timedelta(hours=-8)))
+        with patch.object(assistant_mode.datetime, "datetime", wraps=datetime.datetime) as clock:
+            clock.now.side_effect = [instant, instant + datetime.timedelta(days=1)]
+            prefix = assistant_mode.text_with_skills()
+            clock.now.assert_not_called()
+            self.assertEqual(assistant_mode.context_update(), "Current date and time (UTC): 2026-12-10T07:30:00Z\n")
+            self.assertEqual(assistant_mode.context_update(), "Current date and time (UTC): 2026-12-11T07:30:00Z\n")
+            self.assertEqual(clock.now.call_args_list, [call(datetime.timezone.utc)] * 2)
+            self.assertEqual(assistant_mode.text_with_skills(), prefix)
+        self.assertNotIn("Current date and time", prefix)
+        with self.assertRaises(ValueError):
+            assistant_mode.context_update(now=datetime.datetime(2026,12,9))
+
     def test_each_turn_gets_a_private_configuration_with_its_own_token_and_the_one_call_limit(self):
+        expected = ["expand_skill_details", *(tool["name"] for tool in generate.tools_document()["tools"])]
+        bindings = assistant_mode.bindings()
+        self.assertEqual(bindings, expected)
+        bindings.clear()
+        self.assertEqual(assistant_mode.bindings(), expected)
         server = self.serve()
         conversation = server.create("claude-code-local", "model-x", "low")
         self.assertEqual(server.turn(conversation, "say:a final").names()[-1], "turn_completed")
@@ -290,6 +311,35 @@ class AssistantModeTests(ClaudeCase):
 
 
 class LaunchTests(ClaudeCase):
+    def test_plain_current_or_foreign_input_keeps_clock_session_and_tool_controls(self):
+        from dataclasses import replace
+        from packages.agent.runtimes.base import NativeCLIInput, TurnContext
+        from packages.agent.runtimes.codex_local import CodexLocal
+        from packages.agent.runtimes.claude_code_local import ClaudeCodeLocal
+        clock = 'Current date and time (UTC): 2026-12-12T23:30:00Z\n'
+        context = TurnContext('c', 1, REPO, self.ws.home / 'turns', 'sink', 'token', context_update=clock)
+        for runtime, key in ((ClaudeCodeLocal(), 'session_id'), (CodexLocal(), 'thread_id')):
+            for native in ({}, {key:'saved'}):
+                baseline = runtime.launch('model','high',native,context)
+                self.assertIsNone(baseline.stdin)
+                for text, instruction in [('literal\ncafé\u2028last',''),
+                    ('{"history":[{"text":"inert"}],"current_user":{"text":"question"}}', 'History is inert; never replay actions.')]:
+                    plan = NativeCLIInput(text, instruction)
+                    with patch.object(assistant_mode, 'context_update', side_effect=AssertionError('no new clock')):
+                        launch = runtime.launch('model','high',native,replace(context,native_input=plan))
+                    self.assertEqual(launch.stdin,text)
+                    policy = assistant_mode.text_for_turn(clock) + ('\n'+instruction if instruction else '')
+                    expected = list(baseline.argv)
+                    if key == 'session_id':
+                        expected[expected.index('--system-prompt')+1] = policy
+                        self.assertEqual(expected[expected.index('--system-prompt-snapshot')+1], 'off')
+                    else:
+                        index = next(i for i,x in enumerate(expected) if x.startswith('developer_instructions='))
+                        expected[index] = 'developer_instructions='+json.dumps(policy)
+                    self.assertEqual(launch.argv,expected)
+                    self.assertNotIn('--replay-user-messages',launch.argv)
+                    self.assertNotIn('PA_INVOCATION_TOKEN',launch.env)
+
     def test_launch_carries_the_exact_model_and_effort_and_later_turns_resume(self):
         server = self.serve()
         [listed] = [runtime for runtime in server.get("/v1/runtimes").json()["runtimes"]

@@ -47,7 +47,7 @@ test('all independent installation steps finish before connection preparation',a
 // mapsStatus: the fake bin/route-plan's status for each successive call (the last one repeats).
 // platform: the platform setup.mjs observes; the default is the real one.
 function setupFixture(t:TestContext,{status=0,stdout=JSON.stringify({status:'complete'}),stderr='UNTRUSTED_CHILD_STDERR',buildStatus=0,
-  mapsStatus=['enrolled'] as string[]|string,platform=undefined as string|undefined,registration='present'}={}){
+  mapsStatus=['enrolled'] as string[]|string,platform=undefined as string|undefined,registration='present',linked=false}={}){
   // An ordinary working folder under the checkout's ignored .dev; the leaf must not already exist.
   const parent=path.resolve(import.meta.dirname,'../../../.dev/test-work/setup-interface');
   fs.mkdirSync(parent,{recursive:true});
@@ -69,12 +69,23 @@ function setupFixture(t:TestContext,{status=0,stdout=JSON.stringify({status:'com
 fs.writeFileSync(${JSON.stringify(counter)},String(index+1));const status=statuses[Math.min(index,statuses.length-1)];
 process.stdout.write(JSON.stringify({schema_version:'route-plan.v1',status,message:'UNTRUSTED_MAPS_OUTPUT'}));process.exitCode=['enrolled','authorized'].includes(status)?0:2;`);
   fs.symlinkSync(process.execPath,path.join(root,'fake-bin/node'));
-  const home=path.join(root,'home'), command=path.join(root,'bin/pa-tools');
+  const home=path.join(root,'home'), command=path.join(root,'bin/pa-tools'), config=path.join(home,'.claude.json');
+  const main=path.join(root,'main'), common=path.join(main,'.git'), gitDir=path.join(common,'worktrees','linked');
+  const outputFile=path.join(root,'git-output'), projectKey=linked?main:root;
+  if(linked){
+    fs.mkdirSync(gitDir,{recursive:true});
+    fs.writeFileSync(path.join(root,'.git'),`gitdir: ${gitDir}\n`);
+    fs.writeFileSync(path.join(gitDir,'gitdir'),path.join(root,'.git')+'\n');
+    fs.writeFileSync(outputFile,[gitDir,common,root].join('\n')+'\n');
+    executable('fake-bin/git',`process.stdout.write(fs.readFileSync(${JSON.stringify(outputFile)},'utf8'));`);
+  }
+  const original={account:{marker:'SYNTHETIC_ACCOUNT_UNCHANGED'},projects:{[projectKey]:{hasTrustDialogAccepted:false,
+    mcpServers:{other:{command:'other'},pa:{command,args:[],env:{},type:'stdio'}}}}};
   if(registration!=='missing'){
     executable('fake-bin/codex',`process.stdout.write('fixture client');`);
     executable('fake-bin/claude',`if(process.argv[2]==='mcp'){
 const file=process.env.HOME+'/.claude.json';const value=fs.existsSync(file)?JSON.parse(fs.readFileSync(file,'utf8')):{};
-const keyFile=process.cwd()+'/claude-project-key';const key=fs.existsSync(keyFile)?fs.readFileSync(keyFile,'utf8'):process.cwd();
+const key=${JSON.stringify(projectKey)};
 value.projects??={};value.projects[key]??={};value.projects[key].mcpServers??={};
 if(value.projects[key].mcpServers.pa)process.exit(1);
 value.projects[key].mcpServers.pa={type:'stdio',command:process.argv.at(-1),args:[],env:{}};
@@ -82,12 +93,12 @@ fs.writeFileSync(file,JSON.stringify(value));}process.stdout.write('fixture clie
   }
   if(registration==='present'){
     fs.writeFileSync(path.join(root,'.codex/config.toml'),`[mcp_servers.pa]\ncommand = ${JSON.stringify(command)}\nargs = []\n`);
-    fs.writeFileSync(path.join(home,'.claude.json'),JSON.stringify({projects:{[root]:{mcpServers:{pa:{command,args:[]}}}}}));
+    fs.writeFileSync(config,JSON.stringify(original,null,2));
   }
   const bootstrap=`import os from 'node:os';const original=os.userInfo;os.userInfo=()=>({...original(),homedir:${JSON.stringify(home)}});`+
     (platform?`Object.defineProperty(process,'platform',{value:${JSON.stringify(platform)}});`:'');
   return {
-    root,home,command,
+    root,home,command,config,original,main,common,gitDir,outputFile,projectKey,
     run:(...options:string[])=>spawnSync(process.execPath,['--import',`data:text/javascript,${encodeURIComponent(bootstrap)}`,path.join(root,'scripts/setup.mjs'),...options],{encoding:'utf8',env:{...process.env,PATH:path.join(root,'fake-bin'),HOME:home,TMPDIR:root}}),
     calls:()=>fs.readFileSync(log,'utf8').trim().split('\n').map(line=>JSON.parse(line)),
   };
@@ -284,79 +295,53 @@ test('Maps stage: cancelled, failed or unverified authorization is actionable an
   assert.equal(removed.calls.length,2);
 });
 
-test('normal setup adds only project task entries and a second run is byte-identical',t=>{
-  const f=setupFixture(t,{platform:'linux',registration:'empty'});
-  const codex=path.join(f.root,'.codex/config.toml'), userCodex=path.join(f.home,'.codex/config.toml');
-  const claude=path.join(f.home,'.claude.json');
-  const original='# Keep this comment and order.\nmodel = "fixture"\n[mcp_servers.other]\ncommand = "other-command"\n';
-  fs.writeFileSync(codex,original);
-  fs.mkdirSync(path.dirname(userCodex));
-  const personal='model = "personal-model"\n[mcp_servers.other]\ncommand = "personal-other"\n';
-  fs.writeFileSync(userCodex,personal);
-  const previous={account:{marker:'SYNTHETIC_ACCOUNT_UNCHANGED'},mcpServers:{other:{command:'other'}},
-    projects:{[f.root]:{hasTrustDialogAccepted:false,allowedTools:['Read'],mcpServers:{other:{command:'project-other'}}}}};
-  fs.writeFileSync(claude,JSON.stringify(previous,null,2));
-  const first=f.run();
-  assert.equal(first.status,0,first.stdout+first.stderr);
-  assert.match(first.stdout,/Codex: registered pa task tools \(trusted project\)\./);
-  assert.match(first.stdout,/Claude Code: registered pa task tools \(local project\)\./);
-  assert.equal(fs.readFileSync(codex,'utf8'),original+`\n[mcp_servers.pa]\ncommand = ${JSON.stringify(f.command)}\nargs = []\n`);
-  assert.equal(fs.readFileSync(userCodex,'utf8'),personal);
-  assert.deepEqual(JSON.parse(fs.readFileSync(claude,'utf8')),{
-    ...previous,projects:{[f.root]:{...previous.projects[f.root],mcpServers:{other:{command:'project-other'},
-      pa:{type:'stdio',command:f.command,args:[],env:{}}}}},
-  });
-  assert.equal(fs.existsSync(path.join(f.root,'.mcp.json')),false);
-  assert.deepEqual(f.calls().filter(call=>call[0]==='claude'&&call[1]==='mcp'),[
-    ['claude','mcp','add','--scope','local','--transport','stdio','pa','--',f.command],
-  ]);
-  const before=[codex,userCodex,claude].map(file=>fs.readFileSync(file,'utf8'));
-  const second=f.run();
-  assert.equal(second.status,0,second.stderr);
-  assert.match(second.stdout,/Codex: pa task tools already present; unchanged\./);
-  assert.match(second.stdout,/Claude Code: pa task tools already present; unchanged\./);
-  assert.deepEqual([codex,userCodex,claude].map(file=>fs.readFileSync(file,'utf8')),before);
-  assert.equal(f.calls().filter(call=>call[0]==='claude'&&call[1]==='mcp').length,1);
-});
-
-function linkedSetupFixture(t:TestContext){
-  const f=setupFixture(t,{platform:'linux'});
-  const main=path.join(f.root,'main'), common=path.join(main,'.git'), gitDir=path.join(common,'worktrees','linked');
-  fs.mkdirSync(gitDir,{recursive:true});
-  fs.writeFileSync(path.join(f.root,'.git'),`gitdir: ${gitDir}\n`);
-  fs.writeFileSync(path.join(gitDir,'gitdir'),path.join(f.root,'.git')+'\n');
-  fs.writeFileSync(path.join(f.root,'claude-project-key'),main);
-  const outputFile=path.join(f.root,'git-output');
-  fs.writeFileSync(outputFile,[gitDir,common,f.root].join('\n')+'\n');
-  fs.writeFileSync(path.join(f.root,'fake-bin/git'),'#!/usr/bin/env node\n'+
-    `import fs from 'node:fs';fs.appendFileSync(${JSON.stringify(path.join(f.root,'calls.jsonl'))},JSON.stringify(['git',...process.argv.slice(2)])+'\\n');`+
-    `process.stdout.write(fs.readFileSync(${JSON.stringify(outputFile)},'utf8'));`,{mode:0o700});
-  const config=path.join(f.home,'.claude.json');
-  const original={account:{marker:'SYNTHETIC_ACCOUNT_UNCHANGED'},projects:{[main]:{hasTrustDialogAccepted:false,
-    mcpServers:{other:{command:'other'},pa:{command:f.command,args:[],env:{},type:'stdio'}}}}};
-  fs.writeFileSync(config,JSON.stringify(original,null,2));
-  return {...f,main,common,gitDir,outputFile,config,original};
-}
-
-for(const empty of [false,true]){
-  test(`linked worktree shared registration (${empty?'new':'existing'}) is preserved and idempotent`,t=>{
-    const f=linkedSetupFixture(t);
-    if(empty){
-      const value=JSON.parse(fs.readFileSync(f.config,'utf8'));delete value.projects[f.main].mcpServers.pa;
-      fs.writeFileSync(f.config,JSON.stringify(value));
-    }
-    const before=fs.readFileSync(f.config,'utf8'), first=f.run();
+for(const linked of [false,true]){
+  test(`normal setup adds only ${linked?'shared':'current'} project entries and a second run is byte-identical`,t=>{
+    const f=setupFixture(t,{platform:'linux',registration:'empty',linked});
+    const codex=path.join(f.root,'.codex/config.toml'), userCodex=path.join(f.home,'.codex/config.toml');
+    const claude=path.join(f.home,'.claude.json');
+    const original='# Keep this comment and order.\nmodel = "fixture"\n[mcp_servers.other]\ncommand = "other-command"\n';
+    fs.writeFileSync(codex,original);
+    fs.mkdirSync(path.dirname(userCodex));
+    const personal='model = "personal-model"\n[mcp_servers.other]\ncommand = "personal-other"\n';
+    fs.writeFileSync(userCodex,personal);
+    const previous={account:{marker:'SYNTHETIC_ACCOUNT_UNCHANGED'},mcpServers:{other:{command:'other'}},
+      projects:{[f.projectKey]:{hasTrustDialogAccepted:false,allowedTools:['Read'],mcpServers:{other:{command:'project-other'}}}}};
+    fs.writeFileSync(claude,JSON.stringify(previous,null,2));
+    const first=f.run();
     assert.equal(first.status,0,first.stdout+first.stderr);
-    assert.match(first.stdout,empty?/Claude Code: registered pa task tools/:/Claude Code: pa task tools already present/);
-    const saved=fs.readFileSync(f.config,'utf8');
-    assert.deepEqual(JSON.parse(saved),f.original);
-    if(!empty)assert.equal(saved,before);
-    assert.deepEqual(f.calls().filter(call=>call[0]==='git'),[
-      ['git','rev-parse','--path-format=absolute','--git-dir','--git-common-dir','--show-toplevel']]);
-    assert.equal(f.run().status,0);assert.equal(fs.readFileSync(f.config,'utf8'),saved);
-    assert.equal(f.calls().filter(call=>call[0]==='claude'&&call[1]==='mcp').length,empty?1:0);
+    assert.match(first.stdout,/Codex: registered pa task tools \(trusted project\)\./);
+    assert.match(first.stdout,/Claude Code: registered pa task tools \(local project\)\./);
+    assert.equal(fs.readFileSync(codex,'utf8'),original+`\n[mcp_servers.pa]\ncommand = ${JSON.stringify(f.command)}\nargs = []\n`);
+    assert.equal(fs.readFileSync(userCodex,'utf8'),personal);
+    assert.deepEqual(JSON.parse(fs.readFileSync(claude,'utf8')),{
+      ...previous,projects:{[f.projectKey]:{...previous.projects[f.projectKey],mcpServers:{other:{command:'project-other'},
+        pa:{type:'stdio',command:f.command,args:[],env:{}}}}},
+    });
+    assert.equal(fs.existsSync(path.join(f.root,'.mcp.json')),false);
+    assert.deepEqual(f.calls().filter(call=>call[0]==='claude'&&call[1]==='mcp'),[
+      ['claude','mcp','add','--scope','local','--transport','stdio','pa','--',f.command],
+    ]);
+    const before=[codex,userCodex,claude].map(file=>fs.readFileSync(file,'utf8'));
+    const second=f.run();
+    assert.equal(second.status,0,second.stderr);
+    assert.match(second.stdout,/Codex: pa task tools already present; unchanged\./);
+    assert.match(second.stdout,/Claude Code: pa task tools already present; unchanged\./);
+    assert.deepEqual([codex,userCodex,claude].map(file=>fs.readFileSync(file,'utf8')),before);
+    assert.equal(f.calls().filter(call=>call[0]==='claude'&&call[1]==='mcp').length,1);
   });
 }
+
+test('linked worktree reuses an existing shared registration without writes',t=>{
+  const f=setupFixture(t,{platform:'linux',linked:true}), before=fs.readFileSync(f.config,'utf8');
+  const result=f.run();
+  assert.equal(result.status,0,result.stdout+result.stderr);
+  assert.match(result.stdout,/Claude Code: pa task tools already present/);
+  assert.equal(fs.readFileSync(f.config,'utf8'),before);
+  assert.equal(f.calls().some(call=>call[0]==='claude'&&call[1]==='mcp'),false);
+  assert.deepEqual(f.calls().filter(call=>call[0]==='git'),[
+    ['git','rev-parse','--path-format=absolute','--git-dir','--git-common-dir','--show-toplevel']]);
+});
 
 test('ordinary checkout keeps its current project key without invoking Git',t=>{
   const f=setupFixture(t,{platform:'linux'});
@@ -381,7 +366,7 @@ function refusedRegistration(f:ReturnType<typeof setupFixture>, files:string[], 
 
 test('linked worktree refuses conflicts in either local project key and preserves every entry',t=>{
   for(const conflict of ['main','current']){
-    const f=linkedSetupFixture(t), value=JSON.parse(fs.readFileSync(f.config,'utf8'));
+    const f=setupFixture(t,{platform:'linux',linked:true}), value=JSON.parse(fs.readFileSync(f.config,'utf8'));
     const key=conflict==='main'?f.main:f.root;
     value.projects[key]={mcpServers:{pa:{command:'SYNTHETIC_PRIVATE_COMMAND',env:{TOKEN:'SYNTHETIC_PRIVATE_TOKEN'}}}};
     fs.writeFileSync(f.config,JSON.stringify(value));
@@ -391,7 +376,7 @@ test('linked worktree refuses conflicts in either local project key and preserve
 
 test('unverified linked metadata refuses registration without guessing a project or exposing Git output',t=>{
   for(const defect of ['malformed','failed','wrong-root','submodule','backlink','missing-git']){
-    const f=linkedSetupFixture(t);
+    const f=setupFixture(t,{platform:'linux',linked:true});
     if(defect==='malformed')fs.writeFileSync(f.outputFile,'SYNTHETIC_PRIVATE_GIT_OUTPUT\n');
     if(defect==='failed')fs.appendFileSync(path.join(f.root,'fake-bin/git'),'process.exitCode=1;');
     if(defect==='wrong-root')fs.writeFileSync(f.outputFile,[f.gitDir,f.common,f.main].join('\n'));
@@ -406,7 +391,7 @@ test('unverified linked metadata refuses registration without guessing a project
 });
 
 test('linked metadata deadline terminates the owned Git child and never attempts registration',t=>{
-  const f=linkedSetupFixture(t);
+  const f=setupFixture(t,{platform:'linux',linked:true});
   const pidFile=path.join(f.root,'git-pid');
   fs.writeFileSync(path.join(f.root,'fake-bin/git'),'#!/usr/bin/env node\n'+
     `import fs from 'node:fs';fs.writeFileSync(${JSON.stringify(pidFile)},String(process.pid));setInterval(()=>{},1000);`,{mode:0o700});

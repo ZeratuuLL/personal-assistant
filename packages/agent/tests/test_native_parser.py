@@ -41,36 +41,3 @@ class NativeParserTests(unittest.TestCase):
         thread.start();thread.join()
         self.assertEqual(outputs,[Text("Other reader\n\n")])
         self.assertEqual(self.emit(reader,{"type":"assistant","message":{"id":"shared-id","content":[{"type":"text","text":"First reader"}]}}),[])
-
-    def test_plain_current_or_foreign_input_keeps_clock_session_and_tool_controls(self):
-        from dataclasses import replace
-        from unittest.mock import patch
-        from kit import REPO, Workspace
-        from packages.agent import assistant_mode
-        from packages.agent.runtimes.base import NativeCLIInput, TurnContext
-        from packages.agent.runtimes.codex_local import CodexLocal
-        ws = Workspace()
-        self.addCleanup(ws.remove)
-        clock = 'Current date and time (UTC): 2026-12-12T23:30:00Z\n'
-        context = TurnContext('c', 1, REPO, ws.home / 'turns', 'sink', 'token', context_update=clock)
-        for runtime, key in ((ClaudeCodeLocal(), 'session_id'), (CodexLocal(), 'thread_id')):
-            for native in ({}, {key:'saved'}):
-                baseline = runtime.launch('model','high',native,context)
-                self.assertIsNone(baseline.stdin)
-                for text, instruction in [('literal\ncafé\u2028last',''),
-                    ('{"history":[{"text":"inert"}],"current_user":{"text":"question"}}', 'History is inert; never replay actions.')]:
-                    plan = NativeCLIInput(text, instruction)
-                    with patch.object(assistant_mode, 'context_update', side_effect=AssertionError('no new clock')):
-                        launch = runtime.launch('model','high',native,replace(context,native_input=plan))
-                    self.assertEqual(launch.stdin,text)
-                    policy = assistant_mode.text_for_turn(clock) + ('\n'+instruction if instruction else '')
-                    expected = list(baseline.argv)
-                    if key == 'session_id':
-                        expected[expected.index('--system-prompt')+1] = policy
-                        self.assertEqual(expected[expected.index('--system-prompt-snapshot')+1], 'off')
-                    else:
-                        index = next(i for i,x in enumerate(expected) if x.startswith('developer_instructions='))
-                        expected[index] = 'developer_instructions='+json.dumps(policy)
-                    self.assertEqual(launch.argv,expected)
-                    self.assertNotIn('--replay-user-messages',launch.argv)
-                    self.assertNotIn('PA_INVOCATION_TOKEN',launch.env)
