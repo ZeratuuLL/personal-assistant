@@ -12,7 +12,6 @@ workspace, server and cleanup; no installed CLI is launched.
 """
 import json
 import os
-import shutil
 import signal
 import subprocess
 import sys
@@ -21,7 +20,7 @@ import unittest
 import uuid
 from pathlib import Path
 
-from kit import NativeCase, REASONS, REPO, asked, pid_alive, replied, saved_turn, wait_until
+from kit import NativeCase, REASONS, REPO, asked, pid_alive, replied, said, saved_turn, wait_until
 from kit import native_mode_text, native_print as _print, native_replay as _replay
 
 from packages.agent import procs
@@ -159,11 +158,6 @@ def stand_in(argv: list[str]) -> int:
         elif kind == "exit":
             return int(value)
     return 0
-
-
-def said(*messages: str) -> str:
-    """Reply text for whole Codex messages: each one ends its own paragraph."""
-    return "".join(message + "\n\n" for message in messages)
 
 
 def launch_line(model: str, effort: str, thread: str | None = None, *, clock: str = "") -> list[str]:
@@ -352,44 +346,10 @@ class LaunchTests(CodexCase):
 
 class SessionTests(CodexCase):
     def test_a_lost_session_is_an_explicit_error_and_never_a_fresh_session(self):
-        server = self.serve()
-        conversation = server.create("codex-local", "model-x", "high")
-        server.turn(conversation, "say:alpha final")
-        self.assertEqual(server.turn(conversation, "count say:beta final").text(), said("turns=1", "beta"))
-        thread = self.native(conversation)["thread_id"]
-        read_before = server.read(conversation)
-        self.assertEqual([message["text"] for message in read_before["messages"]],
-                         ["say:alpha final", said("alpha"), "count say:beta final", said("turns=1", "beta")])
+        def assert_resume(invocation, _launch, _conversation, _turn, thread):
+            self.assert_turn_argv(invocation["argv"], "model-x", "high", thread)
 
-        server.stop()
-        shutil.rmtree(self.ws.stub_dir / "sessions")  # Codex's own record of the thread is gone
-        server = self.serve()
-        self.assertEqual(server.read(conversation), read_before)
-        invocation_count = len(self.ws.invocations())
-        launch_count = len(self.launches(conversation))
-        for offset in (1, 2):  # Each explicit send attempts the same saved session exactly once.
-            lost = server.turn(conversation, "say:fabricated final")
-            self.assertEqual(lost.names(), ["turn_started", "turn_failed"])
-            failure = lost.events[-1][1]
-            self.assertEqual((failure["error_code"], failure["reason"], failure["next_actor"]),
-                             ("session_unavailable", "runtime session unavailable", "agent"))
-            self.assertEqual(len(self.ws.invocations()), invocation_count + offset)
-            self.assertEqual(len(self.launches(conversation)), launch_count + offset)
-            self.assert_turn_argv(self.ws.invocations()[-1]["argv"], "model-x", "high", thread)
-        self.assertEqual(self.sessions(), [])
-        self.assertEqual(self.native(conversation), {"thread_id": thread})
-        read = server.read(conversation)  # the earlier messages, then two unanswered ones and no reply
-        self.assertEqual(read["messages"], [*read_before["messages"],
-                                            asked(3, "say:fabricated final", "failed", "session_unavailable"),
-                                            asked(4, "say:fabricated final", "failed", "session_unavailable")])
-        self.assertEqual(read["next_actor"], "agent")
-
-        self.codex.unlink()  # and now the CLI itself
-        launched = len(self.ws.invocations())
-        gone = server.turn(conversation, "say:fabricated final")
-        self.assertEqual((gone.names(), gone.events[-1][1]["error_code"]),
-                         (["turn_started", "turn_failed"], "runtime_not_installed"))
-        self.assertEqual(len(self.ws.invocations()), launched)
+        self.check_lost_session("codex-local", self.codex, "thread_id", assert_resume)
 
 
 class OutcomeTests(CodexCase):

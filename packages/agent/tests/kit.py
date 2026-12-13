@@ -558,6 +558,11 @@ def native_replay(run: dict, stderr: str = "", **values: str) -> int:
     return run["exit"]
 
 
+def said(*messages: str) -> str:
+    """Expected native reply text, ending each whole message with a paragraph break."""
+    return "".join(message + "\n\n" for message in messages)
+
+
 class NativeCase(AgentCase):
     stubs = ()
     server_options = {"neutral": False}
@@ -583,6 +588,48 @@ class NativeCase(AgentCase):
 
     def catalog_messages(self) -> list[dict]:
         return self._recorded("catalog-messages.jsonl")
+
+    def check_lost_session(self, runtime, executable, session_key, assert_resume):
+        server = self.serve()
+        conversation = server.create(runtime, "model-x", "high")
+        server.turn(conversation, "say:alpha final")
+        self.assertEqual(server.turn(conversation, "count say:beta final").text(), said("turns=1", "beta"))
+        session = self.native(conversation)[session_key]
+        read_before = server.read(conversation)
+        self.assertEqual([message["text"] for message in read_before["messages"]],
+                         ["say:alpha final", said("alpha"), "count say:beta final", said("turns=1", "beta")])
+
+        server.stop()
+        shutil.rmtree(self.ws.stub_dir / "sessions")
+        server = self.serve()
+        self.assertEqual(server.read(conversation), read_before)
+        invocation_count, launch_count = len(self.ws.invocations()), len(self.launches(conversation))
+        prompt = "say:fabricated final"
+        for offset in (1, 2):  # Each explicit send attempts the same saved session exactly once.
+            lost = server.turn(conversation, prompt)
+            self.assertEqual(lost.names(), ["turn_started", "turn_failed"])
+            failure = lost.events[-1][1]
+            self.assertEqual((failure["error_code"], failure["reason"], failure["next_actor"]),
+                             ("session_unavailable", "runtime session unavailable", "agent"))
+            invocations, launches = self.ws.invocations(), self.launches(conversation)
+            self.assertEqual(len(invocations), invocation_count + offset)
+            self.assertEqual(len(launches), launch_count + offset)
+            self.assertEqual((launches[-1]["turn"], invocations[-1]["prompt"]), (2 + offset, prompt))
+            assert_resume(invocations[-1], launches[-1], conversation, 2 + offset, session)
+        self.assertEqual(self.sessions(), [])
+        self.assertEqual(self.native(conversation), {session_key: session})
+        read = server.read(conversation)
+        self.assertEqual(read["messages"], [*read_before["messages"],
+                                            asked(3, prompt, "failed", "session_unavailable"),
+                                            asked(4, prompt, "failed", "session_unavailable")])
+        self.assertEqual(read["next_actor"], "agent")
+
+        executable.unlink()
+        launched = len(self.ws.invocations())
+        gone = server.turn(conversation, prompt)
+        self.assertEqual((gone.names(), gone.events[-1][1]["error_code"]),
+                         (["turn_started", "turn_failed"], "runtime_not_installed"))
+        self.assertEqual(len(self.ws.invocations()), launched)
 
 
 class RawResponse:

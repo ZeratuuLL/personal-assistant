@@ -14,7 +14,6 @@ import datetime
 import json
 import os
 import re
-import shutil
 import sys
 import time
 import unittest
@@ -22,7 +21,7 @@ import uuid
 from pathlib import Path
 from unittest.mock import call, patch
 
-from kit import NativeCase, REASONS, REPO, asked, pid_alive, replied, saved_turn, wait_until
+from kit import NativeCase, REASONS, REPO, asked, pid_alive, replied, said, saved_turn, wait_until
 from kit import native_mode_text, native_print as _print, native_replay as _replay
 
 from packages.agent import assistant_mode
@@ -130,11 +129,6 @@ def stand_in(argv: list[str]) -> int:
         elif kind == "exit":
             return int(value)
     return 0
-
-
-def said(*messages: str) -> str:
-    """Reply text for whole Claude Code messages: each one ends its own paragraph."""
-    return "".join(message + "\n\n" for message in messages)
 
 
 def replies(run: str) -> list[str]:
@@ -358,48 +352,10 @@ class LaunchTests(ClaudeCase):
 
 class SessionTests(ClaudeCase):
     def test_a_lost_session_is_an_explicit_error_and_never_a_fresh_session(self):
-        server = self.serve()
-        conversation = server.create("claude-code-local", "model-x", "high")
-        server.turn(conversation, "say:alpha final")
-        self.assertEqual(server.turn(conversation, "count say:beta final").text(), said("turns=1", "beta"))
-        session = self.native(conversation)["session_id"]
-        read_before = server.read(conversation)
-        self.assertEqual([message["text"] for message in read_before["messages"]],
-                         ["say:alpha final", said("alpha"), "count say:beta final", said("turns=1", "beta")])
+        def assert_resume(invocation, launch, conversation, turn, session):
+            self.assert_launch(invocation, conversation, turn, "model-x", "high", session, launch)
 
-        server.stop()
-        shutil.rmtree(self.ws.stub_dir / "sessions")  # Claude Code's own record of the session is gone
-        server = self.serve()
-        self.assertEqual(server.read(conversation), read_before)
-        invocation_count = len(self.ws.invocations())
-        launch_count = len(self.launches(conversation))
-        prompt = "say:fabricated final"
-        for offset in (1, 2):  # Each explicit send attempts the same saved session exactly once.
-            lost = server.turn(conversation, prompt)
-            self.assertEqual(lost.names(), ["turn_started", "turn_failed"])
-            failure = lost.events[-1][1]
-            self.assertEqual((failure["error_code"], failure["reason"], failure["next_actor"]),
-                             ("session_unavailable", "runtime session unavailable", "agent"))
-            self.assertEqual(len(self.ws.invocations()), invocation_count + offset)
-            self.assertEqual(len(self.launches(conversation)), launch_count + offset)
-            launch, invocation = self.launches(conversation)[-1], self.ws.invocations()[-1]
-            self.assertEqual(launch["turn"], 2 + offset)
-            self.assertEqual(invocation["prompt"], prompt)
-            self.assert_launch(invocation, conversation, 2 + offset, "model-x", "high", session, launch)
-        self.assertEqual(self.sessions(), [])
-        self.assertEqual(self.native(conversation), {"session_id": session})
-        read = server.read(conversation)  # the earlier messages, then two unanswered ones and no reply
-        self.assertEqual(read["messages"], [*read_before["messages"],
-                                            asked(3, prompt, "failed", "session_unavailable"),
-                                            asked(4, prompt, "failed", "session_unavailable")])
-        self.assertEqual(read["next_actor"], "agent")
-
-        self.claude.unlink()  # and now the CLI itself
-        launched = len(self.ws.invocations())
-        gone = server.turn(conversation, prompt)
-        self.assertEqual((gone.names(), gone.events[-1][1]["error_code"]),
-                         (["turn_started", "turn_failed"], "runtime_not_installed"))
-        self.assertEqual(len(self.ws.invocations()), launched)
+        self.check_lost_session("claude-code-local", self.claude, "session_id", assert_resume)
 
 
 class OutcomeTests(ClaudeCase):
