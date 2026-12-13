@@ -7,7 +7,7 @@ import sys
 import threading
 import time
 
-from packages.domain_api import events, execute
+from packages.domain_api import events, execute, invoke
 
 from .test_dispatch import FIXTURE_ROOT, DispatchCase
 
@@ -167,3 +167,12 @@ execute.start(['bin/fixture-tool', 'emit', '--stdout', 'ran'], None, None,
         self.assertEqual(call.wait()["status"], "cancelled")
         self.assertEqual(self.launches()[0]["pid"], identities[0]["pid"])
         self.assertFalse(alive(identities[0]["pid"]))
+
+    def test_registry_hook_failure_is_private_and_prevents_utility_execution(self):
+        def reject(identity):
+            raise RuntimeError("private ownership persistence failed")
+        registry = invoke.Registry(definitions=self.definitions, root=self.root)
+        result = registry.begin("probe_write", {"operation": "write"}, on_child=reject).wait()
+        self.assertEqual(result["error"], "unknown_error")
+        self.assertNotIn("private", str(result))
+        self.assertEqual(self.launches(), [])

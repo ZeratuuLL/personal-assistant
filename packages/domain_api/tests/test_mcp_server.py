@@ -14,7 +14,6 @@ import anyio
 from mcp.shared.memory import create_connected_server_and_client_session
 
 from packages.domain_api import definition, execute, generate, results, trace
-from packages.domain_api.dispatch import dispatch
 from packages.domain_api.mcp_server import Sink, ToolServer
 from packages.domain_api.tests.test_dispatch import PROBE, READY_MESSAGE, DispatchCase
 
@@ -124,10 +123,18 @@ class ToolServerTest(ServerCase):
 
     def test_a_call_returns_the_dispatchers_result(self):
         result = self.call("probe", EMIT)
-        expected = dispatch("probe", EMIT, None, definitions=self.definitions, root=self.root)
+        call = self.tools.registry.begin("probe", EMIT)
+        expected = call.wait()
+        self.assertEqual(call.wait(), expected)
+        self.assertEqual(len(self.launches()), 2)
         self.assertEqual((result.isError, result.content[0].text), (False, results.dumps(expected)))
-        failed = self.call("probe", {**EMIT, "stdout_text": "", "stderr_text": "INVALID_INPUT: bad\n", "exit_code": 2})
-        self.assertEqual((failed.isError, self.document(failed)["error"]), (True, "INVALID_INPUT"))
+        for code, stdout in (("INVALID_INPUT", ""),
+                             ("LOGIN_TIMEOUT", 'PA_READY sign in in the opened tab\n{"facts":[1]}')):
+            failed = self.call("probe", {**EMIT, "stdout_text": stdout, "stderr_text": code + ": detail", "exit_code": 2})
+            self.assertEqual((failed.isError, self.document(failed)["error"]), (True, code))
+            self.assertNotIn("PA_READY", failed.content[0].text)
+        self.assertEqual(self.document(failed)["partial"], {"facts": [1]})
+        self.assertTrue(self.wait_until(lambda: sum(line.get("kind") == "readiness" for line in self.lines) == 1))
 
     def test_an_unregistered_name_and_an_operation_outside_the_binding_are_refused(self):
         for name, arguments in [("nope", EMIT), ("PROBE", EMIT), ("probe_write", EMIT), ("probe", {}),

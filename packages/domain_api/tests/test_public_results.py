@@ -90,18 +90,14 @@ process.exitCode = await main(['profiles', '--source', 'alaska']);
                              oauth_factory=oauth, api_factory=api)
         self.assertEqual(raw["profiles"][0]["store"], "keychain")
         original = copy.deepcopy(raw)
-        expected = [
-            {"source": "google", "profile": "personal", "status": "saved_reference", "saved_reference": True,
-             "live_status": "not_checked", "live_verified": None},
-            {"source": "google", "profile": "incomplete", "status": "setup_required", "saved_reference": False,
-             "live_status": "not_checked", "live_verified": None},
-            {"source": "google", "profile": "older", "status": "reauthorization_required", "saved_reference": True,
-             "live_status": "not_checked", "live_verified": None}]
+        expected = [{"source": "google", "profile": profile, "status": status, "saved_reference": saved,
+                     "live_status": "not_checked", "live_verified": None}
+                    for profile, status, saved in (("personal", "saved_reference", True),
+                                                    ("incomplete", "setup_required", False),
+                                                    ("older", "reauthorization_required", True))]
         for tool in ("gmail", "calendar"):
             data = self.result(tool, "list_profiles", raw)
             self.assertEqual(data, {"source": "google", "profile": None, "status": "complete", "profiles": expected})
-            self.assertNotIn("keychain", json.dumps(data))
-            self.assertNotIn("version", json.dumps(data))
         self.assertEqual(raw, original)
         self.assertEqual(credentials.mock_calls + oauth.mock_calls + api.mock_calls, [])
         self.assertEqual([call[0] for call in store.mock_calls], ["locked", "list_bindings"])

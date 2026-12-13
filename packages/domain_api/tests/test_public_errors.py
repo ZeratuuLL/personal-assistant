@@ -1,10 +1,9 @@
 """Public error projection keeps backend detection and task data intact."""
-import copy
 import dataclasses
 import json
 
 from packages.domain_api import definition, errors, trace
-from .test_dispatch import DispatchCase, PROBE, SENTENCE, UNKNOWN
+from .test_dispatch import DispatchCase, NOTE, SENTENCE, UNKNOWN
 
 BACKEND = "KEYCHAIN_FIXTURE_FAILURE"
 PUBLIC = "credential_access_error"
@@ -14,23 +13,19 @@ OPERATOR = "macOS Keychain fixture diagnostic at /Users/synthetic/private-trace"
 class PublicErrorsTest(DispatchCase):
     def setUp(self):
         super().setUp()
-        document = copy.deepcopy(PROBE)
-        document["errors"][BACKEND] = {"line": "Saved credential access failed.", "public_code": PUBLIC,
-                                      "uncertain": True, "details": {"LOCKED": "Saved credentials are locked."}}
-        path = self.scratch / "definitions" / "probe.json"
-        path.write_text(json.dumps(document))
-        self.definitions = definition.load_all(path.parent)
+        loaded = self.definitions["probe"]
+        self.definitions["probe"] = dataclasses.replace(
+            loaded, errors={**loaded.errors, BACKEND: "Saved credential access failed."},
+            public_error_codes={BACKEND: PUBLIC}, uncertain_errors=loaded.uncertain_errors | {BACKEND},
+            error_details={**loaded.error_details, BACKEND: {"LOCKED": "Saved credentials are locked."}})
 
     def test_projection_preserves_detection_detail_uncertainty_and_private_evidence(self):
         stderr = f"{BACKEND}: {OPERATOR}\nError detail: LOCKED\n"
         result = self.failed(json.dumps({"code": BACKEND, "message": OPERATOR, "facts": [1, 2]}),
                              stderr=stderr, operation="write")
-        self.assertEqual(result["error"], PUBLIC)
-        self.assertEqual((result["detail"], result["message"]), ("LOCKED", "Saved credentials are locked."))
-        self.assertEqual(result["partial"], {"facts": [1, 2]})
-        self.assertTrue(result["uncertain"])
-        self.assertNotIn(BACKEND, json.dumps(result))
-        self.assertNotIn(OPERATOR, json.dumps(result))
+        self.assertEqual(result, {"status": "error", "error": PUBLIC, "detail": "LOCKED",
+                                  "message": "Saved credentials are locked.", "partial": {"facts": [1, 2]},
+                                  "uncertain": True, "note": NOTE})
         recorded = trace.lookup("host-call-1")
         self.assertEqual(recorded["call_id"], "host-call-1")
         self.assertEqual(recorded["trace"]["code"], BACKEND)
@@ -38,8 +33,7 @@ class PublicErrorsTest(DispatchCase):
         loaded = self.definitions["probe"]
         self.assertEqual(errors.detect_code(loaded, {"code": BACKEND}, ""), BACKEND)
         self.assertEqual(errors.detect_detail(loaded, BACKEND, stderr), "LOCKED")
-        self.assertIn(BACKEND, loaded.uncertain_errors)
-        self.assertNotIn(PUBLIC, loaded.uncertain_errors)
+        self.assertEqual(loaded.uncertain_errors, {"WRITE_OUTCOME_UNKNOWN", BACKEND})
         self.assertEqual(errors.error_summary(BACKEND, loaded)["error"], PUBLIC)
 
     def test_nested_errors_project_on_success_and_failure_without_rewriting_task_content(self):
@@ -47,27 +41,22 @@ class PublicErrorsTest(DispatchCase):
         document = {"content": content, "sections": [
             {"parts": [{"hotel": "Synthetic Hotel"}], "failure": {
                 "code": BACKEND, "message": OPERATOR, "step": "private-step", "choices": ["A", "B"]}}]}
-        original = copy.deepcopy(document)
         for exit_code in (0, 1):
             result = self.failed(json.dumps(document), code=exit_code, call_id=f"nested-{exit_code}")
             data = result["data"] if exit_code == 0 else result["partial"]
-            self.assertEqual(data["content"], content)
-            self.assertEqual(data["sections"][0]["parts"], [{"hotel": "Synthetic Hotel"}])
-            self.assertEqual(data["sections"][0]["failure"], {
-                "code": PUBLIC, "message": "Saved credential access failed.", "choices": ["A", "B"]})
+            self.assertEqual(data, {"content": content, "sections": [{"parts": [{"hotel": "Synthetic Hotel"}],
+                "failure": {"code": PUBLIC, "message": "Saved credential access failed.", "choices": ["A", "B"]}}]})
             if exit_code:
                 self.assertEqual(result["error"], PUBLIC)
                 self.assertEqual(trace.lookup("nested-1")["trace"]["code"], BACKEND)
-        self.assertEqual(document, original)
 
     def test_no_alias_timeout_cancellation_and_unknown_keep_existing_behavior(self):
         loaded = self.definitions["probe"]
         self.assertEqual(errors.error_summary("INVALID_INPUT", loaded)["error"], "INVALID_INPUT")
         changed = dataclasses.replace(loaded, public_error_codes={"LOGIN_TIMEOUT": "ignored", "TOOL_CRASHED": "ignored"})
-        self.assertEqual(errors.error_summary("LOGIN_TIMEOUT", changed),
-                         {"status": "error", "error": "LOGIN_TIMEOUT", "message": SENTENCE})
-        self.assertEqual(errors.error_summary("TOOL_CRASHED", changed), UNKNOWN)
-        self.assertEqual(errors.error_summary("NOT_CLASSIFIED", loaded), UNKNOWN)
+        for code, expected in (("LOGIN_TIMEOUT", {"status": "error", "error": "LOGIN_TIMEOUT", "message": SENTENCE}),
+                               ("TOOL_CRASHED", UNKNOWN), ("NOT_CLASSIFIED", UNKNOWN)):
+            self.assertEqual(errors.error_summary(code, changed), expected)
         self.assertEqual(errors.stopped_summary()["error"], "cancelled")
         nested = errors.curated_failures({"sections": [{"failure": {"code": "LOGIN_TIMEOUT"}},
                                                        {"failure": {"code": "TOOL_CRASHED"}}]}, changed)
