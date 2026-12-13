@@ -40,7 +40,7 @@ history.
 | Procedure-specific commands | The document owning that procedure |
 | Cross-integration design principles | `docs/development/skill-design.md` |
 | Task execution, authorization, preferences, and task-time limits | `skills/<capability>/SKILL.md` and its references |
-| Shared assistant tool contract, host and decoder integration, events and errors | `packages/domain_api/README.md` |
+| Shared assistant tool contract, task-tool integration, events and errors | `packages/domain_api/README.md` |
 | Supported task tools, parameters, effects and private adapter mappings | `packages/domain_api/definitions/*.json`; schemas and the skill index are built in memory, and the parameter reference is generated from these definitions |
 | Repository-app assistant-mode instructions | `packages/agent/assistant-mode.md`, loaded only for personal-assistant sessions |
 | Concise capability and provider overview | `docs/capabilities.md` |
