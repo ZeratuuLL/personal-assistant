@@ -105,7 +105,8 @@ Briefs stay ignored, responses stay native, and subsequent rounds reuse mentor I
 
 The agent talking to the human checks its own documentation diff, affected links
 and consistency. Regenerate/check native definitions when personas change.
-No mentor or delegated work is required; follow [workflow](workflow.md#choose-the-change-process).
+No mentor or delegated work beyond any [fresh E2E task](#fresh-e2e-task) is
+required; follow [workflow](workflow.md#choose-the-change-process).
 
 ## Integrated review
 
@@ -152,11 +153,13 @@ the reviewer must not claim to have independently verified a private conversatio
 
 ## Fresh E2E task
 
-Before a code-change PR, after required acceptance/review, give one fresh
-general-purpose worker a realistic user task with no inherited conversation,
+Before a PR changing code or agent behavior instructions, use judgment to
+identify the core user tasks the change could materially affect, limited to the
+affected workflows. After required acceptance/review, give each task to one fresh
+general-purpose worker with no inherited conversation,
 implementation context, plan, commands, tools or skill hints. Use exactly one
 provider per attempt under [worker selection](coordination.md#worker-selection-and-retries).
-Documentation-only work uses the checks above.
+Ordinary documentation work uses the checks above.
 
 Create a new private run folder for each attempt and write only the request to
 `task.md`. Define the metadata filters from [session traces](agent-sessions.md#session-traces)
