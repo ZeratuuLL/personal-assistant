@@ -290,7 +290,12 @@ class EventSink:
     def _read(self, connection: socket.socket) -> None:
         try:
             with connection, connection.makefile("r", encoding="utf-8") as reader:
-                hello = json.loads(reader.readline() or "{}")
+                try:
+                    hello = json.loads(reader.readline() or "{}")
+                except json.JSONDecodeError:
+                    return
+                if not isinstance(hello, dict):
+                    return
                 token, turn = hello.get("token"), self._turns.get(hello.get("token"))
                 if turn is None:
                     mark = hello.get("mark")
