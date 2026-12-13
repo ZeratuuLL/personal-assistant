@@ -4,7 +4,7 @@ import type {HotelAccountStage} from '../../../../browser-extension/src/hotel/pr
 import {HotelError} from '../../errors.js';
 import type {AccountDriver, AccountObservation} from '../../connector/recovery.js';
 import {inPage, isPageTimeout, operationLive, type PageGuard, type PageKind} from '../../connector/page-budget.js';
-import {HiltonAccountTrace, hiltonConfigurationSample} from './account-errors.js';
+import {HiltonAccountTrace, hiltonConfigurationSample, withHiltonSupplementDecision, type HiltonConfigurationSample, type HiltonSupplementDecision} from './account-errors.js';
 import {debugEnabled, debugEvent} from '../../connector/debug-log.js';
 import {factOf, identityOf, truncated, type ConnectorOperation as HiltonOperation, type Observation} from '../connector-observation.js';
 import {delay, tabCreate, tabNavigate, tabReady} from '../connector-tab.js';
@@ -565,7 +565,12 @@ export class HiltonAccountDriver implements AccountDriver {
         if (this.human && this.humanNativeChecks >= 2) return passive(pending('native-human-check-limit'));
         const config = await this.read(op, document, salt, 'hilton.configuration');
         // Private compatibility evidence only: it never decides the outcome below.
-        this.note(trace => { trace.configuration = hiltonConfigurationSample(config, trace) ?? trace.configuration; });
+        // The base sample is this read's own (its phase, document and inspection), with the stage and
+        // entry facts of the session read it followed; a decision is attached to exactly this sample.
+        let sample: HiltonConfigurationSample | undefined;
+        this.note(trace => { sample = hiltonConfigurationSample(config, trace, {sdkStage: (original as {stage?: unknown}).stage, session}); trace.configuration = sample ?? trace.configuration; });
+        const decision: HiltonSupplementDecision = {};
+        const decide = () => this.note(trace => { if (sample && trace.configuration === sample) trace.configuration = withHiltonSupplementDecision(sample, decision) ?? sample; });
         const kind = String(factOf(config, 'native-config.kind'));
         if (factOf(config, 'config.present') !== 'true' || factOf(config, 'config.own-data') !== 'true') return passive(pending('native-config-pending'));
         if (!['auth', 'guests', 'search'].includes(kind)) {
@@ -573,10 +578,13 @@ export class HiltonAccountDriver implements AccountDriver {
             // document that is still only interactive is not yet the page's answer. Like an absent one it
             // is pending, so the same-tab proof polls within its page step; the compatibility case below
             // is decided only on a complete document. Human mode keeps its original outcome.
-            if (!this.human && ready === 'interactive') return passive(pending('native-config-pending'));
+            if (!this.human && ready === 'interactive') { decision.reason = 'waiting'; decide(); return passive(pending('native-config-pending')); }
             // The compatibility case is decided before its unsupported outcome is recorded: only an
             // authenticated supplement replaces it; anything else keeps exactly that outcome.
-            const supplement = await this.searchSupplement(op, document, salt, original, outcomes, session);
+            let supplement: HiltonInspection | undefined;
+            // Diagnostics only: whatever the supplement returns or throws is passed on unchanged.
+            try { supplement = await this.searchSupplement(op, document, salt, original, outcomes, session, decision); }
+            finally { if (!decision.reason) { decision.reason = 'failed'; decision.stage = undefined; } decide(); }
             return supplement ? {inspection: this.accept(op, outcomes, supplement), attempted: true} : passive(this.human ? original : siteChanged('native-config-unsupported'));
         }
         const metadata = interpretNativeMetadata(await this.read(op, document, salt, 'hilton.native-metadata'));
@@ -605,23 +613,26 @@ export class HiltonAccountDriver implements AccountDriver {
      * outcome. Observed stops (refusal, identity contradiction, network, cleanup and terminal
      * failures) enter the ledger with their existing precedence; signed-out or anonymous evidence
      * there is ignored and never a signed-out result, so it never makes recovery eligible. */
-    private async searchSupplement(op: Phased, home: DocumentHandle, salt: string, original: HiltonInspection, outcomes: InspectionOutcomes, session: Observation): Promise<HiltonInspection | undefined> {
-        if (this.supplemented || original.state !== 'pending' || original.stage !== 'sdk-missing') return undefined;
+    /** `decision` (private diagnostics only) receives the branch taken; it never changes a result. */
+    private async searchSupplement(op: Phased, home: DocumentHandle, salt: string, original: HiltonInspection, outcomes: InspectionOutcomes, session: Observation, decision: HiltonSupplementDecision): Promise<HiltonInspection | undefined> {
+        if (this.supplemented) { decision.reason = 'used'; return undefined; }
+        if (original.state !== 'pending' || original.stage !== 'sdk-missing') { decision.reason = 'stage'; return undefined; }
         const clear = (r: Observation, ids: readonly string[]) => ids.every(id => factOf(r, id) === 'false');
-        if (factOf(session, 'sdk.present') !== 'false' || !clear(session, ['page.refusal', 'reference-page.present', 'login-title.present', 'page.signin-visible', 'page.password-visible', 'app-shell.present'])) return undefined;
+        if (factOf(session, 'sdk.present') !== 'false' || !clear(session, ['page.refusal', 'reference-page.present', 'login-title.present', 'page.signin-visible', 'page.password-visible', 'app-shell.present'])) { decision.reason = 'session'; return undefined; }
         let state: TabState | undefined;
         try { state = await op.call('tab.state', {tab: this.tab!}); }
         catch (error) { if (!transient(error, op)) throw error; }
         this.live(op);
-        if (state?.document && state.document.id !== home.id) { this.note(trace => trace.replaced()); outcomes.observe(outcomes.changed()); return undefined; }
-        if (!state?.document || state.ready !== 'complete' || state.route !== 'hilton.home') return undefined;
+        if (state?.document && state.document.id !== home.id) { decision.reason = 'account-replaced'; this.note(trace => trace.replaced()); outcomes.observe(outcomes.changed()); return undefined; }
+        if (!state?.document || state.ready !== 'complete' || state.route !== 'hilton.home') { decision.reason = 'account-unsettled'; return undefined; }
         // The session read has no challenge fact: the account page's own refusal/challenge facts must read false.
         const page = await this.read(op, home, salt, 'hilton.native-metadata');
         // As in accept(): an observed refusal or challenge enters the ledger before the clock check.
         const refused = ['reference-page.present', 'page.refusal', 'page.challenge'].some(id => factOf(page, id) === 'true');
-        if (refused) outcomes.observe({state: 'access-denied'});
+        if (refused) { decision.reason = 'account-refused'; outcomes.observe({state: 'access-denied'}); }
         this.live(op);
-        if (refused || !clear(page, ['reference-page.present', 'page.refusal', 'page.challenge'])) return undefined;
+        if (refused) return undefined;
+        if (!clear(page, ['reference-page.present', 'page.refusal', 'page.challenge'])) { decision.reason = 'account-unclear'; return undefined; }
         this.supplemented = true;
         let tab: (Handle & {kind: 'tab'}) | undefined, result: HiltonInspection | undefined, guestRead = false;
         try {
@@ -631,11 +642,17 @@ export class HiltonAccountDriver implements AccountDriver {
             catch (error) { if (!transient(error, op)) throw error; }
             this.live(op);
             const document = ready?.document;
+            if (!(document && ready!.ready === 'complete' && ready!.route === 'hilton.search')) decision.reason = 'search-unsettled';
             if (document && ready!.ready === 'complete' && ready!.route === 'hilton.search') {
                 const config = await this.read(op, document, salt, 'hilton.configuration');
                 this.live(op);
+                if (!(factOf(config, 'config.present') === 'true' && factOf(config, 'config.own-data') === 'true' && ['auth', 'guests', 'search'].includes(String(factOf(config, 'native-config.kind'))))) {
+                    decision.reason = 'search-config';
+                    decision.searchKind = factOf(config, 'native-config.kind') as HiltonSupplementDecision['searchKind'];
+                }
                 if (factOf(config, 'config.present') === 'true' && factOf(config, 'config.own-data') === 'true' && ['auth', 'guests', 'search'].includes(String(factOf(config, 'native-config.kind')))) {
                     const metadata = interpretNativeMetadata(await this.read(op, document, salt, 'hilton.native-metadata'));
+                    if (metadata !== 'request') { decision.reason = 'search-metadata'; decision.stage = (metadata as {stage?: unknown}).stage as HiltonSupplementDecision['stage']; }
                     // As in accept(): an observed refusal or challenge enters the ledger before the clock check.
                     if (metadata !== 'request' && metadata.state === 'access-denied') outcomes.observe(metadata);
                     this.live(op);
@@ -654,17 +671,24 @@ export class HiltonAccountDriver implements AccountDriver {
                             catch (error) { if (!transient(error, op)) throw error; }
                             this.live(op);
                             if (last?.document?.id === document.id && last.route === 'hilton.search' && last.ready !== 'loading' && last.ready !== 'unavailable') result = answer;
-                        } else if (answer.state !== 'signed-out') outcomes.observe(answer.state === 'pending' ? {state: 'network-error', stage: 'native-request-failed'} : answer);
+                            decision.reason = result ? 'authenticated' : 'guest-continuity';
+                        } else {
+                            decision.reason = 'guest-not-authenticated';
+                            decision.stage = (answer as {stage?: unknown}).stage as HiltonSupplementDecision['stage'];
+                            if (answer.state !== 'signed-out') outcomes.observe(answer.state === 'pending' ? {state: 'network-error', stage: 'native-request-failed'} : answer);
+                        }
                     }
                 }
             }
         } catch (error) {
+            decision.reason = 'failed'; decision.stage = undefined; decision.searchKind = undefined;
             outcomes.failure(error, guestRead);
             result = undefined;
         } finally {
             // Mandatory cleanup through the step's seam (its own bound); a failure supersedes the result.
-            if (tab) { try { await op.call('tab.close', {tab}); } catch (error) { outcomes.cleanup(error); result = undefined; } }
+            if (tab) { try { await op.call('tab.close', {tab}); } catch (error) { decision.reason = 'cleanup-failed'; outcomes.cleanup(error); result = undefined; } }
         }
-        return outcomes.cleanupFailed() ? undefined : result;
+        if (outcomes.cleanupFailed()) { decision.reason = 'cleanup-failed'; return undefined; }
+        return result;
     }
 }

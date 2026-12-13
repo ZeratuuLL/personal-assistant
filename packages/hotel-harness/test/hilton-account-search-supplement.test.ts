@@ -37,6 +37,8 @@ function harness(t: TestContext, scenario: Scenario = {native: true}, options: {
     };
     return {fixture, op, pageOf, driver: new HiltonAccountDriver({pause: async () => {}})};
 }
+/** The in-memory decision on the latest configuration sample (private diagnostics only). */
+const decisionOf = (driver: HiltonAccountDriver) => driver.trace.configuration?.supplement;
 const searchCreates = (fixture: FixtureOperation) => fixture.calls.filter(c => c.method === 'tab.create' && c.params.route === 'hilton.search');
 const codeOf = (error: unknown) => (error as {code?: string})?.code;
 /** The production recovery policy over the driver; saved and human recovery are counted, never run. */
@@ -146,6 +148,7 @@ test('a refusal on the account page read just before the page end stays the outc
     assert.equal(codeOf(error), 'ACCESS_DENIED', String(error));
     assert.equal(searchCreates(fixture).length, 0);
     assert.equal(fixture.budget.captures.size, 0, 'the inspection still releases what it read');
+    assert.equal(decisionOf(driver)?.reason, 'account-refused');
 });
 
 test('a refusal on the search page read just before the page end stays the outcome and the tab is closed', async t => {
@@ -223,6 +226,7 @@ test('an account document that stays interactive with an unsupported configurati
     assert.equal(fixture.guestRequests.length, 0, 'no guest read while waiting');
     assert.equal(fixture.budget.captures.size, 0, 'every read is still released');
     sameTabOnly(fixture);
+    assert.equal(decisionOf(driver)?.reason, 'waiting', 'the last read was decided as still waiting');
 });
 
 test('a failed secondary-tab cleanup or a cancellation overrides an otherwise authenticated supplement', async t => {
@@ -231,9 +235,47 @@ test('a failed secondary-tab cleanup or a cancellation overrides an otherwise au
     const failed = await cleanup.driver.prove(cleanup.op, salt).then(() => undefined, (error: unknown) => error);
     assert.equal(codeOf(failed), 'cleanup-unconfirmed');
     assert.equal(cleanup.fixture.guestRequests.length, 1, 'the proof itself succeeded before the cleanup failed');
+    assert.equal(decisionOf(cleanup.driver)?.reason, 'cleanup-failed');
     const cancelled = harness(t, {native: true}, {before: (method, params) => { if (method === 'tab.wait' && params.ready === 'complete') throw new ConnectorError('cancelled'); }});
     const stopped = await cancelled.driver.prove(cancelled.op, salt).then(() => undefined, (error: unknown) => error);
     assert.equal(codeOf(stopped), 'cancelled');
     assert.equal(cancelled.fixture.closed.length, 1, 'the secondary tab is still closed');
     assert.equal(cancelled.fixture.guestRequests.length, 0);
+    assert.equal(decisionOf(cancelled.driver)?.reason, 'failed');
+});
+
+test('each compatibility case records its branch beside the unchanged outcome', async t => {
+    const seven = {'sdk.present': 'false', 'page.refusal': 'false', 'reference-page.present': 'false', 'login-title.present': 'false',
+        'page.signin-visible': 'false', 'page.password-visible': 'false', 'app-shell.present': 'false'};
+    const outcomeOf = (h: ReturnType<typeof harness>) => h.driver.prove(h.op, salt).then(value => value.status, (error: unknown) => error as HotelError);
+    // Success: the driver's own stage and the seven entry facts with the authenticated branch.
+    const success = harness(t);
+    assert.equal(await outcomeOf(success), 'authenticated');
+    assert.equal(success.driver.trace.configuration?.sdkStage, 'sdk-missing');
+    assert.deepEqual(success.driver.trace.configuration?.session, seven);
+    assert.deepEqual(decisionOf(success.driver), {reason: 'authenticated'});
+    // An anonymous visitor on the search page: the metadata branch; the original outcome stays.
+    const anonymous = harness(t, {native: true}, {after: (method, params, value, fixture) => {
+        if (method === 'tab.create' && params.route === 'hilton.search') (fixture as any).byDocument.get(value.document.id).win.document.cookie = cookie(guest, {webGuestTokenType: 'app'});
+    }});
+    const a = await outcomeOf(anonymous) as HotelError;
+    assert.equal(a.code, 'SITE_CHANGED'); assert.equal(a.step, 'hilton-account-native-config-unsupported');
+    assert.equal(decisionOf(anonymous.driver)?.reason, 'search-metadata');
+    // A 401 guest answer: the guest-negative branch.
+    const refused = harness(t, {native: true, onGuest: () => json({}, 401)});
+    const r = await outcomeOf(refused) as HotelError;
+    assert.equal(r.code, 'SITE_CHANGED'); assert.equal(r.step, 'hilton-account-native-config-unsupported');
+    assert.equal(decisionOf(refused.driver)?.reason, 'guest-not-authenticated');
+    // The search document replaced after the guest read: the continuity branch.
+    const replaced = harness(t);
+    replaced.fixture.replaced = 1;
+    const c = await outcomeOf(replaced) as HotelError;
+    assert.equal(c.code, 'SITE_CHANGED'); assert.equal(c.step, 'hilton-account-native-config-unsupported');
+    assert.equal(decisionOf(replaced.driver)?.reason, 'guest-continuity');
+    // A throw before the secondary tab (the account tab's state read): still finalized, as failed.
+    let states = 0;
+    const early = harness(t, {native: true}, {before: method => { if (method === 'tab.state' && ++states === 1) throw new ConnectorError('cancelled'); }});
+    assert.equal(codeOf(await outcomeOf(early)), 'cancelled');
+    assert.equal(searchCreates(early.fixture).length, 0);
+    assert.equal(decisionOf(early.driver)?.reason, 'failed');
 });

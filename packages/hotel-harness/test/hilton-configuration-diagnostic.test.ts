@@ -54,9 +54,15 @@ test('an ordinary failure without --debug writes one private file with the valid
     const file = path.join(directory, files[0]!);
     assert.equal(fs.statSync(file).mode & 0o777, 0o600);
     const record = JSON.parse(fs.readFileSync(file, 'utf8'));
-    const {sample, ...rest} = record, {document, ...others} = sample;
+    const {sample, ...rest} = record, {document, sdkStage, session, supplement, ...others} = sample;
     assert.deepEqual(rest, {kind: 'hilton-configuration', code: 'SITE_CHANGED', step: error.step});
     assert.ok((hiltonDocumentClasses as readonly string[]).includes(document));
+    // The decision of this read's compatibility case: the driver's own stage, the seven entry facts,
+    // and the branch (here the search page's configuration, made unsupported by the same hook).
+    assert.equal(sdkStage, 'sdk-missing');
+    assert.deepEqual(session, {'sdk.present': 'false', 'page.refusal': 'false', 'reference-page.present': 'false', 'login-title.present': 'false',
+        'page.signin-visible': 'false', 'page.password-visible': 'false', 'app-shell.present': 'false'});
+    assert.deepEqual(supplement, {reason: 'search-config', searchKind: 'unsupported'});
     assert.deepEqual(others, {phase: 'initial-native-read', inspection: 1, present: 'true', ownData: 'true', kind: 'unsupported',
         profiles: {auth: 'false', guests: 'false', search: 'false', catalog: 'false', pricing: 'false'},
         endpoint: {type: 'string', class: 'different', origin: 'same-origin', userinfo: 'false', query: 'false', fragment: 'false', path: 'different', retainedPath: '/graphql/customer/v2'},
@@ -186,4 +192,30 @@ test('the writer revalidates corrupted declared fields right before writing', t 
     const files = written(directory);
     assert.equal(files.length, 1 + 1 + 8 + 7 + 1);
     for (const name of files) assert.doesNotMatch(fs.readFileSync(path.join(directory, name), 'utf8'), /PRIVATE|password|token|https/);
+});
+
+test('the decision fields keep only the seven entry facts, closed stages, reasons and kinds', t => {
+    const directory = folder(t);
+    hiltonDiagnosticSeams.directory = () => directory;
+    const base = {phase: 'initial-native-read', inspection: 1, document: 'complete', present: 'true', ownData: 'true', kind: 'unsupported', profiles: {pricing: 'false'},
+        endpoint: {}, version: {}, complete: true};
+    const decided = {...base, sdkStage: 'sdk-missing', session: {'sdk.present': 'false', 'app-shell.present': 'true'}, supplement: {reason: 'guest-not-authenticated', stage: 'sdk-missing', searchKind: 'unsupported'}};
+    const write = (sample: unknown) => {
+        const trace = new HiltonAccountTrace();
+        trace.configuration = sample as HiltonConfigurationSample;
+        const file = writeHiltonConfigurationDiagnostic(trace, new HotelError('SITE_CHANGED'));
+        return file === undefined ? undefined : JSON.parse(fs.readFileSync(file, 'utf8')).sample;
+    };
+    assert.deepEqual(write(decided), decided, 'valid decision fields are written unchanged');
+    // Missing stays missing: a sample without them gains none.
+    assert.deepEqual(Object.keys(write(base)).filter(key => ['sdkStage', 'session', 'supplement'].includes(key)), []);
+    // Unknown stages, reasons, kinds, fact names and values, and payloads are dropped.
+    const corrupted = write({...base, sdkStage: 'PRIVATE',
+        session: {'sdk.present': 'PRIVATE', 'page.refusal': 'true', 'cookie.PRIVATE': 'true', 'app-shell.present': {toString: () => 'true'}},
+        supplement: {reason: 'guest-not-authenticated', stage: 'https://PRIVATE', searchKind: 'PRIVATE', raw: 'PRIVATE'}});
+    assert.deepEqual({sdkStage: corrupted.sdkStage, session: corrupted.session, supplement: corrupted.supplement},
+        {sdkStage: undefined, session: {'page.refusal': 'true'}, supplement: {reason: 'guest-not-authenticated'}});
+    assert.equal(write({...base, supplement: {reason: 'PRIVATE', stage: 'sdk-missing'}}).supplement, undefined, 'no reason, no decision');
+    assert.equal(write({...base, session: ['true']}).session, undefined);
+    for (const name of written(directory)) assert.doesNotMatch(fs.readFileSync(path.join(directory, name), 'utf8'), /PRIVATE|https|cookie|raw/);
 });

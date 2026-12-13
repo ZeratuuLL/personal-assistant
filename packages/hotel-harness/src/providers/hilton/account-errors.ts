@@ -86,6 +86,16 @@ const originClasses = ['same-origin', 'foreign'] as const;
 const pathClasses = ['equal', 'different'] as const;
 const versionClasses = ['valid', 'invalid', 'over-limit'] as const;
 const configProfiles = ['auth', 'guests', 'search', 'catalog', 'pricing'] as const;
+/** The seven session-read facts the compatibility supplement's entry guard reads. */
+const sessionFacts = ['sdk.present', 'page.refusal', 'reference-page.present', 'login-title.present', 'page.signin-visible', 'page.password-visible', 'app-shell.present'] as const;
+/** Which branch the compatibility case took, in the driver's own order: `waiting` (the document
+ * was still interactive), the supplement's entry guards (`used` … `account-unclear`), its
+ * secondary-tab outcomes (`search-unsettled` … `authenticated`), or `failed` / `cleanup-failed`. */
+export const hiltonSupplementReasons = ['waiting', 'used', 'stage', 'session', 'account-replaced', 'account-unsettled', 'account-refused', 'account-unclear',
+    'search-unsettled', 'search-config', 'search-metadata', 'guest-not-authenticated', 'guest-continuity', 'authenticated', 'failed', 'cleanup-failed'] as const;
+export type HiltonSupplementReason = typeof hiltonSupplementReasons[number];
+/** The decision of one compatibility case; the driver fills it, the sanitizer validates it. */
+export interface HiltonSupplementDecision {reason?: HiltonSupplementReason; stage?: HotelAccountStage; searchKind?: typeof configKinds[number]}
 type Truth = typeof truths[number];
 /** One `hilton.configuration` read, reduced to closed classes. The only strings kept are the
  * endpoint path the extension retained (same-origin, bounded grammar) and an APP_VER the existing
@@ -102,15 +112,28 @@ export interface HiltonConfigurationSample {
     endpoint: {type?: typeof valueKinds[number]; class?: typeof endpointClasses[number]; origin?: typeof originClasses[number]; userinfo?: Truth; query?: Truth; fragment?: Truth; path?: typeof pathClasses[number]; retainedPath?: string};
     version: {type?: typeof valueKinds[number]; class?: typeof versionClasses[number]; value?: string};
     complete: boolean;
+    /** The driver's own account stage for the session read this configuration read followed. */
+    sdkStage?: HotelAccountStage;
+    /** That session read's seven entry facts, as closed truths. */
+    session?: Partial<Record<typeof sessionFacts[number], Truth>>;
+    /** The compatibility case's decision, when this read reached it. */
+    supplement?: {reason: HiltonSupplementReason; stage?: HotelAccountStage; searchKind?: typeof configKinds[number]};
 }
 interface ConfigurationRead {
     facts: readonly {id: string; value: unknown}[];
     public: readonly {path: readonly (string | number)[]; value: unknown}[];
     complete: boolean;
 }
-/** The sample of one configuration read taken during the trace's current phase, or nothing. */
-export function hiltonConfigurationSample(read: ConfigurationRead, trace: HiltonAccountTrace): HiltonConfigurationSample | undefined {
+/** The sample of one configuration read taken during the trace's current phase, or nothing.
+ * `context`: the driver's stage and the facts of the session read this configuration read followed. */
+export function hiltonConfigurationSample(read: ConfigurationRead, trace: HiltonAccountTrace, context?: {sdkStage?: unknown; session?: {facts?: unknown}}): HiltonConfigurationSample | undefined {
     if (!inList(hiltonAccountPhases, trace.phase)) return undefined;
+    let session: Record<string, unknown> | undefined;
+    if (context?.session) {
+        const facts = Array.isArray(context.session.facts) ? context.session.facts as readonly {id?: unknown; value?: unknown}[] : [];
+        session = {};
+        for (const id of sessionFacts) session[id] = facts.find(f => f?.id === id)?.value;
+    }
     const fact = <T extends readonly string[]>(id: string, list: T): T[number] | undefined => {
         const value = (Array.isArray(read.facts) ? read.facts : []).find(f => f.id === id)?.value;
         return inList(list, value) ? value : undefined;
@@ -127,7 +150,12 @@ export function hiltonConfigurationSample(read: ConfigurationRead, trace: Hilton
             path: fact('config.endpoint-path', pathClasses), retainedPath: cell('endpointPath')},
         version: {type: fact('config.version-type', valueKinds), class: fact('config.version', versionClasses), value: cell('APP_VER')},
         complete: read.complete === true,
+        ...(context && 'sdkStage' in context ? {sdkStage: context.sdkStage} : {}), ...(session ? {session} : {}),
     });
+}
+/** The same sample with one compatibility decision attached, revalidated; the base fields are the sample's own. */
+export function withHiltonSupplementDecision(sample: HiltonConfigurationSample, decision: HiltonSupplementDecision): HiltonConfigurationSample | undefined {
+    return sanitizeHiltonConfigurationSample({...sample, supplement: {...decision}});
 }
 
 /** The sample rebuilt from any value: every field revalidated against its closed list, the
@@ -150,8 +178,26 @@ export function sanitizeHiltonConfigurationSample(sample: unknown): HiltonConfig
     const version: HiltonConfigurationSample['version'] = {type: pick(versionIn, 'type', valueKinds), class: pick(versionIn, 'class', versionClasses)};
     const value = own(versionIn, 'value');
     if (version.type === 'string' && version.class !== undefined && typeof value === 'string' && value.length <= 128 && publicEvidenceValue(value, 128)) version.value = value;
+    // The three decision fields: closed lists only; a missing or invalid field stays missing.
+    const extra: Pick<HiltonConfigurationSample, 'sdkStage' | 'session' | 'supplement'> = {};
+    const sdkStage = pick(sample, 'sdkStage', hotelAccountStages);
+    if (sdkStage) extra.sdkStage = sdkStage;
+    const sessionIn = own(sample, 'session');
+    if (sessionIn !== null && typeof sessionIn === 'object' && !Array.isArray(sessionIn)) {
+        const session: NonNullable<HiltonConfigurationSample['session']> = {};
+        for (const id of sessionFacts) { const value = pick(sessionIn, id, truths); if (value) session[id] = value; }
+        extra.session = session;
+    }
+    const supplementIn = own(sample, 'supplement'), reason = pick(supplementIn, 'reason', hiltonSupplementReasons);
+    if (reason) {
+        const supplement: NonNullable<HiltonConfigurationSample['supplement']> = {reason};
+        const stage = pick(supplementIn, 'stage', hotelAccountStages), searchKind = pick(supplementIn, 'searchKind', configKinds);
+        if (stage) supplement.stage = stage;
+        if (searchKind) supplement.searchKind = searchKind;
+        extra.supplement = supplement;
+    }
     return {phase, inspection, document: pick(sample, 'document', hiltonDocumentClasses), present: pick(sample, 'present', truths), ownData: pick(sample, 'ownData', truths),
-        kind: pick(sample, 'kind', configKinds), profiles, endpoint, version, complete: own(sample, 'complete') === true};
+        kind: pick(sample, 'kind', configKinds), profiles, endpoint, version, complete: own(sample, 'complete') === true, ...extra};
 }
 
 /** The account stage an earlier driver step names: `hilton-account` alone, or followed by a stage. */
