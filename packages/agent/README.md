@@ -205,11 +205,11 @@ Current API catalogs each contain one model ID. `/turns` rejects settings fields
 ### Runtime task integration (developers)
 
 The [domain API](../domain_api/README.md) owns validation, dispatch and
-[visibility](../domain_api/README.md#tool-visibility-by-mode); the
-[product boundary](../../docs/product.md) owns backend roles. The app loads
-[assistant-mode instructions](assistant-mode.md). Owned API context preserves
-complete history, typed outcomes and compatible private state; limits fail
-without truncation or replay.
+[visibility](../domain_api/README.md#tool-visibility-by-mode); [product boundaries](../../docs/product.md) define backend roles.
+Fresh chats load [assistant-mode instructions](assistant-mode.md). API upgrades
+accept only exact or explicitly recognized bootstraps, retaining the validated
+original bootstrap, complete history, typed outcomes and compatible private state.
+Unknown changes or limits fail explicitly, without truncation or replay.
 
 Per-turn cost is reported in final-event `usage` and saved `turns[].usage`.
 Use the latest durable snapshot, with token categories, attempted `requests` and
