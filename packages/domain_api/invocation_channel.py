@@ -107,7 +107,6 @@ class Authority:
         self._admission_closed = threading.Event()
         self._admitted = {}
         self._ack_failed = threading.Event()
-        self._recovered = False
 
     def _binding(self, binding):
         if not isinstance(binding, dict) or binding != binding_for(self.scope, binding.get("host_call_id")):
@@ -152,8 +151,6 @@ class Authority:
                 raise ChannelError("conflicting_call_identity")
             prior = self._lookup(identity)
             if prior is not None:
-                if identity not in self._admitted:
-                    self._recovered = True
                 if (_identity_origin(prior.get("identity_origin", NATIVE_IDENTITY)) != identity_origin
                         or prior.get("binding") != binding or _canonical({"name": prior.get("name"),
                         "arguments": prior.get("arguments")}) != payload):
@@ -267,7 +264,7 @@ class Authority:
             self._lock.release()
 
     def wait(self, timeout=None):
-        """Wait for owned execution and result recording after Stop; True only when all ended."""
+        """Drain owned work; failed durable acknowledgment never counts as successful drain."""
         deadline = None if timeout is None else time.monotonic() + max(0, timeout)
         if not self._lock.acquire(timeout=-1 if deadline is None else max(0, deadline - time.monotonic())):
             return False
@@ -275,46 +272,8 @@ class Authority:
             active = list(self._active.values())
         finally:
             self._lock.release()
-        return all(item.ended.wait(None if deadline is None else max(0, deadline - time.monotonic()))
-                   for item in active)
-
-    def seal(self, timeout):
-        """Close admission and certify this owner's acknowledged, terminal ledger facts.
-
-        The timeout is one budget for acquiring ownership and draining executions.
-        Ledger operations must themselves return or raise, as for invoke(). A failed
-        acknowledgment or recovered ownership cannot establish a complete seal.
-        """
-        deadline = time.monotonic() + max(0, timeout)
-        # Admission checks happen under _lock. A begin already past its check
-        # wins; closing never waits behind that begin's durable acknowledgment.
-        self._admission_closed.set()
-        if not self._lock.acquire(timeout=max(0, deadline - time.monotonic())):
-            return None
-        try:
-            active = list(self._active.values())
-        finally:
-            self._lock.release()
-        for item in active:
-            if not item.ended.wait(max(0, deadline - time.monotonic())):
-                return None
-        if not self._lock.acquire(timeout=max(0, deadline - time.monotonic())):
-            return None
-        try:
-            if self._active or self._ack_failed.is_set() or self._recovered:
-                return None
-            for identity, begin in self._admitted.items():
-                try:
-                    terminal = self._lookup(identity)
-                except ChannelError:
-                    return None
-                if (not isinstance(terminal, dict) or terminal.get("phase") != "result"
-                        or any(terminal.get(key) != value for key, value in begin.items() if key != "phase")
-                        or "result" not in terminal or terminal.get("outcome") != _outcome(terminal["result"])):
-                    return None
-            return {"scope": dict(self.scope), "drained": True, "admitted": sorted(self._admitted)}
-        finally:
-            self._lock.release()
+        return (all(item.ended.wait(None if deadline is None else max(0, deadline - time.monotonic()))
+                    for item in active) and not self._ack_failed.is_set())
 
 
 def _send(connection, value):

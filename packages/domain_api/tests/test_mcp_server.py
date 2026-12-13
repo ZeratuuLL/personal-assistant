@@ -287,7 +287,7 @@ class AppInventoryTest(DispatchCase):
         direct = ToolServer(definitions=self.definitions, channel=self.channel, require_invocation_channel=True, sink=Sink(None))
         self.assertEqual(self.run_client(self.names, direct), ["probe", "probe_write", "expand_skill_details"])
 
-    def test_lost_loader_acknowledgment_preserves_inventory_but_prevents_seal(self):
+    def test_lost_loader_acknowledgment_preserves_inventory_but_prevents_successful_drain(self):
         def fail(record):
             if record["phase"] == "result":
                 raise OSError("synthetic result acknowledgment failure")
@@ -299,7 +299,7 @@ class AppInventoryTest(DispatchCase):
             self.assertEqual(self.notifications, [])
         self.run_client(work)
         self.assertEqual([record["phase"] for record in self.ledger.records()], ["begin", "result"])
-        self.assertIsNone(self.authority.seal(0))
+        self.assertFalse(self.authority.wait(0))
 
     def test_initial_full_inventory_is_unchanged_by_two_skills_and_duplicate_load(self):
         async def work(session):
