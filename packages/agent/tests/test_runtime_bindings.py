@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from kit import REPO, Workspace, wait_until
+from kit import AgentCase, REPO, wait_until
 from packages.agent import procs, runtimes
 from packages.agent.context import public_history
 from packages.agent.runner import Turns
@@ -92,10 +92,12 @@ def vendor_cli(root):
             os.read(ready, 1)
 
 
-class NativeLifecycleTests(unittest.TestCase):
+class NativeLifecycleTests(AgentCase):
+    stubs = ()
+    held_pid_files = ()
+
     def setUp(self):
-        self.ws = Workspace()
-        self.addCleanup(self.ws.remove)
+        super().setUp()
         for program, mode in (("codex", "cli"), ("fixture-utility", "utility")):
             path = self.ws.bin / program
             path.write_text("#!/bin/sh\n" + shlex.join(["exec", sys.executable, str(Path(__file__).resolve()), mode])

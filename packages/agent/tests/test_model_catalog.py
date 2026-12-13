@@ -11,13 +11,11 @@ offers no catalog. No test reaches a real runtime, a login or a model.
     uv run --frozen python -m unittest discover -s packages/agent/tests -p "test_model_catalog.py" -v
 """
 import json
-import os
 import threading
 import time
 import unittest
-from contextlib import contextmanager
 
-from kit import SYNTHETIC, Server, Workspace, legacy_conversation, pid_alive, terminal_chat, wait_until
+from kit import AgentCase, SYNTHETIC, Server, legacy_conversation, pid_alive, terminal_chat, wait_until
 
 # The driver's one deadline, shortened for the tests that wait for it; the name is the catalog module's own.
 DEADLINE = 3.0
@@ -34,39 +32,10 @@ def ok(runtime: str, models) -> dict:
             "models": [{"family": None, **entry} for entry in models]}
 
 
-class CatalogCase(unittest.TestCase):
-    def setUp(self):
-        self.ws = Workspace()
-        self.addCleanup(self.ws.remove)
-        self.addCleanup(self.end_left_processes)
-        for name in ("stub-one", "stub-probe", "stub-probe-two", "stub-bare"):
-            self.ws.install_stub(name)
-
-    def end_left_processes(self):
-        for marker in (*self.ws.stub_dir.glob("hold-*.pid"), *self.ws.stub_dir.glob("catalog-hang-*.pids")):
-            for pid in marker.read_text().split():
-                try:
-                    os.kill(int(pid), 9)
-                except ProcessLookupError:
-                    pass
-
-    def serve(self, **options) -> Server:
-        server = Server(self.ws, runtimes="catalog", **options).start()
-        self.addCleanup(server.stop)
-        return server
-
-    def state(self, server: Server, *conversations) -> tuple:
-        """What a refusal must leave alone: saved bytes, turns launched and the list of conversations."""
-        return [self.ws.saved(c) for c in conversations], len(self.ws.invocations()), server.listed()
-
-    @contextmanager
-    def unchanged(self, server: Server, *conversations):
-        before = self.state(server, *conversations)
-        yield
-        self.assertEqual(self.state(server, *conversations), before)
-
-    def assert_refused(self, response, status: int, code: str):
-        self.assertEqual((response.status_code, response.json()["error"]["code"]), (status, code), response.text)
+class CatalogCase(AgentCase):
+    stubs = ("stub-one", "stub-probe", "stub-probe-two", "stub-bare")
+    held_pid_files = ("hold-*.pid", "catalog-hang-*.pids")
+    server_options = {"runtimes": "catalog"}
 
     def assert_unavailable(self, response, reason: str, runtime: str = PROBED):
         self.assertEqual(response.status_code, 200, response.text)

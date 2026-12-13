@@ -32,8 +32,11 @@ import subprocess
 import sys
 import threading
 import time
+import unittest
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
+from unittest.mock import patch
 
 import httpx
 
@@ -302,9 +305,9 @@ class Workspace:
             folder.mkdir(parents=True)
         self.log = self.root / "server.log"
 
-    def install_stub(self, name: str) -> Path:
+    def install_stub(self, name: str, *, script: Path = STUB_SCRIPT, argument: str | None = None) -> Path:
         path = self.bin / name
-        path.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{STUB_SCRIPT}" "{name}" "$@"\n')
+        path.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "{argument or name}" "$@"\n')
         path.chmod(0o755)
         return path
 
@@ -481,6 +484,78 @@ class Server:
     def turn(self, conversation_id: str, text: str) -> "Stream":
         """Send a turn and wait for its stream to end."""
         return self.stream(conversation_id, text).finish()
+
+
+class AgentCase(unittest.TestCase):
+    """Workspace and server ownership shared by agent integration fixtures."""
+
+    stubs = ("stub-one", "stub-two")
+    held_pid_files = ("hold-*.pid",)
+    server_options = {}
+
+    def setUp(self):
+        self.ws = Workspace()
+        self.addCleanup(self.ws.remove)
+        self.addCleanup(self.end_held_stubs)
+        for name in self.stubs:
+            self.ws.install_stub(name)
+
+    def end_held_stubs(self):
+        for pattern in self.held_pid_files:
+            for marker in self.ws.stub_dir.glob(pattern):
+                for pid in marker.read_text().split():
+                    try:
+                        os.kill(int(pid), signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+
+    def serve(self, **options) -> Server:
+        server = Server(self.ws, **{**self.server_options, **options}).start()
+        self.addCleanup(server.stop)
+        return server
+
+    def launches(self, conversation_id):
+        return [record for record in self.ws.records(conversation_id) if record["type"] == "launch"]
+
+    def state(self, server: Server, *conversations) -> tuple:
+        """Saved bytes, launches and the list must survive a refused request unchanged."""
+        return [self.ws.saved(c) for c in conversations], len(self.ws.invocations()), server.listed()
+
+    @contextmanager
+    def unchanged(self, server: Server, *conversations):
+        before = self.state(server, *conversations)
+        yield
+        self.assertEqual(self.state(server, *conversations), before)
+
+    def assert_refused(self, response, status: int, code: str):
+        self.assertEqual((response.status_code, response.json()["error"]["code"]), (status, code), response.text)
+
+
+class NativeCase(AgentCase):
+    stubs = ()
+    server_options = {"neutral": False}
+
+    def setUp(self):
+        # Only fixture wrappers and system utilities may be launched.
+        self.enterContext(patch.dict(os.environ, PATH="/usr/bin:/bin"))
+        super().setUp()
+
+    def native(self, conversation) -> dict:
+        return self.ws.meta(conversation)["native"]
+
+    def sessions(self) -> list[str]:
+        return sorted(path.stem for path in (self.ws.stub_dir / "sessions").glob("*.json"))
+
+    def _recorded(self, name: str) -> list[dict]:
+        path = self.ws.stub_dir / name
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def catalog_starts(self) -> list[dict]:
+        """One record per catalog probe, excluding user turns."""
+        return self._recorded("catalog-starts.jsonl")
+
+    def catalog_messages(self) -> list[dict]:
+        return self._recorded("catalog-messages.jsonl")
 
 
 class RawResponse:

@@ -25,7 +25,7 @@ from pathlib import Path
 
 import httpx
 
-from kit import REPO, WAIT_SECONDS, Server, Workspace, asked, free_port, pid_alive, replied, saved_turn, wait_until
+from kit import AgentCase, REPO, WAIT_SECONDS, Server, asked, free_port, pid_alive, replied, saved_turn, wait_until
 
 NEW_HEADER = "New chat started.\n"
 RESUMED_HEADER = "Chat resumed.\n"
@@ -125,27 +125,11 @@ def transcript(read: dict) -> str:
     return "".join(pieces) + "you> "
 
 
-class ChatCase(unittest.TestCase):
+class ChatCase(AgentCase):
     def setUp(self):
-        self.ws = Workspace()
-        self.addCleanup(self.ws.remove)
-        self.addCleanup(self.end_held_stubs)
-        self.ws.install_stub("stub-one")
-        self.ws.install_stub("stub-two")
+        super().setUp()
         self.chat_home = self.ws.root / "chat-home"
         self.chat_home.mkdir()
-
-    def end_held_stubs(self):
-        for marker in self.ws.stub_dir.glob("hold-*.pid"):
-            try:
-                os.kill(int(marker.read_text()), 9)
-            except ProcessLookupError:
-                pass
-
-    def serve(self) -> Server:
-        server = Server(self.ws).start()
-        self.addCleanup(server.stop)
-        return server
 
     def chat(self, *args, columns: int | None = None) -> Terminal:
         terminal = Terminal(self.chat_home, *(str(arg) for arg in args), columns=columns)

@@ -19,36 +19,14 @@ from unittest.mock import patch
 
 import httpx
 
-from kit import REPO, Server, Workspace, asked, pid_alive, replied, saved_turn, wait_until
+from kit import AgentCase, REPO, Server, asked, pid_alive, replied, saved_turn, wait_until
 
 from packages.agent import procs, store
 
 FINALS = {"turn_completed", "turn_failed", "turn_cancelled"}
 
 
-class CoreCase(unittest.TestCase):
-    def setUp(self):
-        self.ws = Workspace()
-        self.addCleanup(self.ws.remove)
-        self.addCleanup(self.end_held_stubs)
-        self.ws.install_stub("stub-one")
-        self.ws.install_stub("stub-two")
-
-    def end_held_stubs(self):
-        for marker in self.ws.stub_dir.glob("hold-*.pid"):
-            try:
-                os.kill(int(marker.read_text()), 9)
-            except ProcessLookupError:
-                pass
-
-    def serve(self, **options) -> Server:
-        server = Server(self.ws, **options).start()
-        self.addCleanup(server.stop)
-        return server
-
-    def launches(self, conversation_id):
-        return [record for record in self.ws.records(conversation_id) if record["type"] == "launch"]
-
+class CoreCase(AgentCase):
     def assert_one_final(self, stream):
         self.assertEqual(stream.names()[0], "turn_started")
         self.assertEqual([name in FINALS for name in stream.names()].count(True), 1, stream.names())

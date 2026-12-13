@@ -152,21 +152,13 @@ class Runtime(Protocol):
 
 @dataclass(frozen=True)
 class AssistantMessage:
-    """One complete public assistant text segment, staged until successful settlement.
-
-    ``Text`` streams display deltas; this event records the whole segment exactly
-    once, in its position among calls/results. Never persist it for a failed turn.
-    """
+    """One ordered public assistant segment, separate from streamed text deltas."""
     text: str
 
 
 @dataclass(frozen=True)
 class ToolCall:
-    """A complete structured call. Persist before dispatch; never execute history.
-
-    ``call_id`` is the model's public correlation ID, not a private trace ID.
-    Arguments contain task data only, never execution/authentication metadata.
-    """
+    """A structured call with its public correlation ID and task arguments."""
     call_id: str
     name: str
     arguments: dict
@@ -174,11 +166,7 @@ class ToolCall:
 
 @dataclass(frozen=True)
 class ToolResult:
-    """The full public result, including exact skill expansion text.
-
-    Outcome is completed, failed, cancelled or uncertain. Cancellation/loss does
-    not imply a write failed; adapters preserve any known partial result.
-    """
+    """The full public result and its completed, failed, cancelled or uncertain outcome."""
     call_id: str
     result: object
     outcome: str = "completed"
@@ -192,11 +180,7 @@ class Usage:
 
 @dataclass(frozen=True)
 class Continuation:
-    """Opaque protocol state, private to this provider's compatible wire exchange.
-
-    Store separately from public history, unchanged. Do not forward to another
-    provider, inspect it as task content or discard it while its adapter needs it.
-    """
+    """Opaque state stored separately and reused only on a compatible provider exchange."""
     provider: str
     data: object
 
@@ -255,11 +239,7 @@ class Cancellation:
 
 @dataclass(frozen=True)
 class ManagedRequest:
-    """A complete public conversation and selected settings for one API turn.
-
-    History includes the current user message. Provider-private continuation is
-    passed separately only to its originating adapter. No credentials live here.
-    """
+    """Public history through the current question, selected settings and separate private continuation."""
     conversation_id: str
     turn: int
     runtime: str
@@ -274,11 +254,9 @@ class ManagedRequest:
 class ManagedCallbacks:
     """Runner-owned event and private execution hooks.
 
-    ``event`` is ordered and synchronous: persist ToolCall before dispatch and
-    ToolResult before the next request. Buffer AssistantMessage until success.
-    ``tool_event`` carries app-only progress/readiness, never model history.
-    ``on_child`` records private pid/pgid/call_id before utility launch release;
-    failure must prevent utility execution. Callbacks may reject late events.
+    ``event`` is synchronous and ordered: persist calls before dispatch and results
+    before the next request. ``tool_event`` carries app-only progress and readiness.
+    ``on_child`` must durably record utility ownership before releasing launch.
     """
     event: Callable[[RuntimeEvent], None]
     tool_event: Callable[[dict], None]
@@ -286,12 +264,10 @@ class ManagedCallbacks:
 
 
 class ManagedRuntime(Protocol):
-    """App-owned driver; run in a runner-owned thread, with no native subprocess.
+    """App-owned driver with the existing runtime catalog contract.
 
-    ``run`` returns exactly one Final after all owned work stops. Exceptions are
-    failures, never success inferred from text. Cancellation aborts active HTTP
-    and domain work and prevents any next call/request. No automatic retries.
-    Catalog declarations follow the existing Runtime catalog contract.
+    ``run`` returns one Final after owned work stops. Cancellation aborts HTTP
+    and domain work and prevents new requests. History is inert and work never retries.
     """
     name: str
     efforts: tuple[str, ...]

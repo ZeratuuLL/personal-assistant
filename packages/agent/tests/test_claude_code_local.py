@@ -47,7 +47,7 @@ import uuid
 from pathlib import Path
 from unittest.mock import call, patch
 
-from kit import REASONS, REPO, Server, Workspace, asked, pid_alive, replied, saved_turn, wait_until
+from kit import NativeCase, REASONS, REPO, asked, pid_alive, replied, saved_turn, wait_until
 
 from packages.agent import assistant_mode
 from packages.agent.context import public_history
@@ -203,46 +203,14 @@ def launch_line(config: Path, model: str, effort: str, clock: str,
             "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
 
 
-class ClaudeCase(unittest.TestCase):
+class ClaudeCase(NativeCase):
     def setUp(self):
-        hermetic = patch.dict(os.environ, {"PATH": "/usr/bin:/bin"})  # the installed claude is not on it
-        hermetic.start()
-        self.addCleanup(hermetic.stop)
-        self.ws = Workspace()
-        self.addCleanup(self.ws.remove)
-        self.addCleanup(self.end_held_stand_ins)
-        self.claude = self.ws.bin / "claude"
-        self.claude.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{Path(__file__).resolve()}" {STAND_IN} "$@"\n')
-        self.claude.chmod(0o755)
+        super().setUp()
+        self.claude = self.ws.install_stub("claude", script=Path(__file__).resolve(), argument=STAND_IN)
 
-    def end_held_stand_ins(self):
+    def end_held_stubs(self):
         for marker in self.ws.stub_dir.glob("hold-*.pid"):
             self.ws.release(marker.stem[len("hold-"):])
-
-    def serve(self, **options) -> Server:
-        server = Server(self.ws, neutral=False, **options).start()
-        self.addCleanup(server.stop)
-        return server
-
-    def launches(self, conversation):
-        return [record for record in self.ws.records(conversation) if record["type"] == "launch"]
-
-    def native(self, conversation) -> dict:
-        return json.loads((self.ws.home / "conversations" / conversation / "meta.json").read_text())["native"]
-
-    def sessions(self) -> list[str]:
-        return sorted(path.stem for path in (self.ws.stub_dir / "sessions").glob("*.json"))
-
-    def _recorded(self, name: str) -> list[dict]:
-        path = self.ws.stub_dir / name
-        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
-
-    def catalog_starts(self) -> list[dict]:
-        """One record per time the stand-in was started to list models; never a turn."""
-        return self._recorded("catalog-starts.jsonl")
-
-    def catalog_messages(self) -> list[dict]:
-        return self._recorded("catalog-messages.jsonl")
 
     def assert_launch(self, invocation, conversation, turn, model, effort, session=None, launch=None):
         clock = invocation["clock"]

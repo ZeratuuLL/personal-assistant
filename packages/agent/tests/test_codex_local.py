@@ -39,9 +39,8 @@ import time
 import unittest
 import uuid
 from pathlib import Path
-from unittest.mock import patch
 
-from kit import REASONS, REPO, Server, Workspace, asked, pid_alive, replied, saved_turn, wait_until
+from kit import NativeCase, REASONS, REPO, asked, pid_alive, replied, saved_turn, wait_until
 
 from packages.domain_api import generate
 
@@ -172,32 +171,10 @@ def launch_line(model: str, effort: str, thread: str | None = None, *, clock: st
             "-C", str(REPO), *session, "-"]
 
 
-class CodexCase(unittest.TestCase):
+class CodexCase(NativeCase):
     def setUp(self):
-        hermetic = patch.dict(os.environ, {"PATH": "/usr/bin:/bin"})  # the installed codex is not on it
-        hermetic.start()
-        self.addCleanup(hermetic.stop)
-        self.ws = Workspace()
-        self.addCleanup(self.ws.remove)
-        self.addCleanup(self.end_held_stand_ins)
-        self.codex = self.ws.bin / "codex"
-        self.codex.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{Path(__file__).resolve()}" {STAND_IN} "$@"\n')
-        self.codex.chmod(0o755)
-
-    def end_held_stand_ins(self):
-        for marker in self.ws.stub_dir.glob("hold-*.pid"):
-            try:
-                os.kill(int(marker.read_text()), 9)
-            except ProcessLookupError:
-                pass
-
-    def serve(self, **options) -> Server:
-        server = Server(self.ws, neutral=False, **options).start()
-        self.addCleanup(server.stop)
-        return server
-
-    def launches(self, conversation):
-        return [record for record in self.ws.records(conversation) if record["type"] == "launch"]
+        super().setUp()
+        self.codex = self.ws.install_stub("codex", script=Path(__file__).resolve(), argument=STAND_IN)
 
     def assert_turn_argv(self, argv, model, effort, thread=None):
         [instructions] = [arg for arg in argv if arg.startswith("developer_instructions=")]
@@ -207,23 +184,6 @@ class CodexCase(unittest.TestCase):
         self.assertRegex(clock, r"\ACurrent date and time \(UTC\): \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\n\Z")
         self.assertEqual(argv, launch_line(model, effort, thread, clock=clock))
         self.assertFalse(any("mcp_tool_list_changed" in arg or "--app-discovery" in arg for arg in argv))
-
-    def native(self, conversation) -> dict:
-        return json.loads((self.ws.home / "conversations" / conversation / "meta.json").read_text())["native"]
-
-    def threads(self) -> list[str]:
-        return sorted(path.stem for path in (self.ws.stub_dir / "sessions").glob("*.json"))
-
-    def _recorded(self, name: str) -> list[dict]:
-        path = self.ws.stub_dir / name
-        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
-
-    def catalog_starts(self) -> list[dict]:
-        """One record per time the stand-in was started to list models; never a turn."""
-        return self._recorded("catalog-starts.jsonl")
-
-    def catalog_messages(self) -> list[dict]:
-        return self._recorded("catalog-messages.jsonl")
 
 
 class LaunchTests(CodexCase):
@@ -258,7 +218,7 @@ class LaunchTests(CodexCase):
             self.assertEqual(invocation["argv"], resumed[1:])
             self.assertEqual(invocation["prompt"], "count say:again final")
             self.assertEqual(self.native(conversation), {"thread_id": thread})
-        self.assertEqual(self.threads(), sorted(threads))  # one session per conversation, none started by a resume
+        self.assertEqual(self.sessions(), sorted(threads))  # one session per conversation, none started by a resume
 
         invalid = server.post("/v1/conversations", {"runtime": "codex-local", "model": "model-x", "effort": "bogus"})
         self.assertEqual((invalid.status_code, invalid.json()["error"]["code"]), (400, "effort_invalid"))
@@ -338,7 +298,7 @@ class SessionTests(CodexCase):
             self.assertEqual(len(self.ws.invocations()), invocation_count + offset)
             self.assertEqual(len(self.launches(conversation)), launch_count + offset)
             self.assert_turn_argv(self.ws.invocations()[-1]["argv"], "model-x", "high", thread)
-        self.assertEqual(self.threads(), [])
+        self.assertEqual(self.sessions(), [])
         self.assertEqual(self.native(conversation), {"thread_id": thread})
         read = server.read(conversation)  # the earlier messages, then two unanswered ones and no reply
         self.assertEqual(read["messages"], [*read_before["messages"],

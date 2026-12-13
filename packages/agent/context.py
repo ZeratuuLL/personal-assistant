@@ -1,7 +1,5 @@
 """Project the ordered app ledger without exporting private launch state."""
 import copy
-import hashlib
-import json
 
 
 class NativeHistoryUnavailable(Exception):
@@ -23,11 +21,6 @@ def public_entry(row):
     if kind == "turn_end" and row.get("error_code"):
         entry["error_code"] = row["error_code"]
     return entry
-
-
-def history_digest(value):
-    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
-                                     allow_nan=False).encode()).hexdigest()
 
 
 def grouped_turns(records):

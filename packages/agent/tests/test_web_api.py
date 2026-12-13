@@ -10,15 +10,13 @@ stub recorded about each launch. Run from the repository root:
 The browser side of the same behaviour is ``packages/app/tests/e2e/ui.e2e.mjs`` on ``e2e_seed.py``.
 """
 import json
-import os
 import subprocess
 import threading
 import unittest
 import uuid
-from contextlib import contextmanager
 from urllib.parse import quote
 
-from kit import (REPO, Server, Workspace, asked, legacy_conversation, pid_alive, replied, saved_turn, terminal_chat,
+from kit import (AgentCase, REPO, Server, asked, legacy_conversation, pid_alive, replied, saved_turn, terminal_chat,
                  wait_until)
 
 WEB = REPO / "packages" / "app" / "web"
@@ -32,42 +30,7 @@ JSON = {"Content-Type": "application/json"}
 OUTSIDE_MARKERS = (b"ThreadingHTTPServer", b"[project]", b"PA_AGENT_HOME")
 
 
-class WebCase(unittest.TestCase):
-    def setUp(self):
-        self.ws = Workspace()
-        self.addCleanup(self.ws.remove)
-        self.addCleanup(self.end_held_stubs)
-        self.ws.install_stub("stub-one")
-        self.ws.install_stub("stub-two")
-
-    def end_held_stubs(self):
-        for marker in self.ws.stub_dir.glob("hold-*.pid"):
-            try:
-                os.kill(int(marker.read_text()), 9)
-            except ProcessLookupError:
-                pass
-
-    def serve(self, **options) -> Server:
-        server = Server(self.ws, **options).start()
-        self.addCleanup(server.stop)
-        return server
-
-    def launches(self, conversation_id):
-        return [record for record in self.ws.records(conversation_id) if record["type"] == "launch"]
-
-    def state(self, server: Server, *conversations) -> tuple:
-        """Everything a refused request must leave alone: saved bytes, launches so far and the list."""
-        return [self.ws.saved(c) for c in conversations], len(self.ws.invocations()), server.listed()
-
-    @contextmanager
-    def unchanged(self, server: Server, *conversations):
-        before = self.state(server, *conversations)
-        yield
-        self.assertEqual(self.state(server, *conversations), before)
-
-    def assert_refused(self, response, status: int, code: str):
-        self.assertEqual((response.status_code, response.json()["error"]["code"]), (status, code), response.text)
-
+class WebCase(AgentCase):
     def assert_preview(self, preview, text: str):
         """A preview is the text itself up to 80 characters; a longer text is cut to at most 80."""
         if len(text) <= 80:

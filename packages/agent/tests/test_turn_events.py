@@ -13,7 +13,7 @@ import types
 import unittest
 from unittest.mock import patch
 
-from kit import Server, Workspace, pid_alive, wait_until
+from kit import AgentCase, pid_alive, wait_until
 
 from packages.agent import runner
 
@@ -21,13 +21,13 @@ READY = "Sign in in the Chrome window that just opened."
 READY_STEP = "event:readiness:" + READY.replace(" ", "_")
 
 
-class EventTests(unittest.TestCase):
+class EventTests(AgentCase):
+    stubs = ("stub-one",)
+    held_pid_files = ()
+
     def setUp(self):
-        self.ws = Workspace()
-        self.addCleanup(self.ws.remove)
-        self.ws.install_stub("stub-one")
-        self.server = Server(self.ws).start()
-        self.addCleanup(self.server.stop)
+        super().setUp()
+        self.server = self.serve()
         self.conversation = self.server.create()
 
     def runtime_ended(self) -> int:
