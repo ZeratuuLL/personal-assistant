@@ -169,11 +169,27 @@ mkdir -p "$(dirname "$dev_run_dir")"
 mkdir "$dev_run_dir"
 ```
 
-### Alternative A: Claude worker (primary)
+### Alternative A: Codex worker (primary)
 
-Set `claude_model` to the orchestrator's choice of `sonnet` or `opus` under
-[worker selection](coordination.md#worker-selection-and-retries). Set
-`claude_effort=high`. Add only task-required
+Resolve `codex_model` to the newest Sol under
+[worker selection](coordination.md#worker-selection-and-retries) and set
+`codex_effort=medium`:
+
+```bash
+(
+  codex exec --approve-for-me --model "$codex_model" \
+    -c "model_reasoning_effort=\"$codex_effort\"" --json - < "$dev_run_dir/task.md"
+  printf '%s\n' "$?" > "$dev_run_dir/e2e-1.status"
+) | jq -cR --unbuffered "$codex_meta" > "$dev_run_dir/e2e-1.meta.jsonl"
+mv "$dev_run_dir/e2e-1.status" "$dev_run_dir/e2e-1.exit"
+jq -r 'select(.thread_id) | .thread_id' "$dev_run_dir/e2e-1.meta.jsonl" \
+  | head -n 1 > "$dev_run_dir/e2e.id"
+```
+
+### Alternative B: Claude worker (only when Codex is unavailable)
+
+Set `claude_model=opus` and `claude_effort=high` under
+[worker selection](coordination.md#worker-selection-and-retries). Add only task-required
 `--allowedTools`; `acceptEdits` alone does not grant shell commands. From Claude
 Code, delegate natively to a fresh, non-fork worker with the unchanged task rather
 than launching a nested CLI.
@@ -188,21 +204,6 @@ repo_root=$(git rev-parse --show-toplevel)
 ) | jq -cR --unbuffered "$claude_meta" > "$dev_run_dir/e2e-1.meta.jsonl"
 mv "$dev_run_dir/e2e-1.status" "$dev_run_dir/e2e-1.exit"
 jq -r 'select(.session_id) | .session_id' "$dev_run_dir/e2e-1.meta.jsonl" \
-  | head -n 1 > "$dev_run_dir/e2e.id"
-```
-
-### Alternative B: Codex worker (only when Claude is unavailable)
-
-Choose `codex_model`/`codex_effort` from the rated fallback tier:
-
-```bash
-(
-  codex exec --approve-for-me --model "$codex_model" \
-    -c "model_reasoning_effort=\"$codex_effort\"" --json - < "$dev_run_dir/task.md"
-  printf '%s\n' "$?" > "$dev_run_dir/e2e-1.status"
-) | jq -cR --unbuffered "$codex_meta" > "$dev_run_dir/e2e-1.meta.jsonl"
-mv "$dev_run_dir/e2e-1.status" "$dev_run_dir/e2e-1.exit"
-jq -r 'select(.thread_id) | .thread_id' "$dev_run_dir/e2e-1.meta.jsonl" \
   | head -n 1 > "$dev_run_dir/e2e.id"
 ```
 

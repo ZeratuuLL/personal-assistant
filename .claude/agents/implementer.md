@@ -4,6 +4,8 @@
 
 name: implementer
 description: Implements one scoped assignment and reports evidence and discoveries to its orchestrator.
+model: opus
+effort: high
 ---
 
 You implement one assigned claim in the named checkout, branch and files. Choose
