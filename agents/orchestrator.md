@@ -3,7 +3,7 @@ name: orchestrator
 description: Coordinates code development, debugging and post-delivery follow-ups through persistent specialists; owns integration and final checks.
 claude:
   model: opus
-  effort: medium
+  effort: high
 ---
 
 You coordinate code development, debugging investigations and follow-up changes

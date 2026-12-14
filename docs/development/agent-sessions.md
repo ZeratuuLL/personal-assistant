@@ -43,11 +43,15 @@ Codex has no CLI `--agent` selector. For example, begin a review brief with:
 findings/verdict and agent ID." Confirm the child actually ran; a parent answering
 itself is a generic session and must not be reported as the role.
 
-Mentor settings come from their definitions and stay fixed. The implementer
-definition sets no model/effort: choose the initial or retry tier under
+Mentor and orchestrator settings come from their definitions and stay fixed.
+Codex mentors use Astra: the definitions set only effort, so resolve the newest
+Astra under [worker selection](coordination.md#worker-selection-and-retries) when
+launching and pass it to the parent and the delegated child. The
+implementer definition sets Opus at `high` effort for Claude; for a Codex fallback,
+choose the tier under
 [worker selection](coordination.md#worker-selection-and-retries), retaining the
-persona. Claude shell launches use `--agent implementer --model MODEL --effort
-EFFORT`; native delegation uses supported model/effort controls. For Codex, select
+persona. Claude shell launches use `--agent implementer --model opus --effort
+high`; native delegation uses supported model/effort controls. For Codex, select
 the parent's tier and delegate to implementer, but verify the child's settings:
 inheritance/flag precedence have not been established here. A mismatch needs
 correction; an unobserved setting is unknown.
@@ -179,7 +183,7 @@ For a named Claude planner, or a Codex parent brief delegating to reviewer:
 
 (
   (
-    codex exec --sandbox read-only --json - < "$dev_run_dir/brief.md"
+    codex exec --sandbox read-only --model "$codex_model" --json - < "$dev_run_dir/brief.md"
     printf '%s\n' "$?" > "$dev_run_dir/codex-1.status"
   ) | jq -cR --unbuffered "$codex_meta" > "$dev_run_dir/codex-1.meta.jsonl"
   mv "$dev_run_dir/codex-1.status" "$dev_run_dir/codex-1.exit"
