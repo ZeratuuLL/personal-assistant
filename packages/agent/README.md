@@ -162,11 +162,11 @@ for each runtime you want to try:
 
 ```bash
 bin/agent chat --runtime claude-code-local --model sonnet --effort high
-bin/agent chat --runtime codex-local --model CODEX_MODEL --effort high
+bin/agent chat --runtime codex-local --model gpt-6.2-sol --effort high
 ```
 
-Claude Code takes a plain name such as `sonnet` or `opus`. Codex has no plain
-names: replace `CODEX_MODEL` with the newest model ID the chat lists for Codex.
+Claude Code takes a plain name such as `sonnet` or `opus`. Codex needs a full
+model ID such as `gpt-6.2-sol`.
 Substitute a model your own CLI supports if these names are not available to you.
 
 - **Runtime:** `codex-local`, `claude-code-local`, `openai-api` or `anthropic-api`.
@@ -398,7 +398,7 @@ folder says so and exits.
 | Start it on another port | A | `bin/agent serve --port 8400` |
 | Start it with a separate private folder | A | `PA_AGENT_HOME="$HOME/Library/Application Support/Personal Assistant/agent-test" bin/agent serve` |
 | New Claude Code chat | B | `bin/agent chat --runtime claude-code-local --model sonnet --effort high` |
-| New Codex chat | B | `bin/agent chat --runtime codex-local --model CODEX_MODEL --effort high` |
+| New Codex chat | B | `bin/agent chat --runtime codex-local --model gpt-6.2-sol --effort high` |
 | Choose a new API chat | B | `bin/agent chat`, then select `openai-api` or `anthropic-api` |
 | Enroll an API key privately | Interactive terminal | `bin/agent auth enroll openai` (or `anthropic`) |
 | Check API enrollment | Interactive terminal | `bin/agent auth status` |

@@ -44,9 +44,8 @@ findings/verdict and agent ID." Confirm the child actually ran; a parent answeri
 itself is a generic session and must not be reported as the role.
 
 Mentor and orchestrator settings come from their definitions and stay fixed.
-Codex mentors use Astra: the definitions set only effort, so resolve the newest
-Astra under [worker selection](coordination.md#worker-selection-and-retries) when
-launching and pass it to the parent and the delegated child. The
+Codex mentors use Astra (`gpt-6.3-astra`), set in their definitions; pass the same
+model to the parent that delegates to them. The
 implementer definition sets Opus at `high` effort for Claude; for a Codex fallback,
 choose the tier under
 [worker selection](coordination.md#worker-selection-and-retries), retaining the
@@ -183,7 +182,7 @@ For a named Claude planner, or a Codex parent brief delegating to reviewer:
 
 (
   (
-    codex exec --sandbox read-only --model "$codex_model" --json - < "$dev_run_dir/brief.md"
+    codex exec --sandbox read-only --model gpt-6.3-astra --json - < "$dev_run_dir/brief.md"
     printf '%s\n' "$?" > "$dev_run_dir/codex-1.status"
   ) | jq -cR --unbuffered "$codex_meta" > "$dev_run_dir/codex-1.meta.jsonl"
   mv "$dev_run_dir/codex-1.status" "$dev_run_dir/codex-1.exit"

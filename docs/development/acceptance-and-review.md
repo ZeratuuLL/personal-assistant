@@ -171,9 +171,8 @@ mkdir "$dev_run_dir"
 
 ### Alternative A: Codex worker (primary)
 
-Resolve `codex_model` to the newest Sol under
-[worker selection](coordination.md#worker-selection-and-retries) and set
-`codex_effort=medium`:
+Set `codex_model=gpt-6.2-sol` and `codex_effort=medium` under
+[worker selection](coordination.md#worker-selection-and-retries):
 
 ```bash
 (
