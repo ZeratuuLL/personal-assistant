@@ -5,6 +5,7 @@ claude:
   model: fable
   effort: xhigh
 codex:
+  model: gpt-6.3-astra
   model_reasoning_effort: xhigh
 ---
 

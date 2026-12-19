@@ -42,7 +42,7 @@ repeated assignments that complete nothing.
 The orchestrator and every Claude implementation worker use Opus (`opus`) at
 `high` effort. Do not assign Sonnet or Fable to a worker, including on retries.
 
-The fresh E2E worker uses Sol at `medium` effort. When Codex is
+The fresh E2E worker uses Sol (`gpt-6.2-sol`) at `medium` effort. When Codex is
 unavailable, use Opus at `high` effort instead.
 
 Rate each task low, medium or high based on ambiguity, risk and previous attempts.
@@ -50,21 +50,14 @@ The rating selects the Codex implementation fallback only when Claude is unavail
 
 | Task rating | Codex fallback |
 | --- | --- |
-| Low | Sol, high effort |
-| Medium | Astra, medium effort |
-| High | Astra, high effort |
+| Low | Sol (`gpt-6.2-sol`), high effort |
+| Medium | Astra (`gpt-6.3-astra`), medium effort |
+| High | Astra (`gpt-6.3-astra`), high effort |
 
-Name models without version numbers. Claude takes the rolling aliases directly.
-Codex has no unversioned aliases, so resolve a Codex name at each launch to the
-newest listed model of that name and pass it with `--model`; record the resolved ID:
-
-```bash
-codex_name=sol   # or astra
-codex_model=$(jq -r --arg n "$codex_name" '[.models[]
-  | select(.visibility == "list" and (.slug | test("^gpt-[0-9.]+-" + $n + "$")))]
-  | max_by(.slug | capture("^gpt-(?<v>[0-9.]+)-").v | split(".") | map(tonumber))
-  | .slug' "${CODEX_HOME:-$HOME/.codex}/models_cache.json")
-```
+Claude takes the rolling aliases directly. Codex has no unversioned aliases, so
+Codex models are pinned to the newest listed versions: Sol is `gpt-6.2-sol` and
+Astra is `gpt-6.3-astra`. When Codex lists a newer version, update these pins, the
+planner and reviewer definitions and the examples that name them together.
 
 Use supported installed model versions. The implementer persona sets the Claude
 model and effort; select Codex fallback settings when loading that role under
