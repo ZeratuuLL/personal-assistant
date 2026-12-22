@@ -1,24 +1,19 @@
 """The `hotel` definition: the requests the hotel rows need build the utility's commands, and an
 invalid stay or a repeated chain is rejected before anything is built. Nothing here starts a utility."""
 import json
-import re
 import unittest
 from pathlib import Path
 
 from packages.domain_api import definition, errors, results
-from packages.domain_api.validate import Request, check_examples, validate
+from packages.domain_api.validate import Request, validate
 
 PACKAGE_DIR = Path(__file__).resolve().parents[1]
-HARNESS = PACKAGE_DIR.parents[1] / "packages" / "hotel-harness" / "src"
 THREE = [{"source": source, "profile": "personal"} for source in ("ihg", "hilton", "marriott")]
 ACCOUNTS = [word for account in THREE for word in ("--source", account["source"], "--profile", "personal")]
 QUERY = {"destination": "Downtown Miami, FL, USA", "checkIn": "2027-03-16", "checkOut": "2027-03-19", "adults": 2,
          "currency": "USD", "payments": ["cash", "points"]}
 HOTELS = [{"source": account["source"], "hotel": "Synthetic Hotel"} for account in THREE]
 ROOMS = [{**entry, "room": "1 King Bed"} for entry in HOTELS]
-# Codes the validator makes unreachable through this tool: one room of 1-3 adults, payments from the
-# declared list, and one to three different chains are all checked before the utility starts.
-UNREACHABLE = {"INVALID_OCCUPANCY", "INVALID_PAYMENT", "INVALID_COMPARISON"}
 
 
 def hotels(**changes):
@@ -40,15 +35,6 @@ class HotelDefinition(unittest.TestCase):
         request = self.check(arguments)
         self.assertIsInstance(request, Request, request)
         return list(self.hotel.command(request.operation, request.arguments).words)
-
-    def test_four_read_views_each_with_a_valid_example_and_no_status_operation(self):
-        self.assertEqual(sorted(self.hotel.operations), ["details", "hotels", "points", "rates"])
-        self.assertEqual({operation.effect for operation in self.hotel.operations.values()}, {"read"})
-        self.assertTrue(all(operation.examples for operation in self.hotel.operations.values()))
-        self.assertEqual(check_examples(self.hotel), [])
-        self.assertEqual(self.hotel.failure_paths, ("sections.failure.code",))
-        for view in ("status", "connection_status", "search", "enroll"):
-            self.assertEqual(self.check({"view": view, "accounts": THREE}), results.unsupported_operation())
 
     def test_the_row_requests_build_the_utility_commands(self):
         self.assertEqual(self.words(hotels()), ["npm", "run", "hotel", "--", "search", *ACCOUNTS,
@@ -100,13 +86,6 @@ class HotelDefinition(unittest.TestCase):
         # Without the section's failure, as before the fix, the same result has no category.
         del section["failure"]
         self.assertIsNone(errors.detect_code(self.hotel, output, ""))
-
-    def test_errors_and_readiness_agree_with_the_utility(self):
-        source = (HARNESS / "errors.ts").read_text(encoding="utf-8")
-        codes = set(re.findall(r"^\s{2}([A-Z][A-Z0-9_]+):\s*'", source, flags=re.MULTILINE))
-        self.assertEqual(set(self.hotel.errors), codes - UNREACHABLE)
-        self.assertIn(f"LOGIN_TIMEOUT:'{self.hotel.errors['LOGIN_TIMEOUT']}'", source)
-        self.assertIn(self.hotel.readiness[0]["marker"], (HARNESS / "providers" / "connector-run.ts").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

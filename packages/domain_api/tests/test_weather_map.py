@@ -5,7 +5,6 @@ import unittest
 
 from packages.domain_api import definition, errors, results
 from packages.domain_api.validate import Request, validate
-from .test_dispatch import public_failure
 
 TOMORROW = (datetime.date.today() + datetime.timedelta(days=1)).isoformat()
 WEEK_AGO = (datetime.date.today() - datetime.timedelta(days=7)).isoformat()
@@ -78,7 +77,7 @@ class WeatherMapTest(unittest.TestCase):
             for schema in ("route-plan.v1", "place-info.v1"):
                 with self.subTest(code=code, schema=schema):
                     output = {"schema_version": schema, "status": code, "message": operator_message}
-                    result = public_failure(self, loaded, output, code)
+                    result = errors.error_summary(code, loaded, partial=errors.partial_of(output, code, loaded))
                     self.assertEqual(result["error"], public_code)
                     for phrase in meaning:
                         self.assertIn(phrase, result["message"])

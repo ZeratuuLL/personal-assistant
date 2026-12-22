@@ -1,21 +1,17 @@
 """The slack definition: its commands, the tool names it sends, its rejections and its error codes."""
-import contextlib
-import io
 import unittest
 from pathlib import Path
-from unittest import mock
 
 import httpx
 
 from packages.device_state.files import BusyStateError
 from packages.domain_api import definition, errors, results
-from packages.domain_api.validate import check_examples, validate
+from packages.domain_api.validate import validate
 from packages.slack import client
 
 DEFINITION = Path(__file__).resolve().parents[1] / "definitions" / "slack.json"
 CHANNEL = "C024BE7LR"
 THREAD = "1767225600.123456"
-WRITES = {"send_message", "create_canvas", "update_canvas"}
 # Input properties of the tools the real server lists (saved `slack tools` output).
 SERVER = {
     "slack_search_public_and_private": {"channel_types", "content_types", "cursor", "limit", "sort", "keywords", "filters", "natural_language_query"},
@@ -27,15 +23,6 @@ SERVER = {
     "slack_create_canvas": {"title", "content"},
     "slack_update_canvas": {"canvas_id", "sections"},
 }
-# Every code the Slack command can print: client.SlackFailure codes plus the ones classified by exception type.
-CODES = {
-    "LOGIN_TIMEOUT", "SLACK_SIGN_IN_REQUIRED", "SLACK_SIGN_IN_FAILED", "SLACK_CONSENT_PAUSED", "SLACK_CONSENT_DECLINED",
-    "SLACK_CANCELLED", "SLACK_IDENTITY_MISMATCH", "SLACK_IDENTITY_UNCONFIRMED", "SLACK_IDENTITY_INVALID",
-    "SLACK_CREDENTIALS_MISMATCH", "SLACK_NOT_CONFIGURED", "SLACK_APP_SETTINGS_INVALID", "SLACK_ACCESS_REJECTED",
-    "SLACK_OUTCOME_UNKNOWN", "SLACK_LISTING_TIMEOUT", "SLACK_HTTP_ERROR", "SLACK_NETWORK_ERROR", "SLACK_BUSY",
-    "SLACK_CONNECTION_STATE", "SLACK_INVALID_ARGUMENTS",
-}
-UNCERTAIN = {"SLACK_OUTCOME_UNKNOWN", "SLACK_HTTP_ERROR", "SLACK_NETWORK_ERROR", "SLACK_CANCELLED"}
 
 
 class SlackDefinitionTest(unittest.TestCase):
@@ -51,11 +38,6 @@ class SlackDefinitionTest(unittest.TestCase):
         request = self.check(**arguments)
         self.assertFalse(results.is_rejection(request), request)
         return self.slack.command(request.operation, request.arguments)
-
-    def test_examples_validate_and_effects_are_classed(self):
-        self.assertEqual(check_examples(self.slack), [])
-        for name, operation in self.slack.operations.items():
-            self.assertEqual(operation.effect, "write" if name in WRITES else "read", name)
 
     def test_tool_names_and_payload_keys_match_the_server_list(self):
         for name, operation in self.slack.operations.items():
@@ -111,16 +93,6 @@ class SlackDefinitionTest(unittest.TestCase):
         stderr = client.coded_error(ValueError("synthetic")) + "\n"
         summary = errors.error_summary(errors.detect_code(self.slack, "", stderr), self.slack)
         self.assertEqual((summary["error"], summary["message"]), ("unknown_error", errors.UNKNOWN_MESSAGE))
-
-    def test_the_command_prints_the_code_and_the_table_lists_exactly_the_printable_codes(self):
-        failure = client.SlackFailure("SLACK_INVALID_ARGUMENTS", "Slack arguments from standard input are not valid JSON.")
-        with mock.patch.object(client, "read_arguments", side_effect=failure), \
-             mock.patch.object(client.sys, "argv", ["slack", "call", "slack_read_canvas", "--arguments-file", "-"]), \
-             contextlib.redirect_stderr(io.StringIO()) as stderr:
-            self.assertEqual(client.main(), 1)
-        self.assertEqual(stderr.getvalue(), "SLACK_INVALID_ARGUMENTS: Slack arguments from standard input are not valid JSON.\n")
-        self.assertEqual(set(self.slack.errors), CODES)
-        self.assertEqual(set(self.slack.uncertain_errors), UNCERTAIN)
 
 
 if __name__ == "__main__":

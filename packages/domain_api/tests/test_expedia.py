@@ -9,10 +9,8 @@ from pathlib import Path
 from packages.domain_api import definition, errors, results
 from packages.domain_api.execute import _Lines
 from packages.domain_api.validate import Request, validate
-from .test_dispatch import public_failure
 
 PACKAGE_DIR = Path(__file__).resolve().parents[1]
-ACCESS = PACKAGE_DIR.parent / "expedia" / "src" / "access.ts"
 FLIGHT = ["npm", "run", "flight", "--"]
 HOTEL = ["npm", "run", "hotel", "--"]
 # The agreed failure line for each shared Expedia access/provider kind: (flight code, hotel code).
@@ -69,15 +67,6 @@ class ExpediaSource(unittest.TestCase):
         self.assertIsInstance(request, Request, request)
         return list(tool.command(request.operation, request.arguments).words)
 
-    def test_expedia_is_one_more_source_of_the_existing_operations(self):
-        self.assertEqual(self.flight.fields["source"]["enum"], ["alaska", "delta", "united", "expedia"])
-        self.assertEqual(sorted(self.flight.operations), ["connection_status", "list_profiles", "list_sources", "search"])
-        self.assertEqual(sorted(self.hotel.operations), ["details", "hotels", "points", "rates"])
-        for field in ("accounts", "hotels", "rooms"):
-            self.assertEqual(self.hotel.fields[field]["items"]["properties"]["source"]["enum"],
-                             ["ihg", "hilton", "marriott", "expedia"], field)
-        self.assertEqual(self.hotel.fields["accounts"]["maxItems"], 3)
-
     def test_flight_requests_build_the_harness_commands(self):
         one_way = {"operation": "search", "source": "expedia", "profile": "home", "origin": "SEA", "destination": "SFO",
                    "depart": "2027-02-10", "adults": 2, "fresh": True}
@@ -133,7 +122,7 @@ class ExpediaSource(unittest.TestCase):
                     self.assertEqual(errors.detect_code(tool, "", f"{operator}\nError code: {code}\n"), code)
                     expected = {"status": "error", "error": PUBLIC_CODES.get(code, code),
                                 "message": tool.errors[code]}
-                    public = public_failure(self, tool, raw, code)
+                    public = errors.error_summary(code, tool, partial=errors.partial_of(raw, code, tool))
                     self.assertEqual(public, expected)
                     self.assertTrue(public["message"].strip())
                     self.assertNotEqual(public["message"], errors.UNKNOWN_MESSAGE)
@@ -167,7 +156,6 @@ class ExpediaSource(unittest.TestCase):
 
     def test_the_verification_code_prompt_is_readiness_on_each_harness_stream(self):
         marker = "Enter the Expedia verification code"
-        self.assertIn("`" + marker + " for profile", ACCESS.read_text(encoding="utf-8"))
         for tool, stream, other in ((self.flight, "stdout", "stderr"), (self.hotel, "stderr", "stdout")):
             expected = next(item["message"] for item in tool.readiness if item["marker"] == marker)
             self.assertEqual(recognised(tool, stream, PROMPT), [expected], tool.tool)

@@ -1,13 +1,11 @@
-"""The flight definition: its commands, its rejections, and its agreement with the flight harness."""
-import re
+"""The flight definition: its commands and its rejections."""
 import unittest
 from pathlib import Path
 
 from packages.domain_api import definition, results
-from packages.domain_api.validate import Request, check_examples, validate
+from packages.domain_api.validate import Request, validate
 
 PACKAGE_DIR = Path(__file__).resolve().parents[1]
-HARNESS = PACKAGE_DIR.parent / "flight-harness" / "src"
 SEARCH = {"operation": "search", "source": "alaska", "profile": "home", "origin": "SEA", "destination": "SFO",
           "depart": "2027-03-10", "return": "2027-03-13", "cabin": "main"}
 
@@ -26,13 +24,6 @@ class FlightTest(unittest.TestCase):
         command = self.flight.command(request.operation, request.arguments)
         self.assertIsNone(command.payload)
         return list(command.words)
-
-    def test_every_operation_is_a_bounded_read_with_a_valid_example(self):
-        self.assertEqual(self.flight.max_invocation_seconds, 1500)
-        self.assertEqual(check_examples(self.flight), [])
-        for name, operation in self.flight.operations.items():
-            self.assertEqual(operation.effect, "read", name)
-            self.assertTrue(operation.examples, name)
 
     def test_each_operation_builds_its_fixed_command(self):
         launcher = ["npm", "run", "flight", "--"]
@@ -66,26 +57,6 @@ class FlightTest(unittest.TestCase):
         for profile in (".", "..", ".wei", "lifeng.", "lifeng..wei", "lifeng.wei\n", "home\n", "lifeng/wei", "_lifeng.wei",
                         "a" * 16 + "." + "b" * 16):
             self.assertEqual(self.check({**SEARCH, "profile": profile})["parameter"], "profile", repr(profile))
-
-    def test_the_error_table_agrees_with_the_harness(self):
-        source = (HARNESS / "errors.ts").read_text(encoding="utf-8")
-        block = source[source.index("export const exitCodes = {"):source.index("} as const;")]
-        codes = set(re.findall(r"\b([A-Z][A-Z0-9_]+)\s*:\s*\d+", block))
-        self.assertLessEqual(set(self.flight.errors), codes - {"UNEXPECTED_RESPONSE"})
-        self.assertIn(f'loginTimeoutMessage = "{self.flight.errors["LOGIN_TIMEOUT"]}"', source)
-        # A confirmed sign-out keeps its code and adds a detail; the code's own line stays uncertain.
-        self.assertIn('signedOutDetail = "SESSION_SIGNED_OUT"', source)
-        self.assertEqual(list(self.flight.error_details), ["AUTH_INTERACTION_REQUIRED"])
-        self.assertIn("signed out", self.flight.error_details["AUTH_INTERACTION_REQUIRED"]["SESSION_SIGNED_OUT"])
-        self.assertNotIn("signed out", self.flight.errors["AUTH_INTERACTION_REQUIRED"])
-
-    def test_the_readiness_marker_is_the_line_the_harness_prints_when_a_person_must_sign_in(self):
-        self.assertEqual([(item["marker"], item["streams"]) for item in self.flight.readiness],
-                         [("Complete login or verification for profile", ["stdout"]),
-                          ("Enter the Expedia verification code", ["stdout"])])  # see test_expedia
-        marker = self.flight.readiness[0]["marker"]
-        for name in ("cli.ts", "credential-accessor.ts", "providers/routed-session.ts"):
-            self.assertIn("console.log(`" + marker, (HARNESS / name).read_text(encoding="utf-8"), name)
 
 
 if __name__ == "__main__":

@@ -332,21 +332,19 @@ decision. Refreshing a revision or checksum alone does not authorize a native
 change. Edits to this README and tests, and compatible worker changes, need
 neither a protocol change nor an accessor reinstall.
 
-`packages/credential-worker/test/accessor-contract.test.ts` runs in the root
-test suite on every platform, without Swift, Keychain or installed state. It
-fails when a protected file is added, removed, renamed or changed without a
-matching manifest, or when one of the protocol declarations differs from the
-manifest: the native constant, accessor plist, installer constant, client pin,
-worker plist minimum/maximum and the build manifest's worker range. Whether a manifest change carries a new reviewed revision and
-justification is checked by independent review, not by the test.
+No automated test compares the protected files with this manifest. When a
+protected file changes, check its digest, the protocol declarations (native
+constant, accessor plist, installer constant, client pin, worker plist
+minimum/maximum and the build manifest's worker range) and the manifest revision
+by independent review.
 
 Protected files are `A/Sources/**/*.swift`, both plist templates,
 `A/scripts/build-install.sh`, and the signing identity tools
 `A/create-identity.mjs` and `A/ImportSigningIdentity.swift`. A regenerated
 signing identity changes the designated requirement, so it re-triggers
 authorization without touching `A/Sources`. `scripts/setup.mjs` is not frozen.
-It only calls these tools and the routine `--install`, and the test checks
-that it never passes `--upgrade-accessor`. Tests, acceptance and native-test
+It only calls these tools and the routine `--install`, and must never pass
+`--upgrade-accessor`. Tests, acceptance and native-test
 scripts, and the worker are outside the freeze.
 
 <!-- accessor-source-freeze:begin -->
@@ -482,8 +480,8 @@ any worker starts.
 ## Verification
 
 - `A/scripts/run-native-tests.sh` compiles the unchanged sources into scratch
-  binaries and runs the pure and ad-hoc-signed bundle tests. It does not access
-  the Keychain, show UI or open browsers.
+  binaries and runs the pure parser and decision checks. It does not access the
+  Keychain, show UI or open browsers.
 - `A/scripts/keychain-acceptance.sh`, run by `npm run setup:credentials`, is the
   real-Keychain acceptance check. A packaged acceptance helper and disposable
   `personal-assistant.acceptance.TOKEN` records show that the same native

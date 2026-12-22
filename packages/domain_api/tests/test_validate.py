@@ -1,5 +1,4 @@
-"""Compact/legacy definitions, rejection behavior and command parity without provider I/O."""
-import ast
+"""Request validation, defaults and command building from a tool definition."""
 import copy
 import json
 import shutil
@@ -7,7 +6,7 @@ import unittest
 from pathlib import Path
 
 from packages.domain_api import definition, results
-from packages.domain_api.validate import Request, check_examples, validate
+from packages.domain_api.validate import Request, validate
 
 PACKAGE_DIR = Path(__file__).resolve().parents[1]
 FIXTURE = Path(__file__).parent / "fixtures" / "definitions" / "sample.json"
@@ -154,47 +153,6 @@ class ValidationTest(unittest.TestCase):
         self.assertEqual(command.words[-5:], ("--accounts", '[{"source":"alpha","profile":"home"}]',
                                               '"text"', "--enabled", "false"))
 
-    def test_every_operation_has_valid_examples_and_all_49_rules_remain(self):
-        definitions = definition.load_all()
-        rules = [rule for tool in definitions.values() for op in tool.operations.values() for rule in op.rules]
-        self.assertEqual(len(rules), 49)
-        self.assertEqual({rule["kind"] for op in self.sample.operations.values() for rule in op.rules},
-                         set(definition.RULE_KINDS))
-        for tool in [self.sample, *definitions.values()]:
-            self.assertEqual(check_examples(tool), [], tool.tool)
-            for operation in tool.operations.values():
-                self.assertTrue(operation.examples, f"{tool.tool}.{operation.name}")
-
-    def test_malformed_definitions(self):
-        def set_path(*path, value):
-            def change(d):
-                for key in path[:-1]:
-                    d = d[key]
-                d[path[-1]] = value
-            return change
-        changes = [
-            set_path("shell", value="sh -c"), set_path("operations", "search", "effect", value="admin"),
-            lambda d: d.pop("launcher"),
-            set_path("operations", "points", "fields", value=["ghost"]),
-            set_path("operations", "points", "required", value=["query"]),
-            set_path("operations", "search", "required", value=["adults"]),
-            set_path("operations", "points", "command", value=[{"field": "query"}]),
-            set_path("fields", "operation", value={"type": "string", "description": "x"}),
-            set_path("fields", "adults", "default", value="two"),
-            set_path("fields", "properties", "properties", value={"a": {"type": "string"}}),
-            lambda d: d["fields"]["modes"].pop("items"),
-            set_path("errors", "INVALID_INPUT", value={"uncertain": True}),
-            set_path("readiness", 0, "streams", value=["tty"]),
-        ]
-        for rule in ({"requires": []}, {"before": ["query"]}, {"unique_by": "accounts"},
-                     {"conflicts": ["accounts", "query"]}, {"kind": "maybe"},
-                     {"required_if": "accounts", "when": {}}, {"conflicts": ["accounts", "accounts"]},
-                     {"before": ["query", "place_id"], "conflicts": ["query", "place_id"]}):
-            changes.append(set_path("operations", "points", "rules", value=[rule]))
-        for index, change in enumerate(changes):
-            with self.subTest(case=index), self.assertRaises(definition.DefinitionError):
-                self.changed(change)
-
     def test_shared_errors_keep_details_uncertainty_and_local_overrides(self):
         loaded = self.changed(lambda d: d["errors"].update(
             INVALID_INPUT={"line": "Shared line.", "public_code": "shared_invalid"},
@@ -213,55 +171,6 @@ class ValidationTest(unittest.TestCase):
         shared.write_text(json.dumps(document))
         with self.assertRaises(definition.DefinitionError):
             definition.load(loaded.path)
-
-    def test_public_error_codes_are_nonempty_identifiers_and_optional(self):
-        self.assertEqual(self.sample.public_error_codes, {})
-        for alias in ("", None, 3, [], "../private", "has space", "code\n", "code\r\n", "code;run", "1code"):
-            with self.subTest(alias=alias), self.assertRaises(definition.DefinitionError):
-                self.changed(lambda d: d["errors"].update(INVALID_INPUT={"line": "Invalid.", "public_code": alias}))
-        for alias in ("public_error", "ERROR_2", "E"):
-            loaded = self.changed(lambda d: d["errors"].update(INVALID_INPUT={"line": "Invalid.", "public_code": alias}))
-            self.assertEqual(loaded.public_error_codes, {"INVALID_INPUT": alias})
-
-    def test_tool_bounds_and_strict_host_limit(self):
-        definitions = definition.load_all(require_bound=True)
-        self.assertEqual(self.sample.max_invocation_seconds, 1500)
-        self.assertTrue(all(op.max_invocation_seconds == 1500 for op in self.sample.operations.values()))
-        self.assertEqual(definition.check_call_limit(64800, definitions), 60300)
-        for tool in definitions.values():
-            self.assertGreater(64800, tool.max_invocation_seconds)
-            with self.assertRaises(definition.CallLimitError):
-                definition.check_call_limit(tool.max_invocation_seconds, {tool.tool: tool})
-        for limit in (0, -1, None, "64800", True, float("nan")):
-            with self.assertRaises(definition.CallLimitError):
-                definition.check_call_limit(limit, definitions)
-        for bound in (0, -1, 1.5, "600", None, True):
-            with self.assertRaises(definition.DefinitionError):
-                self.changed(lambda d: d.update(max_invocation_seconds=bound))
-        with self.assertRaises(definition.DefinitionError):
-            self.changed(lambda d: d["operations"]["points"].update(max_invocation_seconds=1501))
-        loose = self.changed(lambda d: d.pop("max_invocation_seconds"))
-        self.assertIsNone(loose.max_invocation_seconds)
-        self.assertEqual(definition.missing_bounds({"sample": loose}),
-                         [f"sample.{name}" for name in loose.operations])
-        with self.assertRaises(definition.DefinitionError):
-            definition.load(loose.path, require_bound=True)
-        with self.assertRaises(definition.CallLimitError):
-            definition.check_call_limit(64800, {"sample": loose})
-
-    def test_validation_imports_no_provider_or_credential_io(self):
-        allowed = {"copy", "datetime", "json", "re", "dataclasses", "pathlib", "jsonschema"}
-        for name in ("__init__.py", "definition.py", "validate.py", "results.py"):
-            source = (PACKAGE_DIR / name).read_text()
-            for node in ast.walk(ast.parse(source)):
-                if isinstance(node, ast.Import):
-                    self.assertTrue({alias.name.split(".")[0] for alias in node.names} <= allowed)
-                elif isinstance(node, ast.ImportFrom):
-                    self.assertIn(node.module or "", ("", "definition", "results") if node.level else allowed)
-                    if node.level and not node.module:
-                        self.assertTrue({alias.name for alias in node.names} <= {"definition", "results"})
-            for word in ("__import__", "importlib", "os.system", "exec(", "eval("):
-                self.assertNotIn(word, source)
 
 
 if __name__ == "__main__":

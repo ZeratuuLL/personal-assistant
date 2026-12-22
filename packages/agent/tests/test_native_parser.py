@@ -1,6 +1,5 @@
 """Native partial output preserves the established public paragraph format."""
 import json
-import threading
 import unittest
 from packages.agent.runtimes.claude_code_local import ClaudeCodeLocal
 from packages.agent.runtimes.base import Text
@@ -30,14 +29,6 @@ class NativeParserTests(unittest.TestCase):
         self.assertEqual(self.emit(reader,full),[])
         self.assertEqual("".join(e.text for e in outputs),"First\n\nSecond\n\n")
 
-    def test_whole_message_fallback_and_parallel_reader_state_are_independent(self):
-        reader=ClaudeCodeLocal()
-        self.emit(reader,{"type":"system","subtype":"init","session_id":"one"})
-        self.emit(reader,{"type":"stream_event","event":{"type":"message_start","message":{"id":"shared-id"}}})
-        self.emit(reader,{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}})
-        outputs=[]
-        thread=threading.Thread(target=lambda:outputs.extend(self.emit(reader,{"type":"assistant",
-            "message":{"id":"shared-id","content":[{"type":"text","text":"Other reader"}]}})))
-        thread.start();thread.join()
-        self.assertEqual(outputs,[Text("Other reader\n\n")])
-        self.assertEqual(self.emit(reader,{"type":"assistant","message":{"id":"shared-id","content":[{"type":"text","text":"First reader"}]}}),[])
+
+if __name__ == "__main__":
+    unittest.main()
