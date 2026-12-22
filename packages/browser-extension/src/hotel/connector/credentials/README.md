@@ -65,10 +65,9 @@ does not garbage-collect or reinterpret them. N4 then performs fresh proof and
 retains its human-confirmation and final-proof policies.
 
 Synthetic gates are in `hotel-sealed-channel`, `hotel-credential-transport`,
-`hotel-native-abi`, `hotel-credential-submission`, and `connector-sealed-recovery`
-tests. The native fixture compiles unchanged accessor Core and uses ad-hoc signed
-temporary bundles with synthetic stdin data. It does not read Keychain, validate
-a production signing identity, install anything or establish live hotel acceptance.
+`hotel-credential-submission`, and `connector-sealed-recovery` tests. They do not
+read Keychain, validate a production signing identity, install anything or
+establish live hotel acceptance.
 
 ## Installation-only pairing ingress (Ruling 5 Q1/Q11)
 

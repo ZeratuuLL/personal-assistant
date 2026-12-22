@@ -23,7 +23,7 @@ async function bundledPairingWorker(home: string, children: ReturnType<typeof sp
     const entry = path.join(home, 'entry.mjs');
     const browserAccess = path.join(home, 'playwright-access.log'), playwright = path.join(home, 'playwright-substitute.mjs');
     // Any browser-object access must fail this test even if the worker catches the
-    // exception. The macOS hotel-native-abi.test.ts keeps the bundle's real Playwright import.
+    // exception.
     fs.writeFileSync(playwright, `import {appendFileSync} from 'node:fs';
 function unexpectedBrowserAccess() {
     appendFileSync(${JSON.stringify(browserAccess)}, 'access\\n');

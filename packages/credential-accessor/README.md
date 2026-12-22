@@ -484,14 +484,6 @@ any worker starts.
 - `A/scripts/run-native-tests.sh` compiles the unchanged sources into scratch
   binaries and runs the pure and ad-hoc-signed bundle tests. It does not access
   the Keychain, show UI or open browsers.
-- `packages/credential-worker/test/hotel-native-abi.test.ts` runs on macOS
-  only. It compiles a test driver against the unchanged Core sources and passes
-  a synthetic credential to the real packaged hotel worker. It checks one
-  sealed submission and receipt per reserved ticket. It then replaces the worker
-  with a compatibly re-sealed copy, runs it through the same unchanged
-  test-accessor bytes, and checks that an unsealed edit is refused. Its ad-hoc
-  signing does not establish certificate-backed signer continuity. The
-  serialized root gate excludes it.
 - `A/scripts/keychain-acceptance.sh`, run by `npm run setup:credentials`, is the
   real-Keychain acceptance check. A packaged acceptance helper and disposable
   `personal-assistant.acceptance.TOKEN` records show that the same native

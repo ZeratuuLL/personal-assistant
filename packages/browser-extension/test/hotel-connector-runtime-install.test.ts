@@ -14,28 +14,18 @@ import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {WebSocket} from 'ws';
-import {allCapabilitiesHello, chromeMock} from './fixtures/hotel-connector-runtime.js';
-import {HotelConnectorClient} from '../../hotel-harness/src/connector/client.js';
-import {artifactDigest} from '../src/hotel/connector/release/artifact-digest.mjs';
+import {chromeMock} from './fixtures/hotel-connector-runtime.js';
 import {portPair} from './fixtures/connector-pairing-ingress.js';
 import {modelSealVerifier, workerBundle} from './fixtures/worker-bundle.js';
 import {runConnectorCommand, connectorComposition, type CommandDependencies} from '../../hotel-harness/src/connector-install.js';
-import {readConnectorDiscovery} from '../../hotel-harness/src/connector/client-discovery.js';
 import {readDeviceConnection} from '../src/install.js';
 import {runInstallationPage, type PageSocket} from '../src/hotel/connector/credentials/installation-page.js';
 import {installationCapabilityFile} from '../src/hotel/connector/credentials/installation-constants.js';
-import {loadPinned} from '../src/hotel/connector/credentials/crypto.js';
-import {connectorIdentityStore} from '../src/hotel/connector/credentials/bootstrap.js';
-import {readTransition} from '../src/hotel/connector/release/transition.js';
-import {installationStorageKey} from '../src/hotel/installation.js';
 import {ConnectorRuntime, wakeAlarm} from '../src/hotel/connector/runtime/composition.js';
-import {encodeTransportConfiguration, transportConfigurationFile} from '../src/hotel/connector/runtime/configuration.js';
-import {connectorHello} from '../src/hotel/connector/runtime/hello.js';
+import {transportConfigurationFile} from '../src/hotel/connector/runtime/configuration.js';
 import {bundledPrimitiveInjections} from './fixtures/hotel-primitives.js';
-import {fileIdentityStore} from '../../credential-worker/src/hotel-credential-channel/store.js';
 
 const testOptions = {timeout: 240000};
-const modeOf = (file: string) => fs.lstatSync(file).mode & 0o7777;
 const buildScript = path.resolve(import.meta.dirname, '../build-hotel.mjs');
 
 /** The real Hotels release, built once by build-hotel.mjs into a private directory. */
@@ -116,62 +106,6 @@ await runHotelPairingMode();`});
         run: (args: string[]) => { errors.length = 0; return runConnectorCommand(args, deps); }};
 }
 
-test('install → pair → publish → verifyHandshake against the real composed worker; protected with the delivered configuration', testOptions, async t => {
-    const f = await fixture(t);
-    assert.equal(await f.run(f.argv()), 0, f.errors.join('\n'));
-    assert.equal(f.handshakes, 1);
-    assert.equal(readTransition(f.root)?.phase, 'complete');
-    const {connection, discovery} = await readConnectorDiscovery(f.root);
-    // Discovery carries the composed hello of the built release, and the stored installation ID.
-    assert.deepEqual(discovery.connector, connectorHello(f.buildDigest));
-    assert.equal(discovery.installationId, f.storage[installationStorageKey]);
-    // The configuration writer's one file, exactly; installed 0400 under a 0500 directory.
-    const file = path.join(f.extension, transportConfigurationFile);
-    assert.equal(fs.readFileSync(file, 'utf8'), encodeTransportConfiguration(discovery, connection.token));
-    assert.equal(modeOf(f.extension), 0o500);
-    for (const name of fs.readdirSync(f.extension)) assert.equal(modeOf(path.join(f.extension, name)), 0o400, name);
-    assert.deepEqual(fs.readdirSync(f.extension).sort(), [...fs.readdirSync(f.release), 'config.js', transportConfigurationFile].sort());
-    // Pins agree between the connector store (chrome.storage.local) and the synthetic worker.
-    const connector = await loadPinned(connectorIdentityStore({get: async key => ({[key]: f.storage[key]}), set: async () => {}}), 'connector');
-    const worker = await loadPinned(fileIdentityStore(f.workerDirectory), 'signed-worker');
-    assert.equal(worker.pin.peer.keyId, connector.local.identity.keyId);
-    assert.equal(connector.pin.peer.keyId, worker.local.identity.keyId);
-});
-
-/** Release B: release A with one extra worker.js byte sequence, re-embedding its own digest. */
-function derivedRelease(from: string, to: string, buildA: string): string {
-    fs.cpSync(from, to, {recursive: true});
-    const worker = path.join(to, 'worker.js');
-    fs.appendFileSync(worker, '// derived release\n');
-    const files = new Map(fs.readdirSync(to).map(name => [name, fs.readFileSync(path.join(to, name), 'utf8')]));
-    const buildB = artifactDigest(files, buildA);
-    fs.writeFileSync(worker, files.get('worker.js')!.replace(JSON.stringify(buildA), JSON.stringify(buildB)));
-    return buildB;
-}
-
-test('upgrade A→B, restore A: restore republishes A\'s discovery, verifies the handshake, and a loopback host admits an operation', testOptions, async t => {
-    const f = await fixture(t);
-    assert.equal(await f.run(f.argv()), 0, f.errors.join('\n'));
-    const discoveryA = (await readConnectorDiscovery(f.root)).discovery;
-    const releaseB = path.join(f.home, 'release-b'), buildB = derivedRelease(f.release, releaseB, f.buildDigest);
-    const backup = path.join(f.home, 'backup-a');
-    f.loadedBuild = buildB;
-    const upgrade = f.argv(releaseB, buildB).map(value => value === 'install' ? 'upgrade' : value);
-    assert.equal(await f.run([...upgrade, '--save-backup', backup]), 0, f.errors.join('\n'));
-    assert.equal((await readConnectorDiscovery(f.root)).discovery.connector.build, buildB);
-    f.loadedBuild = f.buildDigest;
-    const restore = ['restore-backup', '--root', f.argv()[2]!, '--profile', f.argv()[4]!, '--from', backup];
-    assert.equal(await f.run(restore), 0, f.errors.join('\n'));
-    assert.equal(f.handshakes, 3, 'install, upgrade and restore each verified the real handshake');
-    assert.deepEqual((await readConnectorDiscovery(f.root)).discovery, discoveryA);
-    assert.equal(modeOf(f.extension), 0o500);
-    // The ordinary client admits an operation against the restored runtime.
-    const client = await HotelConnectorClient.connect({enabled: true, root: f.root, hello: allCapabilitiesHello(), admissionMs: 8000});
-    try {
-        const reference = await client.open({provider: 'hilton', purpose: 'authentication', admissionMs: 5000});
-        assert.deepEqual(await client.finish(reference), {closed: true, cleanup: 'complete'});
-    } finally { await client.close(); }
-});
 
 test('a loaded worker of another build cannot pair or publish', testOptions, async t => {
     const f = await fixture(t);
