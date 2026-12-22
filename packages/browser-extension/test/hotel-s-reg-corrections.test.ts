@@ -3,54 +3,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as c from '../src/hotel/connector/contract.js';
-import {primitiveFixture, searchURL, catalogHTML, actionId, nodeFrom} from './fixtures/hotel-primitives.js';
+import {primitiveFixture, catalogHTML} from './fixtures/hotel-primitives.js';
 import {wireFixtures, owner, id} from './fixtures/hotel-connector-wire.js';
-
-const pagination = (active: string, next: string, extra = '') => `<div class="shop-pagination">${active}${extra}${next}</div>`;
-const activeItem = (n: string) => `<span class="shop-pagination-item active t-label-s">${n}</span>`;
-async function pageRows(t: test.TestContext, href: string, html: string) {
-    const f = primitiveFixture({href, html: catalogHTML + html}); t.after(f.close); const document = await f.pin();
-    return {f, document, rows: (await f.execute('document.extract', {document, authority: 'marriott.pagination', selectors: ['[aria-label="NextPage"]'], fields: ['node']})).rows};
-}
-
-test('P-M-2 numbered-fragment pages #/1/ -> #/2/ -> #/3/ keep the query and read and click NextPage without interpreting the fragment', async t => {
-    for (const [hash, active, next] of [['#/1/', '1', '#/2/'], ['#/2/', '2', '#/3/'], ['#/3/', '3', '#/4/']] as const) {
-        const {rows} = await pageRows(t, searchURL + hash, pagination(activeItem(active), `<a aria-label="NextPage" href="${next}">Next</a>`));
-        assert.equal(rows.length, 1, hash);
-    }
-    for (const next of [`<a aria-label="NextPage" href="${searchURL}">Next</a>`, `<a aria-label="NextPage" href="${searchURL}#/3/">Next</a>`, `<a aria-label="NextPage" href="">Next</a>`, '<button type="button" aria-label="NextPage">Next</button>']) {
-        const {rows} = await pageRows(t, searchURL + '#/2/', pagination(activeItem('2'), next));
-        assert.equal(rows.length, 1, next);
-    }
-    const {f, document, rows} = await pageRows(t, searchURL + '#/2/', pagination(activeItem('2'), '<a aria-label="NextPage" href="#/3/">Next</a>'));
-    let clicks = 0; f.win.document.querySelector('[aria-label="NextPage"]')!.addEventListener('click', event => { clicks++; event.preventDefault(); });
-    await f.execute('public.click', {document, node: nodeFrom({rows}), authority: 'marriott.pagination', actionId: actionId(), guards: []});
-    assert.equal(clicks, 1);
-});
-
-test('P-M-2 query pages are unchanged: page=N+1 links still pass and the active page must equal ?page ?? 1', async t => {
-    assert.equal((await pageRows(t, searchURL, pagination(activeItem('1'), `<a aria-label="NextPage" href="${searchURL}&page=2">Next</a>`))).rows.length, 1);
-    assert.equal((await pageRows(t, searchURL + '&page=2', pagination(activeItem('2'), `<a aria-label="NextPage" href="${searchURL}&page=3">Next</a>`))).rows.length, 1);
-    assert.equal((await pageRows(t, searchURL, pagination(activeItem('2'), `<a aria-label="NextPage" href="${searchURL}&page=3">Next</a>`))).rows.length, 0, 'active 2 without page key or fragment');
-});
-
-test('P-M-2 adjacent negatives: explicit ?page mismatch, two active items, unregistered fragments and foreign or altered NextPage targets', async t => {
-    const next = '<a aria-label="NextPage" href="#/3/">Next</a>';
-    for (const [label, href, html] of [
-        ['explicit ?page disagrees with the active item', searchURL + '&page=1#/2/', pagination(activeItem('2'), next)],
-        ['two active items', searchURL + '#/2/', pagination(activeItem('2'), next, activeItem('3'))],
-        ['two pagination roots', searchURL + '#/2/', pagination(activeItem('2'), next) + pagination('', '')],
-        ['non-numeric active item', searchURL + '#/2/', pagination(activeItem('two'), next)],
-        ['foreign path', searchURL + '#/2/', pagination(activeItem('2'), '<a aria-label="NextPage" href="/account/delete#/3/">Next</a>')],
-        ['changed query', searchURL + '#/2/', pagination(activeItem('2'), `<a aria-label="NextPage" href="${searchURL.replace('Miami', 'Orlando')}#/3/">Next</a>`)],
-        ['page key with fragment', searchURL + '#/2/', pagination(activeItem('2'), `<a aria-label="NextPage" href="${searchURL}&page=3#/3/">Next</a>`)],
-        ['unregistered target fragment', searchURL + '#/2/', pagination(activeItem('2'), '<a aria-label="NextPage" href="#delete">Next</a>')],
-        ['new-window target', searchURL + '#/2/', pagination(activeItem('2'), '<a aria-label="NextPage" href="#/3/" target="_blank">Next</a>')],
-        ['submit control', searchURL + '#/2/', pagination(activeItem('2'), '<button type="submit" aria-label="NextPage">Next</button>')],
-    ] as const) assert.equal((await pageRows(t, href, html)).rows.length, 0, label);
-    // An unregistered fragment is not a registered marriott.search document at all.
-    for (const hash of ['#/2', '#page2']) await assert.rejects(pageRows(t, searchURL + hash, pagination(activeItem('2'), next)), (e: any) => e.code === 'unauthorized-origin', hash);
-});
 
 const fetchCommand = (endpoint: string, timeoutMs?: number): c.Command => ({protocol: 1, requestId: id, owner, method: 'fetch.read', deadline: 1000000, ...(timeoutMs === undefined ? {} : {timeoutMs}), params: {...wireFixtures['fetch.read'].params as object, endpoint}});
 

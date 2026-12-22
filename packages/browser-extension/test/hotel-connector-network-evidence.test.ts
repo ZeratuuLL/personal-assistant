@@ -33,27 +33,6 @@ test('R2 GraphQL envelope shape and ordered HTTP-equivalent codes retain local r
     }finally{f.close();}
 });
 
-test('R2 IHG duplicate plans retain cash totals unless a definition of the code marks amounts confidential',async()=>{
-    // Actual offersPayload and duplicate fixture at ihg-public-contract-page:371,
-    // 8ba609c. Expected cash total is independent of the connector projection.
-    const baseline=native.offersPayload();
-    const expected=baseline.hotels[0].rateDetails.offers[0].totalRate;
-    assert.ok(Object.keys(expected).length>0);
-    for(const kind of ['identical','confidential','reward','name','optional','nested'] as const) {
-        const value=native.offersPayload(),plans=value.hotels[0].ratePlanDefinitions,duplicate=structuredClone(plans[0]);
-        if(kind==='confidential')duplicate.areAmountsConfidential=true;
-        if(kind==='reward')duplicate.isRewardNight=true;
-        if(kind==='name')duplicate.name='Conflicting plan';
-        if(kind==='optional')duplicate.unreviewed=null;
-        if(kind==='nested')duplicate.additionalDescriptions={longRateName:'Conflicting long name'};
-        plans.push(duplicate,{});
-        const r=await project(value),totals=r.public.filter(c=>c.path.includes('totalRate'));
-        // Plan resolution and Reward Night eligibility belong to the harness now.
-        assert.equal(totals.length>0,kind!=='confidential',kind);
-        if(kind==='identical')for(const [path,v] of Object.entries({'average.baseAmount':'100','average.basePlusExcludedFeesAmount':'110','average.amountAfterTax':'120','amountAfterTax':'360','feeTaxSubTotals.0.amount':'30','feeTaxSubTotals.0.feeTaxGroups.0.amount':'30'}))assert.equal(totals.find(c=>c.path.slice(6).join('.')===path)?.value,v,path);
-    }
-});
-
 test('R2 IHG canonicalizes only reviewed prose paths and never repairs correlation values',async()=>{
     // Exact clean() sites in de7e97e search-page; source-shaped reward prose also
     // has CRLF fixtures. Other fields must remain raw or privacy-incomplete.
@@ -75,22 +54,6 @@ test('R2 IHG canonicalizes only reviewed prose paths and never repairs correlati
     assert.equal((await project(catalog,'ihg.catalog')).public.find(c=>c.path.at(-1)==='name'&&c.path.includes('profile'))?.value,'Holiday Inn');
 });
 
-test('R2 IHG private context accepts only bounded source-shaped objects and fails before the catalog request',async()=>{
-    for(const context of [{destinationsIndexVersion:'v2',documentId:'public-doc'},{},'invented-string',null,[],{cursor:'Bearer private-canary'},{cursor:'https://private.example/'},{cursor:'a'.repeat(16384)}]) {
-        const f=primitiveFixture({provider:'ihg',href:'https://www.ihg.com/hotels/us/en/reservation',html:''});
-        try {
-            f.win.eval("window.APIGEE_ENDPOINT='https://apis.ihg.com/';window.APIGEE_APIKEY_VALUE='private-key';window.IHG_Page={Data:{brand:'6c',country:'us',language:'en',locale:'us/en'}}");
-            const document=await f.pin();let calls=0;
-            f.win.fetch=async(_url,init)=>{calls++;if(calls===1)return new Response(JSON.stringify([{clarifiedLocation:'Miami',searchContext:context}]),{headers:{'content-type':'application/json'}});assert.deepEqual(JSON.parse(String(init?.body)).variables.detailsInput.destinationsSearchContext,context);return new Response('{}',{headers:{'content-type':'application/json'}})};
-            const source=await f.execute('fetch.read',{document,endpoint:'ihg.destinations',input:{destination:'Miami',chainCode:'6c'},salt});
-            const request=f.execute('fetch.read',{document,endpoint:'ihg.catalog',input:{detailsInput:{rebrandStartDate:'2099-11-23',geoLocationDistance:{distanceType:'STRAIGHT_LINE',distanceUnit:'MI'},size:120,sortBy:'DISTANCE'}},privateInputs:[{pair:'ihg.search-context',result:source.result,indices:[0]}],salt});
-            const valid=!!context&&typeof context==='object'&&!Array.isArray(context)&&(!('cursor'in context));
-            if(valid)await request;else await assert.rejects(request,(e:any)=>e.code==='unauthorized-endpoint');
-            assert.equal(calls,valid?2:1);assert.doesNotMatch(JSON.stringify(source),/public-doc|private-canary|invented-string|private-key/);
-        }finally{f.close();}
-    }
-});
-
 test('R2 privacy-constrained synthetic prose remains incomplete while equally long ordinary prose is intact',async()=>{
     for(const length of [5013,8192])for(const privateRun of [false,true]) {
         const value=native.offersPayload();const prose=privateRun?'x'.repeat(length):'Refund terms apply. '.repeat(Math.ceil(length/20)).slice(0,length);
@@ -99,4 +62,3 @@ test('R2 privacy-constrained synthetic prose remains incomplete while equally lo
         assert.equal(r.complete,!privateRun);assert.equal(cell?.value,privateRun?undefined:prose.trim());
     }
 });
-

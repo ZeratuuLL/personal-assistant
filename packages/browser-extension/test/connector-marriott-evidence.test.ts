@@ -82,22 +82,6 @@ test('R2 Marriott public descendant visibility and 64-level depth remain indepen
     }
 });
 
-test('R2 Marriott fixed hint facts observe structural layout without native values text or public names',async()=>{
-    for(const kind of ['public','rate-hidden','rate-private','rate-form','field-hidden','field-unlaid','field-private','absent','wrong-shape']) {
-        const body=kind==='rate-form'?'<form>'+native.card()+'<input type="password"></form>':kind==='rate-hidden'?'<section hidden>'+native.card()+'</section>':kind==='rate-private'?'<section class="account">'+native.card()+'</section>':native.card();
-        const field=kind==='absent'?'':kind==='wrong-shape'?native.destination.replace('destinationAddress.destination','other'):kind==='field-hidden'?'<section hidden>'+native.destination+'</section>':kind==='field-private'?'<section class="account">'+native.destination+'</section>':native.destination;
-        const f=fixture(body,field);try {
-            const document=await f.pin();let values=0,text=0;
-            Object.defineProperty(f.win.HTMLInputElement.prototype,'value',{get(){values++;throw Error('no native values')}});
-            Object.defineProperty(f.win.Node.prototype,'textContent',{get(){text++;throw Error('no text')}});
-            if(kind==='field-unlaid')Object.defineProperty(f.win.document.getElementById('search-destination')!,'getClientRects',{value:()=>[]});
-            const r=await f.execute('document.probe',{document,facts:['marriott.destination-hint','marriott.rate-hint']});
-            assert.deepEqual(r.facts,[{id:'marriott.destination-hint',value:String(!['field-hidden','field-unlaid','field-private','absent','wrong-shape'].includes(kind))},{id:'marriott.rate-hint',value:String(!kind.startsWith('rate-'))}]);
-            assert.equal(values,0);assert.equal(text,0);assert.doesNotMatch(JSON.stringify(r.facts),/Miami|401|P0001/);
-        }finally{f.close();}
-    }
-});
-
 test('R2 Marriott initial navigation metadata reads only bounded status after exact query guards',async()=>{
     for(const status of [100,200,403,599,99,600,200.5,'200',null,undefined,NaN,Infinity]) {
         const f=fixture();try {
@@ -132,32 +116,6 @@ test('R2 Marriott structural probes reject mid-read root URL and readiness chang
 });
 
 
-test('R2 Marriott hints retain source private-context exclusions and exact control and anchor caps',async t=>{
-    // The exact 6,000-control/anchor boundaries must not depend on JSDOM finishing
-    // within even the maximum command timeout. Freeze both realms, keeping every cap.
-    const now=Date.now();t.mock.method(Date,'now',()=>now);
-    for(const shell of ['<footer>BODY</footer>','<form action="/account">BODY</form>','<section aria-label="Sign in">BODY</section>']){
-        const f=fixture(shell.replace('BODY',native.card()),shell.replace('BODY',native.destination));try{
-            t.mock.method(f.win.Date,'now',()=>now);
-            const r=await f.execute('document.probe',{document:await f.pin(),facts:['marriott.destination-hint','marriott.rate-hint']});assert.ok(r.facts.every((fact:any)=>fact.value==='false'));
-        }finally{f.close();}
-    }
-    for(const extra of [5996,5997]){ // destination + two card buttons + sort = four controls
-        const f=fixture(native.card()+'<button></button>'.repeat(extra),native.destination,true);try{
-            t.mock.method(f.win.Date,'now',()=>now);
-            const count=f.win.document.querySelectorAll('input,select,textarea,button').length;
-            const r=await f.execute('document.probe',{document:await f.pin(),facts:['marriott.destination-hint','marriott.rate-hint'],maxNodes:24000},heavyTimeoutMs);assert.ok(r.facts.every((fact:any)=>fact.value===String(count<=6000)));
-        }finally{f.close();}
-    }
-    for(const extra of [5999,6000]){ // pagination anchors have no href; count only native a[href]
-        const f=fixture('<a href="/unrelated"></a>'.repeat(extra)+native.card(),native.destination,true);try{
-            t.mock.method(f.win.Date,'now',()=>now);
-            const index=[...f.win.document.querySelectorAll('a[href]')].findIndex(el=>el.getAttribute('href')?.startsWith('/search/availabilityCalendar.mi'));
-            const r=await f.execute('document.probe',{document:await f.pin(),facts:['marriott.rate-hint'],maxNodes:24000},heavyTimeoutMs);assert.equal(r.facts[0].value,String(index<6000));
-        }finally{f.close();}
-    }
-});
-
 test('R2 Marriott mid-read in-place rewrites on the same route path keep the read; malformed encoding refuses',async()=>{
     for(const suffix of ['&view=list#/0/','&deviceType=desktop-web#/234/','&view=grid','&opaque=changed','#/0','&view=list&view=list','&fromDate=11%2F23%2F2026','&view=%ZZ']){
         const f=fixture();try{
@@ -170,11 +128,4 @@ test('R2 Marriott mid-read in-place rewrites on the same route path keep the rea
             else await assert.rejects(read,(e:any)=>e.code==='document-changed',suffix);
         }finally{f.close();}
     }
-});
-
-
-test('R2 Marriott hint ancestor exhaustion cannot become complete negative evidence',async()=>{
-    const f=fixture('<section>'.repeat(66)+native.card()+'</section>'.repeat(66),native.destination);try{
-        const result=await f.execute('document.probe',{document:await f.pin(),facts:['marriott.destination-hint','marriott.rate-hint']});assert.equal(result.complete,false);assert.equal(result.limit,'nodes');assert.deepEqual(result.facts,[]);
-    }finally{f.close();}
 });

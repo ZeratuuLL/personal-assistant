@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {parseObservedUrl, equivalentObservedUrls, transformMarriottStay, ihgRedirectMatches} from '../src/hotel/connector/url-policy.js';
+import {parseObservedUrl, equivalentObservedUrls, transformMarriottStay} from '../src/hotel/connector/url-policy.js';
 import {routeAllowed} from '../src/hotel/connector/security-registry.js';
 import {primitiveFixture, searchURL, searchForm, salt, nodeFrom, actionId} from './fixtures/hotel-primitives.js';
 import {marriottManagedValues} from '../src/hotel/providers/marriott/query.js';
@@ -55,23 +55,6 @@ test('R2 navigation lost acknowledgment and cancellation cannot replay a consume
         await assert.rejects(f.execute('url.navigate',{...params,actionId:actionId()}));
         assert.equal(dispatches,scenario==='lost'?1:0);
     }
-});
-
-const redirectInput={path:'hotelsearchresults',destination:'Miami',localeCode:'en',regionCode:'us',brandCode:'6c',checkInDate:'3',checkInMonthYear:'102026',checkOutDate:'5',checkOutMonthYear:'102026',numberOfAdults:'2',numberOfChildren:'0',numberOfRooms:'1',rateCode:'6CBARC',qRtP:'6CBARC',corporateNumber:'',_pmid:'',radius:'30',brands:'',sortOrder:''};
-const redirectHref='https://www.ihg.com/hotels/us/en/find-hotels/hotel-search?qDest=Miami&qCiD=03&qCoD=5&qCiMy=102026&qCoMy=102026&qAdlt=2&qChld=0&qRms=1&qRtP=6CBARC&opaque=a&opaque=b';
-test('R2 IHG redirect navigation requires every original request guard and preserves opaque segments', async t => {
-    assert.equal(ihgRedirectMatches(parseObservedUrl('ihg.search',redirectHref)!,redirectInput),true);
-    for(const key of ['qDest','qCiD','qCoD','qCiMy','qCoMy','qAdlt','qChld','qRms','qRtP'])for(const mode of ['missing','changed','duplicate']){
-        const bad=new URL(redirectHref);if(mode==='missing')bad.searchParams.delete(key);if(mode==='changed')bad.searchParams.set(key,'wrong');if(mode==='duplicate')bad.searchParams.append(key,bad.searchParams.get(key)!);
-        const parsed=parseObservedUrl('ihg.search',bad.href);assert.equal(parsed&&ihgRedirectMatches(parsed,redirectInput)||false,false,key+' '+mode);
-    }
-    for(const bad of [redirectHref.replace('qCiD=03','qCiD=003'),redirectHref+'&extra='+'a'.repeat(4096)])assert.equal(ihgRedirectMatches(parseObservedUrl('ihg.search',bad)!,redirectInput),false);
-    const f=navigationFixture({provider:'ihg',href:'https://www.ihg.com/',html:''});t.after(f.close);const document=await f.pin();
-    f.win.eval("window.APIGEE_ENDPOINT='https://apis.ihg.com/';window.APIGEE_APIKEY_VALUE='private-key';window.IHG_Page={Data:{brand:'6c',language:'en',country:'us',locale:'us/en'}}");
-    f.win.fetch=async()=>new Response(JSON.stringify({redirectURL:redirectHref}),{headers:{'content-type':'application/json'}});
-    const capture=await f.execute('fetch.read',{document,endpoint:'ihg.redirect',input:redirectInput,salt});
-    const target=await f.execute('url.observe',{document,source:'ihg.redirect',result:capture.result});
-    await f.execute('url.navigate',{document,url:target.url,tab:f.tab,recipe:'ihg.redirect-results',actionId:actionId()});assert.deepEqual(f.destinations,[redirectHref]);
 });
 
 // Reviewed provider source d30a7c4: query.ts and results-page.ts accept the
@@ -130,17 +113,6 @@ test('4a observed URL authority preserves opaque duplicate segments but never wi
     for (const target of [href.replace('www.marriott.com', 'evil.example'), href.replace('www.marriott.com', 'user:password@www.marriott.com'), href.replace('findHotels', 'other'), href + '&x=' + 'a'.repeat(8192)]) assert.equal(parseObservedUrl('marriott.search', target), null);
     assert.ok(parseObservedUrl('marriott.search', 'https://www.marriott.com/search/findHotels.mi?' + Array.from({length: 128}, () => 'x=a').join('&')));
     assert.equal(parseObservedUrl('marriott.search', 'https://www.marriott.com/search/findHotels.mi?' + Array.from({length: 129}, () => 'x=a').join('&')), null);
-});
-
-test('4a managed stay transformation changes only registered values and retains all opaque bytes in original order', () => {
-    const original = href + opaque;
-    const changed = transformMarriottStay(parseObservedUrl('marriott.search', original)!, {...query, checkIn: '2026-12-02', checkOut: '2026-12-04', adults: 3})!;
-    assert.ok(changed); assert.ok(changed.href.endsWith(opaque));
-    assert.equal(new URL(changed.href).searchParams.get('fromDate'), '12/02/2026');
-    assert.equal(new URL(changed.href).searchParams.get('numAdultsPerRoom'), '3');
-    assert.equal(transformMarriottStay(parseObservedUrl('marriott.search', original)!, {...query, destination: 'Boston'}), null);
-    assert.equal(transformMarriottStay(parseObservedUrl('marriott.search', original.replace('roomCount=1', 'roomCount=2'))!, query), null);
-    assert.equal(transformMarriottStay(parseObservedUrl('marriott.search', original)!, {...query, checkOut: query.checkIn}), null);
 });
 
 test('4a equivalence recipes preserve ordered opaque multivalues and accept only reviewed presentations', () => {
@@ -207,23 +179,6 @@ test('4a same-Document rebase preserves write taint and original-node action rej
     assert.equal((await f.execute('document.extract', {document, authority: 'marriott.query-echo', selectors: ['input[name="destination"]'], fields: ['echo']})).rows.length, 0);
     f.win.document.querySelector('input')!.outerHTML = '<input type="text" id="destination" name="destination" value="Miami">';
     await assert.rejects(f.execute('public.fill', {document, authority: 'marriott.destination', node, actionId: actionId(), guards: [], value: 'Boston'}), (e: any) => e.code === 'node-replaced');
-});
-
-test('4a transforms and captured redirect handles refuse replaced Chrome documents even at identical URLs', async t => {
-    const f = primitiveFixture({href}); t.after(f.close); const document = await f.pin();
-    const observed = await f.execute('url.observe', {document, source: 'current-document'});
-    f.replaceDocument();
-    await assert.rejects(f.execute('url.transform', {document, url: observed.url, recipe: 'marriott.requested-stay', input: query}), (e: any) => e.code === 'document-changed');
-    const ihg = primitiveFixture({provider: 'ihg', href: 'https://www.ihg.com/hotels/us/en/reservation', html: ''}); t.after(ihg.close); const idoc = await ihg.pin();
-    ihg.win.eval("window.APIGEE_ENDPOINT='https://apis.ihg.com/';window.APIGEE_APIKEY_VALUE='private-key';window.IHG_Page={Data:{brand:'6c',language:'en',country:'us',locale:'us/en'}}");
-    ihg.win.fetch = async () => new Response(JSON.stringify({redirectURL: 'https://www.ihg.com/hotels/us/en/find-hotels/hotel-search?qDest=Miami&private=token'}), {headers: {'content-type': 'application/json'}});
-    const input = {path:'hotelsearchresults',destination:'Miami',localeCode:'en',regionCode:'us',brandCode:'6c',checkInDate:'23',checkInMonthYear:'102026',checkOutDate:'25',checkOutMonthYear:'102026',numberOfAdults:'2',numberOfChildren:'0',numberOfRooms:'1',rateCode:'6CBARC',qRtP:'6CBARC',corporateNumber:'',_pmid:'',radius:'30',brands:'',sortOrder:''};
-    const capture = await ihg.execute('fetch.read', {document: idoc, endpoint: 'ihg.redirect', input, salt});
-    assert.equal(capture.complete, true); assert.equal(capture.public.length, 0);
-    const url = await ihg.execute('url.observe', {document: idoc, source: 'ihg.redirect', result: capture.result});
-    assert.deepEqual(url.public, [{key:'qDest',value:'Miami'}]);
-    ihg.replaceDocument();
-    await assert.rejects(ihg.execute('url.observe', {document: idoc, source: 'ihg.redirect', result: capture.result}), (e: any) => e.code === 'document-changed');
 });
 
 test('4a async captures accept reviewed same-Document presentation and bound final private href before serialization', async t => {

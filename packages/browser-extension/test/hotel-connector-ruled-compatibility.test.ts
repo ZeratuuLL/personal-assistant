@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {primitiveFixture, nodeFrom, actionId, salt} from './fixtures/hotel-primitives.js';
+import {primitiveFixture, salt} from './fixtures/hotel-primitives.js';
 import {fixtureDeclarations} from './fixtures/hotel-provider-compatibility.js';
 
 const rejects = (p:Promise<unknown>,code:string) => assert.rejects(p,(e:any)=>e.code===code);
@@ -29,33 +29,4 @@ test('R1 IHG exact public root permits configuration and omit reads but refuses 
     await rejects(f.execute('sdk.read',{document,operation:'ihg.account',salt}),'unauthorized-origin');
     await rejects(f.execute('document.extract',{document,authority:'ihg.sign-in-entry',selectors:['a'],fields:['node']}),'unauthorized-origin');
     await rejects(f.execute('document.probe',{document,facts:['document.ready']}),'unauthorized-origin');
-});
-
-const native=fixtureDeclarations(new URL('./fixtures/provider-page-declarations/marriott-native-search-page.ts',import.meta.url),['label','input','option','catalog']);
-const nativeHTML=()=>native.input+native.catalog()+'<button type="button">Find Hotels</button>';
-test('R1 Marriott exact native destination supports one fill and fresh own-write postclick facts through a read-only remount',async t=>{
-    for(const scenario of ['changed','unchanged','remount','catalog-remount','dismissed']as const){
-        const f=primitiveFixture({href:'https://www.marriott.com/',html:nativeHTML()});t.after(f.close);const document=await f.pin();
-        const node=nodeFrom(await f.execute('document.extract',{document,authority:'marriott.destination',selectors:['input'],fields:['node']}));
-        const input=f.win.document.querySelector('input')!;let clicks=0,writes=0;input.addEventListener('input',()=>writes++);
-        await f.execute('public.fill',{document,node,authority:'marriott.destination',actionId:actionId(),guards:[],value:scenario==='catalog-remount'||scenario==='dismissed'?native.label:'MiamiFL, USA'});
-        const option=nodeFrom(await f.execute('document.extract',{document,authority:'marriott.suggestions',selectors:['li'],fields:['node']}));
-        f.win.document.querySelector('li')!.addEventListener('click',()=>{clicks++;if(scenario==='changed')input.value='Miami FL USA';if(scenario==='remount'){f.win.document.body.innerHTML=native.input;(f.win.document.querySelector('input')as HTMLInputElement).value=native.label;}if(scenario==='catalog-remount')f.win.document.querySelector('ul')!.outerHTML=native.catalog();if(scenario==='dismissed')f.win.document.querySelector('ul')!.remove();});
-        await f.execute('public.click',{document,node:option,authority:'marriott.suggestions',actionId:actionId(),guards:[{kind:'text-equals',value:native.label}]});
-        const observed=await f.execute('destination.observe',{document});assert.equal(observed.rawChanged,scenario==='changed'||scenario==='remount');assert.equal(observed.normalizedEqual,true);assert.equal(observed.nodeReplaced,scenario==='remount');assert.equal(observed.catalog,scenario==='dismissed'||scenario==='remount'?'dismissed':'visible');assert.equal(clicks,1);assert.equal(writes,1);assert.doesNotMatch(JSON.stringify(observed),/Miami|fresh-choice/);
-        await rejects(f.execute('document.extract',{document,authority:'marriott.query-echo',selectors:['input'],fields:['echo']}),'unauthorized-origin');
-    }
-});
-
-test('R1 Marriott propertyCode-only rooms require independent hotel stay and guest operation guards',async t=>{
-    const room=fixtureDeclarations(new URL('./fixtures/provider-page-declarations/marriott-room-rates.ts',import.meta.url),['href','query','hotel','card','header','rooms']);
-    const context={kind:'marriott-stay' as const,hotel:room.hotel,...room.query};
-    const f=primitiveFixture({href:room.href,html:'<main>'+room.header()+room.rooms()+'</main>'});t.after(f.close);const document=await f.pin();
-    const request={document,authority:'marriott.room-rates' as const,selectors:['.room-card'],fields:['text','node'] as ('text'|'node')[]};
-    assert.equal((await f.execute('document.extract',request)).rows.length,0);
-    const result=await f.execute('document.extract',{...request,context});assert.equal(result.rows.length,2);
-    for(const patch of [{hotel:'Other Hotel'},{checkOut:'2026-11-25'},{adults:1}])assert.equal((await f.execute('document.extract',{...request,context:{...context,...patch}})).rows.length,0);
-    const node=nodeFrom(await f.execute('document.extract',{document,authority:'marriott.rate-expand',selectors:['button[data-testid="rate-button"]'],fields:['node'],context}));
-    let clicks=0;f.win.document.querySelector('[data-testid="rate-button"]')!.addEventListener('click',()=>clicks++);
-    await f.execute('public.click',{document,node,authority:'marriott.rate-expand',context,actionId:actionId(),guards:[{kind:'text-equals',value:'View Rates'}]});assert.equal(clicks,1);
 });

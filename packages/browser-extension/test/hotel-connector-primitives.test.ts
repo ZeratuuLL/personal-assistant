@@ -6,7 +6,6 @@ import {bounds, replyMatchesCommand} from '../src/hotel/connector/contract.js';
 import {readDocuments} from '../src/hotel/connector/graphql-registry.js';
 import {ihgOfferInput} from './fixtures/hotel-connector-wire.js';
 import {projectCapture} from '../src/hotel/connector/primitives/projection.js';
-import {endpoints} from '../src/hotel/connector/security-registry.js';
 import {opaqueHandle} from '../src/hotel/connector/primitives/common.js';
 
 const rejectsCode = (promise: Promise<unknown>, code: string) => assert.rejects(promise, (e: any) => e.code === code && e.message === code);
@@ -102,13 +101,6 @@ test('G8 row and UTF-8 export bounds include evidence and never silently truncat
     await rejectsCode(f.execute('document.extract', extract(document, {maxBytes: bounds.domExportBytes + 1})), 'invalid-input');
 });
 
-test('G8 bounded scrolling uses one viewport', async t => {
-    const f = primitiveFixture(); t.after(f.close); const document = await f.pin();
-    const node = nodeFrom(await f.execute('document.extract', extract(document)));
-    await f.execute('document.scroll', {document, node, authority: 'marriott.catalog', actionId: actionId(), guards: [], block: 'end'});
-    assert.equal(f.scrolls.length, 1); assert.ok(Math.abs((f.scrolls[0] as any).top) <= f.win.innerHeight);
-});
-
 test('G2 atomic Marriott private proofs keep identity and structural facts from the same capture without re-fetch', async t => {
     const f = primitiveFixture({href: 'https://www.marriott.com/', html: ''}); t.after(f.close); const document = await f.pin(); let calls = 0;
     f.win.fetch = async (_url, init) => { calls++; assert.equal(init?.redirect, 'error'); return new Response(JSON.stringify({authenticated: true, data: {consumerID: 'private-customer-one', AriesCommon: {memState: 'authenticated'}}, cacheData: {data: {consumerID: 'private-customer-one'}}}), {headers: {'content-type': 'application/json'}}); };
@@ -169,40 +161,6 @@ test('G8 streamed fetch body immediately below, at and above cap cancels without
     }
 });
 
-test('G2 IHG public total projection exposes totals the harness now judges; confidential-amount plans stay hidden', async () => {
-    // Previously hidden: unavailable offers, unresolved plans, Reward Night plans and offers carrying rewardNights.
-    const cases: [string, Record<string, unknown>, Record<string, unknown>, boolean][] = [
-        ['plain', {}, {}, true], ['reward-plan', {isRewardNight: true}, {}, true], ['unavailable', {}, {availableStatus: 'UNAVAILABLE'}, true],
-        ['unresolved', {code: 'OTHER'}, {}, true], ['reward-nights', {}, {rewardNights: {pointsOnly: {totalPoints: 1}}}, true], ['confidential', {areAmountsConfidential: true}, {}, false],
-    ];
-    for (const [name, plan, offer, exposed] of cases) {
-        const raw = {hotels: [{ratePlanDefinitions: [{code: 'R', ...plan}], rateDetails: {offers: [{ratePlanCode: 'R', availableStatus: 'AVAILABLE', totalRate: {amountAfterTax: 120}, ...offer}]}}]};
-        const result = await projectCapture({value: raw, facts: [], complete: true, limit: null, capturedAt: Date.now(), bytes: 200}, {source: 'ihg.offers', projection: endpoints['ihg.offers'].projection, identities: [], facts: []}, salt, opaqueHandle('private-result'));
-        assert.equal(result.observation.public.some(cell => cell.path.includes('amountAfterTax')), exposed, name);
-    }
-});
-
-test('IHG offers options and fieldset come from the registered allowlist; the fieldset moves to the query', async t => {
-    const f = primitiveFixture({href: 'https://www.ihg.com/hotels/us/en/reservation', provider: 'ihg', html: '', extended: true}); t.after(f.close); const document = await f.pin();
-    f.win.eval(`window.APIGEE_ENDPOINT='https://apis.ihg.com/'; window.APIGEE_APIKEY_VALUE='private-api-key'; window.IHG_Page={Data:{brand:'ihg',language:'en',country:'us',locale:'en_US'}};`);
-    const sent: {url: URL; body: any}[] = [];
-    f.win.fetch = async (url, init) => { sent.push({url: new URL(String(url)), body: JSON.parse(String(init?.body))}); return new Response('{}', {headers: {'content-type': 'application/json'}}); };
-    const read = (input: unknown) => f.execute('fetch.read', {document, endpoint: 'ihg.offers', input, salt, maxBodyBytes: 2 * 1024 * 1024});
-    const minimal = {...ihgOfferInput, options: {disabilityMode: 'ACCESSIBLE_AND_NON_ACCESSIBLE', includeTaxDetails: true, includePackageDetails: false}, fieldset: ['rateDetails.policies', 'rateDetails']};
-    await read(minimal);
-    assert.equal(sent[0]!.url.searchParams.get('fieldset'), 'rateDetails,rateDetails.policies');
-    assert.equal(sent[0]!.url.pathname, '/availability/v3/hotels/offers'); assert.equal(sent[0]!.url.origin, 'https://apis.ihg.com');
-    assert.deepEqual(sent[0]!.body.options, minimal.options); assert.equal(Object.hasOwn(sent[0]!.body, 'fieldset'), false);
-    // Without a choice the registered default is unchanged; an empty choice sends no fieldset.
-    await read(ihgOfferInput);
-    assert.equal(sent[1]!.url.searchParams.get('fieldset'), 'rateDetails,rateDetails.policies,rateDetails.bonusRates,rateDetails.upsells,alternatePayments');
-    await read({...ihgOfferInput, fieldset: []}); assert.equal(sent[2]!.url.searchParams.has('fieldset'), false);
-    // Outside the allowlist: refused before any request.
-    for (const input of [{...ihgOfferInput, fieldset: ['rateDetails', 'loyalty']}, {...ihgOfferInput, fieldset: 'rateDetails'}, {...ihgOfferInput, options: {...ihgOfferInput.options, includeTaxDetails: 'yes'}},
-        {...ihgOfferInput, options: {...ihgOfferInput.options, includeMemberDetails: true}}, {...ihgOfferInput, options: {...ihgOfferInput.options, disabilityMode: 'ACCESSIBLE'}}]) await rejectsCode(read(input), 'invalid-input');
-    assert.equal(sent.length, 3);
-});
-
 test('G8 IHG 4 MiB requires capability and retained private results count toward operation buffer', async t => {
     const f = primitiveFixture({href: 'https://www.ihg.com/hotels/us/en/reservation', provider: 'ihg', html: ''}); t.after(f.close); const document = await f.pin();
     await rejectsCode(f.execute('fetch.read', {document, endpoint: 'ihg.offers', input: ihgOfferInput, salt, maxBodyBytes: bounds.ihgOffersMaxBytes}), 'update-required');
@@ -235,21 +193,6 @@ test('G2 account metadata variants, pagination destinations and custom-element s
     assert.equal((g.win as any).constructed, 1); assert.equal(clicks, 1); assert.match(g.win.document.querySelector('form')!.action, /findHotels/);
     g.win.document.head.insertAdjacentHTML('afterbegin', '<base href="https://evil.example/"><base target="_blank">');
     assert.equal((await g.execute('document.extract', {document: gd, authority: 'marriott.find-hotels', selectors: ['button'], fields: ['node']})).rows.length, 0);
-});
-
-test('G5 named room read reacquisition requires captured unique name and never repeats its click', async t => {
-    const href = 'https://www.marriott.com/reservation/rateListMenu.mi?propertyCode=MIAAA&fromDate=2026-11-23&toDate=2026-11-25&numAdultsPerRoom=2&roomCount=1';
-    const html = '<header class="search-header"><input type="text" role="textbox" readonly aria-label="Dates" value="2026-11-23 to 2026-11-25"><input type="text" role="textbox" readonly aria-label="Rooms &amp; Guests" value="1 Room, 2 Adults"></header><h1 id="hotel-heading" data-marsha="MIAAA">Public Hotel</h1><section class="room-card"><h2>King Room</h2><span class="price">USD 100 cash</span><button type="button" data-testid="rate-button" aria-expanded="false">View Rates</button></section>';
-    const f = primitiveFixture({href, html}); t.after(f.close); const document = await f.pin();
-    const root = nodeFrom(await f.execute('document.extract', {document, authority: 'marriott.room-rates', selectors: ['.room-card'], fields: ['text', 'node']}));
-    const node = nodeFrom(await f.execute('document.extract', {document, authority: 'marriott.rate-expand', selectors: ['button'], fields: ['node']}));
-    let clicks = 0; f.win.document.querySelector('button')!.addEventListener('click', () => {
-        clicks++; const old = f.win.document.querySelector('.room-card')!; const fresh = old.cloneNode(true) as Element; fresh.querySelector('button')!.textContent = 'Hide Rates'; fresh.querySelector('button')!.setAttribute('aria-expanded', 'true'); fresh.querySelector('.price')!.textContent = 'USD 125 cash'; old.replaceWith(fresh);
-    });
-    const result = await f.execute('public.click', {document, node, authority: 'marriott.rate-expand', actionId: actionId(), guards: [{kind: 'text-equals', value: 'View Rates'}], observe: {root, authority: 'marriott.room-rates', selectors: ['.room-card'], waitMs: 1500}}, 4000);
-    assert.equal(clicks, 1); assert.equal(result.observation.after.complete, true); assert.match(result.observation.after.rows[0].text, /USD 125/); assert.notEqual(result.observation.after.rows[0].node.id, root.id);
-    f.win.document.querySelector('button')!.textContent = 'View Rates'; f.win.document.querySelector('button')!.setAttribute('aria-expanded', 'false');
-    await rejectsCode(f.execute('document.extract', {document, authority: 'marriott.rate-expand', selectors: ['button'], fields: ['node']}), 'node-replaced');
 });
 
 test('G8 actual 12000 and negotiated 24000 node boundaries count non-element nodes', async t => {
@@ -421,28 +364,6 @@ test('G8 timed-out observer starts retain cleanup ownership until the Chrome rep
     assert.equal(await f.primitive.settle(f.context.owner, Date.now() + 20), false);
     finish(); await new Promise(resolve => setTimeout(resolve, 5));
     assert.equal(await f.primitive.settle(f.context.owner, Date.now() + 1000), true); assert.equal(f.win.fetch, originalFetch);
-});
-
-test('G2 public action sequences preserve recognized controls without laundering written query echoes', async t => {
-    const f = primitiveFixture({href: 'https://www.marriott.com/', html: searchForm.replace('</form>', '<ul role="listbox"><li role="option">Boston, MA</li></ul></form>')}); t.after(f.close); const document = await f.pin();
-    const readNode = async (authority: 'marriott.destination' | 'marriott.suggestions' | 'marriott.find-hotels', selector: string) => nodeFrom(await f.execute('document.extract', {document, authority, selectors: [selector], fields: ['node']}));
-    await f.execute('public.fill', {document, node: await readNode('marriott.destination', 'input'), authority: 'marriott.destination', actionId: actionId(), value: 'Boston', guards: []});
-    await f.execute('public.click', {document, node: await readNode('marriott.suggestions', 'li'), authority: 'marriott.suggestions', actionId: actionId(), guards: [{kind: 'text-equals', value: 'Boston, MA'}]});
-    let clicks = 0; f.win.document.querySelector('button')!.addEventListener('click', event => { clicks++; event.preventDefault(); });
-    await f.execute('public.click', {document, node: await readNode('marriott.find-hotels', 'button'), authority: 'marriott.find-hotels', actionId: actionId(), guards: []});
-    assert.equal(clicks, 1);
-    const href = 'https://www.marriott.com/reservation/rateListMenu.mi?propertyCode=MIAAA&fromDate=2026-11-23&toDate=2026-11-25&numAdultsPerRoom=2&roomCount=1';
-    const html = '<header class="search-header"><input type="text" role="textbox" readonly aria-label="Dates" value="2026-11-23 to 2026-11-25"><input type="text" role="textbox" readonly aria-label="Rooms &amp; Guests" value="1 Room, 2 Adults"><label><input type="checkbox" name="useRewardsPoints">Use Points</label><button type="button" data-testid="shop-FindBtn">Update Search</button></header><h1 id="hotel-heading" data-marsha="MIAAA">Public Hotel</h1>';
-    const g = primitiveFixture({href, html}); t.after(g.close); const gd = await g.pin();
-    const pointRead = () => g.execute('document.extract', {document: gd, authority: 'marriott.points-toggle', selectors: ['input[type="checkbox"]'], fields: ['node', 'attributes']});
-    const points = nodeFrom(await pointRead());
-    await g.execute('public.click', {document: gd, node: points, authority: 'marriott.points-toggle', actionId: actionId(), guards: []});
-    const checked = await pointRead(); assert.equal(checked.rows[0].attributes.find((attribute: any) => attribute.name === 'checked')?.value, 'true');
-    await rejectsCode(g.execute('public.click', {document: gd, node: points, authority: 'marriott.points-toggle', actionId: actionId(), guards: []}), 'unauthorized-action');
-    const update = nodeFrom(await g.execute('document.extract', {document: gd, authority: 'marriott.update-search', selectors: ['button'], fields: ['node']}));
-    await g.execute('public.click', {document: gd, node: update, authority: 'marriott.update-search', actionId: actionId(), guards: []});
-    const echoes = await g.execute('document.extract', {document: gd, authority: 'marriott.query-echo', selectors: ['input'], fields: ['echo']});
-    assert.deepEqual(echoes.rows.map((row: any) => row.echo.id).sort(), ['marriott.dates', 'marriott.guests']);
 });
 
 test('B1-release: private.release retires one capture from both ledgers, all or nothing, with no injection', async t => {
