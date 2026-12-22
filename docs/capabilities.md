@@ -81,6 +81,15 @@ times, send invitations, and arrange video calls when requested.
 - Google Calendar
 - Google Meet
 
+## Tasks and saved notes
+
+Save tasks and notes, find them by person, place, tag, text or due date, and
+complete, reopen or delete them. No reminders.
+
+- Stored on this device
+
+See the [todo skill](../skills/todo/SKILL.md).
+
 ## Pages and databases
 
 Search, read, create, and edit pages and databases, organize information with

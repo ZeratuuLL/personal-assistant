@@ -59,6 +59,8 @@ names/UUIDs, with separate OS secure-store generations for each connection. See
 credentials need to be copied into a new worktree. Set up each device separately;
 do not copy authenticated browser profiles between devices. Linux/Windows Slack storage
 uses XDG/LocalAppData.
+Tasks and saved notes use `todo/`: the current `todos.json`, the previous snapshot
+`todos.json.bak` and a lock. See [todo recovery](../packages/todo/README.md#storage-and-recovery).
 Device stores beneath the user's home are allowed when home itself manages
 dotfiles with Git; storage inside a nested project checkout is still rejected,
 including paths that resolve there through a symlink.
