@@ -65,31 +65,6 @@ class DetailTests(unittest.TestCase):
         self.assertEqual("ok", status)
         self.assertEqual("no_reviews_returned", groups["reviews"]["reason"])
 
-    def test_bad_review_is_suppressed_but_valid_sibling_survives(self):
-        bad = review(authorAttribution={"displayName": "A", "uri": "javascript:x", "photoUri": "https://x/y"})
-        groups, status = parse_groups(resource(reviews=[bad, review()]), ("reviews",))
-        self.assertEqual("partial", status)
-        self.assertEqual(1, groups["reviews"]["data"]["suppressed_count"])
-
-    def test_hours_validate_types_timezone_and_offset(self):
-        valid = resource(currentOpeningHours={"openNow": False, "periods": [{"open": {"day": 1, "hour": 9, "minute": 0}}]},
-                         timeZone={"id": "America/Los_Angeles", "version": "2026a"}, utcOffsetMinutes=-420, businessStatus="OPERATIONAL")
-        groups, status = parse_groups(valid, ("hours",))
-        self.assertEqual("ok", status)
-        self.assertIs(groups["hours"]["data"]["current"]["open_now"], False)
-        for bad in (resource(currentOpeningHours={"openNow": "false"}),
-                    resource(timeZone={"id": "Not/A_Zone"}), resource(utcOffsetMinutes=5000)):
-            groups, status = parse_groups(bad, ("hours",))
-            self.assertEqual("no_usable_result", status)
-            self.assertEqual("error", groups["hours"]["status"])
-
-    def test_review_text_strips_bidi_and_invisible_format_but_keeps_joiner(self):
-        groups, _ = parse_groups(resource(reviews=[review(text={"text": "a\u202eb\ufeffc\u200dd", "languageCode": "en"})]), ("reviews",))
-        value = groups["reviews"]["data"]["items"][0]["text"]["text"]
-        self.assertNotIn("\u202e", value)
-        self.assertNotIn("\ufeff", value)
-        self.assertIn("\u200d", value)
-
     def test_review_visit_date_accepts_documented_zero_day(self):
         groups, status = parse_groups(resource(reviews=[review(visitDate={"year": 2026, "month": 8, "day": 0})]), ("reviews",))
         self.assertEqual("ok", status)

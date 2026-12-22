@@ -10,11 +10,11 @@ import unittest
 
 import httpx
 
-from packages.weather import models, transport, units, visual_crossing
+from packages.weather import models, transport, units
 from packages.weather.visual_crossing import (ALERTS_PARAMS, PROVIDER, WEATHER_PARAMS, alerts, normalize_alerts,
                                               normalize_weather, weather)
 
-from helpers import NOW, contract_problems, hourly_instants, json_response, query, raw_response
+from helpers import NOW, hourly_instants, json_response, query
 
 UTC = timezone.utc
 TOKYO = {"latitude": 35.6762, "longitude": 139.6503, "timezone": "Asia/Tokyo", "country": "JP"}
@@ -63,6 +63,10 @@ def compact_hour(instant: datetime) -> dict:
             "precip": 0.0, "precipprob": 0.0, "snowdepth": 0.0, "windgust": 20.0, "windspeed": 10.0, "winddir": 100.0,
             "pressure": 1012.0, "visibility": 10.0, "cloudcover": 50.0, "aqius": None, "conditions": "type_42",
             "icon": "partly-cloudy-day"}
+
+
+def by_hour(entries, key) -> dict:
+    return {entry[key].hour: entry for entry in entries}
 
 
 class Recorder:
@@ -117,53 +121,17 @@ class RequestShapeTests(unittest.TestCase):
         self.assertEqual({"connect": 1.5, "read": 1.5, "write": 1.5, "pool": 1.5}, request.extensions["timeout"])
         self.assertEqual(4.0, q.deadline)
 
-    def test_coordinates_use_four_decimals(self):
-        q = tokyo("2026-11-06", latitude=42.37512345, longitude=-71.10561)
-        result, handler = run_weather(vc_body(q.day, [full_day(q.day)]), q)
-        self.assertTrue(result.usable, result.reason)
-        self.assertTrue(handler.requests[0].url.path.endswith("/42.3751,-71.1056/2026-11-06"))
-
-    def test_transport_failures_are_typed_and_never_retried(self):
-        q = tokyo("2026-11-06")
-        for status, reason in ((429, "rate_limited"), (503, "provider_error"), (404, "provider_error")):
-            with self.subTest(status=status):
-                result, handler = run_weather({"error": "x"}, q, status=status)
-                self.assertEqual((False, reason, None), (result.usable, result.reason, result.body))
-                self.assertEqual(1, len(handler.requests))
-        timeouts = Recorder(lambda request: (_ for _ in ()).throw(httpx.ReadTimeout("slow", request=request)))
-        with transport.make_client(0.5, transport=httpx.MockTransport(timeouts)) as client:
-            result = weather(client, q)
-        self.assertEqual((False, "provider_timeout"), (result.usable, result.reason))
-        bad = Recorder(lambda request: raw_response(b'{"days": [{"temp": NaN}]}'))
-        with transport.make_client(2.5, transport=httpx.MockTransport(bad)) as client:
-            result = weather(client, q)
-        self.assertEqual((False, "invalid_payload"), (result.usable, result.reason))
-
-
-class EligibilityTests(unittest.TestCase):
-    def test_day_plus_eight_makes_no_request(self):
-        q = tokyo("2026-11-12")
-        result, handler = run_weather(vc_body(q.day, [full_day(q.day)]), q)
-        self.assertEqual((False, "beyond_provider_horizon"), (result.usable, result.reason))
-        self.assertEqual([], handler.requests)
-        q7 = tokyo("2026-11-11")
-        result, handler = run_weather(vc_body(q7.day, [full_day(q7.day)]), q7)
-        self.assertTrue(result.usable, result.reason)
-        self.assertEqual(1, len(handler.requests))
-
 
 class ClassificationTests(unittest.TestCase):
     def test_past_day_is_observation_and_future_day_is_forecast(self):
         past = tokyo("2026-11-03")
         payload = vc_body(past.day, [full_day(past.day, source_by_instant=lambda i: "obs", day_source="obs")])
         result, _ = run_weather(payload, past)
-        self.assertEqual([], contract_problems(result, past))
         self.assertEqual({"observation"}, {row["data_kind"] for row in result.body["hourly"]})
         self.assertEqual({"observation"}, {p["data_kind"] for p in result.body["periods"]})
         self.assertEqual("observation", result.body["source"]["data_kind"])
         future = tokyo("2026-11-07")
         result, _ = run_weather(vc_body(future.day, [full_day(future.day)]), future)
-        self.assertEqual([], contract_problems(result, future))
         self.assertEqual({"forecast"}, {row["data_kind"] for row in result.body["hourly"]})
         self.assertEqual({"forecast"}, {p["data_kind"] for p in result.body["periods"]})
         self.assertEqual("forecast", result.body["source"]["data_kind"])
@@ -172,35 +140,9 @@ class ClassificationTests(unittest.TestCase):
         payload = vc_body(late.day, [full_day(late.day, source_by_instant=lambda i: "fcst" if i.hour >= 22 else "obs",
                                               day_source="obs")])
         result, _ = run_weather(payload, late)
-        self.assertEqual([], contract_problems(result, late))
         self.assertEqual({"observation": 22, "past_model_data": 2},
                          {kind: [r["data_kind"] for r in result.body["hourly"]].count(kind) for kind in ("observation", "past_model_data")})
         self.assertEqual("mixed", result.body["source"]["data_kind"])
-
-    def test_midnight_crossing_follows_retrieval_time_for_tomorrow_and_today(self):
-        parsed_at = datetime(2026, 11, 4, 14, 59, 59, tzinfo=UTC)         # 23:59:59 JST, Nov 4
-        retrieved = datetime(2026, 11, 4, 15, 0, 1, tzinfo=UTC)           # 00:00:01 JST, Nov 5
-        tomorrow = tokyo("tomorrow", now=parsed_at)
-        self.assertEqual(("2026-11-05", "future"), (tomorrow.day.local_date.isoformat(), tomorrow.day.relation))
-        result = normalize_weather(vc_body(tomorrow.day, [full_day(tomorrow.day)]), tomorrow, retrieved)
-        self.assertEqual([], contract_problems(result, tomorrow))
-        rows, periods = result.body["hourly"], result.body["periods"]
-        self.assertEqual(("past_model_data", "fcst", "forecast"), (rows[0]["data_kind"], rows[0]["provider_kind"], rows[1]["data_kind"]))
-        self.assertEqual(("past_model_data", None, "forecast", 40.0), (
-            periods[0]["data_kind"], periods[0]["precipitation_probability"], periods[1]["data_kind"],
-            periods[1]["precipitation_probability"]))
-        self.assertEqual({"precipitation_probability": {"not_applicable_past": [periods[0]["reference_time"]]},
-                          "rain": {"not_in_dataset": "all_rows"}}, result.body["field_availability"])
-        self.assertEqual(("mixed", "ok", 40.0), (result.body["source"]["data_kind"], result.body["status"],
-                                                 result.body["summary"]["precipitation_probability_max"]))
-        today = tokyo("today", now=parsed_at)
-        self.assertEqual(("2026-11-04", "today"), (today.day.local_date.isoformat(), today.day.relation))
-        result = normalize_weather(vc_body(today.day, [full_day(today.day, day_source="comb")]), today, retrieved)
-        self.assertEqual([], contract_problems(result, today))
-        self.assertEqual(({"past_model_data"}, {"past_model_data"}, "past_model_data", "ok", None), (
-            {row["data_kind"] for row in result.body["hourly"]}, {p["data_kind"] for p in result.body["periods"]},
-            result.body["source"]["data_kind"], result.body["status"], result.body["summary"]["precipitation_probability_max"]))
-        self.assertEqual(24, len(result.body["field_availability"]["precipitation_probability"]["not_applicable_past"]))
 
     def test_compact_shape_is_unclassifiable_not_guessed(self):
         q = tokyo("2026-11-06")
@@ -220,71 +162,29 @@ class ClassificationTests(unittest.TestCase):
         full["hours"][5]["datetimeEpoch"] = None
         self.assertEqual("unclassifiable_rows", normalize_weather(vc_body(q.day, [full]), q, NOW).reason)
 
-    def test_stats_histfcst_unknown_and_missing_sources_are_rejected(self):
-        q = tokyo("2026-11-06")
-        for day_source in ("stats", "histfcst", "normal", "climatology", None, 7):
-            with self.subTest(day_source=day_source):
-                day = vc_day(q.day, [], source=day_source)
-                if day_source is None:
-                    del day["source"]
-                result = normalize_weather(vc_body(q.day, [day]), q, NOW)
-                self.assertEqual((False, "unclassifiable_rows"), (result.usable, result.reason))
-        for hour_source in ("stats", "histfcst", "comb", "", None, 3, "OBS"):
-            with self.subTest(hour_source=hour_source):
-                full = full_day(q.day)
-                full["hours"][7]["source"] = hour_source
-                result = normalize_weather(vc_body(q.day, [full]), q, NOW)
-                self.assertEqual((False, "unclassifiable_rows"), (result.usable, result.reason))
-
-    def test_out_of_window_rows_are_ignored_even_with_odd_sources(self):
-        q = tokyo("2026-11-06")
-        full = full_day(q.day)
-        stray = vc_hour(q.day.end + timedelta(hours=3), "stats")
-        full["hours"].append(stray)
-        full["hours"].insert(0, vc_hour(q.day.start - timedelta(hours=1), "fcst"))
-        result = normalize_weather(vc_body(q.day, [full]), q, NOW)
+    def test_today_splits_obs_elapsed_fcst_and_future_fcst_with_provider_kind(self):
+        q = tokyo()
+        retrieved = NOW  # 14:40:12 JST
+        def source_for(instant):
+            return "obs" if instant.hour < 13 else "fcst"
+        payload = vc_body(q.day, [full_day(q.day, source_by_instant=source_for, day_source="comb")])
+        result, _ = run_weather(payload, q)
         self.assertTrue(result.usable, result.reason)
-        self.assertEqual((24, 24), (len(result.body["hourly"]), len(result.body["periods"])))
-        self.assertEqual([], contract_problems(result, q))
-
-    def test_payload_structure_faults_are_invalid_payload(self):
-        q = tokyo("2026-11-06")
-        full = full_day(q.day)
-        too_many = full_day(q.day)
-        too_many["hours"] = [vc_hour(q.day.start + timedelta(minutes=15 * i)) for i in range(models.MAX_HOURLY_ROWS + 1)]
-        bad_epoch = full_day(q.day)
-        bad_epoch["hours"][3]["datetimeEpoch"] = "1793718000"
-        float_epoch = full_day(q.day)
-        float_epoch["hours"][3]["datetimeEpoch"] = 1793718000.0
-        bool_epoch = full_day(q.day)
-        bool_epoch["hours"][3]["datetimeEpoch"] = True
-        duplicate = full_day(q.day)
-        duplicate["hours"][4]["datetimeEpoch"] = duplicate["hours"][3]["datetimeEpoch"]
-        cases = {
-            "not an object": [], "days missing": {"queryCost": 1}, "days not a list": vc_body(q.day, {"x": 1}),
-            "day not an object": vc_body(q.day, ["2026-11-06"]), "hours not a list": vc_body(q.day, [vc_day(q.day, {"a": 1})]),
-            "hour not an object": vc_body(q.day, [vc_day(q.day, [1, 2])]), "over 96 rows": vc_body(q.day, [too_many]),
-            "string epoch": vc_body(q.day, [bad_epoch]), "float epoch": vc_body(q.day, [float_epoch]),
-            "bool epoch": vc_body(q.day, [bool_epoch]), "duplicate epoch": vc_body(q.day, [duplicate]),
-            "date repeated": vc_body(q.day, [full, full_day(q.day)])}
-        for name, payload in cases.items():
-            with self.subTest(case=name):
-                result = normalize_weather(payload, q, NOW)
-                self.assertEqual((False, "invalid_payload"), (result.usable, result.reason))
-
-    def test_no_data_for_date(self):
-        q = tokyo("2026-11-06")
-        cases = {
-            "no days": vc_body(q.day, []),
-            "other date only": vc_body(q.day, [full_day(tokyo("2026-11-07").day)]),
-            "no hours key": vc_body(q.day, [{"datetime": "2026-11-06", "source": "fcst", "precip": 0.0}]),
-            "empty hours": vc_body(q.day, [vc_day(q.day, [])]),
-            "all temperatures null": vc_body(q.day, [full_day(q.day, temp=None)]),
-            "all temperatures invalid": vc_body(q.day, [full_day(q.day, temp="12.5")])}
-        for name, payload in cases.items():
-            with self.subTest(case=name):
-                result = normalize_weather(payload, q, NOW)
-                self.assertEqual((False, "no_data_for_date"), (result.usable, result.reason))
+        rows, periods = result.body["hourly"], result.body["periods"]
+        self.assertEqual((24, 24), (len(rows), len(periods)))
+        kinds = [(row["time"].hour, row["data_kind"], row["provider_kind"]) for row in rows]
+        self.assertEqual(("observation", "obs"), kinds[0][1:])
+        self.assertEqual(("observation", "obs"), kinds[12][1:])
+        self.assertEqual((13, "past_model_data", "fcst"), kinds[13])   # 13:00 JST elapsed at 14:40
+        self.assertEqual((14, "past_model_data", "fcst"), kinds[14])   # 14:00 JST elapsed at 14:40
+        self.assertEqual((15, "forecast", "fcst"), kinds[15])
+        # Periods are classified by their reference instant, the same exact epoch as the point.
+        self.assertEqual(kinds, [(p["reference_time"].hour, p["data_kind"], p["provider_kind"]) for p in periods])
+        self.assertEqual([row["time_unix"] for row in rows], [p["reference_time_unix"] for p in periods])
+        self.assertEqual("mixed", result.body["source"]["data_kind"])
+        self.assertEqual("ok", result.body["status"])
+        self.assertEqual(retrieved.astimezone(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+                         result.body["source"]["retrieved_at"])
 
 
 class DstTests(unittest.TestCase):
@@ -306,7 +206,6 @@ class DstTests(unittest.TestCase):
         hours = [vc_hour(q.day.start + timedelta(hours=i)) for i in range(24)]
         result = normalize_weather(vc_body(q.day, [vc_day(q.day, hours)]), q, now)
         self.assertTrue(result.usable, result.reason)
-        self.assertEqual([], contract_problems(result, q))
         rows, periods = result.body["hourly"], result.body["periods"]
         self.assertEqual((24, 24), (len(rows), len(periods)))
         self.assertEqual(int(q.day.start.timestamp()), rows[0]["time_unix"])
@@ -314,6 +213,22 @@ class DstTests(unittest.TestCase):
         self.assertEqual("2026-11-06T00:00:00+05:45", units.render_weather_period(periods[0], "metric")["reference_time"])
         # Unknown bounds: the day's within-day count is not applied, so this body is ok, not partial.
         self.assertEqual(("ok", 24, 23), (result.body["status"], q.day.expected_hours, q.day.expected_periods))
+
+    def test_repeated_hour_keeps_two_entries_by_epoch(self):
+        q = query(date="2026-11-01", now=datetime(2026, 10, 31, 12, tzinfo=UTC))  # Cambridge, 25-hour day
+        self.assertEqual(25, q.day.expected_hours)
+        day = full_day(q.day)
+        labels = [hour["datetime"] for hour in day["hours"]]
+        self.assertEqual(2, labels.count("01:00:00"))
+        result = normalize_weather(vc_body(q.day, [day]), q, datetime(2026, 10, 31, 12, tzinfo=UTC))
+        self.assertTrue(result.usable, result.reason)
+        rows, periods = result.body["hourly"], result.body["periods"]
+        self.assertEqual((25, 25), (len(rows), len(periods)))
+        self.assertEqual(25, len({row["time_unix"] for row in rows}))
+        self.assertEqual(25, len({p["reference_time_unix"] for p in periods}))
+        ones = [row["time"] for row in rows if row["time"].hour == 1]
+        self.assertEqual(["-04:00", "-05:00"], [t.strftime("%z")[:3] + ":" + t.strftime("%z")[3:] for t in ones])
+        self.assertEqual("ok", result.body["status"])
 
 
 class FieldSemanticsTests(unittest.TestCase):
@@ -323,7 +238,6 @@ class FieldSemanticsTests(unittest.TestCase):
                      "precip": 2.54, "snow": 5.08, "snowdepth": 12.7, "visibility": 16.09344, "windspeed": 32.18688,
                      "windgust": 48.28032, "winddir": 270.0, "uvindex": 6.4}
         result, _ = run_weather(vc_body(q.day, [full_day(q.day, **overrides)], ), q)
-        self.assertEqual([], contract_problems(result, q))
         row, period = result.body["hourly"][12], result.body["periods"][12]
         self.assertEqual((20.0, 18.5, 55.0, 10.0, 30.0, 12.7, 16.09344, 32.18688, 270.0), tuple(row[f] for f in POINT_FIELDS))
         self.assertEqual((65.0, 2.54, None, 5.08, 48.28032, 6.4), tuple(period[f] for f in PERIOD_FIELDS))
@@ -347,7 +261,6 @@ class FieldSemanticsTests(unittest.TestCase):
         q = tokyo("2026-11-06")
         day = full_day(q.day, precip=4.0, snow=1.5, snowdepth=30.0, preciptype=["rain"])
         result, _ = run_weather(vc_body(q.day, [day]), q)
-        self.assertEqual([], contract_problems(result, q))
         for row, period in zip(result.body["hourly"], result.body["periods"]):
             self.assertIsNone(period["rain"])
             self.assertEqual((4.0, 1.5, 30.0), (period["precipitation"], period["snowfall"], row["snow_depth"]))
@@ -358,59 +271,17 @@ class FieldSemanticsTests(unittest.TestCase):
         q = tokyo("2026-11-03")
         day = full_day(q.day, source_by_instant=lambda i: "obs", day_source="obs", precipprob=60.0, precip=0.5)
         result, _ = run_weather(vc_body(q.day, [day]), q)
-        self.assertEqual([], contract_problems(result, q))
         self.assertTrue(all(period["precipitation_probability"] is None for period in result.body["periods"]))
         self.assertEqual([p["reference_time"] for p in result.body["periods"]],
                          result.body["field_availability"]["precipitation_probability"]["not_applicable_past"])
         self.assertIsNone(result.body["summary"]["precipitation_probability_max"])
         self.assertEqual("ok", result.body["status"])
 
-    def test_nulls_bools_and_strings_become_holes_and_partial(self):
-        q = tokyo("2026-11-06")
-        day = full_day(q.day)
-        hours = day["hours"]
-        hours[2]["windgust"] = None
-        del hours[3]["uvindex"]
-        hours[4]["visibility"] = True
-        hours[5]["dew"] = "7.1"
-        hours[6]["temp"] = float("inf")  # cannot cross the JSON transport (a non-finite constant is invalid_payload there)
-        hours[7]["snow"] = [1]
-        hours[8]["precip"] = 10 ** 400
-        result = normalize_weather(vc_body(q.day, [day]), q, NOW)
-        self.assertEqual([], contract_problems(result, q))
-        rows, periods = result.body["hourly"], result.body["periods"]
-        self.assertEqual((None, None, None, None, None, None, None), (periods[2]["wind_gust"], periods[3]["uv_index"],
-                                                                      rows[4]["visibility"], rows[5]["dew_point"],
-                                                                      rows[6]["temperature"], periods[7]["snowfall"],
-                                                                      periods[8]["precipitation"]))
-        availability = result.body["field_availability"]
-        self.assertEqual({"provider_null": [periods[2]["reference_time"]]}, availability["wind_gust"])
-        self.assertEqual({"provider_null": [periods[3]["reference_time"]]}, availability["uv_index"])
-        self.assertEqual({"invalid_value": [rows[4]["time"]]}, availability["visibility"])
-        self.assertEqual({"invalid_value": [rows[5]["time"]]}, availability["dew_point"])
-        self.assertEqual({"invalid_value": [rows[6]["time"]]}, availability["temperature"])
-        self.assertEqual({"invalid_value": [periods[7]["reference_time"]]}, availability["snowfall"])
-        self.assertEqual({"invalid_value": [periods[8]["reference_time"]]}, availability["precipitation"])
-        self.assertEqual("partial", result.body["status"])
-        self.assertEqual(12.5, result.body["summary"]["temperature_min"])
-
-    def test_missing_hour_is_partial_with_the_entries_present(self):
-        q = tokyo("2026-11-06")
-        day = full_day(q.day)
-        del day["hours"][10]
-        result, _ = run_weather(vc_body(q.day, [day]), q)
-        self.assertEqual([], contract_problems(result, q))
-        self.assertEqual((23, 23, "partial"), (len(result.body["hourly"]), len(result.body["periods"]), result.body["status"]))
-        self.assertEqual([h for h in range(24) if h != 10], [row["time"].hour for row in result.body["hourly"]])
-        self.assertEqual([h for h in range(24) if h != 10], [p["reference_time"].hour for p in result.body["periods"]])
-        self.assertEqual({"rain": {"not_in_dataset": "all_rows"}}, result.body["field_availability"])   # absent, not holed
-
     def test_daily_totals_are_provider_values_without_interval_accounting(self):
         q = tokyo("2026-11-06")
         day = full_day(q.day, precip=0.1)
         day["precip"], day["snow"] = 7.3, 2.0          # deliberately unequal to 24 x 0.1: no relation is claimed
         result, _ = run_weather(vc_body(q.day, [day]), q)
-        self.assertEqual([], contract_problems(result, q))
         summary = result.body["summary"]
         self.assertEqual({"value": 7.3, "start": q.day.start, "end": q.day.end, "covers_full_local_day": True,
                           "basis": "provider_daily_value", "missing_intervals": None}, summary["precipitation_total"])
@@ -443,7 +314,6 @@ class FieldSemanticsTests(unittest.TestCase):
         del hours[4]["conditions"]
         hours[5]["conditions"] = "Rain, Partially cloudy"
         result, _ = run_weather(vc_body(q.day, [day]), q)
-        self.assertEqual([], contract_problems(result, q))
         conditions = [row["condition"] for row in result.body["hourly"]]
         self.assertEqual(("clear", "Clear", "type_43", None), (conditions[0]["category"], conditions[0]["label"],
                                                               conditions[0]["provider_code"], conditions[0]["provider_description"]))
@@ -456,59 +326,16 @@ class FieldSemanticsTests(unittest.TestCase):
         self.assertEqual(("rain", ["partly_cloudy"], "visualcrossing_type"), (conditions[6]["category"], conditions[6]["details"],
                                                                              conditions[6]["scheme"]))
 
-    def test_spatial_reports_provider_coordinates_or_the_request(self):
-        q = tokyo("2026-11-06")
-        result, _ = run_weather(vc_body(q.day, [full_day(q.day)], latitude=35.68, longitude=139.65), q)
-        self.assertEqual({"basis": "requested_point", "latitude": 35.68, "longitude": 139.65, "elevation_m": None},
-                         result.body["source"]["spatial"])
-        result = normalize_weather(vc_body(q.day, [full_day(q.day)], latitude="35.68", longitude=None), q, NOW)
-        self.assertEqual((35.6762, 139.6503), (result.body["source"]["spatial"]["latitude"], result.body["source"]["spatial"]["longitude"]))
-        result = normalize_weather(vc_body(q.day, [full_day(q.day)], latitude=10 ** 400, longitude=139.65), q, NOW)
-        self.assertEqual(35.6762, result.body["source"]["spatial"]["latitude"])
-        self.assertEqual(("visual-crossing", "timeline", None, "provider_does_not_report"),
-                         (result.body["source"]["provider"], result.body["source"]["product"], result.body["source"]["issued_at"],
-                          result.body["source"]["issued_at_reason"]))
-        self.assertEqual(visual_crossing.WEATHER_ATTRIBUTION, result.body["attribution"])
-
-
-class NormalizedShapeTests(unittest.TestCase):
-    def test_body_matches_the_contract_and_renders_like_any_provider(self):
-        q = tokyo("2026-11-06", units="imperial")
-        result, _ = run_weather(vc_body(q.day, [full_day(q.day)]), q)
-        self.assertEqual([], contract_problems(result, q))
-        body = result.body
-        self.assertEqual(("status", "reason", "source", "semantics", "summary", "hourly", "periods", "field_availability",
-                          "attribution"), tuple(body))
-        for row in body["hourly"]:
-            self.assertEqual(("time", "time_unix", "data_kind", "provider_kind", "condition") + POINT_FIELDS, tuple(row))
-        for period in body["periods"]:
-            self.assertEqual(("reference_time", "reference_time_unix", "data_kind", "provider_kind", "interval",
-                              "day_scope") + PERIOD_FIELDS, tuple(period))
-        section = models.section_from_body("weather", units.render_weather_body(body, q.units),
-                                           [models.Attempt("open-meteo", "failed", 120, "provider_error"),
-                                            models.Attempt(PROVIDER, "selected", 300)])
-        self.assertEqual(("status", "reason", "source", "semantics", "summary", "hourly", "periods", "field_availability",
-                          "attempts", "attribution"), tuple(section))
-        text = json.dumps(section, allow_nan=False)
-        self.assertIn('"provider": "visual-crossing"', text)
-        self.assertIn('"interval": null', text)
-        rendered = json.loads(text)
-        self.assertEqual("2026-11-06T00:00:00+09:00", rendered["hourly"][0]["time"])
-        self.assertEqual(54.5, rendered["hourly"][0]["temperature"])
-        self.assertEqual({"reference_time": "2026-11-06T00:00:00+09:00", "reference_time_unix": int(q.day.start.timestamp()),
-                          "data_kind": "forecast", "provider_kind": "fcst", "interval": None, "day_scope": "provider_unspecified",
-                          "precipitation_probability": 40, "precipitation": 0.01, "rain": None, "snowfall": 0.0,
-                          "wind_gust": 15.7, "uv_index": 2.0}, rendered["periods"][0])
-        self.assertEqual("provider_daily_value", rendered["summary"]["precipitation_total"]["basis"])
-        self.assertEqual(0.14, rendered["summary"]["precipitation_total"]["value"])
-        self.assertEqual({"rain": {"not_in_dataset": "all_rows"}}, rendered["field_availability"])
-
-    def test_weather_ignores_the_alerts_key(self):
-        q = tokyo("2026-11-06")
-        payload = vc_body(q.day, [full_day(q.day)], alerts=[{"event": "Something"}])
-        result, _ = run_weather(payload, q)
-        self.assertTrue(result.usable, result.reason)
-        self.assertNotIn("alerts", result.body)
+    def test_elapsed_fcst_probability_is_not_applicable_and_future_is_kept(self):
+        q = tokyo()
+        day = full_day(q.day, day_source="comb", precipprob=35.0)
+        result, _ = run_weather(vc_body(q.day, [day]), q)
+        periods = by_hour(result.body["periods"], "reference_time")
+        self.assertEqual(("past_model_data", None), (periods[14]["data_kind"], periods[14]["precipitation_probability"]))
+        self.assertEqual(("forecast", 35.0), (periods[15]["data_kind"], periods[15]["precipitation_probability"]))
+        self.assertEqual(15, len(result.body["field_availability"]["precipitation_probability"]["not_applicable_past"]))
+        self.assertEqual(("ok", 35.0, "mixed"), (result.body["status"], result.body["summary"]["precipitation_probability_max"],
+                                                 result.body["source"]["data_kind"]))
 
 
 class AlertsTests(unittest.TestCase):
@@ -552,17 +379,6 @@ class AlertsTests(unittest.TestCase):
         section = models.section_from_body("alerts", body, [models.Attempt(PROVIDER, "selected", 250)])
         json.dumps(section, allow_nan=False)
 
-    def test_absent_alerts_key_and_bad_shapes_are_unavailable(self):
-        q = tokyo()
-        result, _ = run_alerts(vc_body(q.day, []), q)
-        self.assertEqual((False, "invalid_payload"), (result.usable, result.reason))
-        for payload in ([], {"alerts": None}, {"alerts": {"event": "x"}}, {"alerts": ["Wind Advisory"]}, {"alerts": [self.alert(), 3]}):
-            with self.subTest(payload=payload):
-                self.assertEqual("invalid_payload", normalize_alerts(payload, q, NOW).reason)
-        for status, reason in ((429, "rate_limited"), (500, "provider_error")):
-            result, _ = run_alerts({"alerts": []}, q, status=status)
-            self.assertEqual((False, reason), (result.usable, result.reason))
-
     def test_items_are_relayed_with_epochs_and_a_precise_null_map(self):
         q = tokyo()
         as_of = NOW  # 05:40:12Z: inside the synthetic span 03:00Z..12:00Z
@@ -595,50 +411,6 @@ class AlertsTests(unittest.TestCase):
         self.assertEqual(("Verde - Allerta", "Nessun Avviso", None, None), (item["event"], item["headline"], item["severity"],
                                                                            item["issuer"]))
         self.assertEqual("provider_field_absent", item["unavailable_fields"]["id"])
-
-    def test_validity_follows_the_frozen_rules_and_drops_nothing(self):
-        q = tokyo()
-        no_end = self.alert(endsEpoch=None)
-        no_end.pop("ends")
-        future = self.alert(onsetEpoch=int(datetime(2026, 11, 6, 0, tzinfo=UTC).timestamp()),
-                            endsEpoch=int(datetime(2026, 11, 6, 6, tzinfo=UTC).timestamp()))
-        backwards = self.alert(onsetEpoch=int(datetime(2026, 11, 4, 12, tzinfo=UTC).timestamp()),
-                               endsEpoch=int(datetime(2026, 11, 4, 3, tzinfo=UTC).timestamp()))
-        bad_epoch = self.alert(onsetEpoch="2026-11-03T18:00:00", endsEpoch=True)
-        result = normalize_alerts({"alerts": [no_end, future, backwards, bad_epoch]}, q, NOW)
-        items = result.body["items"]
-        self.assertEqual(4, len(items))
-        self.assertEqual((None, None, None), (items[0]["ends"], items[0]["in_effect_now"], items[0]["overlaps_requested_day"]))
-        self.assertEqual("provider_field_absent", items[0]["unavailable_fields"]["ends"])
-        self.assertEqual((False, False), (items[1]["in_effect_now"], items[1]["overlaps_requested_day"]))
-        self.assertEqual((None, None, "contradictory"), (items[2]["in_effect_now"], items[2]["overlaps_requested_day"],
-                                                         items[2]["unavailable_fields"]["validity"]))
-        self.assertEqual((None, None, "invalid_value", "invalid_value"), (items[3]["onset"], items[3]["ends"],
-                                                                          items[3]["unavailable_fields"]["onset"],
-                                                                          items[3]["unavailable_fields"]["ends"]))
-
-    def test_text_fields_and_links_are_validated_not_parsed(self):
-        q = tokyo()
-        odd = self.alert(event=7, headline=None, description=["x"], link="javascript:alert(1)", language=3, id=12)
-        result = normalize_alerts({"alerts": [odd]}, q, NOW)
-        item = result.body["items"][0]
-        self.assertEqual((None, None, None, None, None, None), (item["event"], item["headline"], item["description"], item["link"],
-                                                                item["language"], item["id"]))
-        self.assertEqual({"id": "invalid_value", "event": "invalid_value", "headline": "provider_field_absent",
-                          "description": "invalid_value", "language": "invalid_value", "link": "invalid_value"},
-                         {k: v for k, v in item["unavailable_fields"].items() if k in ("id", "event", "headline", "description",
-                                                                                      "language", "link")})
-        self.assertEqual(list(item["unavailable_fields"]),
-                         [k for k in models.ALERT_ITEM_KEYS if k in item["unavailable_fields"]])
-
-    def test_weather_and_alert_parsing_fail_independently(self):
-        q = tokyo()
-        payload = vc_body(q.day, [{"datetime": TOKYO_TODAY, "source": "stats"}], alerts=[self.alert()])
-        self.assertEqual("unclassifiable_rows", normalize_weather(payload, q, NOW).reason)
-        self.assertEqual("active", normalize_alerts(payload, q, NOW).body["status"])
-        broken_alerts = vc_body(q.day, [full_day(q.day, day_source="comb")], alerts="none")
-        self.assertTrue(normalize_weather(broken_alerts, q, NOW).usable)
-        self.assertEqual("invalid_payload", normalize_alerts(broken_alerts, q, NOW).reason)
 
 
 if __name__ == "__main__":

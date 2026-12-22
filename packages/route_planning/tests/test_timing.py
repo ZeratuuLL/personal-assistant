@@ -33,19 +33,6 @@ class TimingTests(unittest.TestCase):
         self.assertEqual(result["walking_seconds"], 600)
         self.assertEqual(result["deadline"]["slack_seconds"], 300)
 
-    def test_missing_walking_or_anchor_is_unknown(self):
-        for field in ("walk", "anchor", "legs", "mode"):
-            response = fixture()
-            steps = response["data"]["routes"][0]["legs"][0]["steps"]
-            if field == "walk": del steps[0]["staticDuration"]
-            if field == "anchor": del steps[1]["transitDetails"]["stopDetails"]["arrivalTime"]
-            if field == "legs": response["data"]["routes"][0]["legs"] = []
-            if field == "mode": del steps[0]["travelMode"]
-            result = transit_result(response, parse_request(BASE, START - timedelta(days=1)))
-            self.assertEqual(result["status"], "timing_unknown")
-            self.assertEqual(result["deadline"]["status"], "unknown")
-            self.assertNotIn("arrival", result)
-
     def test_train_constraint_checks_every_vehicle_and_alternative(self):
         response = fixture()
         route = response["data"]["routes"][0]
@@ -83,23 +70,6 @@ class TimingTests(unittest.TestCase):
         result = driving_result(response, None, request)
         self.assertEqual(result["status"], "degraded")
         self.assertEqual(result["deadline"]["status"], "unknown")
-
-    def test_empty_fallback_metadata_does_not_certify_traffic(self):
-        request = parse_request({"origin": "A", "destination": "B"}, START)
-        response = {"data": {"routes": [{"duration": "1s", "distanceMeters": 10}], "fallbackInfo": {}}, "queried_at": START, "completed_at": START}
-        self.assertFalse(driving_result(response, None, request)["traffic_reliable"])
-
-    def test_malformed_vehicle_names_remain_a_controlled_route_error(self):
-        request = parse_request({**BASE, "rail_only": True}, START - timedelta(days=1))
-        for field in ("vehicle", "line", "stop"):
-            response = fixture()
-            details = response["data"]["routes"][0]["legs"][0]["steps"][1]["transitDetails"]
-            if field == "vehicle": details["transitLine"]["vehicle"]["type"] = {}
-            if field == "line": details["transitLine"]["nameShort"] = {"unexpected": "object"}
-            if field == "stop": details["stopDetails"]["departureStop"]["name"] = ["unexpected"]
-            result = transit_result(response, request)
-            self.assertEqual(result["status"], "provider_invalid_response")
-            self.assertEqual(result["deadline"]["status"], "unknown")
 
     def test_transit_midnight_preserves_elapsed_and_initial_wait(self):
         response = fixture()

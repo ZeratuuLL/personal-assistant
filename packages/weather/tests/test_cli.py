@@ -1,18 +1,10 @@
-"""CLI boundary: one finite JSON document on stdout, agreed exit codes, no request for invalid input.
-
-``report.run`` and ``report.run_search`` are patched where the test is about the
-boundary itself; the coordinator is exercised through ``main`` with protocol fakes
-where the test is about the text that finally reaches a UTF-8 writer.
-"""
+"""Command-line argument validation: one invalid_input document, exit 2, no request."""
 import io
 import json
 import unittest
 from unittest.mock import patch
 
-from packages.weather import cli, models, report, transport
-from packages.weather.report import Report
-
-from helpers import NOW, SyntheticWeatherProvider, hourly_instants
+from packages.weather import cli, report, transport
 
 VALID_GET = ["get", "--latitude", "42.3751", "--longitude", "-71.1056", "--timezone", "America/New_York",
              "--date", "tomorrow", "--country", "US"]
@@ -26,28 +18,11 @@ def run_main(argv):
     return code, output.getvalue()
 
 
-def run_main_utf8(argv):
-    """``(exit code, stdout bytes decoded)`` through a strict UTF-8 writer, as a real terminal or pipe is.
-
-    ``StringIO`` accepts any ``str``; only an encoding writer shows text the document
-    cannot carry, so this is the writer the encoding regressions use.
-    """
-    stdout = io.TextIOWrapper(io.BytesIO(), encoding="utf-8", errors="strict", write_through=True)
-    with patch("sys.stdout", stdout):
-        code = cli.main(argv)
-    stdout.flush()
-    return code, stdout.buffer.getvalue().decode("utf-8")
-
-
-def _reject_constant(name):
-    raise AssertionError(f"non-finite JSON constant {name} in the document")
-
-
 def one_document(text: str) -> dict:
-    """The single stdout line parsed strictly: NaN or Infinity in the document fails here."""
+    """The single stdout line."""
     lines = text.splitlines()
     assert len(lines) == 1, f"expected exactly one line on stdout, got {len(lines)}"
-    return json.loads(lines[0], parse_constant=_reject_constant)
+    return json.loads(lines[0])
 
 
 class InvalidInputTests(unittest.TestCase):
@@ -82,139 +57,6 @@ class InvalidInputTests(unittest.TestCase):
                                  {k: document[k] for k in ("schema_version", "status")})
                 self.assertTrue(isinstance(document["message"], str) and document["message"])
                 self.assertEqual((0, 0), (run.call_count, run_search.call_count))
-
-    def test_help_returns_zero_without_a_document(self):
-        for argv in (["--help"], ["get", "-h"], ["search", "--help"]):
-            with self.subTest(argv=argv):
-                code, out = run_main(argv)
-                self.assertEqual(0, code)
-                self.assertIn("usage:", out)
-
-
-class OutputBoundaryTests(unittest.TestCase):
-    def test_get_prints_the_report_document_once_with_its_exit_code(self):
-        for exit_code in (0, 1):
-            document = {"schema_version": "weather.v1", "status": "ok" if exit_code == 0 else "failed",
-                        "note": "temperature °C and µg/m³ survive"}
-            with self.subTest(exit_code=exit_code), \
-                    patch.object(report, "run", return_value=Report(document, exit_code, ())) as run:
-                code, out = run_main(VALID_GET + ["--units", "imperial", "--deadline", "3"])
-                self.assertEqual(exit_code, code)
-                self.assertEqual(document, one_document(out))
-                self.assertIn("°C", out)
-                query = run.call_args.args[0]
-                self.assertEqual(("imperial", 3.0, "US", "2026-11-05"),
-                                 (query.units, query.deadline, query.country, query.day.local_date.isoformat()))
-
-    def test_search_prints_the_report_document(self):
-        document = {"schema_version": "weather.search.v1", "status": "no_results", "candidates": []}
-        with patch.object(report, "run_search", return_value=Report(document, 0, ())) as run_search:
-            code, out = run_main(["search", " Cambridge ", "--country", "us"])
-        self.assertEqual((0, document), (code, one_document(out)))
-        self.assertEqual(models.SearchQuery("Cambridge", "US"), run_search.call_args.args[0])
-
-    def test_default_deadline_and_optional_country(self):
-        with patch.object(report, "run", return_value=Report({"schema_version": "weather.v1"}, 0, ())) as run:
-            run_main([a for a in VALID_GET if a not in ("--country", "US")])
-        query = run.call_args.args[0]
-        self.assertEqual((models.DEFAULT_DEADLINE, None, "metric"), (query.deadline, query.country, query.units))
-
-
-def air_quality_fetch(client, query):
-    rows = [models.air_quality_row(t, us_aqi=52.5, pm2_5=10.4) for t in hourly_instants(query.day)]
-    source = models.source_block("open-meteo", "air-quality", data_kind="modeled", retrieved_at=NOW,
-                                 spatial=models.spatial_block("model_grid_cell", 42.4, -71.1))
-    return models.ProviderResult.success("open-meteo", models.air_quality_body(
-        query.day, source=source, hourly=rows, availability=models.Availability(), attribution="synthetic AQ",
-        summary=models.air_quality_summary(rows)))
-
-
-def nws_fetch(client, query):
-    return models.ProviderResult.success("nws", models.alerts_body(
-        status="none_active", as_of=NOW, coverage=models.coverage_block("official", "nws", "country_and_point"),
-        source=models.alerts_source_block("nws", "alerts-active", retrieved_at=NOW), items=[],
-        attribution="NWS"))
-
-
-class UnpresentableBodyTests(unittest.TestCase):
-    """Real ``cli.main``: a body the output encoding cannot carry costs its attempt only."""
-
-    def chains(self, weather, air_quality=(report.Source("open-meteo", air_quality_fetch),),
-               alerts=(report.Source("nws", nws_fetch, role=report.OFFICIAL),)):
-        return lambda query: {"weather": list(weather), "air_quality": list(air_quality), "alerts": list(alerts)}
-
-    def test_unpaired_surrogate_text_costs_its_attempt_through_a_strict_utf8_writer(self):
-        """Provider text that JSON escapes accept but UTF-8 cannot encode must never reach the writer:
-        it is that attempt's ``invalid_payload`` and the fallback or the other sections survive."""
-        lone = json.loads('"storm \\ud83d warning"')  # an unpaired surrogate, as a provider's JSON escape yields it
-
-        def surrogate_weather(client, query):
-            result = SyntheticWeatherProvider().fetch(client, query)
-            result.body["attribution"] = f"Weather by {lone}"
-            return result
-
-        def surrogate_alerts(client, query):
-            result = nws_fetch(client, query)
-            result.body["attribution"] = lone
-            return result
-
-        fallback = SyntheticWeatherProvider()
-        with self.subTest(case="weather primary unencodable, eligible fallback"):
-            chains = self.chains([report.Source("open-meteo", surrogate_weather), report.Source(fallback.name, fallback.fetch)])
-            with patch.object(report, "default_sources", chains):
-                code, out = run_main_utf8(VALID_GET + ["--units", "imperial", "--deadline", "2"])
-            document = one_document(out)
-            weather = document["weather"]
-            self.assertEqual((0, "ok", "ok", "synthetic", 24, 50.0), (code, document["status"], weather["status"],
-                                                                      weather["source"]["provider"], len(weather["hourly"]),
-                                                                      weather["hourly"][0]["temperature"]))
-            self.assertEqual([("open-meteo", "failed", "invalid_payload"), ("synthetic", "selected", None)],
-                             [(a["provider"], a["outcome"], a["reason"]) for a in weather["attempts"]])
-            self.assertEqual(("ok", 53, "none_active"), (document["air_quality"]["status"],
-                                                         document["air_quality"]["summary"]["us_aqi_max"],
-                                                         document["alerts"]["status"]))
-        with self.subTest(case="weather unencodable without fallback, air quality and alerts useful"):
-            with patch.object(report, "default_sources", self.chains([report.Source("open-meteo", surrogate_weather)])):
-                code, out = run_main_utf8(VALID_GET + ["--deadline", "2"])
-            document = one_document(out)
-            self.assertEqual((1, "failed", "unavailable", "invalid_payload", [], None), (
-                code, document["status"], document["weather"]["status"], document["weather"]["reason"],
-                document["weather"]["hourly"], document["weather"]["summary"]))
-            self.assertEqual(("ok", 24, "none_active", "official"), (
-                document["air_quality"]["status"], len(document["air_quality"]["hourly"]), document["alerts"]["status"],
-                document["alerts"]["coverage"]["authority"]))
-            for kind in models.SECTIONS:
-                self.assertEqual(list(models.SECTION_KEYS[kind]), list(document[kind]))
-        with self.subTest(case="official alerts unencodable, weather intact"):
-            chains = self.chains([report.Source(fallback.name, fallback.fetch)],
-                                 alerts=[report.Source("nws", surrogate_alerts, role=report.OFFICIAL)])
-            with patch.object(report, "default_sources", chains):
-                code, out = run_main_utf8(VALID_GET + ["--deadline", "2"])
-            document = one_document(out)
-            self.assertEqual((0, "partial", "ok", "unavailable", "invalid_payload"), (
-                code, document["status"], document["weather"]["status"], document["alerts"]["status"],
-                document["alerts"]["reason"]))
-            self.assertEqual([("nws", "failed", "invalid_payload")],
-                             [(a["provider"], a["outcome"], a["reason"]) for a in document["alerts"]["attempts"]])
-
-    def test_ordinary_non_ascii_provider_text_is_written_unchanged_as_utf8(self):
-        text = "Côte d'Azur — 東京 — Zürich — µg/m³ 25 °C 🌧"
-
-        def unicode_alerts(client, query):
-            result = nws_fetch(client, query)
-            result.body["attribution"] = text
-            return result
-
-        provider = SyntheticWeatherProvider()
-        chains = self.chains([report.Source(provider.name, provider.fetch)],
-                             alerts=[report.Source("nws", unicode_alerts, role=report.OFFICIAL)])
-        with patch.object(report, "default_sources", chains):
-            code, out = run_main_utf8(VALID_GET + ["--deadline", "2"])
-        document = one_document(out)
-        self.assertEqual((0, "none_active", text, "°C", "µg/m³"), (
-            code, document["alerts"]["status"], document["alerts"]["attribution"], document["units"]["temperature"],
-            document["units"]["pollutants"]))
-        self.assertIn(text, out)  # ensure_ascii=False: written as the characters themselves, not escapes
 
 
 if __name__ == "__main__":

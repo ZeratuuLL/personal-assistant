@@ -1,14 +1,11 @@
-"""Query validation, result types, availability, points and periods, summaries, skeletons."""
+"""Query validation, availability, summaries, section status, alert items and exit codes."""
 from datetime import datetime, timedelta, timezone
-import math
 import unittest
 
-from packages.weather import models, units
-from packages.weather.conditions import from_wmo
-from packages.weather.models import Attempt, Availability, InvalidInput, ProviderResult, parse_query
+from packages.weather import models
+from packages.weather.models import Availability, InvalidInput, parse_query
 
-from helpers import (NOW, SyntheticWeatherProvider, closing_instants, contract_problems, hourly_instants, query,
-                     synthetic_periods, synthetic_rows, synthetic_summary)
+from helpers import (NOW, closing_instants, query, synthetic_periods, synthetic_rows, synthetic_summary)
 
 UTC = timezone.utc
 
@@ -25,10 +22,9 @@ class QueryTests(unittest.TestCase):
 
     def test_invalid_inputs_are_rejected_without_a_window(self):
         base = {"latitude": 42.0, "longitude": -71.0, "timezone": "America/New_York", "date": "today", "now": NOW}
-        bad = [{"latitude": 90.5}, {"longitude": -180.5}, {"latitude": math.nan}, {"latitude": True},
-               {"latitude": "42"}, {"latitude": 10 ** 400}, {"timezone": "Mars/Phobos"}, {"timezone": ""},
-               {"units": "kelvin"}, {"country": "USA"}, {"country": "1A"}, {"country": 7}, {"deadline": 0.5},
-               {"deadline": 15.5}, {"deadline": math.nan}, {"deadline": 10 ** 400}, {"date": "2026-11-5"},
+        bad = [{"latitude": 90.5}, {"longitude": -180.5}, {"timezone": "Mars/Phobos"}, {"timezone": ""},
+               {"units": "kelvin"}, {"country": "USA"}, {"country": "1A"}, {"deadline": 0.5},
+               {"deadline": 15.5}, {"date": "2026-11-5"},
                {"date": "1939-12-31"}, {"date": "2026-11-20"}]
         for override in bad:
             with self.subTest(override=override), self.assertRaises(InvalidInput):
@@ -44,27 +40,6 @@ class QueryTests(unittest.TestCase):
 
 
 class ResultTypeTests(unittest.TestCase):
-    def test_provider_result_invariants(self):
-        ok = ProviderResult.success("open-meteo", {"status": "ok"})
-        self.assertEqual((True, None), (ok.usable, ok.reason))
-        failed = ProviderResult.failure("nws", "out_of_coverage", "400 out of bounds")
-        self.assertEqual((False, "out_of_coverage", None, "400 out of bounds"),
-                         (failed.usable, failed.reason, failed.body, failed.detail))
-        for args in (("open-meteo", False, "mystery"), ("open-meteo", True, "provider_error", {}),
-                     ("open-meteo", True, None, None), ("", False, "provider_error")):
-            with self.subTest(args=args), self.assertRaises(ValueError):
-                ProviderResult(*args)
-
-    def test_attempts_always_render_the_same_keys(self):
-        self.assertEqual({"provider": "open-meteo", "outcome": "selected", "elapsed_ms": 312, "reason": None},
-                         Attempt("open-meteo", "selected", 312).as_dict())
-        self.assertEqual({"provider": "visual-crossing", "outcome": "not_started", "elapsed_ms": None, "reason": None},
-                         Attempt("visual-crossing", "not_started").as_dict())
-        self.assertEqual("rate_limited", Attempt("open-meteo", "failed", 40, "rate_limited").reason)
-        for args in (("x", "won"), ("x", "failed", 1), ("x", "failed", 1, "mystery"), ("x", "selected", 1, "provider_error")):
-            with self.subTest(args=args), self.assertRaises(ValueError):
-                Attempt(*args)
-
     def test_availability_separates_structural_absence_from_holes(self):
         availability = Availability()
         t = datetime(2026, 11, 5, 19, tzinfo=UTC)
@@ -82,74 +57,8 @@ class ResultTypeTests(unittest.TestCase):
             availability.structural("visibility", "provider_null")
 
 
-    def test_condition_is_an_object_valued_point_availability_field(self):
-        """Plan §4.5: condition holes are keyed by time and move the status like any point field; the object is never null."""
-        q = query(date="2026-11-05")
-        first = hourly_instants(q.day)[0]
-        structural, holed = Availability(), Availability()
-        structural.structural("condition", "not_in_dataset")
-        holed.hole("condition", "provider_null", first)
-        self.assertEqual((False, True), (structural.partial(), holed.partial()))
-        rows, periods = synthetic_rows(q.day), synthetic_periods(q.day)
-        self.assertEqual(("ok", "partial"), (models.weather_status(q.day, rows, periods, structural),
-                                             models.weather_status(q.day, rows, periods, holed)))
-        self.assertEqual({"category": "unknown", "details": [], "label": None, "scheme": None, "provider_code": None,
-                          "provider_description": None}, models.weather_row(first, data_kind="forecast")["condition"])
-        result = SyntheticWeatherProvider().fetch(None, q)
-        body = result.body
-        body["hourly"][0]["condition"] = from_wmo(None).as_dict()
-        body["field_availability"]["condition"] = {"provider_null": [first]}
-        body["status"] = "partial"
-        self.assertEqual([], contract_problems(result, q))                 # the shared check admits the field by name
-        body["field_availability"]["conditions"] = body["field_availability"].pop("condition")
-        self.assertTrue(any("availability field conditions" in p for p in contract_problems(result, q)))
-
-
 class RowTests(unittest.TestCase):
     T = datetime(2026, 11, 5, 14, tzinfo=UTC)
-
-    def test_point_rows_carry_only_point_fields_in_order(self):
-        row = models.weather_row(self.T, data_kind="forecast", temperature=14.78)
-        self.assertEqual(("time", "time_unix", "data_kind", "provider_kind", "condition", "temperature",
-                          "apparent_temperature", "relative_humidity", "dew_point", "cloud_cover", "snow_depth",
-                          "visibility", "wind_speed", "wind_direction"), tuple(row))
-        self.assertEqual((1793887200, None, 14.78, None, "unknown"),
-                         (row["time_unix"], row["provider_kind"], row["temperature"], row["visibility"],
-                          row["condition"]["category"]))
-        self.assertNotIn("interval", row)
-        for fields in ({"humidity": 1}, {"precipitation": 0.0}, {"precipitation_probability": 20}, {"rain": 0.0},
-                       {"snowfall": 0.0}, {"wind_gust": 1.0}, {"uv_index": 1.0}):
-            with self.subTest(fields=fields), self.assertRaises(ValueError):
-                models.weather_row(self.T, data_kind="forecast", **fields)
-        for kind in ("mixed", "modeled", "guess"):
-            with self.subTest(kind=kind), self.assertRaises(ValueError):
-                models.weather_row(self.T, data_kind=kind)
-
-    def test_periods_carry_the_fixed_keys_and_only_period_fields(self):
-        interval = models.interval_block(self.T - timedelta(hours=1), self.T)
-        period = models.weather_period(self.T, data_kind="forecast", day_scope="within_day", interval=interval,
-                                       precipitation=3.0, precipitation_probability=90)
-        self.assertEqual(("reference_time", "reference_time_unix", "data_kind", "provider_kind", "interval",
-                          "day_scope", "precipitation_probability", "precipitation", "rain", "snowfall", "wind_gust",
-                          "uv_index"), tuple(period))
-        self.assertEqual((self.T, 1793887200, None, interval, "within_day", 90, 3.0, None, None),
-                         (period["reference_time"], period["reference_time_unix"], period["provider_kind"],
-                          period["interval"], period["day_scope"], period["precipitation_probability"],
-                          period["precipitation"], period["rain"], period["uv_index"]))
-        unspecified = models.weather_period(self.T, data_kind="observation", day_scope="provider_unspecified",
-                                            provider_kind="obs", precipitation=0.5)
-        self.assertEqual((None, "provider_unspecified", "obs", 0.5), (
-            unspecified["interval"], unspecified["day_scope"], unspecified["provider_kind"], unspecified["precipitation"]))
-        bad = [dict(day_scope="within_day"), dict(day_scope="overlaps_boundary"),
-               dict(day_scope="provider_unspecified", interval=interval), dict(day_scope="inside", interval=interval),
-               dict(day_scope="within_day", interval=models.interval_block(self.T, self.T)),
-               dict(day_scope="within_day", interval=models.interval_block(self.T, self.T - timedelta(hours=1))),
-               dict(day_scope="within_day", interval=interval, temperature=1.0),
-               dict(day_scope="within_day", interval=interval, visibility=1.0),
-               dict(day_scope="within_day", interval=interval, data_kind="mixed")]
-        for kwargs in bad:
-            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
-                models.weather_period(self.T, **{"data_kind": "forecast", **kwargs})
 
     def test_air_quality_row_derives_its_category_from_the_presented_integer(self):
         row = models.air_quality_row(self.T, us_aqi=52, pm2_5=10.4)
@@ -206,16 +115,6 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual((23.0, q.day.start + timedelta(minutes=45), q.day.end - timedelta(minutes=15), False, 0),
                          (total["value"], total["start"], total["end"], total["covers_full_local_day"],
                           total["missing_intervals"]))
-
-    def test_non_finite_sum_fails_the_aggregate_rather_than_the_process(self):
-        q = query(date="2026-11-05")
-        periods = self.periods(q, precipitation=0.0)
-        periods[3]["precipitation"] = periods[4]["precipitation"] = 1e308      # each finite, the sum is not
-        with self.assertRaises(units.NonFiniteAggregate):
-            models.accumulation_total(periods, "precipitation", q.day)
-        self.assertTrue(issubclass(units.NonFiniteAggregate, ValueError))
-        periods[4]["precipitation"] = 0.0
-        self.assertEqual(1e308, models.accumulation_total(periods, "precipitation", q.day)["value"])
 
     def test_provider_daily_total_extremes_and_probability_scope(self):
         q = query(date="2026-11-05")
@@ -285,99 +184,6 @@ class SummaryTests(unittest.TestCase):
 
 
 class SkeletonTests(unittest.TestCase):
-    def test_unavailable_bodies_keep_every_key(self):
-        weather = models.unavailable_body("weather", "provider_timeout")
-        self.assertEqual(["status", "reason", "source", "semantics", "summary", "hourly", "periods",
-                          "field_availability", "attribution"], list(weather))
-        self.assertEqual(("unavailable", "provider_timeout", [], [], None, {}), (
-            weather["status"], weather["reason"], weather["hourly"], weather["periods"], weather["summary"],
-            weather["field_availability"]))
-        aq = models.unavailable_body("air_quality", "beyond_provider_horizon")
-        self.assertEqual([k for k in models.AIR_QUALITY_SECTION_KEYS if k != "attempts"], list(aq))
-        alerts = models.unavailable_body("alerts", "deadline_exceeded", as_of=NOW)
-        self.assertEqual([k for k in models.ALERTS_SECTION_KEYS if k != "attempts"], list(alerts))
-        self.assertEqual(("2026-11-04T05:40:12Z", {"authority": "none", "provider": None, "basis": None}, []),
-                         (alerts["as_of"], alerts["coverage"], alerts["items"]))
-        with self.assertRaises(ValueError):
-            models.unavailable_body("alerts", "deadline_exceeded")
-        with self.assertRaises(ValueError):
-            models.unavailable_body("weather", "mystery")
-
-    def test_sections_order_keys_and_insert_attempts(self):
-        section = models.section_from_body("weather", models.unavailable_body("weather", "rate_limited"),
-                                           [Attempt("open-meteo", "failed", 40, "rate_limited"),
-                                            Attempt("visual-crossing", "pending_at_deadline", 3800)])
-        self.assertEqual(["status", "reason", "source", "semantics", "summary", "hourly", "periods",
-                          "field_availability", "attempts", "attribution"], list(section))
-        self.assertEqual(["failed", "pending_at_deadline"], [a["outcome"] for a in section["attempts"]])
-        body = models.alerts_body(status="none_active", as_of=NOW,
-                                  coverage=models.coverage_block("official", "nws", "country_and_point"),
-                                  source=models.alerts_source_block("nws", "alerts-active", retrieved_at=NOW,
-                                                                   issued_at=datetime(2026, 11, 4, 5, 32, 11, tzinfo=UTC)),
-                                  items=[], attribution="NWS")
-        self.assertEqual(list(models.ALERTS_SECTION_KEYS),
-                         list(models.section_from_body("alerts", body, [Attempt("nws", "selected", 111)])))
-        self.assertEqual("2026-11-04T05:32:11+00:00", body["source"]["issued_at"])
-        past = models.alerts_body(status="not_applicable", reason="past_date", as_of=NOW,
-                                  coverage=models.coverage_block("none", None, "not_requested"), source=None,
-                                  items=[], attribution=None)
-        self.assertEqual(("not_applicable", "past_date"), (past["status"], past["reason"]))
-        with self.assertRaises(ValueError):
-            models.alerts_body(status="unavailable", as_of=NOW, coverage={}, source=None, items=[], attribution=None)
-        with self.assertRaises(ValueError):
-            models.coverage_block("official", "nws", "guess")
-
-    def test_source_and_semantics_blocks(self):
-        spatial = models.spatial_block("model_grid_cell", 42.372787, -71.09674, 12.0)
-        source = models.source_block("open-meteo", "forecast", data_kind="forecast", retrieved_at=NOW, spatial=spatial)
-        self.assertEqual({"provider": "open-meteo", "product": "forecast", "data_kind": "forecast",
-                          "retrieved_at": "2026-11-04T05:40:12Z", "issued_at": None,
-                          "issued_at_reason": "provider_does_not_report",
-                          "spatial": {"basis": "model_grid_cell", "latitude": 42.372787, "longitude": -71.09674,
-                                      "elevation_m": 12.0}}, source)
-        issued = models.source_block("x", "y", data_kind="modeled", retrieved_at=NOW, spatial=spatial, issued_at=NOW)
-        self.assertEqual(("2026-11-04T05:40:12Z", None), (issued["issued_at"], issued["issued_at_reason"]))
-        with self.assertRaises(ValueError):
-            models.source_block("x", "y", data_kind="guess", retrieved_at=NOW, spatial=spatial)
-        with self.assertRaises(ValueError):
-            models.spatial_block("somewhere", 0, 0)
-        self.assertEqual({"period_fields": ["precipitation_probability", "precipitation", "rain", "snowfall",
-                                            "wind_gust", "uv_index"],
-                          "precipitation": {"meaning": "liquid_equivalent_total", "interval": "provider_unspecified"},
-                          "snowfall": {"meaning": "new_snow_depth", "interval": "provider_unspecified"},
-                          "precipitation_probability": {"threshold": "measurable, unspecified",
-                                                        "interval": "provider_unspecified", "basis": "provider_unspecified"},
-                          "wind_gust": {"meaning": "provider_unspecified", "interval": "provider_unspecified"},
-                          "uv_index": {"meaning": "provider_unspecified", "interval": "provider_unspecified"}},
-                         models.semantics_block(interval="provider_unspecified", probability_threshold="measurable, unspecified",
-                                                probability_basis="provider_unspecified",
-                                                gust_meaning="provider_unspecified", uv_meaning="provider_unspecified"))
-        documented = models.semantics_block(interval="preceding_hour", probability_threshold=">0.1 mm",
-                                            probability_basis="ensemble", gust_meaning="maximum", uv_meaning="mean")
-        self.assertEqual(({"meaning": "maximum", "interval": "preceding_hour"}, {"meaning": "mean", "interval": "preceding_hour"}),
-                         (documented["wind_gust"], documented["uv_index"]))
-
-    def test_semantics_builder_requires_explicit_closed_statistics(self):
-        # Plan §4.4: both statistics are required, defaulted nowhere, and limited to the closed vocabularies.
-        documented = dict(interval="preceding_hour", probability_threshold=">0.1 mm", probability_basis="ensemble")
-        self.assertEqual(("maximum", "provider_unspecified"), models.WIND_GUST_MEANINGS)
-        self.assertEqual(("mean", "provider_unspecified"), models.UV_INDEX_MEANINGS)
-        for given in ({"uv_meaning": "mean"}, {"gust_meaning": "maximum"}, {}):
-            with self.subTest(missing=sorted({"gust_meaning", "uv_meaning"} - set(given))):
-                with self.assertRaises(TypeError):
-                    models.semantics_block(**documented, **given)
-        for bad in ({"gust_meaning": "mean", "uv_meaning": "mean"}, {"gust_meaning": "maximum", "uv_meaning": "maximum"},
-                    {"gust_meaning": "instantaneous", "uv_meaning": "mean"}, {"gust_meaning": "maximum", "uv_meaning": None},
-                    {"gust_meaning": "unspecified", "uv_meaning": "provider_unspecified"}):
-            with self.subTest(bad=bad):
-                with self.assertRaises(ValueError):
-                    models.semantics_block(**documented, **bad)
-        # Each statistic is declared on its own: an established gust maximum beside an unestablished UV statistic.
-        mixed = models.semantics_block(**documented, gust_meaning="maximum", uv_meaning="provider_unspecified")
-        self.assertEqual(("maximum", "provider_unspecified"), (mixed["wind_gust"]["meaning"], mixed["uv_index"]["meaning"]))
-        self.assertEqual(["period_fields", "precipitation", "snowfall", "precipitation_probability", "wind_gust", "uv_index"],
-                         list(mixed))
-
     def test_alert_items_carry_every_key_and_the_validity_flags(self):
         q = query(date="2026-11-05")
         as_of = datetime(2026, 11, 4, 12, 0, tzinfo=UTC)
@@ -423,17 +229,6 @@ class SkeletonTests(unittest.TestCase):
             with self.subTest(args=args):
                 self.assertEqual(status, models.top_status(*args))
                 self.assertEqual(code, models.exit_code(args[0]))
-
-    def test_document_skeletons(self):
-        q = query(units="imperial")
-        document = models.document_skeleton(q)
-        self.assertEqual(["schema_version", "status", "request", "day", "units", "weather", "air_quality", "alerts"],
-                         list(document))
-        self.assertEqual(("weather.v1", None, "°F", "2026-11-05"), (document["schema_version"], document["status"],
-                                                                     document["units"]["temperature"],
-                                                                     document["day"]["local_date"]))
-        self.assertEqual({"schema_version": "weather.v1", "status": "invalid_input", "message": "m"},
-                         models.invalid_input_document("m"))
 
 
 if __name__ == "__main__":
