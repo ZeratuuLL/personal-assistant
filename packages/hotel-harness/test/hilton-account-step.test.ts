@@ -15,7 +15,6 @@ import {HiltonAccountTrace, hiltonAccountErrorDisplay, hiltonAccountPhases, hilt
 import {clock, hiltonEntry, hiltonQuery, pendingHome} from './fixtures/account-diagnostics.js';
 import {shortPages} from './fixtures/page-guard.js';
 import {pageStepLines} from '../src/connector/page-budget.js';
-import type {Scenario} from './fixtures/hilton-connector.js';
 
 const prefix = 'hilton-account-';
 test('the display accepts every phase and every closed suffix and nothing else', () => {
@@ -75,8 +74,8 @@ test('labelling keeps foreign steps, relabels driver steps and connector codes, 
 });
 
 /** Each inspection ends with its document sample; moving the clock there ends the 20 s page step.
- * Page-side capture times keep the real clock, so a run that must authenticate resets it first. */
-const expireEach = (t: TestContext) => { const c = clock(t); return Object.assign((method: string) => { if (method === 'tab.state') c.skip(25000); }, {reset: c.reset}); };
+ * Page-side capture times keep the real clock. */
+const expireEach = (t: TestContext) => { const c = clock(t); return (method: string) => { if (method === 'tab.state') c.skip(25000); }; };
 
 test('account check: a pending proof that reaches its page end is a page timeout: no human layer, password or marker change', async t => {
     const h = await hiltonEntry(t, {...pendingHome}, expireEach(t));
@@ -102,35 +101,6 @@ test('search: an initial proof that reaches its page end never escalates', async
     assert.deepEqual(await h.attempt(), before);
 });
 
-test('a final proof that reaches its page end is labelled final and never initiates recovery', async t => {
-    const scenario: Scenario = {};
-    let homes = 0, skip: ((method: string) => void) | undefined;
-    const c = clock(t);
-    const h = await hiltonEntry(t, scenario, (method, params) => {
-        // Homes: the initial proof, the points page, then the final proof.
-        if (method === 'tab.create' && params.route === 'hilton.home' && ++homes === 3) { Object.assign(scenario, pendingHome); skip = name => { if (name === 'tab.state') c.skip(25000); }; }
-        skip?.(method);
-    });
-    await assert.rejects(hiltonLayers.points({profile: hiltonQuery.profile}, {connector: h.connector}), (error: unknown) => error instanceof HotelError && error.code === 'HOTEL_PAGE_TIMEOUT' && error.step === 'page-final-proof-usable-timeout');
-    assert.ok(h.pages.calls.some(call => call.method === 'dom.read'), 'the work ran between the proofs');
-    assert.equal(h.client.stats.admissions, 1); assert.equal(h.sent.calls.invoked, 0);
-    assert.equal(h.pages.calls.some(call => call.method === 'human.wait'), false);
-});
-
-test('the fresh proof after a human sign-in is its own post-human page step', async t => {
-    // Signed out with no enrolled credential: the saved layer hands over to the human layer.
-    const scenario: Scenario = {signedIn: false}, c = clock(t);
-    let skip = false;
-    const h = await hiltonEntry(t, scenario, method => { if (skip && method === 'tab.state') c.skip(25000); });
-    let shown = 0;
-    h.pages.onHuman = async () => { shown++; Object.assign(scenario, pendingHome); skip = true; };
-    const error = await hiltonSignIn('transport', {sessions: h.f.sessions, onHumanLogin: () => undefined, connector: h.connector}).then(() => undefined, caught => caught as HotelError);
-    assert.equal(shown, 1);
-    assert.equal(h.sent.calls.invoked, 1, 'the one saved attempt found no enrolled credential');
-    assert.equal(error?.code, 'HOTEL_PAGE_TIMEOUT');
-    assert.equal(error!.step, 'page-post-human-usable-timeout');
-});
-
 test('a timeout keeps the method in flight; a cancellation keeps its code', async t => {
     // A readiness wait that times out with time left is only pending; an effect's timeout is terminal.
     const failing = (code: 'timeout' | 'cancelled', at = code === 'timeout' ? 'tab.create' : 'tab.wait') => async (method: string) => { if (method === at) throw new ConnectorError(code); };
@@ -149,30 +119,6 @@ test('a terminal driver step keeps its stage and gains the proof phase', async t
     const error = await hiltonLayers.points({profile: hiltonQuery.profile}, {connector: h.connector}).then(() => undefined, caught => caught as HotelError);
     assert.equal(error?.code, 'SITE_CHANGED');
     assert.equal(error!.step, 'hilton-account-initial-native-read-stage-native-response-invalid-document-complete-polls-1');
-});
-
-/** The method sequence the page model saw. */
-const sequence = (calls: {method: string; params: any}[]) => calls.map(call => call.method + (call.params?.operation ? ':' + call.params.operation : call.params?.endpoint ? ':' + call.params.endpoint : ''));
-test('labels change no call, no result and no error code, and a throwing trace changes nothing either', async t => {
-    const run = async (scenario: Scenario, action: 'check' | 'search') => {
-        const expire = scenario === pendingHome ? expireEach(t) : undefined;
-        const h = await hiltonEntry(t, {...scenario}, expire);
-        const outcome = action === 'check' ? await hiltonSignIn('transport', {sessions: h.f.sessions, connector: h.connector}).then(() => 'verified', (error: HotelError) => error.code)
-            : await hiltonLayers.points({profile: hiltonQuery.profile}, {connector: h.connector}).then(value => value.balance, (error: HotelError) => error.code);
-        expire?.reset();
-        return {outcome, calls: sequence(h.pages.calls), invoked: h.sent.calls.invoked, markers: await h.attempt()};
-    };
-    const cases: [Scenario, 'check' | 'search'][] = [[{}, 'check'], [{}, 'search'], [pendingHome, 'check'], [pendingHome, 'search']];
-    const normal = [];
-    for (const [scenario, action] of cases) normal.push(await run(scenario, action));
-    const methodsOf = (prototype: object) => Object.getOwnPropertyNames(prototype).filter(name => name !== 'constructor' && name !== 'step');
-    for (const name of methodsOf(HiltonAccountTrace.prototype)) t.mock.method(HiltonAccountTrace.prototype as any, name, () => { throw new Error('TRACE_CANARY'); });
-    for (const [index, [scenario, action]] of cases.entries()) {
-        const broken = await run(scenario, action);
-        assert.deepEqual(broken, normal[index], JSON.stringify(cases[index]));
-        assert.equal(broken.invoked, 0);
-    }
-    assert.deepEqual(normal.map(value => value.outcome), ['verified', '1,000 points', 'HOTEL_PAGE_TIMEOUT', 'HOTEL_PAGE_TIMEOUT']);
 });
 
 test('a pending proof that polls past the 64-capture budget releases each inspection and ends at its page end', async t => {

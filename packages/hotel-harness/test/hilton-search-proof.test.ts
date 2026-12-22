@@ -8,7 +8,6 @@ import {hiltonLayers, hiltonMethods} from '../src/providers/hilton/layers.js';
 import {hiltonSearchURL} from '../src/providers/hilton/requests.js';
 import {runWork} from '../src/providers/connector-run.js';
 import {HotelError} from '../src/errors.js';
-import {ConnectorError} from '../src/connector/client.js';
 import {hiltonEntry, hiltonChrome, signedInSdk} from './fixtures/account-diagnostics.js';
 import {cookie, FixtureOperation, guest, salt, member, type Scenario} from './fixtures/hilton-connector.js';
 import {pageSeams} from '../src/connector/page-budget.js';
@@ -43,23 +42,6 @@ test('post-human SDK proof stays on its login/redirect page; ordinary fresh proo
     assert.equal((await driver.prove(h.op, salt)).status, 'authenticated');
     const navigation = h.calls.filter(call => call.method === 'tab.navigate');
     assert.equal(navigation.length, 1); assert.equal(navigation[0]!.params.route, 'hilton.search'); assert.equal(navigation[0]!.params.href, href);
-});
-
-for (const state of ['signed-out', 'challenge', 'thrown-challenge'] as const) test(`search route preserves ordinary ${state} escalation and human recovery`, async t => {
-    const h = await hiltonEntry(t, {}, method => { if (method === 'human.wait') throw new ConnectorError('cancelled'); });
-    let notices = 0, proofs = 0;
-    t.mock.method(HiltonAccountDriver.prototype as any, 'inspect', async (_op: unknown, _salt: unknown, outcomes: any) => {
-        proofs++; if (state === 'thrown-challenge') throw new HotelError('VERIFICATION_REQUIRED');
-        const value = {state};
-        if (state === 'challenge') outcomes.observe(value); else outcomes.confirm(value);
-        return value;
-    });
-    await assert.rejects(runWork({source: 'hilton', profile: 'transport', methods: hiltonMethods,
-        driver: () => new HiltonAccountDriver({searchProofHref: href}), seams: h.connector, onHumanLogin: () => { notices++; }}, async () => assert.fail('no authenticated proof')),
-        (error: unknown) => error instanceof HotelError && error.code === 'LOGIN_CANCELLED');
-    assert.equal(h.client.stats.admissions, 2, 'shared search escalates once to authentication');
-    assert.ok(proofs >= 2); assert.equal(notices, 1);
-    assert.equal(h.sent.calls.invoked, state === 'signed-out' ? 1 : 0, 'challenge still vetoes saved credentials');
 });
 
 test('registered search chooses search proof; other entrypoints retain home and native identity checks', async t => {

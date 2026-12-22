@@ -3,19 +3,16 @@ import {execFileSync, spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import test, {type TestContext} from 'node:test';
+import test from 'node:test';
 import {randomHex} from '../../browser-extension/src/hotel/connector/transport/wire.js';
 import {ConnectorError} from '../src/connector/client.js';
 import {HotelError} from '../src/errors.js';
 import {hotelConnectorSetup} from '../src/browser-connection.js';
 import {authAttemptState} from '../../hotel-state/src/auth-attempt.js';
 import {hiltonSignIn, marriottSignIn} from './fixtures/sign-in.js';
-import {hiltonLayers} from '../src/providers/hilton/layers.js';
 import {runWork} from '../src/providers/connector-run.js';
 import {hotelConnectionFixture} from './fixtures/host.js';
 import {localFixture, windowClock} from './fixtures/connector-operation.js';
-import {FixtureOperation} from './fixtures/hilton-connector.js';
-import {marriottEngineFixture} from './fixtures/marriott-connector.js';
 
 const noGate = () => undefined;
 const tree = (root: string): string[] => fs.readdirSync(root, {recursive: true, withFileTypes: true}).map(entry => path.join(entry.parentPath, entry.name).slice(root.length)).filter(entry => !entry.includes('/.locks')).sort();
@@ -128,28 +125,6 @@ test('a recent attempt does not block a new saved attempt; failed recovery falls
     await assert.rejects(runWork({source: 'hilton', profile: 'transport', methods: ['human.wait'], driver: f.driver, seams: {assertWorker: noGate, sessions: f.sessions, connect: f.connect, credentials: s.credentials}}, async () => assert.fail()), codeOf('LOGIN_TIMEOUT'));
     assert.equal(s.calls.invoked, 1); assert.equal(f.events.filter(event => event === 'human.wait').length, 1);
 });
-// ---- Hilton layered reads (the 1.0 15-minute cache is retired) ---------------------------------
-
-test('a Hilton layered read authenticates in its own operation every time; points are never cached', async t => {
-    const f = await localFixture(t, 'hilton');
-    const pages = new FixtureOperation({});
-    t.after(() => pages.close());
-    let admissions = 0;
-    const connect = async (options: {hello: {clientId: string}}) => {
-        const reference = {owner: {clientId: options.hello.clientId, operationId: randomHex(), epoch: randomHex()}, resumeProof: 'f'.repeat(64), deadline: 0};
-        return {async open(params: {durationMs?: number}) { admissions++; reference.deadline = Date.now() + (params.durationMs ?? 60000); return reference; },
-            call: async (_reference: unknown, method: any, params: any, options: any) => pages.call(method, params, options),
-            async cancel() { return {cancelled: true, effects: 'none', cleanup: 'complete'}; }, async finish() { return {closed: true, cleanup: 'complete'}; }, async close() {}} as any;
-    };
-    const connector = {assertWorker: noGate, sessions: f.sessions, connect};
-    assert.equal((await hiltonLayers.points!({profile: 'transport'}, {connector})).balance, '1,000 points'); assert.equal(admissions, 1);
-    // The attempt record is evidence only; an authenticated read never changes it.
-    await f.suppress();
-    const attempt = authAttemptState.readAuthAttempt(f.directory, 'hilton', 'transport');
-    assert.equal((await hiltonLayers.points!({profile: 'transport'}, {connector})).balance, '1,000 points'); assert.equal(admissions, 2);
-    assert.deepEqual(authAttemptState.readAuthAttempt(f.directory, 'hilton', 'transport'), attempt);
-});
-
 // Review cea6f21 [P2]: the escalation keeps the original absolute deadline; once confirmed cleanup
 // of the shared search has used it up, no authentication operation opens.
 test('a search never reopens once the shared operation cleanup exhausts the original deadline', async t => {

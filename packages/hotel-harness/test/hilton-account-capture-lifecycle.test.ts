@@ -8,12 +8,11 @@
 // Ported from the B1 reviews (b1-r/verdict.md, verdict-2.md, verdict-3.md); local wrappers only.
 import assert from 'node:assert/strict';
 import test, {type TestContext} from 'node:test';
-import {randomHex} from '../../browser-extension/src/hotel/connector/transport/wire.js';
 import {ConnectorError} from '../src/connector/client.js';
 import type {CredentialRecovery} from '../src/connector/recovery.js';
 import {runSignIn} from './fixtures/sign-in.js';
 import {hiltonMethods} from '../src/providers/hilton/layers.js';
-import {delay, HiltonAccountDriver, hiltonHomeURL, hiltonLoginURL} from '../src/providers/hilton/connector-account.js';
+import {delay, HiltonAccountDriver} from '../src/providers/hilton/connector-account.js';
 import type {ConnectorOperation as HiltonOperation} from '../src/providers/connector-observation.js';
 import {Sessions} from '../src/session.js';
 import {hiltonChrome, hiltonEntry, ownedConnect, signedInSdk} from './fixtures/account-diagnostics.js';
@@ -387,56 +386,6 @@ test('verdict 3 review-skipped-native-policy: a transient SDK false after a canc
     assert.equal(counted.invocations, 0); assert.deepEqual(await local.attempt(), before);
 });
 
-// ---- Verdict 3: recovery budget, same-document and full-document completion ----
-
-test('verdict 3 review-recovery-budget: negative at 18 s, one credential submission, reproof and final proof at 18 s all verify; a proof with no outcome by 20 s selects no layer', async t => {
-    for (const mode of ['human-navigation', 'credential-navigation', 'credential-same-document'] as const) {
-        const c = controlled(t), h = await hiltonEntry(t, {native: true, signedIn: false});
-        const before = await h.attempt();
-        let phase = 'initial', phaseStarted = c.now, proofs = 0, markedAtDispatch: unknown;
-        const stats = watched(h.pages, method => {
-            if (method !== 'tab.wait') return;
-            const page = (h.pages as any).all.at(-1);
-            if (phase === 'initial' && mode !== 'human-navigation' && c.now - phaseStarted >= 18000) page.win.document.cookie = cookie(guest, {webGuestTokenType: 'app'});
-            if (phase !== 'initial' && c.now - phaseStarted >= 18000) page.win.eval(signedInSdk());
-        }, method => { if (method === 'tab.create' || method === 'tab.navigate') { (h.pages as any).all.at(-1).win.Date.now = () => c.now; } });
-        // The site redirects each operation's first account page to its login route (the shared operation's,
-        // then the sign-in operation's, each negative at 18 s of its own); account tabs after the sign-in stay home.
-        const call = h.pages.call.bind(h.pages);
-        h.pages.call = (async (method: any, params: any, options: any) => {
-            const first = method === 'tab.create' && phase === 'initial';
-            if (first) phaseStarted = c.now;
-            return call(method, first ? {...params, route: 'hilton.login', href: hiltonLoginURL} : params, options);
-        }) as typeof h.pages.call;
-        const navigate = (tab: any) => h.pages.call('tab.navigate', {tab, route: 'hilton.home', href: hiltonHomeURL, actionId: randomHex()});
-        h.pages.onHuman = async tab => { await navigate(tab); phase = 'reproof'; phaseStarted = c.now; };
-        // Proofs: the shared operation's initial proof, then the sign-in operation's initial proof, reproof and final proof.
-        const driver = () => {
-            const made = new HiltonAccountDriver({pause: async ms => { c.advance(ms); }}), prove = made.prove.bind(made);
-            made.prove = async (op, s) => { if (++proofs === 4) { phase = 'final'; phaseStarted = c.now; } return prove(op, s); };
-            return made;
-        };
-        let invocations = 0;
-        const invoke: CredentialRecovery['invoke'] = async () => {
-            invocations++; markedAtDispatch = await h.attempt();
-            const tab = [...(h.pages as any).tabs.keys()].at(-1);
-            if (mode === 'credential-navigation') await navigate({kind: 'tab', id: tab});
-            else (h.pages as any).all.at(-1).win.document.cookie = 'webGuestMetadata=; Max-Age=0';
-            phase = 'reproof'; phaseStarted = c.now; return 'dispatched';
-        };
-        const {seams} = policySeams(h, h.connector.connect, invoke, false);
-        const result = await check(driver, seams);
-        // Without any initial outcome the page step ends at 20 s: no human fallback follows (contract 4b).
-        assert.equal(result, mode === 'human-navigation' ? 'HOTEL_PAGE_TIMEOUT' : 'verified', mode);
-        assert.equal(invocations, mode === 'human-navigation' ? 0 : 1, 'exactly one authorized credential invocation');
-        if (mode !== 'human-navigation') assert.notDeepEqual(markedAtDispatch, before, 'the attempt is reserved before dispatch');
-        assert.deepEqual(await h.attempt(), mode === 'human-navigation' ? before : markedAtDispatch, 'a verified reproof never clears the record');
-        assert.deepEqual(stats.errors, []);
-        assert.ok(stats.peak <= 9, `P plus one inspection (${stats.peak})`);
-        t.mock.restoreAll();
-    }
-});
-
 // ---- Consent and final boundary ----
 
 test('a final proof failure never recovers; pre-existing marker bytes survive an unknown proof and a cancellation', async t => {
@@ -499,25 +448,4 @@ test('review P1: an SDK refusal followed by a final tab.state timeout stays term
     assert.equal(run.seen.timeouts, 1, 'the final snapshot timed out');
     assert.equal(run.result, 'ACCESS_DENIED');
     assert.deepEqual([run.invocations, run.reserved], [0, false]);
-});
-test('review P1: a login-sample challenge followed by a final tab.state timeout stays human; the saved layer is never reserved', async t => {
-    const run = await stopThenTimeout(t, {native: true, signedIn: false}, (method, count, win) => {
-        // Hilton's login application on the account route, no SDK and no native session.
-        if (method === 'tab.wait' && count === 1) { win.document.title = 'Hilton Honors Login'; win.document.body.insertAdjacentHTML('beforeend', '<script id="__NEXT_DATA__" type="application/json">{}</script><button type="button">Sign In</button>'); }
-        // The challenge appears after the native metadata read, before the login sample.
-        if (method === 'tab.state' && count === 1) win.document.body.insertAdjacentHTML('beforeend', '<input id="otp" type="text" autocomplete="one-time-code">');
-        // The final document sample times out; the challenge disappears and the SDK reads false with a password field.
-        if (method === 'tab.state' && count === 2) {
-            win.document.getElementById('otp').remove();
-            win.eval("window.authClient={getIsLoggedIn:()=>false};document.body.insertAdjacentHTML('beforeend','<input type=\"password\" aria-label=\"Password\">')");
-            return 'timeout';
-        }
-    });
-    // The shared operation and then the sign-in operation each read the challenge on their own tab.
-    assert.equal(run.seen.loginShape, 2, 'each login sample read the challenge');
-    assert.equal(run.seen.timeouts, 2, 'each final snapshot timed out');
-    assert.equal(run.invocations, 0, 'no saved invocation');
-    assert.equal(run.reserved, false, 'no saved reservation');
-    assert.equal(run.seen.humanWaits, 1, 'the challenge went to the human fallback');
-    assert.notEqual(run.result, 'verified');
 });

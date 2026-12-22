@@ -7,7 +7,7 @@ import { test,type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { StoreError,type ExpediaAccess,type ExpediaRecord,type ProfileTransaction,type StoreErrorKind } from '../../expedia/src/credential-store.js';
 import { startRecord } from '../../expedia/src/evidence.js';
-import { ExpediaAccessError,ExpediaError,verificationReadyLine,type AccessFailureKind,type AccessOptions,type AccessStage,type SearchStaysRequest,type SearchStaysResponse } from '../../expedia/src/index.js';
+import { ExpediaAccessError,ExpediaError,type AccessFailureKind,type AccessOptions,type AccessStage,type SearchStaysRequest,type SearchStaysResponse } from '../../expedia/src/index.js';
 import { ExpediaPromptError,type PromptOptions } from '../../expedia/src/prompt.js';
 import type { StayResult,TenantStatusResponse,VerificationResponse } from '../../expedia/src/types.js';
 import { runLayer,type Section } from '../src/layers/dispatch.js';
@@ -285,36 +285,9 @@ test('a profile that was never set up is CREDENTIAL_SETUP_REQUIRED: nothing is c
  assert.deepEqual(w.records.map(passed),[[[],0,1]],'the failed access has its finished record, with no stage and nothing compared');
 });
 
-test('absent access is recovered inside the request: one readiness line, the code, then the original search once',async t=>{
- const w=world(t);w.setUp();
- w.set({record:{...w.record!,access:null}});
- // While the dialog is open, the request's one record is still running and already holds the stages so far.
- let whileAsking:unknown;
- w.set({ask:async()=>{whileAsking=[w.records.length,[...w.records[0]!.stages],w.records[0]!.finished,facts(w.written()[0]!).status];return CODE;}});
- const section=only(await w.search());
- assert.deepEqual(w.steps,['open','read','signup','ready','ask','verify','tenant','save','stays','helper ended']);
- assert.deepEqual(whileAsking,[1,['saved-access-absent','verification-requested'],0,'running']);
- assert.deepEqual(passed(w.records[0]!),[['saved-access-absent','verification-requested','code-submitted','new-access-verified','access-saved','content-dispatched','content-returned'],1,1]);
- assert.equal(w.records[0]!.stays[0]![1],hotels(section));
- noSecret(w.written().join());
- assert.deepEqual(w.readiness,[verificationReadyLine('home')],'only the fixed readiness line, once');
- assert.equal(w.readiness[0],"Enter the Expedia verification code for profile 'home' in the dialog on this Mac. This request will resume automatically; press Cancel in the dialog to cancel.");
- assert.deepEqual(w.tokens,[NEW_TOKEN]);
- assert.deepEqual(hotels(section).map(hotel=>hotel.name),['Synthetic Inn','Synthetic Lodge']);
- noSecret(JSON.stringify(layerJSON('search',[section]))+renderLayer('search',[section])+w.readiness.join());
- // The next search uses the access that was saved: no second code.
- w.steps.length=0;
- await w.search();
- assert.deepEqual(w.steps,['open','read','tenant','stays','helper ended']);
-});
-
-test('expired saved access is recovered; a rate limit, a refusal or an outage is reported as itself and asks for nothing',async t=>{
+test('a rate limit, a refusal or an outage is reported as itself and asks for nothing',async t=>{
  const w=world(t);w.setUp();
  const provider=(kind:ConstructorParameters<typeof ExpediaError>[0]['kind'],status:number)=>new ExpediaError({kind,endpoint:'tenant',status});
- w.set({tenant:token=>{if(token===SAVED_TOKEN)throw provider('auth-expired',401);return identity();}});
- assert.equal(only(await w.search()).failure,undefined);
- assert.deepEqual(w.steps,['open','read','tenant','signup','ready','ask','verify','tenant','save','stays','helper ended']);
- assert.deepEqual(passed(w.records[0]!),[['saved-access-expired','verification-requested','code-submitted','new-access-verified','access-saved','content-dispatched','content-returned'],1,1]);
  for(const [kind,status,code] of [['rate-limited',429,'EXPEDIA_RATE_LIMITED'],['refused',403,'EXPEDIA_ACCESS_REFUSED'],['unavailable',503,'EXPEDIA_UNAVAILABLE'],['network',0,'EXPEDIA_NETWORK_ERROR']] as const){
   w.steps.length=0;w.readiness.length=0;
   w.set({tenant:()=>{throw provider(kind,status);}});

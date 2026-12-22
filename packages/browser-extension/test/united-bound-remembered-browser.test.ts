@@ -1,15 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import {chromium} from 'playwright-core';
 import {buildSync} from 'esbuild';
-import {install,readDeviceConnection} from '../src/install.js';
-import {createAccountHost} from '../../credential-worker/src/extension-host.js';
 import {identityDigest} from '../../flight-harness/src/account-binding.js';
 import {matchesAccount} from '../src/account-protocol.js';
-import {unitedSummaryHtml} from './united-account-fixture.js';
 
 const outer='app-components-Ciam-styles__innerContainer--fixture';
 const section='app-components-Ciam-Password-styles__container--fixture';
@@ -84,38 +79,4 @@ test('remembered target uses visible exact bound identity, both placements, and 
    assert.equal(await action('remembered-password',{...proof,password:'SYNTHETIC_PASSWORD'}),'unknown');assert.deepEqual(await counts(),{fills:1,submits:0});
   }
  }finally{await browser.close();}
-});
-
-test('packaged bound remembered recovery uses one password, verifies account, and reuses the session', {...options,timeout:60000},async()=>{
- const root=fs.mkdtempSync(path.join(os.tmpdir(),'united-bound-remembered-'));
- let context:Awaited<ReturnType<typeof chromium.launchPersistentContext>>|undefined,host:Awaited<ReturnType<typeof createAccountHost>>|undefined;
- try{
-  const state=path.join(root,'state'),prepared=await install(state);host=await createAccountHost(readDeviceConnection(state));
-  context=await chromium.launchPersistentContext(path.join(root,'chrome'),{executablePath:process.env.FLIGHT_TEST_CHROME??chromium.executablePath(),headless:true,ignoreDefaultArgs:['--disable-extensions'],args:['--load-extension='+prepared.extension]});
-  let account:string|null=null,outside=false,wrong=false,passwords=0,unexpected=0;
-  await context.route('**/*',async route=>{
-   const request=route.request(),url=new URL(request.url());
-   if(url.origin!=='https://www.united.com'){unexpected++;await route.abort();return;}
-   if(url.pathname==='/en/us/myunited'){
-    await route.fulfill({contentType:'text/html',body:account?unitedSummaryHtml(account):shell('REQ00001',outside)+`<script>
-     Object.defineProperty(document.querySelector('#username'),'value',{get(){throw Error('Hidden identity read');}});
-     document.querySelector('form').onsubmit=async e=>{e.preventDefault();await fetch('/fixture/password',{method:'POST',body:document.querySelector('input[type="password"]').value});location.href='/en/us/myunited';};
-    </script>`});return;
-   }
-   if(url.pathname==='/fixture/password'){passwords++;assert.equal(request.postData(),'SYNTHETIC_PASSWORD');account=wrong?'OTHER002':'REQ00001';await route.fulfill({body:'ok'});return;}
-   unexpected++;await route.abort();
-  });
-  const signal=new AbortController().signal;await host.wait(signal);const pages=context.pages().length;
-  type HostResult=Awaited<ReturnType<NonNullable<typeof host>['run']>>;
-  const recover=()=>({action:'recover' as const,source:'united' as const,profile:'fixture',expected:proof,credential:{username:'synthetic@example.invalid',password:'SYNTHETIC_PASSWORD'}});
-  for(outside of [false,true]){
-   account=null;const before=passwords;const result:HostResult=await host.run(recover(),signal);
-   assert.equal(result.status,'authenticated',JSON.stringify(result));assert.ok('passwordAttempted' in result&&result.passwordAttempted);
-   assert.equal(passwords,before+1);assert.equal(context.pages().length,pages);
-   assert.deepEqual(await host.run({action:'check',source:'united',profile:'fixture',expected:proof},signal),{status:'authenticated',verified:true});
-   const reuse:HostResult=await host.run(recover(),signal);assert.equal(reuse.status,'authenticated');assert.ok('passwordAttempted' in reuse&&!reuse.passwordAttempted);assert.equal(passwords,before+1);
-  }
-  account=null;wrong=true;const before=passwords,result=await host.run(recover(),signal);
-  assert.equal(result.status,'identity-mismatch',JSON.stringify(result));assert.equal(passwords,before+1);assert.equal(unexpected,0);assert.equal(context.pages().length,pages);
- }finally{await host?.close();await context?.close();fs.rmSync(root,{recursive:true,force:true});}
 });

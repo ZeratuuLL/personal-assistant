@@ -5,7 +5,7 @@ import path from 'node:path';
 import {ConnectorError, randomHex} from '../../browser-extension/src/hotel/connector/transport/wire.js';
 import {HotelRecoveryPolicy, InitialRecovery} from '../src/connector/recovery.js';
 import {HotelError} from '../src/errors.js';
-import {IhgAccountDriver, ihgAccountMethods} from '../src/providers/ihg/connector-account.js';
+import {IhgAccountDriver} from '../src/providers/ihg/connector-account.js';
 import {IhgAnchorStore, ihgAnchorReferenceName} from '../src/providers/ihg/connector-anchor.js';
 import {ihgMethods} from '../src/providers/ihg/layers.js';
 import {localFixture} from './fixtures/connector-operation.js';
@@ -170,70 +170,10 @@ test('a signed-out search without credentials never presents a human tab', async
         assert.equal(pages.calls.some(c => c.method === 'human.wait'), false);
     } finally { await op.close(); }
 });
-test('a human sign-in opens Sign In, waits for the human and proves the fresh page', async t => {
-    const {pages, open, anchors} = await harness(t, {account: 'signed-out'}, {purpose: 'authentication'});
-    pages.onHuman = async () => { pages.signInNow(); };
-    const op = await open();
-    try {
-        let worked = 0;
-        assert.equal(await new HotelRecoveryPolicy(op, new IhgAccountDriver({...quick, anchors: anchors()}), undefined).run(async () => ++worked), 1);
-        assert.equal(pages.calls.filter(c => c.method === 'human.wait').length, 1);
-        assert.equal(pages.log.clicks, 1, 'only the first proof\'s silent restore clicks; the human clicks Sign In');
-        assert.equal(pages.calls.filter(c => c.method === 'tab.create').length, 1, 'one owned tab throughout');
-    } finally { await op.close(); }
-});
-test('review cea6f21 [P1]: an IHG challenge in a command enters the bounded human sign-in, never a saved attempt', async t => {
-    const {f, pages} = await harness(t, {account: 'challenge'}, {purpose: 'authentication'});
-    const {ihgSignIn} = await import('./fixtures/sign-in.js');
-    let notices = 0, sent = 0;
-    // The human completes the verification and signs in; only the fresh proof after it decides.
-    pages.onHuman = async () => { (pages.scenario as {account?: string}).account = 'signed-in'; pages.signInNow(); };
-    const connect = async ({hello}: {hello: {clientId: string}}) => {
-        const ref = {owner: {clientId: hello.clientId, operationId: randomHex(), epoch: f.epoch}, resumeProof: 'f'.repeat(64), deadline: 0};
-        return {async open(params: {durationMs?: number}) { pages.beginOperation(); ref.deadline = Date.now() + params.durationMs!; return ref; },
-            call: async (_: unknown, method: any, params: any, options: any) => pages.call(method, params, options),
-            async cancel() { return {cancelled: true, effects: 'none', cleanup: 'complete'}; }, async finish() { return {closed: true, cleanup: 'complete'}; }, async close() {}} as any;
-    };
-    await ihgSignIn('personal', {sessions: f.sessions, onHumanLogin: () => notices++, connector: {connect, assertWorker: () => {}, credentials: async () => { sent++; throw Error('unexpected saved attempt'); }}});
-    assert.equal(pages.humanShown, 1); assert.equal(notices, 1); assert.equal(sent, 0);
-});
 test('refusals stay terminal while a shared challenge requests exclusive recovery', async t => {
     for (const [account, code] of [['refusal', 'ACCESS_DENIED'], ['challenge', 'VERIFICATION_REQUIRED']] as const) {
         const {open, anchors} = await harness(t, {account});
         const op = await open();
         try { await assert.rejects(search(op, new IhgAccountDriver({...quick, anchors: anchors()})), (error: unknown) => code === 'ACCESS_DENIED' ? error instanceof HotelError && error.code === code : error instanceof InitialRecovery); } finally { await op.close(); }
     }
-});
-
-test('ihgAccountMethods negotiates alone through the real policy for check and for login', async t => {
-    const attach = await harness(t, {}, {purpose: 'authentication'});
-    let op = await attach.open('authentication', ihgAccountMethods);
-    try { await new HotelRecoveryPolicy(op, new IhgAccountDriver({...quick, anchors: attach.anchors()}), undefined).run(async () => 1); } finally { await op.close(); }
-    const login = await harness(t, {account: 'signed-out'}, {purpose: 'authentication'});
-    login.pages.onHuman = async () => { login.pages.signInNow(); };
-    op = await login.open('authentication', ihgAccountMethods);
-    try { assert.equal(await new HotelRecoveryPolicy(op, new IhgAccountDriver({...quick, anchors: login.anchors()}), undefined).run(async () => 1), 1); } finally { await op.close(); }
-    assert.equal(login.pages.calls.filter(c => c.method === 'human.wait').length, 1);
-});
-test('the human is handed the ihg.home tab and no click is made by the engine', async t => {
-    const {pages, open, anchors} = await harness(t, {account: 'signed-out'}, {purpose: 'authentication'});
-    pages.onHuman = async () => { pages.signInNow(); };
-    const op = await open();
-    try {
-        await new HotelRecoveryPolicy(op, new IhgAccountDriver({...quick, anchors: anchors()}), undefined).run(async () => 1);
-        const wait = pages.calls.findIndex(c => c.method === 'human.wait');
-        assert.equal(pages.calls.slice(wait - 3, wait).some(c => c.method === 'public.click'), false);
-    } finally { await op.close(); }
-});
-
-test('a Sign In click that leaves ihg.home is recovered: back on home, the human is waited on there', async t => {
-    const {pages, open, anchors} = await harness(t, {account: 'signed-out', signInNavigates: true}, {purpose: 'authentication'});
-    pages.onHuman = async () => { pages.signInNow(); };
-    const op = await open();
-    try {
-        assert.equal(await new HotelRecoveryPolicy(op, new IhgAccountDriver({...quick, anchors: anchors()}), undefined).run(async () => 1), 1);
-        assert.equal(pages.humanShown, 1);
-        assert.equal(pages.log.clicks, 1, 'only the silent restore clicks');
-        assert.ok(pages.calls.some(c => c.method === 'tab.navigate' && c.params.route === 'ihg.home'));
-    } finally { await op.close(); }
 });

@@ -12,7 +12,3 @@ export function unitedStreamEvents(back=false,basic=true):Record<string,unknown>
    return {type:'flightOption',flight:{origin,destination,flightNumber:number,marketingCarrier:'UA',operatingCarrierDescription:'United Airlines',departDateTime:date+' '+departure,destinationDateTime:date+' '+arrival,orgTimezoneOffset:-8,destTimezoneOffset:-8,travelMinutes:minutes,travelMinutesTotal:minutes,connections:[],products:[products[0],products[3],products[5]],private:'PRIVATE_SENTINEL'}};
   }),{type:'progress',category:'nonstop',status:'Completed'},{type:'progress',category:'stops',status:'Completed'}];
 }
-export function unitedStreamWire(back=false,basic=true):string {
- const events=unitedStreamEvents(back,basic);
- return 'event: message\ndata: '+JSON.stringify(events[0])+'\n\ndata: '+JSON.stringify(events.slice(1,3))+'\n\ndata: '+JSON.stringify({items:events.slice(3)})+'\n\n';
-}

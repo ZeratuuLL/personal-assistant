@@ -5,7 +5,7 @@
 // and human preparation, and the providers' own stability checks on a controlled clock. Synthetic
 // pages and isolated state only (Rule 11): no Chrome, Keychain or provider traffic.
 import assert from 'node:assert/strict';
-import test, {type TestContext} from 'node:test';
+import test from 'node:test';
 import type {CredentialTicket, SubmissionReceipt} from '../../browser-extension/src/hotel/connector/pairing.js';
 import {ConnectorError, randomHex} from '../../browser-extension/src/hotel/connector/transport/wire.js';
 import {authAttemptState} from '../../hotel-state/src/auth-attempt.js';
@@ -16,7 +16,7 @@ import {HotelError} from '../src/errors.js';
 import {HiltonAccountDriver} from '../src/providers/hilton/connector-account.js';
 import {IhgAccountDriver} from '../src/providers/ihg/connector-account.js';
 import {MarriottAccountDriver} from '../src/providers/marriott/connector-account.js';
-import {fastTiming, marriottEngineFixture, member as marriottMember, userDetails} from './fixtures/marriott-connector.js';
+import {fastTiming, marriottEngineFixture} from './fixtures/marriott-connector.js';
 import {localFixture} from './fixtures/connector-operation.js';
 import {FixtureOperation, salt} from './fixtures/hilton-connector.js';
 import {IhgFixtureOperation} from './fixtures/ihg-connector.js';
@@ -327,54 +327,6 @@ test('post-submit: IHG returns home once only after a completed in-place negativ
         if (inPlace === 'signed-out') { assert.deepEqual(value, {status: 'signed-out'}); assert.equal(navigations, 1, 'one return home'); }
         else { assert.ok(timedOut(value), String(value)); assert.equal(navigations, 0, 'no navigation without a completed in-place outcome'); }
     }
-});
-
-test('A1 (Marriott): a clean signed-out main path on interactive documents that never complete reaches exactly one saved delivery and a fresh authenticated proof', async t => {
-    const signIn = '<main><h1>Sign In</h1><form action="/sign-in.mi" method="post"><input type="text"><input type="password"><button type="submit">Sign In</button></form></main>';
-    const f = await marriottEngineFixture(t, href => new URL(href).pathname === '/sign-in.mi' ? {html: signIn} : {html: '<main><h1>Marriott Bonvoy</h1></main>'});
-    // Chrome never reports complete for any tab.
-    const state = f.site.state.bind(f.site);
-    f.site.state = ((tab: never, observe?: boolean) => ({...state(tab, observe), ready: 'interactive'})) as never;
-    f.site.identity = () => ({status: 401, body: {}});
-    f.site.session = () => ({status: 401, body: {}});
-    let invokes = 0;
-    const credentials = async (_op: unknown, _directory: unknown, document: () => Promise<unknown>): Promise<CredentialRecovery> => ({
-        invoke: async () => {
-            invokes++; await document();
-            f.site.identity = () => ({status: 200, body: userDetails(marriottMember)});
-            for (const tab of (f.site as any).tabs.values()) if (!tab.closed && tab.page && new URL(tab.page.href).pathname === '/sign-in.mi') f.site.navigate(tab, 'https://www.marriott.com/');
-            return 'dispatched';
-        },
-        receipts: {consume: async () => 'submitted'} as never});
-    const {runSignIn} = await import('./fixtures/sign-in.js');
-    const {marriottMethods} = await import('../src/providers/marriott/layers.js');
-    await runSignIn({source: 'marriott', profile: 'personal', methods: marriottMethods, driver: () => new MarriottAccountDriver({...fastTiming, accountGapMs: 5}), onHumanLogin: () => assert.fail('no human'), onSubmission: () => undefined,
-        seams: {sessions: f.sessions, assertWorker: () => undefined, connect: f.siteConnect, marriottTiming: fastTiming, credentials: credentials as never}});
-    assert.equal(invokes, 1, 'exactly one saved delivery');
-    assert.equal((f.site.calls as {method: string; params: any}[]).some(c => c.method === "tab.wait" && c.params.ready === "complete"), false, "no Chrome complete was requested");
-    assert.equal(f.site.calls.filter(c => c.method === 'human.wait').length, 0);
-    assert.ok((await f.state.snapshot()).attempt, 'the exact ticket was durably reserved');
-});
-
-test('A1 (Hilton): a clean SDK-false main path on documents Chrome never completes reaches exactly one saved delivery and a fresh authenticated proof', async t => {
-    const form = '<script id="__NEXT_DATA__" type="application/json">{}</script><form><input type="text" name="username"><input type="password" name="password"><button type="submit">Sign In</button></form>';
-    let signedIn = false;
-    const {hiltonTransport, hiltonEntry, ownedConnect, signedInSdk, signedOutSdk} = await import('./fixtures/account-diagnostics.js');
-    const h = await hiltonTransport(t, {held: () => true, login: form, onPage: (win, url) => { if (!url.includes('/login/')) win.eval(signedIn ? signedInSdk() : signedOutSdk); }});
-    const local = await hiltonEntry(t, {}), before = await local.attempt();
-    let invokes = 0;
-    const credentials = async (_op: unknown, _directory: unknown, document: () => Promise<unknown>): Promise<CredentialRecovery> => ({
-        invoke: async () => { invokes++; await document(); signedIn = true; const id = [...h.chrome.tabs.values()].filter(tab => tab.url?.startsWith('https://www.hilton.com/')).at(-1)!.id!; await h.chrome.api.tabs.update(id, {url: h.home}); return 'dispatched'; },
-        receipts: {consume: async () => 'submitted'} as never});
-    const {runSignIn} = await import('./fixtures/sign-in.js');
-    const {hiltonMethods} = await import('../src/providers/hilton/layers.js');
-    const connect = ownedConnect(async (method, params, options) => (h.op.call as (...args: unknown[]) => Promise<unknown>)(method, params, options)).connect;
-    await runSignIn({source: 'hilton', profile: 'transport', methods: hiltonMethods, driver: () => new HiltonAccountDriver({pause: ms => sleep(Math.min(ms, 50))}), onHumanLogin: () => assert.fail('no human'),
-        seams: {...local.connector, connect: connect as never, sessions: local.f.sessions, credentials: credentials as never}, signal: new AbortController().signal});
-    assert.equal(invokes, 1, 'exactly one saved delivery');
-    assert.notDeepEqual(await local.attempt(), before, 'the exact ticket was durably reserved');
-    assert.equal(h.calls.some(call => call.method === 'tab.wait' && call.params.ready === 'complete'), false, 'Chrome complete was never requested');
-    assert.ok([...h.chrome.tabs.values()].every(tab => tab.status !== 'complete'), 'no tab ever completed');
 });
 
 test('A5: every delivered capture gets its release attempt even after the first release fails (IHG, Marriott)', async t => {

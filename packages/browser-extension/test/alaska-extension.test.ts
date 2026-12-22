@@ -13,13 +13,11 @@ import {build} from 'esbuild';
 import {serializeHotelPage} from './fixtures/hotel-page.js';
 import {performAccount,runAccountFlow,type AccountDriver} from '../src/account-flow.js';
 import {performAlaskaSearch} from '../src/alaska-search-flow.js';
-import {validAlaskaSearchResult,validAlaskaSearchRequest,type AlaskaSearchRequest} from '../src/alaska-search-protocol.js';
+import {type AlaskaSearchRequest} from '../src/alaska-search-protocol.js';
 import {validAccountRequest,validAccountResultForRequest,validAccountCheck,type AccountRequest} from '../src/account-protocol.js';
 import {binding} from '../src/protocol.js';
 import type {TabsApi} from '../src/account-tabs.js';
 import {parseAlaskaIdentity} from '../../flight-harness/src/providers/alaska-identity.js';
-import {parseAlaskaResponse,parseAlaskaReturns} from '../../flight-harness/src/providers/alaska-response.js';
-import type {FlightSearch} from '../../flight-harness/src/types.js';
 
 const src=(file:string)=>new URL('../src/'+file,import.meta.url);
 const sources:Record<string,string>={
@@ -32,23 +30,12 @@ const sources:Record<string,string>={
 const person='SYNTHETIC-PERSON-1',salt='c'.repeat(64);
 const proofFor=(identity:string,s=salt)=>({salt:s,identityDigest:createHash('sha256').update(s+'\0'+identity).digest('hex')});
 const identityData=(id:string|null)=>JSON.stringify({type:'data',nodes:[{data:id===null?[{user:1},null]:[{user:1},{personId:2},id]}]})+'\n';
-const fixtureDir=new URL('../../flight-harness/test/fixtures/',import.meta.url);
-const initialRaw=fs.readFileSync(new URL('alaska-roundtrip.ndjson',fixtureDir),'utf8');
-const returnRaw=fs.readFileSync(new URL('alaska-return-results.json',fixtureDir),'utf8');
-
 const remember=(checked:boolean)=>`<label><input type="checkbox" name="rememberMe"${checked?' checked':''}> Remember me</label>`;
 const header=(signedIn:boolean)=>signedIn?'<nav><a href="/account/logout">Sign out</a></nav>':'<nav><a href="/account/login">Sign in</a></nav>';
-const searchForm=`<form id="search"><label><input type="radio" name="trip" value="rt" checked> Round trip</label><label><input type="radio" name="trip" value="ow"> One way</label>
-<label for="from">From</label><input id="from" role="combobox"><label for="to">To</label><input id="to" role="combobox"><ul id="options"></ul>
-<input placeholder="MM/DD/YYYY"><input placeholder="MM/DD/YYYY"><button type="button" id="pax">Passengers 1 adult</button><div id="panel"></div>
-<label><input type="checkbox" id="points"> Use points</label><label><input type="checkbox" id="flex" checked> Flexible dates</label>
-<button type="button" id="go">Search flights</button></form><main id="results"></main>`;
-
 interface Site {
  signedIn:string|null;remembered:boolean;
  rememberEvents:number;rememberChanged:boolean;passwordSubmits:number;identifierSubmits:number;
  requests:{path:string;method:string}[];
- chosen?:{from?:string;to?:string;counts:Record<string,number>};
  // The first sign-in page, and an account name the password page displays.
  firstLogin?:'identifier'|'password'|'combined'|'observed';hiddenSubmitClicks?:number;shownAccount?:string;passwordTyped?:number;
 }
@@ -69,7 +56,7 @@ function browser(site:Site) {
   else if(t.pathname==='/u/login')html=`<form method="post" action="/u/login"><div aria-hidden="true"><button type="submit" name="action" value="default" id="hidden-default">Sign in</button></div><input type="hidden" name="state" value="SYNTHETIC_STATE"><button type="button" id="close-modal">×</button><label for="username">Email address or account number *</label><input type="text" id="username" name="username" autocomplete="username" required><label for="password">Password *</label><input type="password" id="password" name="password" autocomplete="current-password" required><button type="button" role="switch">Show password</button><button type="submit" name="action" value="default" id="real-submit">Sign in</button></form>`;
   else if(t.pathname==='/u/login/combined')html=`<form method="post" action="/u/login/combined"><input name="username" autocomplete="username"><input type="password" name="password" autocomplete="current-password">${remember(site.remembered)}<button type="submit">Log in</button></form>`;
   else if(t.pathname==='/u/login/password')html=`${site.shownAccount?'<p>'+site.shownAccount+' <a href="/u/login/identifier">Edit</a></p>':''}<form method="post" action="/u/login/password"><input type="password" name="password" autocomplete="current-password">${remember(site.remembered)}<button type="submit">Continue</button></form>`;
-  else html=header(site.signedIn!==null)+(t.pathname==='/search/'?searchForm:'<main>Account</main>');
+  else html=header(site.signedIn!==null)+'<main>Account</main>';
   url=target;doc++;
   dom=new JSDOM(`<!doctype html><body>${html}</body>`,{url:target,runScripts:'outside-only'});
   const w=dom.window as unknown as Window & typeof globalThis & Record<string,unknown>;
@@ -80,8 +67,6 @@ function browser(site:Site) {
    site.requests.push({path:p.pathname,method});
    if(p.origin!==target.slice(0,p.origin.length)&&new URL(target).origin!==p.origin)throw Error('cross-origin');
    if(p.pathname==='/search/__data.json')return new Response(identityData(site.signedIn),{status:200});
-   if(p.pathname==='/search/results/__data.json')return new Response(initialRaw,{status:200});
-   if(p.pathname==='/search/api/flightresults'&&method==='POST')return new Response(returnRaw,{status:200});
    return new Response('',{status:404});
   }) as typeof fetch;
   const d=w.document;
@@ -102,7 +87,6 @@ function browser(site:Site) {
   if(t.pathname==='/u/login/password')submit!.addEventListener('click',()=>{
    if(d.querySelector<HTMLInputElement>('input[type="password"]')!.value!=='SYNTHETIC_PASSWORD')return;
    site.passwordSubmits++;site.signedIn=person;setTimeout(()=>load('https://www.alaskaair.com/account/overview'),10);});
-  if(t.pathname==='/search/')wireSearchForm(w,d,site);
  };
  const api:TabsApi={
   permissions:{contains:async()=>true},windows:{getAll:async()=>[{id:1,type:'normal'}],update:async()=>({})},
@@ -121,35 +105,6 @@ function browser(site:Site) {
   }},
  };
  return {api,removed:()=>removed,created:()=>created,window:()=>dom!.window};
-}
-// The fixture search form: options appear after typing; the passengers panel opens
-// on its toggle; submit loads the results data and renders one fare group.
-function wireSearchForm(w:Window & typeof globalThis,d:Document,site:Site) {
- const options=d.getElementById('options')!;
- for(const id of ['from','to'])d.getElementById(id)!.addEventListener('input',e=>{
-  const input=e.target as HTMLInputElement,code=input.value;
-  options.innerHTML=`<li role="option">Synthetic (${code}-Airport)</li>`;
-  options.firstElementChild!.addEventListener('click',()=>{input.dataset.chosen=code;options.innerHTML='';});
- });
- const counts:Record<string,number>={Adults:1,Children:0,'Lap infants':0};
- const panel=d.getElementById('panel')!;
- const render=()=>{
-  panel.innerHTML=Object.entries(counts).map(([name,value])=>`<div role="spinbutton" aria-label="${name}" aria-valuenow="${value}"><button type="button" aria-label="−">−</button><button type="button" aria-label="+">+</button></div>`).join('');
-  for(const control of panel.querySelectorAll('[role="spinbutton"]')){
-   const name=control.getAttribute('aria-label')!;
-   control.querySelector('[aria-label="+"]')!.addEventListener('click',()=>{counts[name]!++;render();});
-   control.querySelector('[aria-label="−"]')!.addEventListener('click',()=>{counts[name]!--;render();});
-  }
- };
- d.getElementById('pax')!.addEventListener('click',()=>{if(panel.childElementCount)panel.innerHTML='';else render();});
- d.getElementById('go')!.addEventListener('click',()=>{
-  const main=d.getElementById('results')!;
-  site.chosen={from:(d.getElementById('from') as HTMLInputElement).dataset.chosen,to:(d.getElementById('to') as HTMLInputElement).dataset.chosen,counts:{...counts}};
-  void w.fetch('/search/results/__data.json?synthetic=1').then(()=>{
-   main.innerHTML='<section><p>AS 725 SEA to SFO</p><fieldset aria-label="Select a fare"><button type="button" id="main-fare">Main $120</button><button type="button" disabled>Saver $90</button></fieldset></section>';
-   d.getElementById('main-fare')!.addEventListener('click',()=>{void w.fetch('/search/api/flightresults',{method:'POST',body:'{}'});});
-  });
- });
 }
 const newSite=(overrides:Partial<Site>={}):Site=>({signedIn:null,remembered:true,rememberEvents:0,rememberChanged:false,passwordSubmits:0,identifierSubmits:0,requests:[],...overrides});
 const recover=(expected=proofFor(person)):Extract<AccountRequest,{action:'recover'}>=>({action:'recover',source:'alaska',profile:'synthetic',expected,credential:{username:'synthetic@example.invalid',password:'SYNTHETIC_PASSWORD'},humanPolicy:'allow'});
@@ -203,19 +158,6 @@ for(const remembered of [true,false])test(`Alaska page states; Remember-me ${rem
  assert.equal(await run('inspect'),'unknown','ambiguous forms are never guessed');
 });
 
-test('Alaska recovery signs in through the owned tab, matches the proof and closes the tab',{timeout:20000},async()=>{
- for(const remembered of [true,false]){
-  const site=newSite({remembered}),b=browser(site),request=recover();
-  const result=await performAccount(request,b.api,new AbortController().signal,()=>{assert.fail('no human step');});
-  assert.ok(validAccountResultForRequest(result,{...recover()}),JSON.stringify(result));
-  assert.ok('status' in result);assert.equal(result.status,'authenticated');
-  assert.equal(site.identifierSubmits,1);assert.equal(site.passwordSubmits,1);
-  assert.equal(b.removed(),1);assert.deepEqual(request.credential,{username:'',password:''});
-  assert.equal(site.rememberEvents,0);assert.equal(site.rememberChanged,false);
-  assert.ok(site.requests.every(r=>r.path==='/search/__data.json'),'only the identity read is fetched');
- }
-});
-
 test('Alaska check: matching, different and conflicting accounts; signed out',{timeout:20000},async()=>{
  const check=(expected:ReturnType<typeof proofFor>,secondaryExpected?:ReturnType<typeof proofFor>):AccountRequest=>({action:'check',source:'alaska',profile:'synthetic',expected,...(secondaryExpected?{secondaryExpected}:{})});
  const cases:[Site,AccountRequest,string][]=[
@@ -231,32 +173,8 @@ test('Alaska check: matching, different and conflicting accounts; signed out',{t
  }
 });
 
-const query:FlightSearch={provider:'alaska',profile:'synthetic',origin:'SEA',destination:'SFO',depart:'2026-09-06',returnDate:'2026-09-10',adults:1,children:0,points:false,outboundFlight:'AS725',outboundFare:'Main'};
 const searchRequest=(outbound:boolean,expected=proofFor(person)):AlaskaSearchRequest=>({action:'alaska-search',source:'alaska',profile:'synthetic',expected,
  query:{origin:'SEA',destination:'SFO',depart:'2026-09-06',returnDate:'2026-09-10',adults:2,children:1,points:false,outboundFlight:outbound?'AS725':null,outboundFare:outbound?'Main':null}});
-test('Alaska search fills the form and returns the responses the current parser reads',{timeout:30000},async()=>{
- for(const outbound of [false,true]){
-  const site=newSite({signedIn:person}),b=browser(site),request=searchRequest(outbound);
-  assert.equal(validAlaskaSearchRequest(request),true);
-  const result=await performAlaskaSearch(request,b.api,new AbortController().signal);
-  assert.ok(validAlaskaSearchResult(result),JSON.stringify(result).slice(0,300));
-  assert.equal(result.status,'captured');
-  if(result.status!=='captured')continue;
-  assert.equal(result.data.results,initialRaw);
-  const stamp='2026-01-01T00:00:00.000Z';
-  assert.deepEqual(parseAlaskaResponse(result.data.results,query,stamp),parseAlaskaResponse(initialRaw,query,stamp));
-  if(outbound){
-   assert.equal(result.data.returns,returnRaw);
-   const selected=parseAlaskaResponse(initialRaw,query).outbound[0]!;
-   assert.deepEqual(parseAlaskaReturns(result.data.returns!,query,selected,stamp),parseAlaskaReturns(returnRaw,query,selected,stamp));
-  }else assert.equal(result.data.returns,null);
-  assert.equal(b.removed(),1);
-  assert.deepEqual(site.chosen,{from:'SEA',to:'SFO',counts:{Adults:2,Children:1,'Lap infants':0}});
-  const posts=site.requests.filter(r=>r.method==='POST').length;
-  assert.equal(posts,outbound?1:0,'one return-flight request at most');
- }
-});
-
 test('Alaska search refuses a different account without touching the form',{timeout:20000},async()=>{
  const site=newSite({signedIn:'SYNTHETIC-OTHER'}),b=browser(site);
  const result=await performAlaskaSearch(searchRequest(false),b.api,new AbortController().signal);

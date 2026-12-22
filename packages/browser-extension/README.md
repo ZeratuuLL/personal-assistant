@@ -235,18 +235,7 @@ prove installed CLI, real credential acceptance or live airline support.
 
 D12-R1 introduced an internal Delta response-capture prototype. Its live price and
 return joins were never verified, so it remains dormant; D16's observed DOM adapter
-now handles public searches. The historical controlled prototype fixture uses the
-packaged extension and internal capture utility:
-
-```bash
-npm run build:browser-extension
-FLIGHT_BROWSER_TEST=1 node --import tsx --test packages/browser-extension/test/delta-search-browser.test.ts
-```
-
-As above, `FLIGHT_TEST_CHROME` can select a local Chrome for Testing binary. The
-fixture substitutes airline responses and creates a synthetic account binding;
-it does not access Keychain or the user's Chrome profile. It covers request and
-response mismatches, account refusal, bounded data and inactive-tab cleanup.
+now handles public searches.
 
 Connection correction in D12: earlier account capability declarations were not
 used by the actual handshake, which still advertised an obsolete list. D12 uses
@@ -255,10 +244,7 @@ Earlier live login results stand; those earlier results did not prove capability
 version enforcement.
 
 D12-R1a verifies Delta identity on its homepage before search and after capture,
-using the same inactive owned tab. The controlled test also prints account-change
-refusal after capture and one synthetic recovery callback before resuming the
-original query. It verifies orchestration, not actual Keychain password delivery.
-Search and session utilities now share the same source-specific recovery allowlist.
+using the same inactive owned tab. Search and session utilities now share the same source-specific recovery allowlist.
 
 D13-R1a controlled consumer task: search synthetic United SEA–SFO November 9–11,
 2026, one adult, and finish the final human step when automatic login cannot finish.

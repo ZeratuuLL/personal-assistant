@@ -1,9 +1,7 @@
 import {deltaDomFixturePage,type DeltaDomFixtureMode} from './delta-dom-search-fixture.js';
-import {searchForm} from './delta-search-fixture.js';
 import {unitedFixturePage} from './united-search-fixture.js';
 // Reuse the established lazy-panel machinery, replacing only differences observed
 // on the public native one-way pages (September 12, 2026). No provider account data.
-export const deltaOneWayForm=searchForm.replaceAll('Round Trip','One Way').replace(' - ReturnDate Nov 11','');
 export function deltaOneWayPage(mode:DeltaDomFixtureMode='normal'):string {
  return deltaDomFixturePage(mode)
   .replace("request.variables.offerSearchCriteria.offersCriteria.flightRequestCriteria.currentTripIndexId=","request.variables.offerSearchCriteria.offersCriteria.flightRequestCriteria.searchOriginDestination=request.variables.offerSearchCriteria.offersCriteria.flightRequestCriteria.searchOriginDestination.slice(0,1);request.variables.offerSearchCriteria.offersCriteria.flightRequestCriteria.currentTripIndexId=")

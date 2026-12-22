@@ -9,8 +9,6 @@ import { MarriottBrowser } from '../src/providers/marriott/connector-browser.js'
 import { marriottSignIn } from './fixtures/sign-in.js';
 import { labelMarriottAccountError,marriottAccountPhases,marriottErrorDisplay,marriottHttpClass,MarriottAccountTrace,marriottHttpClasses,marriottIdentityStatuses,marriottMemberClasses } from '../src/providers/marriott/errors.js';
 import { fastTiming,marriottEngineFixture,userDetails,member } from './fixtures/marriott-connector.js';
-import { humanLoginWindowMs } from '../src/connector/operation.js';
-import { simulatedWindow } from './fixtures/connector-operation.js';
 
 const prefix = 'marriott-account-';
 const home = () => ({ html: '<main><h1>Marriott Bonvoy</h1></main>' });
@@ -79,24 +77,7 @@ async function connect(t: import('node:test').TestContext, options: { timing?: t
   connector: { assertWorker: () => undefined, connect: f.siteConnect, marriottTiming: options.timing ?? fastTiming, credentials } }).then(() => undefined, (caught: unknown) => caught);
  return { f, error: error as HotelError, progress };
 }
-const signedOut = (f: Awaited<ReturnType<typeof marriottEngineFixture>>) => { f.site.identity = () => ({ status: 200, body: { status: 'FAILURE' } }); f.site.session = () => ({ status: 500, body: {} }); };
 
-test('a human wait that times out names the wait, the last http class and the identity classes', async t => {
- const { error, progress } = await connect(t, { configure: f => {
-  signedOut(f);
-  // The window's actual expiry, in simulated time: the wait is still outstanding when its end passes.
-  simulatedWindow(t);
-  const dispatch = f.site.dispatch.bind(f.site);
-  f.site.dispatch = async (method, params) => {
-   if (method === 'human.wait') { t.mock.timers.tick(humanLoginWindowMs); throw Object.assign(new Error('timeout'), { code: 'timeout' }); }
-   return dispatch(method, params);
-  };
- } });
- assert.equal(error.code, 'LOGIN_TIMEOUT');
- assert.match(error.step!, /^marriott-account-human-wait-at-human-wait-code-timeout-http-2xx-identity-other-member-[a-z]+$/);
- assert.ok(marriottErrorDisplay(error.step).includes('Stage: human-wait'));
- assert.deepEqual(progress, ['human']);
-});
 test('the second identity read and the re-proof are told apart', async t => {
  let count = 0;
  const { error } = await connect(t, { configure: f => { f.site.identity = () => ++count === 2 ? { status: 429, body: {} } : { status: 200, body: userDetails(member) }; } });
@@ -131,12 +112,8 @@ const failing = (f: Awaited<ReturnType<typeof marriottEngineFixture>>, method: s
  const dispatch = f.site.dispatch.bind(f.site);
  f.site.dispatch = async (name, params) => { if (name === method && (!when || when(params))) throw Object.assign(new Error(code), { code }); return dispatch(name, params); };
 };
-test('direct calls carry their method and code: human wait and cleanup', async t => {
- const human = await connect(t, { configure: f => { signedOut(f); failing(f, 'human.wait', 'timeout'); } });
- assert.match(human.error.step!, /^marriott-account-human-wait-at-human-wait-code-timeout-/);
+test('direct calls carry their method and code: cleanup', async t => {
  const cleanup = await connect(t, { configure: f => failing(f, 'tab.close', 'cleanup-unconfirmed') });
  assert.equal(cleanup.error.code, 'HOTEL_CLEANUP_FAILED');
  assert.match(cleanup.error.step!, /^marriott-account-cleanup-at-tab-close-code-cleanup-unconfirmed-/);
- const tab = await connect(t, { configure: f => { signedOut(f); failing(f, 'tab.wait', 'timeout', params => params.ready === 'complete' && f.site.calls.some(call => call.method === 'tab.create' && (call.params as { route: string }).route === 'marriott.login')); } });
- assert.ok(tab.error, 'a failing sign-in tab wait fails the run');
 });

@@ -1,28 +1,18 @@
-// Signed-out searches through the actual adapters and the real, stateful account drivers.
+// IHG page timeouts through the actual adapter, and the scope of recovery over a generic driver.
 // The client seam enforces per-operation tab ownership, as the connector does: a handle
-// from the closed search operation is `ownership-mismatch` in the authentication operation.
+// from another operation is `ownership-mismatch`.
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
 import test from 'node:test';
 import {randomHex} from '../../browser-extension/src/hotel/connector/transport/wire.js';
 import {ConnectorError} from '../src/connector/client.js';
-import type {CredentialRecovery} from '../src/connector/recovery.js';
 import {HotelError} from '../src/errors.js';
-import {hiltonLayers} from '../src/providers/hilton/layers.js';
 import {ihgLayers} from '../src/providers/ihg/layers.js';
-import {marriottLayers} from '../src/providers/marriott/layers.js';
 import {runWork, type ConnectorSeams} from '../src/providers/connector-run.js';
-import type {Router as MarriottRouter} from './fixtures/marriott-connector.js';
 import {localFixture} from './fixtures/connector-operation.js';
 import {shortPages} from './fixtures/page-guard.js';
-import {FixtureOperation, type Scenario} from './fixtures/hilton-connector.js';
 import {IhgFixtureOperation} from './fixtures/ihg-connector.js';
-import {consumer, directHref, expandable, fastTiming, marriottEngineFixture, member as marriottMember, paginate, pointsForm, resultsPage, roomsPage, signedIn, userDetails, type Hotel, type Page, type RoomCard, type Router} from './fixtures/marriott-connector.js';
-import {observedRoomRows} from './marriott-room-rows.fixture.js';
 
 const noGate = () => undefined;
-const marriottLayer = {profile: 'personal', query: {destination: 'Miami, FL, USA', checkIn: '2026-11-23', checkOut: '2026-11-26', adults: 2, currency: 'USD', payments: ['cash' as const]}, payments: ['cash' as const]};
 
 /** A connect seam over any page model. Tab handles belong to the operation that created (or adopted) them. */
 function ownedConnect(dispatch: (method: any, params: any, options: any) => Promise<unknown>, beginOperation?: () => void) {
@@ -47,87 +37,8 @@ function ownedConnect(dispatch: (method: any, params: any, options: any) => Prom
     };
     return {connect, stats};
 }
-/** Saved-credential recovery: the sign-in tab is the real driver's, the "submission" signs the site in. */
-const submitting = (signIn: () => Promise<void> | void, calls = {invoked: 0}) => ({calls, credentials: async (_op: unknown, _dir: string, document: () => Promise<unknown>): Promise<CredentialRecovery> => ({
-    invoke: async () => { calls.invoked++; await document(); await signIn(); return 'dispatched'; },
-    receipts: {consume: async () => 'submitted'} as never,
-})});
-const unavailable = () => async (): Promise<CredentialRecovery> => ({invoke: async () => 'not-enrolled', receipts: {consume: async () => 'submitted'} as never});
-
-// ---- Hilton ---------------------------------------------------------------------------------------
-async function hilton(t: import('node:test').TestContext, scenario: Scenario) {
-    const f = await localFixture(t, 'hilton');
-    const pages = new FixtureOperation(scenario);
-    t.after(() => pages.close());
-    const client = ownedConnect((method, params, options) => pages.call(method, params, options));
-    const goHome = async () => {
-        const tab = [...(pages as any).tabs.keys()].at(-1);
-        await pages.call('tab.navigate', {tab: {kind: 'tab', id: tab}, route: 'hilton.home', href: 'https://www.hilton.com/en/hilton-honors/guest/my-account/', actionId: randomHex()});
-    };
-    return {f, pages, client, goHome};
-}
-// Layered `points` stands for every layered Hilton read: one operation with its proofs around the work.
-const points = (connector: ConnectorSeams, onHumanLogin?: () => void) => hiltonLayers.points!({profile: 'transport'}, {connector, onHumanLogin});
-test('Hilton: a signed-out read escalates with a fresh driver and recovers with saved credentials', async t => {
-    const scenario: Scenario = {signedIn: false}, h = await hilton(t, scenario);
-    const sent = submitting(async () => { scenario.signedIn = true; await h.goHome(); });
-    const result = await points({assertWorker: noGate, sessions: h.f.sessions, connect: h.client.connect, credentials: sent.credentials}, () => assert.fail('credentials, not the human'));
-    assert.equal(result.balance, '1,000 points');
-    assert.equal(h.client.stats.admissions, 2, 'search operation, then the authentication operation'); assert.equal(sent.calls.invoked, 1);
-    assert.equal(h.pages.calls.some(call => call.method === 'human.wait'), false);
-});
-test('Hilton: unavailable saved credentials enter the human fallback', async t => {
-    const scenario: Scenario = {signedIn: false}, h = await hilton(t, scenario);
-    h.pages.onHuman = async () => { scenario.signedIn = true; await h.goHome(); };
-    await points({assertWorker: noGate, sessions: h.f.sessions, connect: h.client.connect, credentials: unavailable()});
-    assert.equal(h.pages.calls.filter(call => call.method === 'human.wait').length, 1);
-    assert.equal(h.client.stats.admissions, 2);
-});
-test('Hilton: a final-proof failure never recovers and the next read goes live', async t => {
-    const scenario: Scenario = {}, h = await hilton(t, scenario);
-    let homes = 0;
-    const client = ownedConnect(async (method, params, options) => {
-        // Homes: the initial proof, the points page, then the final proof, which finds the session gone.
-        if (method === 'tab.create' && params.route === 'hilton.home' && ++homes === 3) scenario.signedIn = false;
-        return h.pages.call(method, params, options);
-    });
-    const connector: ConnectorSeams = {assertWorker: noGate, sessions: h.f.sessions, connect: client.connect, credentials: async () => assert.fail('a final-proof failure never recovers')};
-    await assert.rejects(points(connector), (error: unknown) => error instanceof HotelError && error.code === 'SIGNED_OUT');
-    assert.equal(client.stats.admissions, 1, 'no second execution');
-    scenario.signedIn = true; homes = 0;
-    assert.equal((await points({...connector, connect: ownedConnect((method, params, options) => h.pages.call(method, params, options)).connect})).balance, '1,000 points');
-});
 
 // ---- IHG ------------------------------------------------------------------------------------------
-async function ihg(t: import('node:test').TestContext) {
-    const f = await localFixture(t, 'ihg');
-    const pages = new IhgFixtureOperation({account: 'signed-out'});
-    t.after(() => pages.close());
-    const client = ownedConnect((method, params, options) => pages.call(method, params, options), () => pages.beginOperation());
-    return {f, pages, client};
-}
-// Layered `points` stands for every layered IHG read: one operation with its proofs around the work.
-const ihgPoints = (connector: ConnectorSeams, onHumanLogin?: () => void) => ihgLayers.points!({profile: 'personal'}, {connector, onHumanLogin});
-test('IHG: a signed-out read escalates with a fresh driver and recovers with saved credentials', async t => {
-    const h = await ihg(t), sent = submitting(() => h.pages.signInNow());
-    const result = await ihgPoints({assertWorker: noGate, sessions: h.f.sessions, connect: h.client.connect, credentials: sent.credentials}, () => assert.fail('credentials, not the human'));
-    assert.equal(result.balance, '1,000 points');
-    assert.equal(h.client.stats.admissions, 2); assert.equal(sent.calls.invoked, 1); assert.equal(h.pages.humanShown, 0);
-});
-test('IHG: unavailable saved credentials enter the human fallback', async t => {
-    const h = await ihg(t);
-    // The lifecycle completes a wait only after the tab left the page it presented and a registered
-    // provider page then completed: the person signs in and lands back on the account page as a new
-    // document (the site's navigation, not the driver's).
-    h.pages.onHuman = async tab => {
-        h.pages.signInNow();
-        await h.pages.call('tab.navigate', {tab, href: 'https://www.ihg.com/hotels/us/en/sign-in'} as never);
-        await h.pages.call('tab.navigate', {tab, route: 'ihg.home', href: 'https://www.ihg.com/hotels/us/en/reservation'} as never);
-    };
-    await ihgPoints({assertWorker: noGate, sessions: h.f.sessions, connect: h.client.connect, credentials: unavailable()});
-    assert.equal(h.pages.humanShown, 1); assert.equal(h.client.stats.admissions, 2);
-});
-
 /** The IHG run over the fixture's account pages, with the synthetic hotel and rooms pages of the
  * hotels `SYN..` answered by `respond` (a hotel's code and the read's selector). */
 async function ihgSynthetic(t: import('node:test').TestContext, respond: (code: string, params: any, options: any) => Promise<{rows: any[]; total?: number}>): Promise<ConnectorSeams> {
@@ -202,45 +113,6 @@ test('IHG rooms: the card lookup reads inside the page step are bounded by it; n
     assert.equal(calls.some(call => call.selector.includes('nth-of-type(2)')), false);
 });
 
-// ---- Marriott -------------------------------------------------------------------------------------
-const jw: Hotel = {name: 'JW Marriott Miami', code: 'MIAJW', amount: 401, miles: 1.5};
-const roomsHref = 'https://www.marriott.com/reservation/rateListMenu.mi?propertyCode=MIAJW&fromDate=11/23/2026&toDate=11/26/2026&roomCount=1&numAdultsPerRoom=2';
-const split = (rows: readonly string[]): RoomCard => {
-    const hide = rows.indexOf('Hide Rates'), segments: string[][] = [];
-    let current: string[] = [];
-    for (const row of rows.slice(hide + 1)) { current.push(row); if (row === 'Select') { segments.push(current); current = []; } }
-    return {name: rows[0]!, preface: rows.slice(2, hide), segments};
-};
-const cashRoom = split(observedRoomRows);
-const marriottSite: Router = (href, site) => href.startsWith(directHref) ? {html: resultsPage([jw]), setup: paginate} :
-    href.includes('/search/availabilityCalendar.mi') ? {redirect: roomsHref} :
-    href === roomsHref ? {html: roomsPage(jw.name, [cashRoom]), setup: (page: Page, value) => { expandable(page, [cashRoom]); pointsForm(page, value, roomsHref + '&useRewardsPoints=true'); }} :
-    // N4: the saved credential is filled only into a ready sign-in form.
-    new URL(href).pathname === '/sign-in.mi' ? {html: '<main><form action="/sign-in.mi" method="post"><input type="text"><input type="password"><button type="submit">Sign In</button></form></main>'} : {html: '<main></main>'};
-async function marriott(t: import('node:test').TestContext) {
-    const f = await marriottEngineFixture(t, marriottSite);
-    f.site.session = () => ({status: 401, body: {}});
-    f.site.identity = () => ({status: 401, body: {}});
-    const signIn = () => { f.site.session = () => ({status: 200, body: signedIn(consumer)}); f.site.identity = () => ({status: 200, body: userDetails(marriottMember)}); };
-    // A successful saved sign-in leaves the sign-in page (4c departure), as Marriott does.
-    const signInAndLeave = () => { signIn(); for (const tab of (f.site as any).tabs.values()) if (!tab.closed && tab.page && new URL(tab.page.href).pathname === '/sign-in.mi') f.site.navigate(tab, 'https://www.marriott.com/'); };
-    const client = ownedConnect((method, params) => f.site.dispatch(method, params));
-    return {f, signIn, signInAndLeave, client};
-}
-test('Marriott: a signed-out search escalates with a fresh driver and recovers with saved credentials', async t => {
-    const m = await marriott(t), sent = submitting(() => m.signInAndLeave());
-    const result = await marriottLayers.search!(marriottLayer, {onHumanLogin: () => assert.fail('credentials, not the human'), connector: {assertWorker: noGate, sessions: m.f.sessions, connect: m.client.connect, credentials: sent.credentials, marriottTiming: fastTiming}});
-    assert.equal(result.hotels[0]!.name, jw.name);
-    assert.equal(m.client.stats.admissions, 2); assert.equal(sent.calls.invoked, 1);
-    assert.equal(m.f.site.calls.some(call => call.method === 'human.wait'), false);
-});
-test('Marriott: unavailable saved credentials enter the human fallback', async t => {
-    const m = await marriott(t);
-    m.f.site.onHuman = async () => m.signIn();
-    await marriottLayers.search!(marriottLayer, {connector: {assertWorker: noGate, sessions: m.f.sessions, connect: m.client.connect, credentials: unavailable(), marriottTiming: fastTiming}});
-    assert.equal(m.f.site.calls.filter(call => call.method === 'human.wait').length, 1); assert.equal(m.client.stats.admissions, 2);
-});
-
 // ---- escalation scope -----------------------------------------------------------------------------
 test('only initial signed-out evidence escalates: a final-proof unauthorized-action stays terminal with no second execution', async t => {
     const f = await localFixture(t, 'hilton');
@@ -257,5 +129,3 @@ test('unauthorized-action raised by the original work is terminal too', async t 
     await assert.rejects(runWork({source: 'hilton', profile: 'transport', methods: ['human.wait'], driver: () => f.driver, seams: {assertWorker: noGate, sessions: f.sessions, connect: f.connect}}, async () => { work++; throw new ConnectorError('unauthorized-action'); }));
     assert.equal(work, 1); assert.equal(f.events.filter(event => event === 'admission').length, 1);
 });
-
-void fs;

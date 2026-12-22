@@ -1,7 +1,7 @@
 import {AsyncLocalStorage} from 'node:async_hooks';
 import type {TestContext} from 'node:test';
 import {JSDOM, VirtualConsole} from 'jsdom';
-import type {Handle, Method, Params} from '../../../browser-extension/src/hotel/connector/contract.js';
+import type {Handle, Method} from '../../../browser-extension/src/hotel/connector/contract.js';
 import {randomHex} from '../../../browser-extension/src/hotel/connector/transport/wire.js';
 import {observedRoute} from '../../../browser-extension/src/hotel/connector/url-policy.js';
 import {buildMarriottDirectResultsUrl, type MarriottPublicQuery} from '../../../browser-extension/src/hotel/providers/marriott/query.js';
@@ -197,48 +197,4 @@ export function resultsPage(hotels: Hotel[], o: {page?: number; perPage?: number
     const nextHref = directHref + '&page=' + (page + 1);
     const next = to < total ? `<a class="shop-pagination-arrow shop-pagination-next t-font-s" aria-label="NextPage" href="${nextHref.replace(/&/g, '&amp;')}">Next</a>` : '<a class="shop-pagination-arrow shop-pagination-next t-font-s disabled" aria-label="NextPage">Next</a>';
     return `<header>${header(o.q)}</header><main><div class="results-header-container"><span>${from} - ${to} of ${total} Results</span> Sort by: <button aria-label="Sort by options: Distance dropdown" type="button">Distance</button></div><div class="shop-pagination"><a class="shop-pagination-item active t-label-s" aria-label="${page}">${page}</a>${next}</div>${hotels.map(hotel => card(hotel)).join('')}</main>`;
-}
-/** Wire the results page as the site does: one NextPage click loads the next page, and a card's
- * cash or View Rates link opens its availability calendar in the same tab (JSDOM does not navigate). */
-export function paginate(page: Page, site: FakeMarriottSite): void {
-    const next = page.win.document.querySelector('[aria-label="NextPage"][href]');
-    next?.addEventListener('click', event => { event.preventDefault(); site.navigate(page.tab, (next as HTMLAnchorElement).href); });
-    for (const link of page.win.document.querySelectorAll('a[href*="/search/availabilityCalendar.mi"]'))
-        link.addEventListener('click', event => { event.preventDefault(); site.navigate(page.tab, (link as HTMLAnchorElement).href); });
-}
-const stayHeader = `<button type="button">Stay Dates <span>(3 NIGHTS)Mon, Nov 23Thu, Nov 26</span></button><button type="button" id="guests">1 Room, 2 Guests</button>`;
-export interface RoomCard {name: string; preface: string[]; segments: string[][]}
-const rowsHtml = (rows: string[]) => rows.map(row => row === 'Select' ? '<button type="button">Select</button>' : `<div>${row}</div>`).join('');
-export function roomCard(room: RoomCard, open = false): string {
-    return `<li><div class="room-card"><h3>${room.name}</h3><button type="button" class="link">Room Details</button>${rowsHtml(room.preface)}<button type="button" data-testid="rate-button">${open ? 'Hide Rates' : 'View Rates'}</button><div class="rates">${open ? room.segments.map(rowsHtml).join('') : ''}</div></div></li>`;
-}
-export function roomsPage(hotel: string, rooms: RoomCard[], o: {points?: boolean; form?: boolean; taxes?: boolean} = {}): string {
-    const form = `<input type="checkbox" role="checkbox" name="useRewardsPoints" id="50be2980"${o.points ? ' checked' : ''}>${o.form ? '<button type="button">Update</button>' : ''}`;
-    return `<main><header class="search-header">${stayHeader}<button type="button" role="link">Edit</button>${form}</header><h1>${hotel}</h1><input type="checkbox" id="Showwithtaxesandfees" data-testid="showFullPrice"${o.taxes ? ' checked' : ''}><label for="Showwithtaxesandfees">Show with taxes and fees</label><h2>Select a Room and Rate</h2><ul>${rooms.map(room => roomCard(room)).join('')}</ul></main>`;
-}
-/** View Rates expands its own card (site-rendered after a short delay). */
-export function expandable(page: Page, rooms: RoomCard[], delayMs = 10): void {
-    for (const [index, button] of [...page.win.document.querySelectorAll('[data-testid="rate-button"]')].entries())
-        button.addEventListener('click', () => setTimeout(() => { button.textContent = 'Hide Rates'; button.closest('.room-card')!.querySelector('.rates')!.innerHTML = rooms[index]!.segments.map(rowsHtml).join(''); }, delayMs));
-}
-/** Edit opens the header form; Update loads the points-mode room page. */
-export function pointsForm(page: Page, site: FakeMarriottSite, pointsHref: string): void {
-    const doc = page.win.document;
-    doc.querySelector('button[role="link"]')!.addEventListener('click', () => {
-        doc.querySelector('header')!.insertAdjacentHTML('beforeend', '<button type="button">Update</button>');
-        [...doc.querySelectorAll('header button')].find(b => b.textContent === 'Update')!.addEventListener('click', () => {
-            if ((doc.querySelector('[name="useRewardsPoints"]') as HTMLInputElement).checked) site.navigate(page.tab, pointsHref);
-        });
-    });
-}
-export const homePage = (options: string[]) => `<form id="hotel-search" action="/search/findHotels.mi"><div class="search-region"><label for="destination">Destination</label><input name="input-text-Destination" id="destination" aria-controls="places" type="text"><input id=":R16laj6:" name="input-text-Dates" role="textbox" readonly type="text" value="Nov 23 - 26"><input id=":R4maj6:" name="input-text-Rooms &amp; Guests" role="textbox" readonly type="text" value="1 Room, 2 Guests"><ul id="places" role="listbox" hidden></ul><button type="button">Find Hotels</button></div></form><template id="options">${options.map((label, i) => `<li role="option" id="o${i}">${label}</li>`).join('')}</template>`;
-/** Typing shows the suggestions; a suggestion writes the destination; Find Hotels
- * navigates to the site's own results URL. */
-export function destinationForm(page: Page, site: FakeMarriottSite, resultsHref: (label: string) => string): void {
-    const doc = page.win.document, input = doc.querySelector('input[name="input-text-Destination"]') as HTMLInputElement, list = doc.querySelector('#places')!;
-    input.addEventListener('input', () => setTimeout(() => {
-        list.innerHTML = (doc.querySelector('#options') as HTMLTemplateElement).innerHTML; list.removeAttribute('hidden');
-        for (const option of list.querySelectorAll('li')) option.addEventListener('click', () => { input.value = option.textContent!; list.remove(); });
-    }, 5));
-    [...doc.querySelectorAll('button')].find(b => b.textContent === 'Find Hotels')!.addEventListener('click', () => site.navigate(page.tab, resultsHref(input.value)));
 }

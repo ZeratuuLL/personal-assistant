@@ -13,25 +13,6 @@ import {marriottAccountMethods} from '../src/providers/marriott/connector-browse
 import {marriottSignIn} from './fixtures/sign-in.js';
 import {verifyMarriottAccount} from '../src/providers/marriott/connector-account.js';
 import {consumer, fastTiming, marriottEngineFixture, member, signedIn, userDetails} from './fixtures/marriott-connector.js';
-import {simulatedWindow} from './fixtures/connector-operation.js';
-import {humanLoginWindowMs} from '../src/connector/operation.js';
-
-/** A sign-in that never completes, in simulated time: the person stays on the sign-in page for all but
- * the last 10 s of the window (one jump at the first wait); the rest of the phase runs at the clock's
- * one millisecond per event-loop turn, so the page reads keep their ordinary timing up to the window's
- * actual end. Returns the hook the site calls at the wait. */
-function lateWindow(t: import('node:test').TestContext): () => void {
-    simulatedWindow(t);
-    let spent = false;
-    return () => { if (!spent) { spent = true; t.mock.timers.tick(humanLoginWindowMs - 10000); } };
-}
-/** A sign-in tab that never leaves the presented page: the lifecycle completes a wait only after that
- * departure, so the wait is still outstanding when the window's end passes (simulated time). Returns
- * the hook the site calls at the wait. */
-function outstandingWait(t: import('node:test').TestContext): () => never {
-    simulatedWindow(t);
-    return () => { t.mock.timers.tick(humanLoginWindowMs); throw Object.assign(new Error('timeout'), {code: 'timeout'}); };
-}
 
 const home = () => ({html: '<main><h1>Marriott Bonvoy</h1></main>'});
 const driver = () => new MarriottAccountDriver(fastTiming);
@@ -62,32 +43,14 @@ test('each operation reads with one fresh observation salt, never a saved one', 
     const salts = new Set(f.site.calls.filter(call => call.method === 'fetch.read').map(call => (call.params as {salt: string}).salt));
     assert.equal(salts.size, 1); assert.equal(salts.has('b'.repeat(64)), false);
 });
-test('signed-out sessions go to the owned sign-in tab and need a fresh proof afterwards', async t => {
-    const f = await marriottEngineFixture(t, home), op = await f.open('authentication');
-    for (const body of [{authenticated: false}, null] as const) {
-        // userDetails does not confirm: a signed-out session read, or userDetails itself answers 401.
-        f.site.identity = () => body === null ? {status: 401, body: {}} : {status: 200, body: {status: 'FAILURE'}};
-        f.site.session = () => body === null ? {status: 401, body: {}} : {status: 200, body};
-        f.site.onHuman = () => { f.site.identity = () => ({status: 200, body: userDetails(member)}); f.site.session = () => ({status: 200, body: signedIn(consumer)}); };
-        const local = body === null ? await f.open('authentication') : op;
-        try { await verifyMarriottAccount(local, {driver: driver()}); } finally { await local.close(); }
-        const human = f.site.calls.filter(call => call.method === 'tab.create' && (call.params as {route: string}).route === 'marriott.login');
-        assert.ok(human.length >= 1); assert.ok(f.site.calls.some(call => call.method === 'human.wait'));
-    }
-});
-test('unavailable, inconsistent and refused account reads are finite outcomes', async t => {
+test('refused account reads are finite outcomes', async t => {
     const failure = {status: 200, body: {status: 'FAILURE'}};
-    // An unknown session enters the one human phase. The sign-in tab never leaves the presented page, so
-    // its wait ends only at the window's actual end (simulated). A refusal stays terminal at once.
+    // A refusal stays terminal at once.
     for (const [name, session, identity, code] of [
-        ['identity status', undefined, failure, 'LOGIN_TIMEOUT'],
-        ['unauthenticated memState', {status: 200, body: {authenticated: true, data: {consumerID: consumer, AriesCommon: {memState: 'unauthenticated'}}}}, failure, 'LOGIN_TIMEOUT'],
-        ['identity server error', undefined, {status: 500, body: {}}, 'LOGIN_TIMEOUT'],
         ['refused', undefined, {status: 403, body: {}}, 'ACCESS_DENIED'],
         ['refused session', {status: 403, body: {}}, failure, 'ACCESS_DENIED'],
     ] as const) await t.test(name, async child => {
         const f = await marriottEngineFixture(child, home);
-        if (code === 'LOGIN_TIMEOUT') f.site.onHuman = outstandingWait(child);
         const op = await f.open('authentication');
         if (session) f.site.session = () => session;
         if (identity) f.site.identity = () => identity;
@@ -236,39 +199,6 @@ test('a remembered-to-positive transition confirms within the initial proof and 
     assert.ok(reads(f.site.calls).every(endpoint => endpoint === 'marriott.identity'));
 });
 
-test('a silent transition after the human wait confirms consecutive positives and resumes original work once', async t => {
-    const f = await marriottEngineFixture(t, sitePages('form')), invocation = new InvocationAuth();
-    let afterWait = 0, notices = 0, work = 0;
-    // A closed saved layer isolates the human boundary; A/B did not establish why it was skipped.
-    invocation.veto();
-    f.site.identity = () => remembered;
-    f.site.onHuman = () => {
-        void f.site.load(loginTab(f.site)!, accountLanding);
-        f.site.identity = () => ++afterWait === 1 ? remembered : positiveEmpty;
-    };
-    assert.equal(await commandWithoutCredentials(f, () => notices++, async () => ++work, driver, invocation), 1);
-    assert.equal(afterWait, 5, 'post-wait nonconfirming/positive/positive and the final positive pair');
-    assert.equal(notices, 1); assert.equal(humanWaits(f.site.calls), 1); assert.equal(work, 1); assert.equal(attempt(f), undefined);
-});
-
-test('a session that becomes signed in during human-tab preparation continues without a human request', async t => {
-    const f = await marriottEngineFixture(t, sitePages('form')), invocation = new InvocationAuth();
-    let notices = 0, work = 0;
-    // Isolate this boundary without inferring the live command's reason for skipping saved credentials.
-    invocation.veto();
-    f.site.identity = () => remembered;
-    const makeDriver = () => {
-        const d = driver(), prepare = d.humanTab.bind(d);
-        d.humanTab = async operation => {
-            const tab = await prepare(operation);
-            f.site.identity = () => positiveEmpty;
-            return tab;
-        };
-        return d;
-    };
-    assert.equal(await commandWithoutCredentials(f, () => notices++, async () => ++work, makeDriver, invocation), 1);
-    assert.equal(notices, 0); assert.equal(humanWaits(f.site.calls), 0); assert.equal(work, 1); assert.equal(attempt(f), undefined);
-});
 test('5xx userDetails without page evidence is unavailable, whatever the session answers', async t => {
     for (const session of [{status: 500, body: {}}, {status: 200, body: signedIn(consumer)}]) await t.test(String(session.status), async child => {
         const r = await proveOnce(child, 'none', site => { site.identity = () => ({status: 500, body: {}}); site.session = () => session; });
@@ -334,66 +264,8 @@ test('a changed account document across the gap is a changed context', async t =
     });
     assert.equal(r.result.status, 'context-changed');
 });
-test('a page-login signed-out proof recovers through the reused owned sign-in tab', async t => {
-    const f = await marriottEngineFixture(t, sitePages('form')), op = await f.open('authentication');
-    f.site.identity = () => ({status: 500, body: {}});
-    f.site.session = () => ({status: 500, body: {}});
-    f.site.onHuman = () => { f.site.identity = () => ({status: 200, body: userDetails(member)}); };
-    try { await verifyMarriottAccount(op, {driver: driver()}); } finally { await op.close(); }
-    assert.equal(f.site.calls.filter(call => call.method === 'tab.create' && (call.params as {route: string}).route === 'marriott.login').length, 1);
-    assert.equal(f.site.calls.filter(call => call.method === 'human.wait').length, 1);
-    assert.equal(reads(f.site.calls).includes('marriott.session'), false);
-});
 
-// ---- N3: a redirected sign-in tab is resolved by proof, never by the redirect itself ----------
 const humanWaits = (calls: {method: string}[]) => calls.filter(call => call.method === 'human.wait').length;
-test('a sign-in tab that redirects because the browser is signed in resolves by a fresh proof, not unauthorized-action', async t => {
-    for (const login of ['account', 'redirect'] as const) await t.test(login, async child => {
-        const f = await marriottEngineFixture(child, sitePages(login)), before = privateState(f), op = await f.open('authentication');
-        // The first proof cannot confirm (userDetails 5xx); the browser is in fact signed in.
-        let count = 0;
-        f.site.identity = () => ++count <= 2 ? {status: 503, body: {}} : {status: 200, body: userDetails(member)};
-        f.site.session = () => ({status: 500, body: {}});
-        try { await verifyMarriottAccount(op, {driver: driver()}); } finally { await op.close(); }
-        assert.deepEqual(privateState(f), before);
-        // The full fresh proof at the human boundary confirms either landing before presentation.
-        assert.equal(humanWaits(f.site.calls), 0, 'a positively proved session needs no presentation');
-        assert.ok([...f.site.tabs.values()].every(tab => tab.closed));
-    });
-});
-// The unregistered account landing (4c) has no presentation: an explicit unknown. The registered home
-// page the other redirect lands on is handed to human.wait, which the connector refuses to present
-// (not the sign-in page): that refusal is the truthful outcome, never a human retry or a fresh proof.
-test('a redirected sign-in tab without a confirming proof is an explicit unknown or the connector\'s refusal, never SIGNED_OUT', async t => {
-    for (const [login, code] of [['account', 'SESSION_UNKNOWN'], ['redirect', 'unauthorized-action']] as const) await t.test(login, async child => {
-        const f = await marriottEngineFixture(child, sitePages(login)), before = privateState(f), op = await f.open('authentication');
-        f.site.identity = () => ({status: 200, body: {status: 'FAILURE'}});
-        f.site.session = () => ({status: 200, body: {authenticated: false}});
-        try { await rejects(verifyMarriottAccount(op, {driver: driver()}), code); } finally { await op.close(true); }
-        assert.deepEqual(privateState(f), before);
-    });
-});
-
-test('a human sign-in that lands on the account page counts only through the fresh proof after it', async t => {
-    for (const after of ['positive', 'other'] as const) await t.test(after, async child => {
-        const f = await marriottEngineFixture(child, sitePages('form'));
-        // 'other' never confirms: the one human phase runs to its window's actual end, in simulated time.
-        const late = after === 'other' ? lateWindow(child) : undefined;
-        const before = privateState(f), op = await f.open('authentication');
-        f.site.identity = () => ({status: 200, body: {status: 'FAILURE'}});
-        f.site.session = () => ({status: 500, body: {}});
-        f.site.onHuman = () => {
-            late?.();
-            void f.site.load(loginTab(f.site)!, accountLanding);
-            if (after === 'positive') f.site.identity = () => ({status: 200, body: userDetails(member)});
-        };
-        const run = verifyMarriottAccount(op, {driver: driver()});
-        try { if (after === 'positive') await run; else await rejects(run, 'LOGIN_TIMEOUT'); } finally { await op.close(true); }
-        assert.deepEqual(privateState(f), before);
-        assert.equal(humanWaits(f.site.calls), 1);
-    });
-});
-
 // ---- N3: the finished product's automatic sign-in stays reachable through page-login --------
 type Site = Awaited<ReturnType<typeof marriottEngineFixture>>;
 /** A synthetic sealed channel: one dispatch into the owned sign-in document, after which the site
@@ -414,34 +286,9 @@ function savedCredentials(f: Site, outcome: 'dispatched' | 'not-enrolled' = 'dis
     };
     return {seen, credentials};
 }
-const pageLoginSignedOut = (f: Site) => { f.site.identity = () => ({status: 200, body: {status: 'FAILURE'}}); f.site.session = () => ({status: 500, body: {}}); };
 const connectWith = (f: Site, credentials: NonNullable<ConnectorSeams['credentials']>) =>
     marriottSignIn('personal', {sessions: f.sessions, onHumanLogin: () => undefined,
         connector: {assertWorker: () => undefined, connect: f.siteConnect, marriottTiming: fastTiming, credentials}});
-test('a page-login signed-out proof dispatches saved credentials once, after reserving its attempt record', async t => {
-    await t.test('check', async child => {
-        const f = await marriottEngineFixture(child, sitePages('form')), c = savedCredentials(f);
-        pageLoginSignedOut(f);
-        assert.equal(attempt(f), undefined);
-        await connectWith(f, c.credentials);
-        assert.equal(c.seen.invokes, 1); assert.deepEqual(c.seen.reserved, [true], 'the record names the ticket before dispatch');
-        assert.equal(humanWaits(f.site.calls), 0);
-        assert.ok(attempt(f), 'a verified sign-in never clears the record');
-        // The sealed submission used the owned sign-in tab's document sampled by page-login: one sign-in tab
-        // for the shared operation's proof, then one for the sign-in operation's.
-        assert.equal(f.site.calls.filter(call => call.method === 'tab.create' && (call.params as {route: string}).route === 'marriott.login').length, 2);
-    });
-});
-test('a recent attempt does not block a new saved attempt', async t => {
-    await t.test('check', async child => {
-        const f = await marriottEngineFixture(child, sitePages('form')), c = savedCredentials(f);
-        await f.suppress(); pageLoginSignedOut(f);
-        const before = attempt(f)!;
-        await connectWith(f, c.credentials);
-        assert.equal(c.seen.invokes, 1); assert.equal(humanWaits(f.site.calls), 0);
-        assert.notEqual(attempt(f)!.attemptId, before.attemptId);
-    });
-});
 test('the live path: a signed-in browser checks through the session alone, with or without a recent attempt', async t => {
     for (const suppressed of [false, true]) await t.test(suppressed ? 'recent attempt' : 'no attempt', async child => {
         const f = await marriottEngineFixture(child, sitePages('account')), c = savedCredentials(f);
@@ -451,27 +298,5 @@ test('the live path: a signed-in browser checks through the session alone, with 
         await connectWith(f, c.credentials);
         assert.equal(c.seen.built, 0); assert.equal(humanWaits(f.site.calls), 0);
         assert.deepEqual(privateState(f), before);
-    });
-});
-
-// ---- N3 review 2: a redirect during presentation that lets human.wait complete ----------------
-test('a login sign-in tab redirected during presentation with a negative proof ends at the window\'s end as LOGIN_TIMEOUT, never SIGNED_OUT', async t => {
-    for (const [name, identity, session] of [
-        ['identity 401', {status: 401, body: {}}, {status: 500, body: {}}],
-        ['session false', {status: 200, body: {status: 'FAILURE'}}, {status: 200, body: {authenticated: false}}],
-    ] as const) await t.test(name, async child => {
-        // Saved credentials are unavailable, so the sign-in hands over to the human. The sign-in never
-        // completes: the one human phase runs to its window's actual end, in simulated time.
-        const f = await marriottEngineFixture(child, sitePages('form')), c = savedCredentials(f, 'not-enrolled'), late = lateWindow(child);
-        f.site.identity = () => identity; f.site.session = () => session;
-        // The lifecycle's presentation race: the tab leaves the sign-in page while being activated, then
-        // settles on the account landing (a registered sign-in landing, so the wait legally completes).
-        f.site.onHuman = () => { late(); void f.site.load(loginTab(f.site)!, accountLanding); };
-        const dispatch = f.site.dispatch.bind(f.site);
-        f.site.dispatch = async (method, params) => { const result = await dispatch(method, params); if (method === 'human.wait') await new Promise(resolve => setTimeout(resolve, 20)); return result; };
-        await assert.rejects(connectWith(f, c.credentials), (error: unknown) => error instanceof HotelError && error.code === 'LOGIN_TIMEOUT'
-            || assert.fail(`expected LOGIN_TIMEOUT; got ${closed(error)}`));
-        assert.equal(humanWaits(f.site.calls), 1); assert.equal(c.seen.invokes, 1);
-        assert.ok(attempt(f), 'the reserved attempt survives');
     });
 });

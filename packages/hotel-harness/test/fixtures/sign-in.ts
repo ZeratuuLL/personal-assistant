@@ -4,9 +4,6 @@ import {runWork, type ConnectorRun, type ConnectorSeams} from '../../src/provide
 import {labelHiltonAccountError} from '../../src/providers/hilton/account-errors.js';
 import {HiltonAccountDriver} from '../../src/providers/hilton/connector-account.js';
 import {hiltonMethods} from '../../src/providers/hilton/layers.js';
-import {IhgAccountDriver} from '../../src/providers/ihg/connector-account.js';
-import {IhgAnchorStore} from '../../src/providers/ihg/connector-anchor.js';
-import {ihgMethods} from '../../src/providers/ihg/layers.js';
 import {MarriottAccountDriver} from '../../src/providers/marriott/connector-account.js';
 import {labelMarriottAccountError} from '../../src/providers/marriott/errors.js';
 import {marriottMethods} from '../../src/providers/marriott/layers.js';
@@ -18,10 +15,6 @@ export const runSignIn = (run: ConnectorRun): Promise<void> => runWork(run, asyn
 interface Options {sessions?: Sessions; onHumanLogin?: (message: string) => void; signal?: AbortSignal; connector?: ConnectorSeams}
 const seams = (options: Options): ConnectorSeams | undefined => options.sessions ? {...options.connector, sessions: options.connector?.sessions ?? options.sessions} : options.connector;
 
-export async function ihgSignIn(profile: string, options: Options): Promise<void> {
-    validate('ihg', profile);
-    await runSignIn({source: 'ihg', profile, methods: ihgMethods, driver: directory => new IhgAccountDriver({anchors: new IhgAnchorStore(directory)}), signal: options.signal, onHumanLogin: options.onHumanLogin, seams: seams(options)});
-}
 export async function hiltonSignIn(profile: string, options: Options): Promise<void> {
     validate('hilton', profile);
     let driver: HiltonAccountDriver | undefined;

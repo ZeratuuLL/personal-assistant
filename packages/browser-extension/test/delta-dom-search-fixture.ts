@@ -43,17 +43,3 @@ export function deltaDomFixturePage(mode:DeltaDomFixtureMode='normal',back=false
  attach();if(paginated&&rows.length>20){document.body.insertAdjacentHTML('beforeend','<button class="see-more-button" type="submit">See More Results</button>');document.querySelector('.see-more-button').onclick=()=>{const loaded=document.querySelectorAll('[id^="flight-results-grid-"]').length;window.recordMoreResults?.(loaded);document.body.dataset.moreClicks=String(Number(document.body.dataset.moreClicks||0)+1);rows.slice(loaded,loaded+20).forEach((row,i)=>document.querySelector('#grid').insertAdjacentHTML('beforeend',rowHTML(row,loaded+i)));attach();if(loaded+20>=rows.length)document.querySelector('.see-more-button').remove();};}else setTimeout(()=>{document.querySelector('#grid').insertAdjacentHTML('beforeend',rowHTML(rows.at(-1),rows.length-1));attach()},200);
  </script></body>`;
 }
-
-export function deltaDomResponse(back=false,pagination=false){
- const definitions=back?[
-  ['SFO','SEA','2026-11-11','17:53','2026-11-11','20:13',140,[['DL3707','SFO','SEA','2026-11-11','17:53','2026-11-11','20:13',140]]],
-  ['SFO','SEA','2026-11-11','11:44','2026-11-11','16:51',307,[['DL2272','SFO','LAX','2026-11-11','11:44','2026-11-11','13:15',91],['DL2606','LAX','SEA','2026-11-11','14:00','2026-11-11','16:51',171]]],
- ]:[
-  ['SEA','SFO','2026-11-09','17:54','2026-11-09','20:17',143,[['DL3991','SEA','SFO','2026-11-09','17:54','2026-11-09','20:17',143]]],
-  ['SEA','SFO','2026-11-09','23:15','2026-11-10','09:00',585,[['DL810','SEA','DTW','2026-11-09','23:15','2026-11-10','06:27',252],['DL5216','DTW','SFO','2026-11-10','07:00','2026-11-10','09:00',300]]],
-  ['SEA','SFO','2026-11-09','21:20','2026-11-09','23:31',131,[['DL2635','SEA','SFO','2026-11-09','21:20','2026-11-09','23:31',131]]],
- ];
- if(pagination&&!back)while(definitions.length<38){const n='DL'+(4000+definitions.length);definitions.push(['SEA','SFO','2026-11-09','08:00','2026-11-09','10:23',143,[[n,'SEA','SFO','2026-11-09','08:00','2026-11-09','10:23',143]]]);}
- const duration=(n:number,departDate:string,arriveDate:string)=>({dayCnt:(Date.parse(arriveDate+'T00:00:00Z')-Date.parse(departDate+'T00:00:00Z'))/86400000,hourCnt:Math.floor(n/60),minuteCnt:n%60});
- return {data:{gqlSearchOffers:{offerDataList:{pricingOptions:[{pricingOptionDetail:{currencyCode:'USD'}}],responseProperties:{tripTypeText:'ROUND_TRIP',resultsPageNum:1,pageResultCnt:definitions.length,resultsPerRequestNum:50}},gqlOffersSets:definitions.map((r:any)=>({offers:[],trips:[{originAirportCode:r[0],destinationAirportCode:r[1],scheduledDepartureLocalTs:r[2]+'T'+r[3]+':00',scheduledArrivalLocalTs:r[4]+'T'+r[5]+':00',totalTripTime:duration(r[6],r[2],r[4]),stopCnt:r[7].length-1,flightSegment:r[7].map((s:any)=>{const leg={originAirportCode:s[1],destinationAirportCode:s[2],scheduledDepartureLocalTs:s[3]+'T'+s[4]+':00',scheduledArrivalLocalTs:s[5]+'T'+s[6]+':00',marketingCarrier:{carrierCode:s[0].slice(0,2),carrierNum:s[0].slice(2)},duration:duration(s[7],s[3],s[5])};const {duration:ignored,...segment}=leg;return {...segment,flightLeg:[leg]};})}]}))}}};
-}

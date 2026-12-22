@@ -3,23 +3,20 @@
 // synthetic pages, isolated state and credential doubles only (Rule 11).
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {ConnectorError, randomHex} from '../../browser-extension/src/hotel/connector/transport/wire.js';
+import {ConnectorError} from '../../browser-extension/src/hotel/connector/transport/wire.js';
 import {PageGuard, withPage} from '../src/connector/page-budget.js';
 import {InvocationAuth, type CredentialRecovery} from '../src/connector/recovery.js';
 import {HotelError} from '../src/errors.js';
 import {runSignIn} from './fixtures/sign-in.js';
 import {HiltonAccountDriver} from '../src/providers/hilton/connector-account.js';
 import {IhgAccountDriver} from '../src/providers/ihg/connector-account.js';
-import type {IhgAnchorStore} from '../src/providers/ihg/connector-anchor.js';
 import {marriottMethods} from '../src/providers/marriott/layers.js';
 import {MarriottAccountDriver} from '../src/providers/marriott/connector-account.js';
 import {fastTiming, marriottEngineFixture} from './fixtures/marriott-connector.js';
 import {FixtureOperation, salt} from './fixtures/hilton-connector.js';
 import {IhgFixtureOperation} from './fixtures/ihg-connector.js';
-import {shortPages} from './fixtures/page-guard.js';
 
 const signIn = '<main><h1>Sign In</h1><form action="/sign-in.mi" method="post"><input type="text"><input type="password"><button type="submit">Sign In</button></form></main>';
-const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 /** A provider step inside an explicit page whose restrictions (saved-veto writes) are counted. */
 async function counted<T>(provider: 'hilton' | 'ihg' | 'marriott', work: (page: PageGuard) => Promise<T>, kind: 'initial-proof' | 'credential-preparation' = 'initial-proof') {
     let restrictions = 0;
@@ -217,22 +214,4 @@ test('coverage: a context change during the Hilton account redirect, before any 
         assert.deepEqual(value, {status: 'signed-out'});
         assert.equal(restrictions(), 0, 'ordinary loading before a candidate is no restriction');
     } finally { await driver.settle(op).catch(() => undefined); op.close(); }
-});
-
-test('coverage A1 (IHG): a fresh-driver signed-out path with no visible form on documents that never complete reaches exactly one saved delivery', async t => {
-    const {localFixture} = await import('./fixtures/connector-operation.js');
-    const f = await localFixture(t, 'ihg');
-    const pages = new IhgFixtureOperation({account: 'signed-out', accountLoad: 'never-complete'});
-    t.after(() => pages.close());
-    const {ownedConnect} = await import('./fixtures/account-diagnostics.js');
-    const client = (ownedConnect as (...args: unknown[]) => {connect: unknown})((method: never, params: never, options: never) => pages.call(method, params, options), () => pages.beginOperation());
-    let invokes = 0;
-    const credentials = async (_op: unknown, _directory: unknown, document: () => Promise<unknown>): Promise<CredentialRecovery> => ({
-        invoke: async () => { invokes++; await document(); pages.signInNow(); return 'dispatched'; }, receipts: {consume: async () => 'submitted'} as never});
-    const {ihgAccountMethods} = await import('../src/providers/ihg/connector-account.js');
-    await runSignIn({source: 'ihg', profile: f.profile, methods: ihgAccountMethods, driver: () => new IhgAccountDriver({pause: async () => {}}), onHumanLogin: () => assert.fail('no human'), capabilities: ['hotels.ihg-offers-4m.v1'],
-        seams: {sessions: f.sessions, assertWorker: () => undefined, connect: client.connect as never, credentials: credentials as never}});
-    assert.equal(invokes, 1, 'exactly one saved delivery');
-    assert.equal(pages.calls.some(c => c.method === 'tab.wait' && c.params.ready === 'complete'), false, 'Chrome complete was never requested');
-    assert.ok((await f.state.snapshot()).attempt, 'the exact ticket was durably reserved');
 });

@@ -16,7 +16,6 @@ export const keyCanary = 'KEY_CANARY_DO_NOT_EXPORT_7a6d16f9';
 export const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), {status, headers: {'content-type': 'application/json'}});
 export const resolvedLabel = 'Miami, Florida, United States';
 const observed = JSON.parse(fs.readFileSync(new URL('./ihg-points-cash-reward.json', import.meta.url), 'utf8'));
-export const rewardSource = observed;
 
 const month = (date: string) => String(Number(date.slice(5, 7)) - 1).padStart(2, '0') + date.slice(0, 4);
 export function resultsHref(destination = resolvedLabel, stay = {checkIn: '2026-11-23', checkOut: '2026-11-25', adults: 2}) {

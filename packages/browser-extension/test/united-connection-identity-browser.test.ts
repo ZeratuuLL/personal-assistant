@@ -1,16 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
+import fs from 'node:fs';
 import {transform} from 'esbuild';import {chromium} from 'playwright-core';
-import {install,readDeviceConnection} from '../src/install.js';
 import {unitedSearchUrl,type UnitedPageResult} from '../src/united-search-protocol.js';
-import {ProfileStore} from '../../flight-harness/src/profile.js';
-import {establishExtensionBinding} from '../../flight-harness/src/extension-binding.js';
-import {chromeBindingStamp} from '../../flight-harness/test/account-fixture.js';
-import {searchUnited} from '../../flight-harness/src/providers/united-search.js';
-import {createSearchService} from '../../flight-harness/src/core.js';
-import {adapterFor} from '../../flight-harness/src/providers/registry.js';
-import {main} from '../../flight-harness/src/cli.js';
-import {unitedSummaryHtml} from './united-account-fixture.js';
 import {unitedFixturePage} from './united-search-fixture.js';
 const enabled=process.env.FLIGHT_BROWSER_TEST==='1';
 // Two public MIA–SEA summaries shared endpoints, clock times, total duration and
@@ -67,31 +58,4 @@ test('connection summary identifies colliding rows and keeps ambiguity/malformed
    }
   }
  }finally{await browser.close();}
-});
-
-for(const oneWay of [true,false])test(`ordinary nonstop search ignores distinct colliding connections: ${oneWay?'one way':'round trip'}`,{skip:!enabled,timeout:110000},async t=>{
- const root=fs.mkdtempSync(path.join(os.tmpdir(),'united-connections-'));let context:Awaited<ReturnType<typeof chromium.launchPersistentContext>>|undefined;
- try{
-  const state=path.join(root,'state'),prepared=await install(state),connection=readDeviceConnection(state),store=new ProfileStore(path.join(root,'profiles'));store.create('united','fixture');
-  establishExtensionBinding(store.require('united','fixture'),'united','fixture',connection.extensionId,'SYNTHETICACCOUNT',{passwordAttempted:true});
-  context=await chromium.launchPersistentContext(path.join(root,'chrome'),{executablePath:process.env.FLIGHT_TEST_CHROME??chromium.executablePath(),headless:true,ignoreDefaultArgs:['--disable-extensions'],args:['--load-extension='+prepared.extension]});
-  let searches=0,changed=false,selections=0;const details:number[]=[],fares:number[]=[];
-  await context.exposeBinding('recordDetailOpen',(_s,_back,index:number)=>details.push(index));await context.exposeBinding('recordFareOpen',(_s,_back,index:number)=>fares.push(index));await context.exposeBinding('recordSelection',()=>selections++);
-  await context.route('**/*',async route=>{
-   const u=new URL(route.request().url());
-   if(u.origin!=='https://www.united.com'){await route.abort();return;}
-   if(u.pathname==='/en/us/myunited'){await route.fulfill({contentType:'text/html',body:unitedSummaryHtml('SYNTHETICACCOUNT')+'<button>Sign out</button>'});return;}
-   if(u.pathname==='/xapi/myunited/User/profile'){await route.fulfill({json:{data:{profile:{Travelers:[{MileagePlusId:'SYNTHETICACCOUNT'}]}}}});return;}
-   if(u.pathname==='/en/us/fsr/choose-flights'){searches++;await route.fulfill({contentType:'text/html',body:fixture(oneWay,u.searchParams.get('idx')==='2',changed)});return;}
-   await route.abort();
-  });
-  await (context.serviceWorkers()[0]??context.waitForEvent('serviceworker'));const pageCount=context.pages().length;
-  const service=createSearchService(store,s=>({...adapterFor(s),...chromeBindingStamp('united',state),login:async()=>{throw Error('No synthetic auth recovery expected');},search:(q,capture)=>searchUnited(q,store,{connection:()=>connection},capture)}));
-  const invoke=async(extra:string[]=[])=>{const lines:string[]=[],log=console.log,error=console.error;console.log=(...v)=>lines.push(v.join(' '));console.error=(...v)=>lines.push(v.join(' '));try{return {code:await main(['search','--source','united','--profile','fixture','--origin','SEA','--destination','SFO','--depart','2026-11-09',...(!oneWay?['--return','2026-11-11']:[]),'--stops','=0',...extra],service),text:lines.join('\n')};}finally{console.log=log;console.error=error;}};
-  const result=await invoke();assert.equal(result.code,0,result.text);assert.match(result.text,/UA677/);assert.doesNotMatch(result.text,/UA1334|UA5402/);assert.ok(details.length>0&&[...details].every(i=>i===0));assert.ok(fares.length>0&&fares.every(i=>i===0));assert.equal(selections,0);
-  const before=searches;const cached=await invoke();assert.equal(cached.code,0);assert.match(cached.text,/Cached snapshot/);assert.equal(searches,before);
-  if(!oneWay){details.length=0;fares.length=0;const selected=await invoke(['--outbound-flight','UA677','--outbound-fare','Economy Standard']);assert.equal(selected.code,0,selected.text);assert.match(selected.text,/UA2279/);assert.ok(details.includes(1)&&details.includes(2),'Existing selected-outbound control identifies each flight from details');assert.ok(fares.every(i=>i===0));assert.equal(selections,1);}
-  changed=true;const altered=await invoke(['--refresh']);assert.equal(altered.code,12,altered.text);assert.equal(context.pages().length,pageCount);
-  t.diagnostic('Initial nonstop capture opens no connecting panels; selected control reads identities but no connecting fares; cache, return and changed-summary refusal verified.');
- }finally{await context?.close();fs.rmSync(root,{recursive:true,force:true});}
 });

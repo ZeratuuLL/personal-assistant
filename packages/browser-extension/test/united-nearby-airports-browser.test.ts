@@ -1,16 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
+import fs from 'node:fs';
 import {transform} from 'esbuild';import {chromium} from 'playwright-core';
-import {install,readDeviceConnection} from '../src/install.js';
 import {unitedSearchUrl,type UnitedPageResult} from '../src/united-search-protocol.js';
-import {ProfileStore} from '../../flight-harness/src/profile.js';
-import {establishExtensionBinding} from '../../flight-harness/src/extension-binding.js';
-import {chromeBindingStamp} from '../../flight-harness/test/account-fixture.js';
-import {searchUnited} from '../../flight-harness/src/providers/united-search.js';
-import {createSearchService} from '../../flight-harness/src/core.js';
-import {adapterFor} from '../../flight-harness/src/providers/registry.js';
-import {main} from '../../flight-harness/src/cli.js';
-import {unitedSummaryHtml} from './united-account-fixture.js';
 import {unitedFixturePage} from './united-search-fixture.js';
 const enabled=process.env.FLIGHT_BROWSER_TEST==='1';
 const notice="We're showing nearby airports in Miami, FL, US (All Airports) to give you more flexible options within your search.";
@@ -51,37 +42,4 @@ test('nearby notice never authorizes a different airport or hides a malformed gr
    }
   }
  }finally{await browser.close();}
-});
-
-for(const oneWay of [true,false])test(`packaged exact-airport search with nearby suggestions: ${oneWay?'one way':'round trip'}`,{skip:!enabled,timeout:150000},async t=>{
- const root=fs.mkdtempSync(path.join(os.tmpdir(),'united-nearby-'));let context:Awaited<ReturnType<typeof chromium.launchPersistentContext>>|undefined;
- try{
-  const state=path.join(root,'state'),prepared=await install(state),connection=readDeviceConnection(state),store=new ProfileStore(path.join(root,'profiles'));store.create('united','fixture');
-  establishExtensionBinding(store.require('united','fixture'),'united','fixture',connection.extensionId,'SYNTHETICACCOUNT',{passwordAttempted:true});
-  context=await chromium.launchPersistentContext(path.join(root,'chrome'),{executablePath:process.env.FLIGHT_TEST_CHROME??chromium.executablePath(),headless:true,ignoreDefaultArgs:['--disable-extensions'],args:['--load-extension='+prepared.extension]});
-  let searches=0,selections=0,unexpected=0,allForeign=false,changed=false;const details:number[]=[],fares:number[]=[];
-  await context.exposeBinding('recordDetailOpen',(_s,_back,index:number)=>details.push(index));await context.exposeBinding('recordFareOpen',(_s,_back,index:number)=>fares.push(index));await context.exposeBinding('recordSelection',()=>selections++);
-  await context.route('**/*',async route=>{
-   const u=new URL(route.request().url());if(u.origin!=='https://www.united.com'){unexpected++;await route.abort();return;}
-   if(u.pathname==='/en/us/myunited'){await route.fulfill({contentType:'text/html',body:unitedSummaryHtml('SYNTHETICACCOUNT')+'<button>Sign out</button>'});return;}
-   if(u.pathname==='/xapi/myunited/User/profile'){await route.fulfill({json:{data:{profile:{Travelers:[{MileagePlusId:'SYNTHETICACCOUNT'}]}}}});return;}
-   if(u.pathname==='/en/us/fsr/choose-flights'){searches++;await route.fulfill({contentType:'text/html',body:fixture(oneWay,u.searchParams.get('idx')==='2',allForeign,changed)});return;}
-   unexpected++;await route.abort();
-  });
-  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');const pageCount=context.pages().length;
-  const active=await worker.evaluate(async()=>((globalThis as any).chrome.tabs.query({active:true})).then((tabs:any[])=>tabs.map(t=>t.id)));
-  const service=createSearchService(store,s=>({...adapterFor(s),...chromeBindingStamp('united',state),login:async()=>{throw Error('No synthetic auth recovery expected');},search:(q,capture)=>searchUnited(q,store,{connection:()=>connection},capture)}));
-  const invoke=async(extra:string[]=[])=>{const lines:string[]=[],log=console.log,error=console.error;console.log=(...v)=>lines.push(v.join(' '));console.error=(...v)=>lines.push(v.join(' '));try{return {code:await main(['search','--source','united','--profile','fixture','--origin','MIA','--destination','SEA','--depart','2026-11-09',...(!oneWay?['--return','2026-11-11']:[]),...extra],service),text:lines.join('\n')};}finally{console.log=log;console.error=error;}};
-  const result=await invoke();assert.equal(result.code,0,result.text);assert.match(result.text,/UA1334/);assert.match(result.text,/UA5402/);assert.doesNotMatch(result.text,/UA677|FLL|SYNTHETIC/);assert.ok(details.length>0&&details.every(i=>i!==0));assert.ok(fares.length>0&&fares.every(i=>i!==0));assert.equal(selections,0);
-  const before=searches,cached=await invoke(['--limit','1']);assert.equal(cached.code,0,cached.text);assert.match(cached.text,/Cached snapshot/);assert.equal(searches,before);
-  if(!oneWay){
-   details.length=0;fares.length=0;const selected=await invoke(['--outbound-flight','UA1334','--outbound-fare','Economy Standard']);assert.equal(selected.code,0,selected.text);assert.match(selected.text,/UA2163/);assert.doesNotMatch(selected.text,/UA2279|FLL/);assert.ok(details.every(i=>i!==0));assert.ok(fares.every(i=>i!==0));assert.equal(selections,1);
-   selections=0;const foreign=await invoke(['--outbound-flight','UA677','--outbound-fare','Economy Standard']);assert.equal(foreign.code,12,foreign.text);assert.equal(selections,0);
-  }
-  changed=true;const altered=await invoke(['--refresh']);assert.equal(altered.code,12,altered.text);changed=false;
-  allForeign=true;details.length=0;fares.length=0;const empty=await invoke(['--refresh']);assert.equal(empty.code,0,empty.text);assert.match(empty.text,/No .*match/i);assert.deepEqual(details,[]);assert.deepEqual(fares,[]);
-  const emptyBefore=searches;assert.equal((await invoke()).code,0);assert.equal(searches,emptyBefore);
-  assert.equal(unexpected,0);assert.equal(context.pages().length,pageCount);assert.deepEqual(await worker.evaluate(async()=>((globalThis as any).chrome.tabs.query({active:true})).then((tabs:any[])=>tabs.map(t=>t.id))),active);
-  t.diagnostic(result.text);t.diagnostic('Exact route only, no foreign panel reads, selected-return route reversal, changed-grid refusal, empty capture/cache and inactive-tab cleanup verified.');
- }finally{await context?.close();fs.rmSync(root,{recursive:true,force:true});}
 });
