@@ -121,7 +121,7 @@ def due(value, zone_name=None):
         except ValueError:
             invalid("Due date does not exist.", "DUE_INVALID")
         return value
-    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})", value):
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:[0-5]\d)", value):
         invalid("Timed due values need RFC3339 seconds and an explicit offset.", "DUE_INVALID")
     try:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))

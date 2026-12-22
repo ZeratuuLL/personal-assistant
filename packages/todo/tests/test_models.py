@@ -20,6 +20,11 @@ class ModelTests(unittest.TestCase):
         with self.assertRaises(TodoError):
             due("2026-07-01T09:00:00-08:00", "America/Los_Angeles")
 
+    def test_due_rejects_impossible_offset_minutes(self):
+        with self.assertRaises(TodoError) as caught:
+            due("2026-12-25T10:00:00+01:60")
+        self.assertEqual(caught.exception.detail, "DUE_INVALID")
+
     def test_refs_support_numbers_and_uuid(self):
         self.assertEqual(parse_ref("#41"), ("ordinal", 41))
         self.assertEqual(parse_ref("41"), ("ordinal", 41))

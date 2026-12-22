@@ -86,6 +86,15 @@ class OperationTests(StoreCase):
         self.assertEqual(document["generation"], generation)
         self.assertEqual([item["status"] for item in document["items"]], ["open", "open"])
 
+    def test_batch_failing_after_a_valid_transition_saves_nothing(self):
+        self.add("Task")
+        self.add("Note", record_kind="note")
+        before = self.snapshots()
+        with self.assertRaises(TodoError) as caught:
+            transition_operation(self.store, ["#1", "#2"], "complete", now=NOW)
+        self.assertEqual(caught.exception.code, "INVALID_TRANSITION")
+        self.assertEqual(self.snapshots(), before)
+
     def test_list_filters_search_tags_due_and_status(self):
         self.add("Buy soy sauce", tag_values=["groceries"], due_value="2026-09-20",
                  timezone_name="America/Los_Angeles", note="Low sodium")
