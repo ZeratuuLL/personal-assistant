@@ -39,13 +39,32 @@ The store is `todo/` in the [device directory](../../docs/device-local-state.md)
 `todos.json`, the previous snapshot `todos.json.bak`, and `todo.lock`. Every
 operation takes the lock without waiting; a second one gets `BUSY`. A change
 validates and writes the whole next snapshot atomically. If the write fails midway,
-one read decides whether it applied; if that cannot tell, the result is
-`WRITE_OUTCOME_UNKNOWN`.
+one read decides whether it applied. If that read fails for any reason, the result
+is `WRITE_OUTCOME_UNKNOWN`.
+
+A new collection starts only when both snapshots are confirmed absent. A failed
+file check is `STORAGE_ERROR`, never an empty collection. If only `todos.json.bak`
+remains, the store is refused as `STORE_MALFORMED`.
 
 Limits are 10,000 records and 8 MiB. A malformed, unsafe, oversized or newer-schema
 store is refused and left untouched, never reset. To recover, stop other users of
-the store and copy both snapshots somewhere private before restoring one by hand.
+the store and copy the remaining snapshots somewhere private before restoring one by
+hand as `todos.json`, readable only by you. The backup lacks the last change.
 This is neither synchronization between devices nor a backup.
+
+## Design decisions
+
+This is a personal tool. The store checks what its own writes and real file failures
+can produce; it does not guard against every hand edit. These gaps are accepted:
+
+- **Records without a request ID are valid.** `todo_write` requires `request_id` on
+  every add, so a record without one comes only from editing the file by hand or
+  calling the private backend directly. If a binding is removed by hand, repeating
+  its add can create a second record instead of returning the first.
+- **Store metadata is checked loosely.** A `store_id` that is not a UUID, a negative
+  `generation` or a true/false `revision` is accepted. The tool never writes these,
+  and rejecting them would lock the whole list over values that do not affect the
+  records' content. A hand-edited value is kept and counted on from there.
 
 ## Maintenance
 

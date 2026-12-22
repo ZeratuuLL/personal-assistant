@@ -5,7 +5,7 @@ import json
 import os
 import re
 import uuid
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from packages.device_state import files
 from .models import TodoError, acceptable_text, association_values
@@ -20,6 +20,15 @@ INSTANT_PATTERN = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?
 def stored_text(value, limit, *, empty=False):
     return (isinstance(value, str) and len(value) <= limit and (empty or bool(value.strip()))
             and acceptable_text(value))
+
+
+def present(path):
+    """Whether ``path`` exists. Unlike ``os.path.lexists``, a failed check raises instead of meaning absent."""
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return False
+    return True
 
 
 def empty_document(store_id=None):
@@ -48,11 +57,9 @@ def validate_document(value):
         raise TodoError("STORE_MALFORMED", "Todo store items are malformed or exceed the supported limit.")
     ids, ordinals, requests = set(), set(), set()
     for item in items:
-        if not isinstance(item, dict) or item.get("kind") not in {"task", "note"}:
-            raise TodoError("STORE_MALFORMED", "Todo store contains an invalid item.")
-        if item.get("status") not in {"open", "completed", "deleted"}:
-            raise TodoError("STORE_MALFORMED", "Todo store contains an invalid item.")
         try:
+            if item.get("kind") not in {"task", "note"} or item.get("status") not in {"open", "completed", "deleted"}:
+                raise ValueError()
             if not UUID_PATTERN.fullmatch(item.get("id", "")):
                 raise ValueError()
             if not isinstance(item.get("ordinal"), int) or item["ordinal"] < 1:
@@ -110,11 +117,12 @@ def validate_document(value):
                     raise ValueError()
                 if datetime_value is not None:
                     datetime.fromisoformat(datetime_value.replace("Z", "+00:00"))
-        except (TodoError, ValueError, TypeError, AttributeError):
+        except (TodoError, ValueError, TypeError, AttributeError, ZoneInfoNotFoundError):
             raise TodoError("STORE_MALFORMED", "Todo store contains invalid task data.") from None
         if item["id"] in ids or item["ordinal"] in ordinals:
             raise TodoError("STORE_MALFORMED", "Todo store contains duplicate task identity data.")
         ids.add(item["id"]); ordinals.add(item["ordinal"])
+        # Missing bindings are accepted on purpose: see "Design decisions" in README.md.
         bindings = item.get("add_requests", {})
         if not isinstance(bindings, dict) or any(
                 not isinstance(k, str) or not isinstance(v, str) or not re_full_hash(v) or not valid_uuid(k)
@@ -158,9 +166,11 @@ class Store:
         files.private_directory(self.root, boundary=self.boundary)
 
     def _read_unlocked(self):
-        if not os.path.lexists(self.path):
-            return empty_document(self.id_factory())
         try:
+            if not present(self.path):
+                if present(self.backup):
+                    raise TodoError("STORE_MALFORMED", "Todo store is missing but its backup remains; preserve the backup.")
+                return empty_document(self.id_factory())
             raw = files.read_private(self.path, MAX_BYTES)
             def unique(pairs):
                 result = {}
@@ -173,6 +183,8 @@ class Store:
                                parse_constant=lambda _: (_ for _ in ()).throw(ValueError("non-finite number")))
         except files.StateError as error:
             raise TodoError("STORE_MALFORMED", str(error)) from None
+        except OSError:
+            raise TodoError("STORAGE_ERROR", "Todo store could not be read.") from None
         except (ValueError, UnicodeError):
             raise TodoError("STORE_MALFORMED", f"Todo store at {self.path} is malformed; preserve it and its backup.") from None
         return validate_document(value)
@@ -203,7 +215,7 @@ class Store:
         if len(data) > MAX_BYTES:
             raise TodoError("STORE_FULL", "Todo store reached its 8 MiB limit.")
         try:
-            if os.path.lexists(self.path):
+            if present(self.path):
                 current = files.read_private(self.path, MAX_BYTES)
                 files.atomic_write(self.backup, current)
         except (OSError, files.StateError) as error:
@@ -214,13 +226,11 @@ class Store:
         except (OSError, files.StateError):
             try:
                 observed = self._read_unlocked()
-                if observed.get("store_id") == document.get("store_id") and observed.get("generation") == document.get("generation"):
-                    return {"durability": "unverified"}
-                raise TodoError("STORAGE_ERROR", "Todo write was not applied.")
-            except TodoError as error:
-                if error.code == "STORAGE_ERROR":
-                    raise
+            except TodoError:
                 raise TodoError("WRITE_OUTCOME_UNKNOWN", "Todo write outcome is unknown; inspect the list before retrying.", write_outcome="unknown") from None
+            if observed.get("store_id") == document.get("store_id") and observed.get("generation") == document.get("generation"):
+                return {"durability": "unverified"}
+            raise TodoError("STORAGE_ERROR", "Todo write was not applied.") from None
 
     def mutate(self, operation):
         with self.locked_document() as current:

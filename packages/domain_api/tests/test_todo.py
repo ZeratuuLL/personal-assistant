@@ -3,6 +3,7 @@ every backend failure has a line, and the real ``bin/todo`` runs against an isol
 import os
 import re
 import subprocess
+import sys
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -21,6 +22,18 @@ READS = {"list", "show", "values", "status"}
 CODES = {"INVALID_INPUT", "NOT_FOUND", "INVALID_TRANSITION", "CONFLICT", "REQUEST_ID_CONFLICT", "BUSY",
          "WRITE_OUTCOME_UNKNOWN", "CANCELLED", "STORE_FULL", "STORE_MALFORMED", "SCHEMA_TOO_NEW", "STORAGE_ERROR",
          "INTERNAL_ERROR"}
+# The real command, except that syncing the saved change fails and closes the store folder.
+UNCHECKABLE_WRITE = f"""#!{sys.executable}
+import sys
+sys.path.insert(0, {str(REPO)!r})
+from packages.device_state import files
+from packages.todo import cli
+def close(folder):
+    folder.chmod(0)
+    raise OSError("fsync failed")
+files.sync_directory = close
+sys.exit(cli.main())
+"""
 TODO = definition.load(definition.DEFAULT_DIRECTORY / "todo.json", require_bound=True)
 
 
@@ -116,6 +129,17 @@ class TodoToolTest(StoreCase):
         self.assertEqual((1, False), (found["total_matching"], found["truncated"]))
         self.assertEqual(1, self.data("todo", operation="status")["counts"]["task"]["completed"])
         self.assertTrue(self.store.path.is_file())
+
+    def test_a_write_that_cannot_be_checked_stays_uncertain(self):
+        root = self.home.parent / "launcher"
+        (root / "bin").mkdir(parents=True)
+        (root / "bin" / "todo").write_text(UNCHECKABLE_WRITE)
+        (root / "bin" / "todo").chmod(0o700)
+        add = {"operation": "add", "text": "Pay rent", "request_id": FIRST}
+        failed = Registry(definitions={"todo": TODO}, root=root).begin("todo_write", add).wait()
+        self.store.root.chmod(0o700)
+        self.assertEqual(("WRITE_OUTCOME_UNKNOWN", True), (failed["error"], failed.get("uncertain")))
+        self.assertTrue(self.data("todo_write", **add)["replayed"])
 
     def test_failures_keep_their_meaning_and_certainty(self):
         self.data("todo_write", operation="add", text="Pay rent", due="2020-01-01", request_id=FIRST)

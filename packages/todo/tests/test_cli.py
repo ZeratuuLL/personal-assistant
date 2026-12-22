@@ -9,7 +9,7 @@ from unittest.mock import patch
 from filelock import FileLock
 
 from packages.todo.cli import main
-from packages.todo.tests.kit import REPO, StoreCase
+from packages.todo.tests.kit import REPO, StoreCase, failing_check
 
 
 class CliTests(StoreCase):
@@ -95,6 +95,19 @@ class CliTests(StoreCase):
         self.assertEqual((code, result["malformed"], result["condition"]), (0, True, "STORE_MALFORMED"))
         self.assertNotIn(str(self.home), json.dumps(result))
         self.assertEqual(self.store.path.read_text(), "broken")
+
+    def test_status_never_reports_an_unconfirmed_store_as_empty(self):
+        self.json("add", text="One")
+        self.json("add", text="Two")
+        for call in (1, 2):  # the read, then the size
+            with self.subTest(call=call), failing_check(self.store.path, call):
+                result = self.json("status")[1]
+                self.assertEqual(result["condition"], "STORAGE_ERROR")
+                self.assertFalse({"exists", "counts"} & set(result))
+        self.store.path.unlink()
+        result = self.json("status")[1]
+        self.assertEqual((result["condition"], result["malformed"]), ("STORE_MALFORMED", True))
+        self.assertFalse({"exists", "counts"} & set(result))
 
     def test_readable_output(self):
         self.assertEqual(self.call("list")[1], "No matching saved items.\n")

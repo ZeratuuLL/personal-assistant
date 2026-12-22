@@ -7,7 +7,7 @@ from packages.device_state import files
 from packages.todo.models import TodoError
 from packages.todo.operations import add_operation
 from packages.todo.store import Store
-from packages.todo.tests.kit import StoreCase
+from packages.todo.tests.kit import StoreCase, failing_check
 
 
 class StoreTests(StoreCase):
@@ -90,6 +90,58 @@ class StoreTests(StoreCase):
                 add_operation(self.store, text="One", id_factory=lambda: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
         self.assertEqual(caught.exception.code, "WRITE_OUTCOME_UNKNOWN")
         self.assertEqual(caught.exception.write_outcome, "unknown")
+
+    def test_failed_check_is_an_error_and_changes_nothing(self):
+        add_operation(self.store, text="One")
+        add_operation(self.store, text="Two")
+        before = self.snapshots()
+        for call, moment in ((1, "read"), (2, "before the backup")):
+            with self.subTest(moment), failing_check(self.store.path, call):
+                with self.assertRaises(TodoError) as caught:
+                    add_operation(self.store, text="Three")
+                self.assertEqual((caught.exception.code, caught.exception.write_outcome),
+                                 ("STORAGE_ERROR", "not_applied"))
+            self.assertEqual(self.snapshots(), before)
+
+    def test_remaining_backup_is_never_replaced_by_an_empty_collection(self):
+        add_operation(self.store, text="One")
+        add_operation(self.store, text="Two")
+        self.store.path.unlink()
+        before = self.snapshots()
+        self.assertEqual(list(before), ["todos.json.bak"])
+        with self.assertRaises(TodoError) as caught:
+            add_operation(self.store, text="Three")
+        self.assertEqual(caught.exception.code, "STORE_MALFORMED")
+        self.assertEqual(self.snapshots(), before)
+
+    def test_applied_write_that_cannot_be_checked_reports_unknown_outcome(self):
+        # Real permission errors: a closed folder fails the check, a closed file fails the read.
+        for closed, mode in ((self.store.root, 0o700), (self.store.path, 0o600)):
+            def close(_):
+                closed.chmod(0)
+                raise OSError("fsync failed")
+            with self.subTest(closed.name), patch("packages.device_state.files.sync_directory", side_effect=close):
+                try:
+                    with self.assertRaises(TodoError) as caught:
+                        add_operation(self.store, text="One")
+                finally:
+                    closed.chmod(mode)
+                self.assertEqual((caught.exception.code, caught.exception.write_outcome),
+                                 ("WRITE_OUTCOME_UNKNOWN", "unknown"))
+            self.assertEqual([item["text"] for item in self.store.read()["items"]], ["One"])
+            self.store.path.unlink()
+
+    def test_malformed_saved_fields_are_reported_as_a_malformed_store(self):
+        add_operation(self.store, text="One")
+        saved = self.store.path.read_bytes()
+        for field, value in (("due_timezone", "Mars/Base"), ("kind", ["task"]), ("status", ["open"])):
+            with self.subTest(field):
+                document = json.loads(saved)
+                document["items"][0][field] = value
+                self.store.path.write_text(json.dumps(document))
+                with self.assertRaises(TodoError) as caught:
+                    self.store.read()
+                self.assertEqual(caught.exception.code, "STORE_MALFORMED")
 
     def test_accepted_unicode_and_request_uuid_round_trip(self):
         result = add_operation(

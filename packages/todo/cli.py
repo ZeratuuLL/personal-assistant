@@ -6,14 +6,13 @@ validate every value they store.
 """
 import argparse
 import json
-import os
 import sys
 
 from .models import TodoError, invalid
 from .operations import (add_operation, list_items, list_values, show, status,
                          transition_operation, update_operation)
 from .render import render
-from .store import Store
+from .store import Store, present
 
 EXIT_CODES = {"INVALID_INPUT": 2, "BUSY": 3, "WRITE_OUTCOME_UNKNOWN": 4}
 _FILTERS = {"kind": "item_kind", "tags": "tag_values", "people": "people_values",
@@ -49,15 +48,16 @@ def _update(store, arguments):
 
 
 def _status(store, arguments):
-    exists = os.path.lexists(store.path)
     try:
-        document = store.read()
-    except TodoError as error:
-        if error.code not in {"STORE_MALFORMED", "SCHEMA_TOO_NEW", "STORAGE_ERROR"}:
+        with store.locked_document() as document:
+            size = store.path.stat().st_size if present(store.path) else None
+    except (TodoError, OSError) as error:
+        code = getattr(error, "code", "STORAGE_ERROR")
+        if code not in {"STORE_MALFORMED", "SCHEMA_TOO_NEW", "STORAGE_ERROR"}:
             raise
-        return {"schema_version": "todo.v1", "status": "ok", "condition": error.code,
-                "malformed": error.code == "STORE_MALFORMED", "exists": exists}
-    return status(document, exists, store.path.stat().st_size if exists else 0)
+        return {"schema_version": "todo.v1", "status": "ok", "condition": code,
+                "malformed": code == "STORE_MALFORMED"}
+    return status(document, size is not None, size or 0)
 
 
 def _transition(action):
