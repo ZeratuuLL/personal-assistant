@@ -7,10 +7,20 @@ from ..runtimes.base import AssistantMessage, ToolCall
 from .transport import ProviderError, decode_json
 
 PROTOCOLS = {"openai": "responses-v1", "anthropic": "messages-2026-10-21"}
-# Exact 0a13e8b8 -> 4b1c5356 bootstrap transition; existing chats keep their policy.
+# Per provider: digests of earlier deployed bootstraps, then of the current one.
+# Chats saved under an earlier bootstrap resume and keep their own policy.
+# Editing assistant-mode.md, the skill list or a skill description changes the
+# bootstrap: move the current digest into the earlier ones and pin the new
+# digest(bootstrap(provider, assistant_mode.text_with_skills())).
 BOOTSTRAP_UPGRADES = {
-    "openai": ("d59b3ba501c0bfde82dd7bf29fc43727a626124ffdd80a001c6daf470772966b", "8b7f1c9ba006eea1cf8f0f4f282345f9523543273a763347729bd960b398bf88"),
-    "anthropic": ("207e8b230cb9a85126781b02d65363e3676a800eabe6d97ac55febcb4eadf246", "1017953769e6d83feeb422f8c5c08dfdef067eb02223db46e7561d06451bdde3"),
+    "openai": ((
+        "d59b3ba501c0bfde82dd7bf29fc43727a626124ffdd80a001c6daf470772966b",  # 0a13e8b8
+        "8b7f1c9ba006eea1cf8f0f4f282345f9523543273a763347729bd960b398bf88",  # 4b1c5356: returned URLs
+    ), "a6a1cc4c540f863f652b7ec2a55a5841d9775aa5582e3e244b1e5b429ab9b4ed"),  # todo skill
+    "anthropic": ((
+        "207e8b230cb9a85126781b02d65363e3676a800eabe6d97ac55febcb4eadf246",
+        "1017953769e6d83feeb422f8c5c08dfdef067eb02223db46e7561d06451bdde3",
+    ), "16c4415233eb73317c1b8201db97fbd331808df853da6593d0e76067b425aef8"),
 }
 
 
@@ -123,7 +133,8 @@ def initial(provider, history, continuation, *, target, bootstrap, context_updat
                 or any(type(n) is not int or not isinstance(text, str) for n, text in updates.items())):
             _unavailable()
         old = continuation
-        if old is not None and (digest(old.get("bootstrap")), digest(bootstrap)) == BOOTSTRAP_UPGRADES[provider]:
+        earlier, latest = BOOTSTRAP_UPGRADES[provider]
+        if old is not None and digest(old.get("bootstrap")) in earlier and digest(bootstrap) == latest:
             bootstrap = old["bootstrap"]
         state = {"version": 5, "provider": provider, "target": copy.deepcopy(target),
                  "bootstrap": copy.deepcopy(bootstrap), "context_updates": copy.deepcopy(context_updates),

@@ -4,6 +4,7 @@ import copy
 import json
 import threading
 import unittest
+from contextlib import contextmanager
 from itertools import product
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -13,6 +14,7 @@ from packages.agent.api import AnthropicRuntime, OpenAIRuntime, wire, usage
 from packages.agent.api.transport import ProviderError, Transport
 from packages.agent.context import public_history
 from packages.agent.runtimes.base import Cancellation, Continuation, ManagedCallbacks, Text, ToolCall, ToolResult, Usage
+from packages.domain_api import generate
 from packages.domain_api.invoke import visible_definitions
 
 RUNTIMES = (OpenAIRuntime, AnthropicRuntime)
@@ -77,22 +79,38 @@ def run(runtime, req=None, cancel=None, event=None, tool=None, child=None):
     return end, events
 
 
+@contextmanager
+def deployed(version):
+    """Build the bootstrap as a deployment with this skill list and authored policy did."""
+    skills, authored = version
+    with patch.object(generate, "SKILLS", skills), patch.object(assistant_mode, "text", return_value=authored):
+        yield assistant_mode.text_with_skills()
+
+
 class APITests(unittest.TestCase):
     def test_full_definitions_opaque_restart_v3_import_and_compatibility(self):
-        current = assistant_mode.text_with_skills()
-        previous = current.replace("Copy returned URLs verbatim, including query parameters and fragments; do not\nreconstruct or shorten them.\n\n", "")
-        for cls, policy in product(RUNTIMES, (current, previous)):
+        current = generate.SKILLS, assistant_mode.text()
+        before_todo = tuple(name for name in generate.SKILLS if name != "todo"), current[1]
+        before_urls = before_todo[0], current[1].replace("Copy returned URLs verbatim, including query parameters and fragments; do not\nreconstruct or shorten them.\n", "")
+        for cls in RUNTIMES:
+            pinned = []
+            for version in (before_urls, before_todo, current):
+                with deployed(version) as text:
+                    pinned.append(wire.digest(wire.bootstrap(cls.provider, text)))
+            self.assertEqual(wire.BOOTSTRAP_UPGRADES[cls.provider], (tuple(pinned[:2]), pinned[2]))
+        for cls, version in product(RUNTIMES, (current, before_todo, before_urls)):
             opaque = ({"type": "reasoning", "encrypted_content": "opaque", "summary": []} if cls.provider == "openai" else {"type": "thinking", "thinking": "", "signature": "opaque"})
             runtime = runtime_for(cls, reply(cls.provider, [opaque, ("w", "expand_skill_details", {"name": "weather"})]),
                                   reply(cls.provider, [("m", "expand_skill_details", {"name": "route-planning"})]), reply(cls.provider, ["done"]))
-            with patch.object(assistant_mode, "text_with_skills", return_value=policy):
+            with deployed(version) as policy:
                 end, events = run(runtime)
+                declared = [visible_definitions(loaded) for loaded in ([], ["weather"], ["weather", "route-planning"])]
             self.assertTrue(end.ok)
-            for payload, loaded in zip(runtime.transport.requests, [[], ["weather"], ["weather", "route-planning"]]):
-                for actual, expected in zip(payload["tools"], visible_definitions(loaded)):
+            for payload, definitions in zip(runtime.transport.requests, declared):
+                for actual, expected in zip(payload["tools"], definitions):
                     self.assertEqual(actual["name"], expected["name"])
                     self.assertEqual(actual.get("parameters", actual.get("input_schema")), expected["input_schema"])
-                self.assertEqual(len(payload["tools"]), len(visible_definitions(loaded)))
+                self.assertEqual(len(payload["tools"]), len(definitions))
             saved = next(e.data for e in reversed(events) if isinstance(e, Continuation))
             history = request(runtime).history + [{"turn": 1, **wire.public_event(e)} if not isinstance(e, ToolResult) else
                        {"turn": 1, "type": "tool_result", "call_id": e.call_id, "result": e.result, "outcome": e.outcome}
@@ -104,13 +122,13 @@ class APITests(unittest.TestCase):
             for response, sent in zip(legacy["responses"], runtime.transport.requests):
                 response.update(input=sent.get("input", sent.get("messages")), public=[wire.public_event(e) for e in (wire.openai_events(response["output"]) if cls.provider == "openai" else wire.anthropic_events(response["output"]))])
             legacy["input"] = legacy["responses"][-1]["input"]
-            for state, active_policy in product((saved, legacy), dict.fromkeys((policy, current))):
+            for state, active in product((saved, legacy), dict.fromkeys((version, current))):
                 registry = Mock()
                 resumed = runtime_for(cls, reply(cls.provider, ["next answer"]), registry=registry)
                 req = request(resumed, history, state)
                 req.context_updates = clocks
                 original = copy.deepcopy(state)
-                with patch.object(assistant_mode, "text_with_skills", return_value=active_policy):
+                with deployed(active):
                     ending, continued = run(resumed, req)
                 self.assertTrue(ending.ok)
                 self.assertEqual(next({k: e.data[k] for k in ("bootstrap", "responses")} for e in continued if isinstance(e, Continuation)),
@@ -118,9 +136,10 @@ class APITests(unittest.TestCase):
                 self.assertEqual(state, original)
                 payload = resumed.transport.requests[0]
                 self.assertEqual(payload["input"][0]["content"] if cls.provider == "openai" else payload["system"], policy)
-                for unsupported in (current + "unknown policy", previous if policy == current else previous + "unknown policy"):
+                unknown = [(skills, authored + "unknown policy") for skills, authored in (current, before_urls)]
+                for unsupported in (*unknown, *(v for v in (before_todo, before_urls) if v != version)):
                     refused = runtime_for(cls)
-                    with patch.object(assistant_mode, "text_with_skills", return_value=unsupported):
+                    with deployed(unsupported):
                         self.assertFalse(run(refused, req)[0].ok)
                     self.assertEqual(refused.transport.requests, [])
                 sent = json.dumps(resumed.transport.requests)
@@ -130,7 +149,7 @@ class APITests(unittest.TestCase):
                 changes = [(('continuation', 'target', key), 'changed')
                            for key in ('credential_binding', 'model', 'protocol')]
                 changes += [(('continuation', 'bootstrap'), {}),
-                            (('continuation', 'bootstrap'), wire.bootstrap('anthropic' if cls.provider == 'openai' else 'openai', previous)),
+                            (('continuation', 'bootstrap'), wire.bootstrap('anthropic' if cls.provider == 'openai' else 'openai', policy)),
                             (('continuation', 'provider'), 'changed'), (('history', 1, 'arguments', 'name'), True),
                             (('context_updates', 0, 'text'), 'changed'),
                             (('continuation', 'updates', 0, 'item', 'content') if state['version'] == 3 else
