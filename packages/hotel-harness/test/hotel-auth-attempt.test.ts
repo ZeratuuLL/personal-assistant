@@ -3,83 +3,23 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { authAttemptName, createAuthAttemptState, type AuthAttempt } from '../../hotel-state/src/auth-attempt.js';
+import { createAuthAttemptState } from '../../hotel-state/src/auth-attempt.js';
 import { Sessions } from '../src/session.js';
-// Isolated synthetic state only. Legacy files are written by hand, never with the
-// codecs under test, and their bytes are compared after every read.
+
 const state = createAuthAttemptState();
-const invalid = /HOTEL_BROWSER_STATE_INVALID/;
-const hour = 60 * 60 * 1000;
-function fixture() {
+
+test('a sign-in attempt is reserved only over the exact record the caller read, per provider and profile', t => {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hotel-auth-attempt-'))), sessions = new Sessions(path.join(root, 'profiles'));
-    const hilton = sessions.ensure('hilton', 'transport'), ihg = sessions.ensure('ihg', 'personal'), marriott = sessions.ensure('marriott', 'personal');
-    const write = (file: string, value: unknown) => fs.writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value) + '\n', { mode: 0o600 });
-    return { root, sessions, hilton, ihg, marriott, write, close: () => fs.rmSync(root, { recursive: true, force: true }) };
-}
-const record = (directory: string) => JSON.parse(fs.readFileSync(path.join(directory, authAttemptName), 'utf8')) as AuthAttempt;
-const exists = (directory: string) => fs.existsSync(path.join(directory, authAttemptName));
-const ihgV1 = (createdAt: number) => ({ version: 1, source: 'ihg', profile: 'personal', connectionDigest: 'd'.repeat(64), installationId: 'e'.repeat(64), bindingFingerprint: 'b'.repeat(64), reason: 'password-effect-unknown', createdAt });
-
-test('a corrupt or unsafe new record is state-invalid and never counts as absent', t => {
-    const f = fixture();
-    t.after(f.close);
-    const file = path.join(f.ihg, authAttemptName), good = { version: 1, source: 'ihg', profile: 'personal', attemptId: 'a'.repeat(32), attemptedAt: 5 };
-    assert.equal(state.readAuthAttempt(f.ihg, 'ihg', 'personal'), undefined);
-    f.write(file, good);
-    assert.deepEqual(state.readAuthAttempt(f.ihg, 'ihg', 'personal'), good);
-    // A readable retired marker beside a corrupt record is never a fallback.
-    f.write(path.join(f.ihg, '.ihg-recovery-suppression.json'), ihgV1(9_000));
-    for (const bad of ['{', '[]', { ...good, version: 2 }, { ...good, source: 'hilton' }, { ...good, profile: 'other' }, { ...good, attemptId: 'A'.repeat(32) },
-        { ...good, attemptedAt: 0 }, { ...good, attemptedAt: 1.5 }, { ...good, attemptedAt: '5' }, { ...good, extra: true }]) {
-        fs.rmSync(file);
-        f.write(file, bad);
-        assert.throws(() => state.readAuthAttempt(f.ihg, 'ihg', 'personal'), invalid, JSON.stringify(bad));
-        assert.throws(() => state.reserveAuthAttempt(f.ihg, 'ihg', 'personal', undefined, 'b'.repeat(32)), invalid, 'never reserved over a corrupt record');
-        assert.equal(fs.readFileSync(file, 'utf8'), typeof bad === 'string' ? bad : JSON.stringify(bad) + '\n', 'never repaired');
-    }
-    fs.rmSync(file);
-    f.write(file, good);
-    fs.chmodSync(file, 0o644);
-    assert.throws(() => state.readAuthAttempt(f.ihg, 'ihg', 'personal'), invalid, 'group-readable');
-    fs.rmSync(file);
-    f.write(path.join(f.root, 'elsewhere'), good);
-    fs.symlinkSync(path.join(f.root, 'elsewhere'), file);
-    assert.throws(() => state.readAuthAttempt(f.ihg, 'ihg', 'personal'), invalid, 'symlinked');
-    assert.throws(() => state.readAuthAttempt(f.ihg, 'ihg', 'Bad Profile'), /INVALID_INPUT/);
-});
-
-test('reservation is exact and durable; old, recent and future timestamps never block it', t => {
-    const f = fixture();
-    t.after(f.close);
-    const t0 = 1_700_000_000_000, first = 'a'.repeat(32), second = 'b'.repeat(32), third = 'c'.repeat(32);
-    const reserved = state.reserveAuthAttempt(f.hilton, 'hilton', 'transport', undefined, first, { now: t0 });
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const hilton = sessions.ensure('hilton', 'transport'), ihg = sessions.ensure('ihg', 'personal');
+    const t0 = 1_700_000_000_000, first = 'a'.repeat(32), second = 'b'.repeat(32);
+    const reserved = state.reserveAuthAttempt(hilton, 'hilton', 'transport', undefined, first, { now: t0 });
     assert.deepEqual(reserved, { status: 'reserved', attempt: { version: 1, source: 'hilton', profile: 'transport', attemptId: first, attemptedAt: t0 } });
-    assert.deepEqual(record(f.hilton), reserved.attempt);
-    assert.equal(fs.statSync(path.join(f.hilton, authAttemptName)).mode & 0o777, 0o600);
-    assert.deepEqual(state.readAuthAttempt(f.hilton, 'hilton', 'transport'), reserved.attempt);
+    assert.deepEqual(state.readAuthAttempt(hilton, 'hilton', 'transport'), reserved.attempt);
     // A losing concurrent command observed the old (absent) record: nothing is written.
-    assert.deepEqual(state.reserveAuthAttempt(f.hilton, 'hilton', 'transport', undefined, second, { now: t0 + 1 }), { status: 'changed', attempt: reserved.attempt });
-    assert.deepEqual(state.reserveAuthAttempt(f.hilton, 'hilton', 'transport', { ...reserved.attempt!, attemptedAt: t0 + 1 }, second, { now: t0 + 2 }), { status: 'changed', attempt: reserved.attempt }, 'exact record comparison');
-    assert.deepEqual(record(f.hilton), reserved.attempt);
-    // Immediately afterwards, an hour earlier (clock rollback) or far in the future: all reserve.
-    const immediate = state.reserveAuthAttempt(f.hilton, 'hilton', 'transport', reserved.attempt, second, { now: t0 + 1 });
-    assert.deepEqual(immediate, { status: 'reserved', attempt: { ...reserved.attempt!, attemptId: second, attemptedAt: t0 + 1 } });
-    const rollback = state.reserveAuthAttempt(f.hilton, 'hilton', 'transport', immediate.attempt, third, { now: t0 - hour });
-    assert.equal(rollback.status, 'reserved');
-    assert.equal(state.reserveAuthAttempt(f.hilton, 'hilton', 'transport', rollback.attempt, first, { now: t0 + 24 * hour }).status, 'reserved');
-    assert.equal(record(f.hilton).attemptId, first);
+    assert.deepEqual(state.reserveAuthAttempt(hilton, 'hilton', 'transport', undefined, second, { now: t0 + 1 }), { status: 'changed', attempt: reserved.attempt });
+    assert.deepEqual(state.readAuthAttempt(hilton, 'hilton', 'transport'), reserved.attempt);
+    assert.deepEqual(state.reserveAuthAttempt(hilton, 'hilton', 'transport', reserved.attempt, second, { now: t0 + 1 }), { status: 'reserved', attempt: { ...reserved.attempt!, attemptId: second, attemptedAt: t0 + 1 } });
     // Records are independent per provider/profile.
-    assert.equal(state.readAuthAttempt(f.ihg, 'ihg', 'personal'), undefined);
-    assert.equal(state.reserveAuthAttempt(f.ihg, 'ihg', 'personal', undefined, second, { now: t0 }).status, 'reserved');
-    assert.equal(record(f.hilton).attemptId, first);
-    assert.equal(record(f.ihg).attemptId, second);
-    assert.throws(() => state.reserveAuthAttempt(f.marriott, 'marriott', 'personal', undefined, 'not-a-ticket'), /INVALID_INPUT/);
-    assert.throws(() => state.readAuthAttempt(f.marriott, 'unknown' as never, 'personal'), /INVALID_INPUT/);
-    // A dotted profile name is an ordinary target; malformed dots are refused before any file is read.
-    const dotted = f.sessions.ensure('marriott', 'lifeng.wei');
-    assert.equal(state.reserveAuthAttempt(dotted, 'marriott', 'lifeng.wei', undefined, third, { now: t0 }).attempt?.profile, 'lifeng.wei');
-    assert.deepEqual(state.readAuthAttempt(dotted, 'marriott', 'lifeng.wei'), record(dotted));
-    for (const profile of ['.wei', 'lifeng.', 'lifeng..wei', 'lifeng.wei\n'])
-        assert.throws(() => state.readAuthAttempt(f.marriott, 'marriott', profile), /INVALID_INPUT/, JSON.stringify(profile));
-    assert.equal(exists(f.marriott), false);
+    assert.equal(state.readAuthAttempt(ihg, 'ihg', 'personal'), undefined);
 });

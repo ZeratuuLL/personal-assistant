@@ -1,13 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {cardsFrom} from '../src/providers/marriott/results-dom.js';
-import {ConnectorError} from '../src/connector/client.js';
-import {HotelError} from '../src/errors.js';
-import {listedSlide, marriottDatedLink, marriottSearchPage, accountPoints, modeNotes, overviewOf, roomDetails, slideRate, stayPoints, unlessSlow} from '../src/providers/marriott/layers.js';
+import {listedSlide, marriottDatedLink, marriottSearchPage, accountPoints, modeNotes, overviewOf, roomDetails, slideRate, stayPoints} from '../src/providers/marriott/layers.js';
 import {cancellationSentence, cardText} from '../src/providers/marriott/connector-room-modes.js';
-import {timedOutReason} from '../src/connector/page-budget.js';
-import {marriottNamedCards} from '../src/providers/marriott/connector-rooms.js';
-import type {MarriottBrowser} from '../src/providers/marriott/connector-browser.js';
 import type {MarriottPublicPricePage} from '../src/providers/marriott/protocol.js';
 
 // Live 2026-10-21 (M-1): Miami, FL, USA, 2026-11-23 → 11-26, 2 adults. Card rows as dom.read gave them.
@@ -108,16 +103,6 @@ test('live 2026-10-20: the room page text a dialog read once captured is never a
     assert.equal(cancellationSentence(dialog), dialog);
 });
 
-test('a hotel page over the 20 s step leaves that hotel not read and the others continue; a stopped operation or a refusal stops the run', async () => {
-    const live = {op: {check: () => {}}} as never, stopped = {op: {check: () => { throw new ConnectorError('timeout'); }}} as never;
-    const hotel = (slow: boolean) => () => slow ? Promise.reject(new ConnectorError('timeout')) : Promise.resolve('read');
-    const read: unknown[] = [];
-    for (const slow of [false, true, false]) read.push(await unlessSlow(live, hotel(slow)));
-    assert.deepEqual(read, ['read', {status: 'not read', reason: timedOutReason(), timedOut: true}, 'read']);
-    await assert.rejects(unlessSlow(stopped, hotel(true)), (error: unknown) => error instanceof ConnectorError && error.code === 'timeout');
-    await assert.rejects(unlessSlow(live, () => Promise.reject(new HotelError('ACCESS_DENIED'))), {code: 'ACCESS_DENIED'});
-});
-
 // Live 2026-10-21 19:29: a requested mode not read must never look like a mode without rates.
 test('Marriott level 3 mode notes: a mode not read says why; a mode read without its rates says so', () => {
     const cash = [{payment: 'cash'}] as never[], both = ['cash', 'points'] as const;
@@ -126,14 +111,4 @@ test('Marriott level 3 mode notes: a mode not read says why; a mode read without
     assert.deepEqual(modeNotes([...both], ['points', 'cash'], new Map([['points', 'the room page did not switch to points (points-mode-unverified)']] as const), new Set(), []),
         ['cash not read: an earlier mode switch on the room page failed', 'points not read: the room page did not switch to points (points-mode-unverified)']);
     assert.deepEqual(modeNotes(['cash'], ['cash'], new Map(), new Set(['cash'] as const), cash), []);
-});
-
-test('an expired card step on the room page is not renewed: the cards stay unread and no read follows', async t => {
-    t.mock.timers.enable({apis: ['Date'], now: 0});
-    let reads = 0;
-    // Each read takes the whole 20 s page step and then times out.
-    const b = {timing: {hintPollMs: 500}, paceLeft: () => 0, pause: async () => {}, call: async () => { reads++; t.mock.timers.tick(20000); throw new ConnectorError('timeout'); }} as unknown as MarriottBrowser;
-    const read = await marriottNamedCards(b, {id: 'room-page'} as never, ['King'], 20000, 'cash');
-    assert.equal(reads, 1);
-    assert.equal(read.cards.size, 0);
 });

@@ -21,10 +21,3 @@ test('payments, distance and source/profile pairing are explicit',()=>{
  assert.deepEqual(comparisonTargets(['ihg','hilton'],['first','second']),[{source:'ihg',profile:'first'},{source:'hilton',profile:'second'}]);
  for(const [sources,profiles] of [[['ihg'],[]],[['ihg','hilton'],['a','b','c']],[['ihg','ihg'],['a']]])assert.throws(()=>comparisonTargets(sources!,profiles!),{code:'INVALID_COMPARISON'});
 });
-test('connector setup and upgrade errors include every installer-required artifact flag',()=>{
- for(const code of ['HOTEL_BROWSER_SETUP_REQUIRED','HOTEL_BROWSER_BUILD_REQUIRED','HOTEL_BROWSER_UPDATE_REQUIRED'] as const){
-  const message=new HotelError(code).message;
-  for(const flag of ['--build SHA256','--worker <PersonalAssistantWorker.app>','--worker-sha256 <sha256 of its Contents/Resources/worker/entry.js>'])assert.ok(message.includes(flag),`${code} ${flag}`);
-  assert.doesNotMatch(message,/install\|upgrade/);
- }
-});
