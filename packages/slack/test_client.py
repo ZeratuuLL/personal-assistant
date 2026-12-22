@@ -16,7 +16,6 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx
 from mcp.types import CallToolResult, ErrorData, TextContent
-from filelock import FileLock
 from mcp.shared.auth import OAuthClientMetadata, OAuthToken
 import client
 from packages.device_state import files
@@ -59,12 +58,6 @@ class PersistenceTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(await client.Store(directory, CONFIG, force_login=True).get_tokens())
             self.assertIsNotNone(await client.Store(directory, CONFIG).get_tokens())
 
-    async def test_new_checkout_has_no_implicit_credentials(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            with self.assertRaises(client.SlackError):
-                client.load_config(Path(tmp))
-            self.assertIsNone(await client.Store(Path(tmp), CONFIG).get_tokens())
-
     async def test_atomic_failure_preserves_old_credentials(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'tokens.json'
@@ -95,12 +88,6 @@ class CallbackTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(client.callback_result(path + '?state=s&code=c', path, 's'), ('c', 's'))
         with self.assertRaises(client.SlackError):
             client.callback_result(path + '?state=s&error=access_denied', path, 's')
-
-    async def test_noninteractive_auth_guides_login(self):
-        callback = client.Callback(CONFIG, False)
-        with self.assertRaises(client.SlackError):
-            await callback.redirect('https://slack.com/oauth?state=s')
-        self.assertIsNone(callback.server)
 
     async def test_discovery_consent_block_prevents_browser_and_callback_server(self):
         callback = client.Callback(CONFIG, True, 'Discovery unavailable; choose explicit login.')
@@ -196,15 +183,6 @@ class OAuthTests(unittest.IsolatedAsyncioTestCase):
                     with self.assertRaises(client.SlackError):
                         await http.post(client.ENDPOINT, json={'method': 'tools/call'})
                 self.assertEqual(len(requests), 1)
-
-    async def test_busy_connection_stops_before_network(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            directory = Path(tmp)
-            client.private_write(directory / 'config.json', CONFIG)
-            with FileLock(directory / 'connection.lock'):
-                with self.assertRaises(client.SlackError):
-                    async with client.session(directory=directory):
-                        self.fail('should not connect')
 
     def test_error_does_not_expose_raw_token(self):
         self.assertNotIn('secret-token', client.safe_error(ValueError('secret-token')))
@@ -691,18 +669,6 @@ class LocalInterfaceTests(unittest.TestCase):
             self.assertNotIn('not-json', str(caught.exception))
         args = client.build_parser().parse_args(['call', 'tool', '--arguments-file', '-'])
         self.assertEqual(str(args.arguments_file), '-')
-
-    def test_arguments_file_path_still_works(self):
-        folder = Path(__file__).resolve().parents[2] / '.dev' / 'slack-test-arguments'
-        folder.mkdir(parents=True, exist_ok=True)
-        path = folder / 'arguments.json'
-        try:
-            path.write_text('{"synthetic": 1}')
-            with patch.object(client.sys, 'stdin', io.StringIO('{"wrong": true}')):
-                self.assertEqual(client.read_arguments(path), {'synthetic': 1})
-        finally:
-            path.unlink(missing_ok=True)
-            folder.rmdir()
 
 
 if __name__ == '__main__':

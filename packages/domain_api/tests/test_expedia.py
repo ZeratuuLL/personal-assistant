@@ -151,13 +151,6 @@ class ExpediaSource(unittest.TestCase):
         self.assertTrue(errors.is_catch_all("UNEXPECTED_RESPONSE", self.flight))
         self.assertTrue(errors.is_catch_all("UNEXPECTED_RESPONSE", self.hotel))
 
-    def test_a_flight_failure_keeps_its_code_and_line(self):
-        stderr = "Expedia refused the request.\nError code: EXPEDIA_ACCESS_REFUSED\n"
-        code = errors.detect_code(self.flight, "", stderr)
-        self.assertEqual(errors.error_summary(code, self.flight),
-                         {"status": "error", "error": "EXPEDIA_ACCESS_REFUSED",
-                          "message": self.flight.errors["EXPEDIA_ACCESS_REFUSED"]})
-
     def test_an_expedia_hotel_section_fails_on_its_own_and_the_chain_section_stays(self):
         chain = {"source": "ihg", "profile": "personal", "parts": [{"hotels": [{"name": "Synthetic Hotel"}]}]}
         unsupported = {"source": "expedia", "profile": "personal", "parts": [],

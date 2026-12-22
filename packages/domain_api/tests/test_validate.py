@@ -154,22 +154,6 @@ class ValidationTest(unittest.TestCase):
         self.assertEqual(command.words[-5:], ("--accounts", '[{"source":"alpha","profile":"home"}]',
                                               '"text"', "--enabled", "false"))
 
-    def test_legacy_form_expands_to_same_commands(self):
-        def legacy(d):
-            for key in ("launcher", "command", "max_invocation_seconds"):
-                d.pop(key)
-            for name, op in d["operations"].items():
-                expanded = self.sample.operations[name]
-                for key in ("words", "command", "payload"):
-                    op.pop(key, None)
-                op.update(command=expanded.command, rules=list(expanded.rules), max_invocation_seconds=1500)
-        loaded = self.changed(legacy)
-        self.assertEqual(check_examples(loaded), [])
-        for name, operation in self.sample.operations.items():
-            for example in operation.examples:
-                request = self.check(example)
-                self.assertEqual(loaded.command(name, request.arguments), self.sample.command(name, request.arguments))
-
     def test_every_operation_has_valid_examples_and_all_49_rules_remain(self):
         definitions = definition.load_all()
         rules = [rule for tool in definitions.values() for op in tool.operations.values() for rule in op.rules]

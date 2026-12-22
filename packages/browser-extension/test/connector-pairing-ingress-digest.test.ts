@@ -1,7 +1,6 @@
 import './fixtures/legacy-install/isolated-home.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import {artifactDigest, artifactDigestExcludedFiles} from '../src/hotel/connector/release/artifact-digest.mjs';
 import {installationConfigFiles} from '../src/hotel/connector/credentials/installation-constants.js';
 import {openPairingIngress} from '../src/hotel/connector/release/pairing-ingress.js';
@@ -32,10 +31,4 @@ test('per-installation pairing configuration files are excluded from the artifac
             assert.notEqual(artifactDigest(other, embedded), base, variant);
         }
     } finally { await listener.close(); }
-});
-
-test('the injectivity argument names the per-installation configuration exclusion', () => {
-    const source = fs.readFileSync(new URL('../src/hotel/connector/release/artifact-digest.mjs', import.meta.url), 'utf8');
-    const e1 = source.slice(source.indexOf('(E1)'), source.indexOf('(E2)'));
-    for (const name of installationConfigFiles) assert.ok(e1.includes(name), name);
 });

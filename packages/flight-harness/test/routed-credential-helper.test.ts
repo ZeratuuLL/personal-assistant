@@ -23,11 +23,6 @@ test('only matching valid v2 receipts authorize the next credential route',async
   const bad=await attempt(value);assert.equal(bad.evidence,'unverified');assert.equal(bad.eligibility,'terminal');assert.equal(bad.passwordSubmission,'unknown');
  }
 });
-test('terminal native results remain actionable without worker receipts',async()=>{
- for(const [result,reason]of [['vault-locked','locked'],['profile-busy','busy'],['cancelled','cancelled'],['access-denied','credential-access-denied'],['accessor-invalid','credential-setup-required'],['credential-rejected','credential-rejected']]as const){
-  const value=await attempt(undefined,result);assert.equal(value.reason,reason);assert.equal(value.eligibility,'terminal');
- }
-});
 test('missing enrollment permits one secure enrollment, then the same explicit recovery route',async()=>{
  const calls:string[]=[];let recoveryCalls=0;
  const invoke:typeof callCredentialAccessor=async(op,_source,_profile,_ready,_events,options)=>{

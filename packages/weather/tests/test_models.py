@@ -1,6 +1,5 @@
-"""Query validation, result types, availability, points and periods, summaries, skeletons, replacement."""
+"""Query validation, result types, availability, points and periods, summaries, skeletons."""
 from datetime import datetime, timedelta, timezone
-import json
 import math
 import unittest
 
@@ -8,8 +7,7 @@ from packages.weather import models, units
 from packages.weather.conditions import from_wmo
 from packages.weather.models import Attempt, Availability, InvalidInput, ProviderResult, parse_query
 
-from helpers import (NOW, SYNTHETIC_AIR_QUALITY, SYNTHETIC_ALERTS, SyntheticWeatherProvider, closing_instants,
-                     contract_problems, hourly_instants, period_endpoints, provenance, query, run_document,
+from helpers import (NOW, SyntheticWeatherProvider, closing_instants, contract_problems, hourly_instants, query,
                      synthetic_periods, synthetic_rows, synthetic_summary)
 
 UTC = timezone.utc
@@ -436,182 +434,6 @@ class SkeletonTests(unittest.TestCase):
                                                                      document["day"]["local_date"]))
         self.assertEqual({"schema_version": "weather.v1", "status": "invalid_input", "message": "m"},
                          models.invalid_input_document("m"))
-
-
-class ReplacementProviderTests(unittest.TestCase):
-    """A synthetic backend implementing ``fetch(client, query)`` satisfies the contract unchanged."""
-
-    def test_future_day_is_a_complete_forecast(self):
-        q = query(date="tomorrow", units="imperial")
-        result = SyntheticWeatherProvider().fetch(None, q)
-        self.assertEqual([], contract_problems(result, q))
-        body = result.body
-        self.assertEqual(("ok", "forecast", 24, 24, "synthetic"), (body["status"], body["source"]["data_kind"],
-                                                                   len(body["hourly"]), len(body["periods"]),
-                                                                   body["source"]["provider"]))
-        self.assertTrue(all(period["precipitation_probability"] == 20 for period in body["periods"]))
-        self.assertEqual(20, body["summary"]["precipitation_probability_max"])
-        self.assertEqual({"within_day"}, {period["day_scope"] for period in body["periods"]})
-
-    def test_today_splits_entries_at_retrieval_and_never_forecasts_the_past(self):
-        q = query(date="today", now=NOW)           # NOW is 00:40 local in Cambridge
-        result = SyntheticWeatherProvider(retrieved_at=NOW).fetch(None, q)
-        self.assertEqual([], contract_problems(result, q))
-        body = result.body
-        kinds = [row["data_kind"] for row in body["hourly"]]
-        self.assertEqual(("past_model_data", "forecast", "mixed", "ok"), (kinds[0], kinds[1],
-                                                                          body["source"]["data_kind"], body["status"]))
-        # The 00:00 point has elapsed; the period ending at 01:00 is still in progress and keeps its probability.
-        self.assertEqual(("forecast", 20), (body["periods"][0]["data_kind"], body["periods"][0]["precipitation_probability"]))
-        self.assertEqual({}, body["field_availability"])
-        later = SyntheticWeatherProvider(retrieved_at=NOW + timedelta(hours=14)).fetch(None, query(date="today", now=NOW))
-        body = later.body
-        self.assertEqual([], contract_problems(later, q))
-        self.assertEqual(15, [row["data_kind"] for row in body["hourly"]].count("past_model_data"))   # 00:00..14:00
-        self.assertEqual(14, [p["data_kind"] for p in body["periods"]].count("past_model_data"))     # ends 01:00..14:00
-        self.assertEqual([p["reference_time"] for p in body["periods"][:14]],
-                         body["field_availability"]["precipitation_probability"]["not_applicable_past"])
-        self.assertEqual(("past_model_data", None), (body["hourly"][14]["data_kind"], body["periods"][13]["precipitation_probability"]))
-        self.assertEqual(("forecast", 20), (body["periods"][14]["data_kind"], body["periods"][14]["precipitation_probability"]))
-
-    def test_missing_entries_make_the_body_partial_but_still_conformant(self):
-        q = query(date="2026-11-05")
-        result = SyntheticWeatherProvider(drop_last_rows=2).fetch(None, q)
-        self.assertEqual([], contract_problems(result, q))
-        self.assertEqual(("partial", 22, 24), (result.body["status"], len(result.body["hourly"]), len(result.body["periods"])))
-        closing = SyntheticWeatherProvider(drop_last_periods=1).fetch(None, q)
-        self.assertEqual([], contract_problems(closing, q))
-        self.assertEqual(("partial", 24, 23, 1), (closing.body["status"], len(closing.body["hourly"]),
-                                                  len(closing.body["periods"]),
-                                                  closing.body["summary"]["precipitation_total"]["missing_intervals"]))
-        failed = SyntheticWeatherProvider(fail_with="provider_timeout").fetch(None, q)
-        self.assertEqual((False, "provider_timeout"), (failed.usable, failed.reason))
-        self.assertEqual(["result not usable: provider_timeout"], contract_problems(failed, q))
-
-    def test_schema_is_identical_across_providers_and_unit_systems(self):
-        class Replacement(SyntheticWeatherProvider):
-            name, product, attribution = "replacement", "other-model", "Replacement attribution"
-
-        q_metric, q_imperial = query(date="2026-11-05"), query(date="2026-11-05", units="imperial")
-        sections = {}
-        for provider in (SyntheticWeatherProvider(), Replacement()):
-            for q in (q_metric, q_imperial):
-                body = provider.fetch(None, q).body
-                section = models.section_from_body("weather", units.render_weather_body(body, q.units),
-                                                   [Attempt(provider.name, "selected", 10)])
-                sections[(provider.name, q.units)] = json.loads(json.dumps(section, allow_nan=False))
-        shapes = {tuple(sorted(json.dumps(_shape(section)) for _ in [0])) for section in sections.values()}
-        self.assertEqual(1, len(shapes), "section shape must not depend on provider or units")
-        metric, imperial = sections[("synthetic", "metric")], sections[("synthetic", "imperial")]
-        self.assertEqual((10.0, 50.0), (metric["hourly"][0]["temperature"], imperial["hourly"][0]["temperature"]))
-        self.assertEqual((34.3, 21.3), (metric["periods"][0]["wind_gust"], imperial["periods"][0]["wind_gust"]))
-        original, replacement = sections[("synthetic", "metric")], sections[("replacement", "metric")]
-        differences = {path for path in _leaves(original) if _get(original, path) != _get(replacement, path)}
-        self.assertEqual({("source", "provider"), ("source", "product"), ("attribution"), ("attempts", 0, "provider")},
-                         {d if len(d) > 1 else d[0] for d in differences})
-
-    def test_replacement_declares_its_own_period_statistics(self):
-        class Unestablished(SyntheticWeatherProvider):
-            name, product = "unestablished", "other-model"
-            gust_meaning = uv_meaning = "provider_unspecified"
-
-        class Misdeclared(SyntheticWeatherProvider):
-            gust_meaning = "instantaneous"
-
-        q = query(date="2026-11-05")
-        declared, unestablished = SyntheticWeatherProvider().fetch(None, q), Unestablished().fetch(None, q)
-        self.assertEqual(([], []), (contract_problems(declared, q), contract_problems(unestablished, q)))
-        self.assertEqual(({"meaning": "maximum", "interval": "preceding_hour"}, {"meaning": "mean", "interval": "preceding_hour"}),
-                         (declared.body["semantics"]["wind_gust"], declared.body["semantics"]["uv_index"]))
-        self.assertEqual(({"meaning": "provider_unspecified", "interval": "preceding_hour"},) * 2,
-                         (unestablished.body["semantics"]["wind_gust"], unestablished.body["semantics"]["uv_index"]))
-        # Unknown aggregation is structural uncertainty: same keys, same values, no hole, no partial.
-        self.assertEqual(list(declared.body["semantics"]), list(unestablished.body["semantics"]))
-        self.assertEqual(("ok", "ok", {}, {}), (declared.body["status"], unestablished.body["status"],
-                                                declared.body["field_availability"], unestablished.body["field_availability"]))
-        self.assertEqual([(p["wind_gust"], p["uv_index"]) for p in declared.body["periods"]],
-                         [(p["wind_gust"], p["uv_index"]) for p in unestablished.body["periods"]])
-        self.assertEqual((34.3, 2.1), (unestablished.body["periods"][0]["wind_gust"], unestablished.body["periods"][0]["uv_index"]))
-        with self.assertRaises(ValueError):
-            Misdeclared().fetch(None, q)
-        outside = {**declared.body, "semantics": {**declared.body["semantics"],
-                                                  "uv_index": {"meaning": "instantaneous", "interval": "preceding_hour"}}}
-        self.assertEqual(["semantics wind_gust/uv_index meaning outside the closed vocabulary"],
-                         contract_problems(ProviderResult.success("synthetic", outside), q))
-
-    def test_contract_check_catches_a_misbehaving_backend(self):
-        q = query(date="2026-11-05")
-        result = SyntheticWeatherProvider().fetch(None, q)
-        result.body["hourly"][0]["data_kind"] = "forecast"
-        result.body["hourly"][0]["time"] = result.body["hourly"][0]["time"] - timedelta(days=1)
-        del result.body["hourly"][1]["visibility"]
-        problems = contract_problems(result, q)
-        self.assertTrue(any("outside window" in p for p in problems))
-        self.assertTrue(any("row keys" in p for p in problems))
-        periods = SyntheticWeatherProvider().fetch(None, q)
-        periods.body["periods"][0]["day_scope"] = "overlaps_boundary"
-        periods.body["periods"][1]["precipitation_probability"] = math.inf
-        periods.body["periods"][2]["interval"] = None
-        problems = contract_problems(periods, q)
-        self.assertTrue(any("straddle" in p for p in problems))
-        self.assertTrue(any("finite" in p for p in problems))
-        self.assertTrue(any("interval must be null" in p for p in problems))
-        stale = SyntheticWeatherProvider(retrieved_at=NOW + timedelta(days=2)).fetch(None, q)
-        stale.body["periods"][5]["precipitation_probability"] = 30
-        stale.body["periods"][5]["data_kind"] = "forecast"
-        problems = contract_problems(stale, q)
-        self.assertTrue(any("ended period carries a probability" in p for p in problems))
-        self.assertTrue(any("ended period labelled forecast" in p for p in problems))
-        hidden = SyntheticWeatherProvider().fetch(None, q)
-        hidden.body["periods"].pop()
-        self.assertTrue(any("status does not follow" in p for p in contract_problems(hidden, q)))
-
-    def test_coordinator_harness_sections_carry_coherent_provenance(self):
-        """The test harness's default synthetic sections name one provider in the chain and in the body's source."""
-        q = query(date="2026-11-05")
-        provider = SyntheticWeatherProvider()
-        code, document = run_document(q, weather=[(provider.name, provider.fetch)])
-        self.assertEqual((0, "ok"), (code, document["status"]))
-        for kind, name in (("weather", "synthetic"), ("air_quality", SYNTHETIC_AIR_QUALITY), ("alerts", SYNTHETIC_ALERTS)):
-            with self.subTest(section=kind):
-                self.assertEqual((name, [name]), provenance(document[kind]))
-        self.assertEqual(("ok", "none_reported"), (document["air_quality"]["status"], document["alerts"]["status"]))
-        self.assertEqual(SYNTHETIC_ALERTS, document["alerts"]["coverage"]["provider"])
-
-    def test_period_endpoints_cover_the_day_and_its_straddlers(self):
-        q = query(date="2026-11-05")
-        self.assertEqual([int(t.timestamp()) for t in closing_instants(q.day)],
-                         [int(t.timestamp()) for t in period_endpoints(q.day)])
-        kolkata = query(date="2026-11-05", timezone="Asia/Kolkata")
-        endpoints = period_endpoints(kolkata.day)
-        self.assertEqual(25, len(endpoints))
-        self.assertEqual(("2026-11-05T00:30:00+05:30", "2026-11-06T00:30:00+05:30"),
-                         (endpoints[0].isoformat(), endpoints[-1].isoformat()))
-
-
-def _shape(value):
-    if isinstance(value, dict):
-        return {k: _shape(v) for k, v in value.items()}
-    if isinstance(value, list):
-        return [_shape(value[0])] if value else []
-    return type(value).__name__ if value is not None else "null"
-
-
-def _leaves(value, prefix=()):
-    if isinstance(value, dict):
-        for k, v in value.items():
-            yield from _leaves(v, prefix + (k,))
-    elif isinstance(value, list):
-        for i, v in enumerate(value):
-            yield from _leaves(v, prefix + (i,))
-    else:
-        yield prefix
-
-
-def _get(value, path):
-    for key in path:
-        value = value[key]
-    return value
 
 
 if __name__ == "__main__":

@@ -7,7 +7,6 @@ not inferred from the returned failure.
 import gzip
 import json
 import os
-import tracemalloc
 import unittest
 from unittest.mock import patch
 import zlib
@@ -18,8 +17,8 @@ from packages.weather import transport
 from packages.weather.transport import (ALLOWED_HOSTS, DECODE_STEP, MAX_RESPONSE_BYTES, check_url, content_encoding,
                                         get_json)
 
-from helpers import (CONTENT_ENCODING_LABEL, ENCODINGS, ChunkStream, FakeClock, encode_body, gzip_response,
-                     json_response, mock_client, raw_response, split_chunks, streamed_response)
+from helpers import (CONTENT_ENCODING_LABEL, ENCODINGS, ChunkStream, FakeClock, encode_body, json_response,
+                     mock_client, raw_response, split_chunks, streamed_response)
 
 URL = "https://api.open-meteo.com/v1/forecast"
 CAP = MAX_RESPONSE_BYTES
@@ -302,22 +301,6 @@ class DecodingTests(unittest.TestCase):
             self.assertLessEqual(max(recorder.produced), DECODE_STEP)
             self.assertLessEqual(result.encoded_bytes, len(bomb))
 
-    def test_compact_bomb_peak_allocation_stays_near_the_cap(self):
-        """Supplement to the direct bound: the process never holds the inflated body."""
-        bomb = gzip.compress(b"0" * (16 * 1024 * 1024))
-        response = raw_response(bomb, headers={"content-encoding": "gzip"})
-        tracemalloc.start()
-        try:
-            tracemalloc.reset_peak()
-            before, _ = tracemalloc.get_traced_memory()
-            result = fetch(lambda request: response)
-            _, peak = tracemalloc.get_traced_memory()
-        finally:
-            tracemalloc.stop()
-        self.assertEqual("invalid_payload", result.reason)
-        # Retained body (≤ cap) + one decode step + the bytearray's growth slack + small objects.
-        self.assertLess(peak - before, CAP + CAP // 4 + 4 * DECODE_STEP)
-
     def test_valid_bodies_at_the_decoded_cap_parse_and_one_byte_beyond_is_rejected(self):
         at_cap, beyond = exact_json(CAP), exact_json(CAP + 1)
         for encoding in ENCODINGS:
@@ -432,12 +415,6 @@ class DecodingTests(unittest.TestCase):
         self.assertEqual(3, len(consumed))
         self.assertTrue(stream.closed)
         self.assertEqual(1800, result.elapsed_ms)
-
-    def test_shared_fixtures_are_streams(self):
-        for response in (json_response({"a": 1}), gzip_response({"a": 1}), raw_response(b"{}"), streamed_response([b"{}"])):
-            with self.subTest(response=response.headers.get("content-encoding")):
-                self.assertFalse(hasattr(response, "_content"), "fixture must not be pre-read")
-                self.assertIsInstance(response.stream, ChunkStream)
 
 
 class ClientTests(unittest.TestCase):

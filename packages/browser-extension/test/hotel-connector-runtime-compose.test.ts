@@ -3,7 +3,7 @@
 // dispatches to N3 primitives, N5 credentials and the N2 tab adapter; the runtime
 // stays inert without delivered configuration, clears the 0.3 IHG ownership record
 // (D-rest-1 I1) and wakes from every caller. Rule 11: temporary roots only.
-import {isolatedHome} from './fixtures/legacy-install/isolated-home.js';
+import './fixtures/legacy-install/isolated-home.js';
 import test, {type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -41,8 +41,6 @@ async function runtimeFixture(t: TestContext, options: {configured?: boolean; in
     const connect = async (admissionMs = 8000) => { const client = await HotelConnectorClient.connect({enabled: true, root: root.root, hello: allCapabilitiesHello(), admissionMs}); clients.push(client); return client; };
     return {root, chrome, runtime, files, connect};
 }
-
-test('HOME is isolated', () => { assert.ok(isolatedHome); });
 
 test('one composed capability list: sessions plus every composed executor method plus extended capabilities, exactly N0', async t => {
     assert.deepEqual([...composedCapabilities].sort(), [...connectorCapabilities].sort());

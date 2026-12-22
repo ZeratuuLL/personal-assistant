@@ -1,7 +1,7 @@
 // N3 review 1: Marriott's account landing only ends a human sign-in wait. Through the composed
 // runtime it is no route: no route-bound tab.create/tab.navigate target and no route-specific
 // authority; the any-page channel binds only a route-null document. Rule 11: temporary roots only.
-import {isolatedHome} from './fixtures/legacy-install/isolated-home.js';
+import './fixtures/legacy-install/isolated-home.js';
 import test, {type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import {bundledPrimitiveInjections} from './fixtures/hotel-primitives.js';
@@ -31,8 +31,6 @@ async function runtimeFixture(t: TestContext) {
     clients.push(client);
     return {chrome, client};
 }
-
-test('HOME is isolated', () => { assert.ok(isolatedHome); });
 
 test('the Marriott account landing grants no navigation or document authority, yet ends a sign-in wait', async t => {
     const {chrome, client} = await runtimeFixture(t);

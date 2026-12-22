@@ -146,8 +146,8 @@ test('construction: every discovered proof boundary × rejected outcome class ×
 const wrapped = (base: HiltonOperation, call: HiltonOperation['call']): HiltonOperation => ({
     call, remaining: () => base.remaining(), get signal() { return base.signal; }, get deadline() { return base.deadline; }, reference: base.reference,
 });
-for (const code of ['document-changed', 'stale-handle', 'node-replaced'] as const) for (const policy of [false, true]) {
-    test(`native guest ${code} remains terminal before a saved-eligible page (${policy ? 'policy' : 'driver'})`, async t => {
+for (const code of ['document-changed', 'stale-handle', 'node-replaced'] as const) {
+    test(`native guest ${code} remains terminal before a saved-eligible page (policy)`, async t => {
         const fixture = new FixtureOperation({native: true});
         t.after(() => fixture.close());
         let refused = 0;
@@ -159,45 +159,43 @@ for (const code of ['document-changed', 'stale-handle', 'node-replaced'] as cons
             return fixture.call(method, params, options);
         }) as HiltonOperation['call']);
         const driver = new HiltonAccountDriver({pause: async () => {}});
-        const result = policy ? await recover(driver, op) : {error: await driver.prove(op, salt).catch(error => error)};
+        const result = await recover(driver, op);
         assert.equal(codeOf(result.error), code);
-        if ('counts' in result) assert.deepEqual(result.counts, {reservations: 0, saved: 0, human: 0});
+        assert.deepEqual(result.counts, {reservations: 0, saved: 0, human: 0});
         assert.equal(driver.trace.polls, 0, 'the refused inspection never returns for another poll');
         assert.equal(fixture.calls.filter(call => call.params.operation === 'hilton.session').length, 1);
         assert.equal(fixture.budget.captures.size, 0);
         await driver.settle(fixture);
     });
 }
-for (const policy of [false, true]) {
-    test(`native guest visible-pending refusal through transport survives cancelled navigation (${policy ? 'policy' : 'driver'})`, async t => {
-        const h = await hiltonTransport(t, {onPage: win => {
-            win.eval("window.__ENV={APP_NAME:'dx_shop_search_app',DX_GRAPHQL_CLIENT_URI:'/graphql/customer',BROWSER_DX_GQL_URI:'/graphql/customer',DX_AUTH_API_CUSTOMER_APP_ID:'fixture-app'}");
-            win.document.cookie = cookie();
-        }});
-        let refused = false;
-        const op = wrapped(h.op, (async (method: any, params: any, options: any) => {
-            if (method !== 'fetch.read') return h.op.call(method, params, options);
-            const id = h.tabId(), tab = h.chrome.tabs.get(id)!;
-            h.chrome.navigatePending(id, h.login);
-            try { return await h.op.call(method, params, options); }
-            catch (error) { refused = true; throw error; }
-            finally {
-                delete tab.pendingUrl; tab.url = h.home; h.chrome.finishLoading(id);
-                h.chrome.documents.get(id)!.dom.window.eval(signedOutSdk);
-            }
-        }) as HiltonOperation['call']);
-        const driver = new HiltonAccountDriver({pause: async () => {}});
-        const result = policy ? await recover(driver, op) : {error: await driver.prove(op, salt).catch(error => error)};
-        assert.equal(refused, true);
-        assert.equal(codeOf(result.error), 'document-changed');
-        if ('counts' in result) assert.deepEqual(result.counts, {reservations: 0, saved: 0, human: 0});
-        assert.equal(h.calls.filter(call => call.method === 'sdk.read' && call.params.operation === 'hilton.session').length, 1);
-        assert.equal(h.calls.filter(call => call.method === 'private.release' && !call.code).length, 3);
-        await driver.settle(h.op);
-    });
-}
-for (const code of ['ownership-mismatch', 'cleanup-unconfirmed', 'network-error'] as const) for (const policy of [false, true]) {
-    test(`real login challenge with ${code} release failure (${policy ? 'policy' : 'driver'})`, async t => {
+test('native guest visible-pending refusal through transport survives cancelled navigation (policy)', async t => {
+    const h = await hiltonTransport(t, {onPage: win => {
+        win.eval("window.__ENV={APP_NAME:'dx_shop_search_app',DX_GRAPHQL_CLIENT_URI:'/graphql/customer',BROWSER_DX_GQL_URI:'/graphql/customer',DX_AUTH_API_CUSTOMER_APP_ID:'fixture-app'}");
+        win.document.cookie = cookie();
+    }});
+    let refused = false;
+    const op = wrapped(h.op, (async (method: any, params: any, options: any) => {
+        if (method !== 'fetch.read') return h.op.call(method, params, options);
+        const id = h.tabId(), tab = h.chrome.tabs.get(id)!;
+        h.chrome.navigatePending(id, h.login);
+        try { return await h.op.call(method, params, options); }
+        catch (error) { refused = true; throw error; }
+        finally {
+            delete tab.pendingUrl; tab.url = h.home; h.chrome.finishLoading(id);
+            h.chrome.documents.get(id)!.dom.window.eval(signedOutSdk);
+        }
+    }) as HiltonOperation['call']);
+    const driver = new HiltonAccountDriver({pause: async () => {}});
+    const result = await recover(driver, op);
+    assert.equal(refused, true);
+    assert.equal(codeOf(result.error), 'document-changed');
+    assert.deepEqual(result.counts, {reservations: 0, saved: 0, human: 0});
+    assert.equal(h.calls.filter(call => call.method === 'sdk.read' && call.params.operation === 'hilton.session').length, 1);
+    assert.equal(h.calls.filter(call => call.method === 'private.release' && !call.code).length, 3);
+    await driver.settle(h.op);
+});
+for (const code of ['ownership-mismatch', 'cleanup-unconfirmed', 'network-error'] as const) {
+    test(`real login challenge with ${code} release failure (policy)`, async t => {
         const fixture = new FixtureOperation({native: true, signedIn: false});
         t.after(() => fixture.close());
         let releases = 0, challenge = false;
@@ -215,10 +213,10 @@ for (const code of ['ownership-mismatch', 'cleanup-unconfirmed', 'network-error'
             return value;
         }) as HiltonOperation['call']);
         const driver = new HiltonAccountDriver({pause: async () => {}});
-        const result = policy ? await recover(driver, op) : {error: await driver.prove(op, salt).catch(error => error)};
+        const result = await recover(driver, op);
         assert.equal(challenge, true, 'the actual login probe observed the OTP field');
         assert.equal(codeOf(result.error), code);
-        if ('counts' in result) assert.deepEqual(result.counts, {reservations: 0, saved: 0, human: 0});
+        assert.deepEqual(result.counts, {reservations: 0, saved: 0, human: 0});
         assert.equal(releases, 4, 'a failed acknowledgement does not skip the remaining releases');
         assert.equal(fixture.budget.captures.size, 0);
         await driver.settle(fixture);

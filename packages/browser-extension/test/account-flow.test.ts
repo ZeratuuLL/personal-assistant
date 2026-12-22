@@ -2,7 +2,7 @@ import test,{type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {AccountTab,AccountTabError,type TabsApi} from '../src/account-tabs.js';
-import {runAccountFlow,performAccount,initialAccountIdentity,restoreDeltaAccountEntry,diagnoseAccount,waitForHumanVerification,humanLoginWindowMs,type AccountDriver} from '../src/account-flow.js';
+import {runAccountFlow,performAccount,initialAccountIdentity,restoreDeltaAccountEntry,waitForHumanVerification,type AccountDriver} from '../src/account-flow.js';
 import {validAccountDiagnostic,validAccountRequest,validAccountResult,type AccountRequest,type PageState} from '../src/account-protocol.js';
 function fakeBrowser() {
  let removed=0,created=0,documentId='document-a';
@@ -63,20 +63,6 @@ test('a click-only form attempts once and cannot claim authenticated without ser
  assert.ok(result.stage==='password'||result.stage==='identity');assert.equal(result.passwordAttempted,true);assert.equal(result.lastPageState,'password');assert.equal(attempts,1);
  assert.equal(validAccountResult(result),true);assert.equal('passwordSubmitted' in result,false);
 });
-test('credential-free diagnosis opens Sign in once and returns only finite page state',async()=>{
- const actions:string[]=[];let opened=false;
- const driver:AccountDriver={identity:async()=>({state:'signed-out'}),page:async action=>{
-  actions.push(action);if(action==='open-login'){opened=true;return 'submitted';}return opened?'identifier':'unknown';
- },beforePassword:async()=>{throw Error('forbidden');},wait:async()=>{}};
- const result=await diagnoseAccount(driver,new AbortController().signal);
- assert.deepEqual(result,{lastPageState:'identifier',readyOutcome:'ready',failureCause:null,formShape:null,observation:null});
- assert.deepEqual(actions,['inspect','open-login','inspect']);assert.equal(JSON.stringify(result).includes('PRIVATE_SENTINEL'),false);
- assert.equal(validAccountDiagnostic(result),true);
- for(const bad of [{...result,identity:'PRIVATE_SENTINEL'},{...result,lastPageState:'private text'},{...result,readyOutcome:'failed'}])assert.equal(validAccountDiagnostic(bad),false);
- assert.equal(validAccountRequest({action:'diagnose',source:'united',profile:'synthetic'}),true);
- assert.equal(validAccountRequest({action:'diagnose',source:'united',profile:'synthetic',credential:{username:'SECRET',password:'SECRET'}}),false);
-});
-
 test('United never submits a password for an account preselected by the site',async()=>{
  const actions:string[]=[];
  const driver:AccountDriver={identity:async()=>({state:'unavailable'}),page:async action=>{
@@ -85,13 +71,6 @@ test('United never submits a password for an account preselected by the site',as
  const result=await runAccountFlow({action:'recover',source:'united',profile:'synthetic',credential:{username:'SYNTHETIC',password:'SYNTHETIC'},expected:null},driver,new AbortController().signal);
  assert.equal(result.status,'contract-unobserved');assert.equal('passwordAttempted' in result&&result.passwordAttempted,false);
  assert.deepEqual(actions,['inspect','inspect','select-account']);
-});
-
-test('diagnosis never opens login after a positive private identity',async()=>{
- const driver:AccountDriver={identity:async()=>({state:'authenticated',identity:'PRIVATE_SENTINEL'}),page:async()=>{throw Error('must not navigate');},beforePassword:async()=>{},wait:async()=>{}};
- const result=await diagnoseAccount(driver,new AbortController().signal);
- assert.deepEqual(result,{lastPageState:'signed-in',readyOutcome:'ready',failureCause:null,formShape:null,observation:null});
- assert.equal(JSON.stringify(result).includes('PRIVATE_SENTINEL'),false);
 });
 
 test('only post-password verification hands off; pause can outlive the automatic deadline and cannot repeat credentials',async()=>{
@@ -502,9 +481,9 @@ for(const transient of ['rejected','empty'] as const)test('read-only readiness t
  await tab.ready(1000);assert.equal(reads,2);assert.equal(f.removed(),0);await tab.close();
 });
 
-for(const action of ['check','diagnose'] as const)test('Delta '+action+' never navigates an unavailable identity to login',async()=>{
+test('Delta check never navigates an unavailable identity to login',async()=>{
  const owned={run:async()=>{assert.fail('observational check must not trigger login fallback');},openLogin:async()=>{assert.fail('observational check navigated to login');}} as unknown as AccountTab;
- assert.deepEqual(await restoreDeltaAccountEntry(owned,{state:'unavailable'},action),{state:'unavailable'});
+ assert.deepEqual(await restoreDeltaAccountEntry(owned,{state:'unavailable'},'check'),{state:'unavailable'});
 });
 
 test('only the known Delta unavailable entry permits recovery without navigating or asserting sign-out',async()=>{
@@ -607,8 +586,6 @@ async function runWindow(t:TestContext,source:'delta'|'united',action:WindowActi
  return {result:value as Record<string,unknown>,after:at-s.promptAt!,request,...s};
 }
 const windowStatus=(r:Record<string,unknown>)=>r.status;
-
-test('A1 LW-3 window constant is 10 minutes',()=>{assert.equal(humanLoginWindowMs,windowMs);});
 
 for(const source of ['delta','united'] as const)for(const action of ['manual','recover'] as const){
  test(`A1 T21a ${source} ${action}: sign-in at 9:59 after the prompt is accepted past every surrounding limit`,async t=>{

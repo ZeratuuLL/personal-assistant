@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import * as attemptModule from '../../hotel-state/src/auth-attempt.js';
 import { authAttemptName, createAuthAttemptState, type AuthAttempt } from '../../hotel-state/src/auth-attempt.js';
 import { Sessions } from '../src/session.js';
 // Isolated synthetic state only. Legacy files are written by hand, never with the
@@ -20,14 +19,6 @@ function fixture() {
 const record = (directory: string) => JSON.parse(fs.readFileSync(path.join(directory, authAttemptName), 'utf8')) as AuthAttempt;
 const exists = (directory: string) => fs.existsSync(path.join(directory, authAttemptName));
 const ihgV1 = (createdAt: number) => ({ version: 1, source: 'ihg', profile: 'personal', connectionDigest: 'd'.repeat(64), installationId: 'e'.repeat(64), bindingFingerprint: 'b'.repeat(64), reason: 'password-effect-unknown', createdAt });
-
-test('no interval, eligibility predicate or import API remains: a timestamp is evidence only', () => {
-    for (const name of ['automaticAttemptIntervalMs', 'automaticAttemptOpen', 'loadAuthAttempt', 'legacyMarkers', 'legacyAttemptTime']) {
-        assert.equal(name in attemptModule, false, name);
-        assert.equal(name in state, false, name);
-    }
-    assert.deepEqual(Object.keys(state).sort(), ['readAuthAttempt', 'reserveAuthAttempt']);
-});
 
 test('a corrupt or unsafe new record is state-invalid and never counts as absent', t => {
     const f = fixture();

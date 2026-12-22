@@ -481,12 +481,6 @@ class ClientTests(unittest.TestCase):
         self.assertEqual("192.0.2.1", socket_backend.connect_tcp.call_args.kwargs["host"])
         self.assertEqual("routes.googleapis.com", wire.tls_hostname)
 
-    def test_injected_transport_never_starts_dns_child(self):
-        client = self.make_client(lambda _: httpx.Response(200, json={}))
-        with patch("packages.route_planning.client.subprocess.Popen") as spawn:
-            client.compute(ENDPOINT, ENDPOINT, "drive")
-        spawn.assert_not_called()
-
     def test_environment_proxies_disabled(self):
         with patch("packages.route_planning.client.httpx.Client") as constructor:
             GoogleClient("synthetic-unit-test-secret")

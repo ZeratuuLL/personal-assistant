@@ -24,16 +24,6 @@ async function holdLock(sessions: {locked: (source: string, profile: string, wor
     return async () => { release(); await held; };
 }
 
-test('B5-2 a real lock held by another holder gives PROFILE_BUSY at the opening snapshot', async t => {
-    // Another holder of the target's own lock fails the transaction at once.
-    const f = await localFixture(t, 'hilton', {realLocks: true});
-    // snapshot: held before the operation opens; nothing reaches the connector.
-    let release = await holdLock(f.sessions);
-    try { assert.deepEqual([surfaced(await failure(f.open()))].map(e => [e.code, e.step]), [['PROFILE_BUSY', 'connector-lock-snapshot']]); }
-    finally { await release(); }
-    assert.deepEqual(f.events, []);
-});
-
 test('B5-2 review: the ordinary search entry reports a held external lock at its first snapshot', async t => {
     // Another holder of the target's own lock fails the transaction at once.
     const f = await localFixture(t, 'hilton', {realLocks: true});

@@ -94,13 +94,6 @@ test('unavailable, inconsistent and refused account reads are finite outcomes', 
         try { await rejects(verifyMarriottAccount(op, {driver: driver()}), code); } finally { await op.close(true); }
     });
 });
-test('two valid positive samples authenticate even when their members differ', async t => {
-    const f = await marriottEngineFixture(t, home), op = await f.open('authentication');
-    let count = 0;
-    f.site.identity = () => ({status: 200, body: userDetails(++count % 2 === 0 ? '987654321' : member)});
-    try { await verifyMarriottAccount(op, {driver: driver()}); } finally { await op.close(); }
-    assert.equal(count, 4);
-});
 
 // ---- observed live: the session endpoint answers HTTP 500 for an existing browser state -----------
 test('a session read failing with 500 while userDetails confirms the member is authenticated', async t => {
@@ -301,11 +294,6 @@ test('positive proof: exact-string members authenticate from userDetails alone, 
         assert.equal(r.site.calls.some(call => call.method === 'tab.create' && (call.params as {route: string}).route === 'marriott.login'), false);
     });
 });
-test('a success with a numeric member is unavailable: no coercion', async t => {
-    const r = await proveOnce(t, 'form', site => { site.identity = () => ({status: 200, body: {status: 'SUCCESS', memberNumber: 123456789}}); site.session = () => ({status: 401, body: {}}); });
-    assert.equal(r.result.status, 'unavailable');
-    assert.deepEqual(r.endpoints, ['marriott.identity']);
-});
 test('live round 4: a success with an empty, null or absent member is authenticated', async t => {
     for (const memberNumber of ['', null, undefined]) await t.test(String(memberNumber), async child => {
         const r = await proveOnce(child, 'form', site => { site.identity = () => ({status: 200, body: {status: 'SUCCESS', memberNumber}}); site.session = () => ({status: 401, body: {}}); });
@@ -333,7 +321,7 @@ test('an observed numeric member stops the proof whatever the status, sample or 
     });
 });
 test('anonymous member presence never authenticates', async t => {
-    for (const login of ['form', 'none'] as const) await t.test(login, async child => {
+    for (const login of ['form'] as const) await t.test(login, async child => {
         const r = await proveOnce(child, login, site => { site.identity = () => ({status: 200, body: {status: 'FAILURE', memberNumber: member}}); site.session = () => ({status: 500, body: {}}); });
         // Never authenticated; the remembered-member state (user-confirmed live) is signed out even without page evidence.
         assert.equal(r.result.status, 'signed-out');

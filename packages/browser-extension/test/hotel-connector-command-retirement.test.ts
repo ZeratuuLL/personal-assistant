@@ -5,7 +5,7 @@
 // progress assertion is made while the barrier is still closed, and only then is the held
 // reply delivered, as late success or late rejection. Synthetic Chrome, loopback host and
 // temporary roots only.
-import {isolatedHome} from './fixtures/legacy-install/isolated-home.js';
+import './fixtures/legacy-install/isolated-home.js';
 import test, {type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import {bundledPrimitiveInjections, searchForm, salt} from './fixtures/hotel-primitives.js';
@@ -143,8 +143,6 @@ async function inertAfterClose(f: Fixture, operationId: string) {
     assert.equal(f.chrome.scripts.length, scripts, 'no next injection from a retired continuation');
     assert.deepEqual(f.unhandled, [], 'no unhandled rejection');
 }
-
-test('HOME is isolated', () => { assert.ok(isolatedHome); });
 
 test('5a retirement by command deadline: release, independent tab, state and guarded closure progress while the injection is held; late success is inert', async t => {
     const f = await fixture(t);

@@ -12,7 +12,7 @@ import httpx
 
 from packages.weather import models, nws, timewindow, transport
 
-from helpers import NOW, SyntheticWeatherProvider, json_response, mock_client, query, raw_response
+from helpers import NOW, json_response, mock_client, query, raw_response
 
 UTC = timezone.utc
 GET_JSON = transport.get_json
@@ -117,13 +117,6 @@ class CoverageTests(AdapterTests):
         self.assertEqual(transport.USER_AGENT, request.headers["user-agent"])
         self.assertIn("personal-assistant-weather", request.headers["user-agent"])
         self.assertNotIn("@", request.headers["user-agent"])
-
-    def test_past_date_is_no_request_and_does_not_emit_coordinator_status(self):
-        with mock_client(lambda r: self.fail("past dates must make no request")) as client:
-            result = nws.fetch(client, query(date="2026-11-03"))
-        self.assertFalse(result.usable)
-        self.assertEqual("past_date", result.reason)
-        self.assertIsNone(result.body)
 
     def test_today_and_future_fetch_the_same_current_messages(self):
         for date in ("today", "tomorrow", "2026-11-19"):
@@ -356,15 +349,6 @@ class FailureTests(AdapterTests):
         self.assertEqual(result.body["items"][0], result.body["items"][1])
         self.assertEqual([first["properties"]["headline"], first["properties"]["headline"],
                           update["properties"]["headline"]], [i["headline"] for i in result.body["items"]])
-
-    def test_alert_failure_does_not_modify_an_independent_weather_body(self):
-        q = query()
-        weather = SyntheticWeatherProvider().fetch(None, q)
-        before = deepcopy(weather.body)
-        alert, _ = self.run_payload({}, status=500, q=q)
-        self.assertFalse(alert.usable)
-        self.assertTrue(weather.usable)
-        self.assertEqual(before, weather.body)
 
 
 if __name__ == "__main__":

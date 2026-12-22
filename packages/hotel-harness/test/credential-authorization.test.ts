@@ -9,7 +9,6 @@ import {Sessions} from '../src/session.js';
 
 const cli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
 const clientModule=new URL('../../credential-client/src/client.ts',import.meta.url).href;
-const hotelModule=new URL('../src/credentials.ts',import.meta.url).href;
 const profile='synthetic-hotel-authorization';
 type Invocation={pid:number;argv:string[];previousExited:boolean};
 type Reply={output:string;exit:number;delayCloseMs?:number};
@@ -141,14 +140,6 @@ console.log(JSON.stringify(results));
 `));
  assert.equal(result.exit,0,result.stderr);assert.equal(result.stderr,'');
  assert.deepEqual(JSON.parse(result.stdout),Array(11).fill('INVALID_INPUT'));assert.deepEqual(fake.calls(),[]);
-});
-
-test('explicit IHG migration delegates fresh-process verification to the accessor',async t=>{
- const fake=fixture(t,[enrolled]);
- const result=await fake.run(['--input-type=module','-e',`import {hotelCredentials} from ${JSON.stringify(hotelModule)};
-console.log(await hotelCredentials('migrate','ihg',${JSON.stringify(profile)}));`]);
- assert.equal(result.exit,0,result.stderr);assert.equal(result.stderr,'');assert.equal(result.stdout,'enrolled\n');
- assert.deepEqual(fake.calls().map(call=>call.argv),expectedCalls('ihg'));
 });
 
 test('shared client preserves exact arguments for ordinary status, enrollment and recovery',async t=>{

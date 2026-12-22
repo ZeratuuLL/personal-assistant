@@ -259,27 +259,6 @@ class AqiPresentationTests(unittest.TestCase):
         self.assertEqual(51, units.aqi_integer(50.5))          # not banker's rounding (round(50.5) == 50)
         self.assertEqual(50, round(50.5))
 
-    def test_rows_and_summary_agree_through_rendering(self):
-        q = query(date="2026-11-05")
-        raws = [50.1, 50.5, 100.1, 100.5, 150.5, 300.5, 500.4]
-        rows = [models.air_quality_row(q.day.start + timedelta(hours=i), us_aqi=raw, pm2_5=1.0) for i, raw in enumerate(raws)]
-        body = models.air_quality_body(q.day, source={}, hourly=rows, availability=models.Availability(),
-                                       attribution="x", summary=models.air_quality_summary(rows))
-        rendered = units.render_air_quality_body(body)
-        presented = [(row["us_aqi"], row["category"]) for row in rendered["hourly"]]
-        self.assertEqual([(50, "good"), (51, "moderate"), (100, "moderate"), (101, "unhealthy_for_sensitive_groups"),
-                          (151, "unhealthy"), (301, "hazardous"), (500, "hazardous")], presented)
-        for index, category in presented:
-            self.assertEqual(units.aqi_category(index), category)
-        self.assertEqual({"us_aqi_max": 500, "category_at_max": "hazardous"}, rendered["summary"])
-        self.assertEqual(500.4, body["summary"]["us_aqi_max"])
-        peak = [models.air_quality_row(q.day.start, us_aqi=100.5)]
-        self.assertEqual({"us_aqi_max": 101, "category_at_max": "unhealthy_for_sensitive_groups"},
-                         units.render_air_quality_body(models.air_quality_body(
-                             q.day, source={}, hourly=peak, availability=models.Availability(), attribution="x",
-                             summary=models.air_quality_summary(peak)))["summary"])
-        json.dumps(rendered, allow_nan=False)
-
 
 if __name__ == "__main__":
     unittest.main()

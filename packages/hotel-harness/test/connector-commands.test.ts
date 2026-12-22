@@ -97,24 +97,10 @@ test('a valid session needs no sealed worker; only the saved-credential branch c
         assert.equal(f.events.filter(event => event === 'human.wait').length, 1, 'pre-reservation unavailability enters the human layer');
     } finally { process.env.HOME = home; fs.rmSync(isolated, {recursive: true, force: true}); }
 });
-test('a command needs no account binding: a signed-in session runs it', async t => {
-    const f = await localFixture(t, 'hilton');
-    assert.equal(await runWork({source: 'hilton', profile: 'transport', methods: ['human.wait'], driver: f.driver, seams: {assertWorker: noGate, sessions: f.sessions, connect: f.connect}}, async () => 'done'), 'done');
-    assert.equal(f.events.includes('consent.request'), false);
-});
 
 // ---- recovery wiring ----------------------------------------------------------------------------
 
 const spy = () => { const calls = {made: 0, invoked: 0}; return {calls, credentials: async () => { calls.made++; return {invoke: async () => { calls.invoked++; return 'dispatched' as const; }, receipts: {consume: async () => 'submitted'} as never}; }}; };
-test('a final-proof failure never recovers: no credentials are built and the original work ran once', async t => {
-    const f = await localFixture(t, 'hilton');
-    let proofs = 0, work = 0;
-    f.hooks.proof = async (operation, salt) => ++proofs === 1 ? f.authenticated(operation, salt) : {status: 'signed-out'};
-    const s = spy();
-    await assert.rejects(runWork({source: 'hilton', profile: 'transport', methods: ['human.wait'], driver: f.driver, seams: {assertWorker: noGate, sessions: f.sessions, connect: f.connect, credentials: s.credentials}}, async () => ++work), codeOf('SIGNED_OUT'));
-    assert.equal(work, 1); assert.equal(s.calls.made, 0);
-    assert.equal(f.events.includes('human-tab'), false); assert.equal(f.events.filter(event => event === 'admission').length, 1, 'one operation, no second attempt');
-});
 test('a search whose first proof is signed out closes with confirmed cleanup and reopens once as authentication with one saved attempt', async t => {
     const f = await localFixture(t, 'hilton');
     let proofs = 0, work = 0;

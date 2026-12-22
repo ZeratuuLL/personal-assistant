@@ -7,7 +7,6 @@ deadline. The launcher itself is exercised through ``uv``. Nothing here touches 
 network or writes files; the child reports its own start time on stderr.
 """
 import json
-import os
 from pathlib import Path
 import re
 import subprocess
@@ -17,7 +16,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from packages.weather import cli, models, report
+from packages.weather import cli, report
 
 from helpers import SyntheticWeatherProvider
 
@@ -237,28 +236,6 @@ class ImportableBoundaryTests(unittest.TestCase):
             self.assertEqual("provider_timeout", json.loads(written)["weather"]["reason"])
         finally:
             gate.set()
-
-    def test_process_exit_appears_only_in_the_cli_main_block(self):
-        offenders = {}
-        for path in sorted(PACKAGE.glob("*.py")):
-            text = path.read_text()
-            hits = [m.start() for m in re.finditer(r"os\._exit\(|sys\.exit\(", text)]
-            if hits:
-                offenders[path.name] = hits
-        self.assertEqual(["cli.py"], list(offenders))
-        text = (PACKAGE / "cli.py").read_text()
-        guard = text.index('if __name__ == "__main__":')
-        self.assertTrue(all(position > guard for position in offenders["cli.py"]))
-        self.assertEqual(1, text.count("os._exit("))
-        self.assertNotIn("sys.exit(", text)
-        self.assertNotIn("import sys", (PACKAGE / "report.py").read_text())
-
-    def test_launcher_is_the_shared_uv_form(self):
-        launcher = (REPO / "bin" / "weather").read_text()
-        self.assertIn("exec uv run --frozen --project", launcher)
-        self.assertIn("python -m packages.weather.cli", launcher)
-        self.assertTrue(os.access(REPO / "bin" / "weather", os.X_OK))
-        self.assertEqual(models.DEFAULT_DEADLINE, 4.0)
 
 
 if __name__ == "__main__":

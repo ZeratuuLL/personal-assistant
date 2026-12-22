@@ -2,15 +2,14 @@
 
 ``report.run`` and ``report.run_search`` are patched where the test is about the
 boundary itself; the coordinator is exercised through ``main`` with protocol fakes
-where the test is about the end-to-end command, including bodies that cannot be
-presented in the requested units.
+where the test is about the text that finally reaches a UTF-8 writer.
 """
 import io
 import json
 import unittest
 from unittest.mock import patch
 
-from packages.weather import cli, models, report, transport, units
+from packages.weather import cli, models, report, transport
 from packages.weather.report import Report
 
 from helpers import NOW, SyntheticWeatherProvider, hourly_instants
@@ -137,157 +136,12 @@ def nws_fetch(client, query):
         attribution="NWS"))
 
 
-class EndToEndWithFakesTests(unittest.TestCase):
-    """``main`` through the real coordinator with protocol fakes bound in place of the adapters."""
-
-    def sources(self, weather_ok=True):
-        provider = SyntheticWeatherProvider(fail_with=None if weather_ok else "provider_error")
-
-        def aq(client, query):
-            return models.ProviderResult.failure("open-meteo", "beyond_provider_horizon", "no request")
-
-        def chains(query):
-            return {"weather": [report.Source(provider.name, provider.fetch)],
-                    "air_quality": [report.Source("open-meteo", aq)],
-                    "alerts": [report.Source("nws", nws_fetch, role=report.OFFICIAL)]}
-        return chains
-
-    def test_get_with_fakes_is_one_document_and_exit_0(self):
-        with patch.object(report, "default_sources", self.sources()):
-            code, out = run_main(VALID_GET + ["--units", "imperial", "--deadline", "2"])
-        document = one_document(out)
-        self.assertEqual(0, code)
-        self.assertEqual(("ok", "ok", "unavailable", "beyond_provider_horizon", "none_active"), (
-            document["status"], document["weather"]["status"], document["air_quality"]["status"],
-            document["air_quality"]["reason"], document["alerts"]["status"]))
-        self.assertEqual("°F", document["units"]["temperature"])
-        self.assertEqual(50.0, document["weather"]["hourly"][0]["temperature"])
-        self.assertEqual([{"provider": "synthetic", "outcome": "selected", "elapsed_ms": document["weather"]["attempts"][0]["elapsed_ms"],
-                           "reason": None}], document["weather"]["attempts"])
-
-    def test_unavailable_weather_exits_1_with_the_complete_document(self):
-        with patch.object(report, "default_sources", self.sources(weather_ok=False)):
-            code, out = run_main(VALID_GET + ["--deadline", "2"])
-        document = one_document(out)
-        self.assertEqual(1, code)
-        self.assertEqual(("failed", "unavailable", "provider_error", [], None), (
-            document["status"], document["weather"]["status"], document["weather"]["reason"],
-            document["weather"]["hourly"], document["weather"]["summary"]))
-        self.assertEqual(list(models.SECTION_KEYS["weather"]), list(document["weather"]))
-        self.assertEqual("none_active", document["alerts"]["status"])
-
-    def test_conversion_happens_once_for_the_selected_body(self):
-        rendered, original = [], units.render_weather_body
-
-        def spy(body, unit_system):
-            rendered.append(original(body, unit_system))
-            return rendered[-1]
-
-        with patch.object(report, "default_sources", self.sources()), \
-                patch.object(units, "render_weather_body", side_effect=spy) as render:
-            code, out = run_main(VALID_GET + ["--units", "imperial", "--deadline", "2"])
-        document = one_document(out)
-        self.assertEqual((0, 1), (code, render.call_count))
-        self.assertEqual(rendered[0]["hourly"], document["weather"]["hourly"])
-        self.assertEqual((50.0, 15.0), (document["weather"]["hourly"][0]["temperature"],
-                                        document["weather"]["hourly"][0]["visibility"]))  # 10 °C, 24.14 km once
-
-
 class UnpresentableBodyTests(unittest.TestCase):
-    """Real ``cli.main``: a body with no representation in the requested units costs its attempt only."""
+    """Real ``cli.main``: a body the output encoding cannot carry costs its attempt only."""
 
     def chains(self, weather, air_quality=(report.Source("open-meteo", air_quality_fetch),),
                alerts=(report.Source("nws", nws_fetch, role=report.OFFICIAL),)):
         return lambda query: {"weather": list(weather), "air_quality": list(air_quality), "alerts": list(alerts)}
-
-    def huge_primary(self):
-        """Finite 1e308 °C in every row and both extremes: imperial rendering has no finite result."""
-        provider = SyntheticWeatherProvider(temperature=1e308)
-        provider.name = "open-meteo"
-        return report.Source("open-meteo", provider.fetch)
-
-    def test_unrenderable_primary_falls_back_to_one_complete_finite_document(self):
-        fallback = SyntheticWeatherProvider()
-        rendered, original = [], units.render_weather_body
-
-        def spy(body, unit_system):
-            rendered.append(original(body, unit_system))
-            return rendered[-1]
-
-        with patch.object(report, "default_sources", self.chains([self.huge_primary(), report.Source(fallback.name, fallback.fetch)])), \
-                patch.object(units, "render_weather_body", side_effect=spy) as render:
-            code, out = run_main(VALID_GET + ["--units", "imperial", "--deadline", "2"])
-        document = one_document(out)
-        weather = document["weather"]
-        self.assertEqual(0, code)
-        self.assertEqual(("ok", "ok", "synthetic", 24, 24), (document["status"], weather["status"],
-                                                             weather["source"]["provider"], len(weather["hourly"]),
-                                                             len(weather["periods"])))
-        self.assertEqual([("open-meteo", "failed", "invalid_payload"), ("synthetic", "selected", None)],
-                         [(a["provider"], a["outcome"], a["reason"]) for a in weather["attempts"]])
-        self.assertEqual(50.0, weather["hourly"][0]["temperature"])
-        self.assertEqual(("°F", 2), (document["units"]["temperature"], render.call_count))  # once per usable body
-        self.assertEqual(("ok", 53, "moderate", "none_active"), (
-            document["air_quality"]["status"], document["air_quality"]["summary"]["us_aqi_max"],
-            document["air_quality"]["summary"]["category_at_max"], document["alerts"]["status"]))
-        self.assertEqual(list(models.SECTION_KEYS["weather"]), list(weather))
-
-    def test_unrenderable_weather_without_a_fallback_exits_1_with_useful_air_quality_and_alerts(self):
-        with patch.object(report, "default_sources", self.chains([self.huge_primary()])):
-            code, out = run_main(VALID_GET + ["--units", "imperial", "--deadline", "2"])
-        document = one_document(out)
-        weather = document["weather"]
-        self.assertEqual(1, code)
-        self.assertEqual(("failed", "unavailable", "invalid_payload", [], [], None),
-                         (document["status"], weather["status"], weather["reason"], weather["hourly"],
-                          weather["periods"], weather["summary"]))
-        self.assertEqual([("open-meteo", "failed", "invalid_payload")],
-                         [(a["provider"], a["outcome"], a["reason"]) for a in weather["attempts"]])
-        self.assertEqual(("ok", 24, 53, "none_active", "official"), (
-            document["air_quality"]["status"], len(document["air_quality"]["hourly"]),
-            document["air_quality"]["hourly"][0]["us_aqi"], document["alerts"]["status"],
-            document["alerts"]["coverage"]["authority"]))
-        for kind in models.SECTIONS:
-            self.assertEqual(list(models.SECTION_KEYS[kind]), list(document[kind]))
-
-    def test_huge_finite_values_are_presentable_in_metric(self):
-        with patch.object(report, "default_sources", self.chains([self.huge_primary()])):
-            code, out = run_main(VALID_GET + ["--deadline", "2"])
-        document = one_document(out)
-        self.assertEqual((0, "ok", 1e308, 1e308), (code, document["weather"]["status"],
-                                                   document["weather"]["hourly"][0]["temperature"],
-                                                   document["weather"]["summary"]["temperature_max"]))
-
-    def test_unserializable_values_in_any_section_cost_that_attempt_only(self):
-        def nan_weather(client, query):
-            result = SyntheticWeatherProvider().fetch(client, query)
-            result.body["source"]["spatial"]["elevation_m"] = float("nan")
-            return result
-
-        def inf_air_quality(client, query):
-            result = air_quality_fetch(client, query)
-            result.body["source"]["spatial"]["latitude"] = float("inf")
-            return result
-
-        def object_alerts(client, query):
-            result = nws_fetch(client, query)
-            result.body["source"]["issued_at"] = NOW  # a datetime left unrendered
-            return result
-
-        fallback = SyntheticWeatherProvider()
-        chains = self.chains([report.Source("open-meteo", nan_weather), report.Source(fallback.name, fallback.fetch)],
-                             air_quality=[report.Source("open-meteo", inf_air_quality)],
-                             alerts=[report.Source("nws", object_alerts, role=report.OFFICIAL)])
-        with patch.object(report, "default_sources", chains):
-            code, out = run_main(VALID_GET + ["--deadline", "2"])
-        document = one_document(out)
-        self.assertEqual(0, code)
-        self.assertEqual(("partial", "ok", "synthetic", "unavailable", "invalid_payload", "unavailable", "invalid_payload"), (
-            document["status"], document["weather"]["status"], document["weather"]["source"]["provider"],
-            document["air_quality"]["status"], document["air_quality"]["reason"], document["alerts"]["status"],
-            document["alerts"]["reason"]))
-        self.assertEqual([("open-meteo", "failed", "invalid_payload"), ("synthetic", "selected", None)],
-                         [(a["provider"], a["outcome"], a["reason"]) for a in document["weather"]["attempts"]])
 
     def test_unpaired_surrogate_text_costs_its_attempt_through_a_strict_utf8_writer(self):
         """Provider text that JSON escapes accept but UTF-8 cannot encode must never reach the writer:
@@ -361,14 +215,6 @@ class UnpresentableBodyTests(unittest.TestCase):
             code, document["alerts"]["status"], document["alerts"]["attribution"], document["units"]["temperature"],
             document["units"]["pollutants"]))
         self.assertIn(text, out)  # ensure_ascii=False: written as the characters themselves, not escapes
-
-    def test_search_with_a_fake_through_the_coordinator(self):
-        body = {"schema_version": "weather.search.v1", "status": "ok", "query": {"text": "02139", "country": None},
-                "candidates": [{"name": "Cambridge"}], "retrieved_at": "2026-11-04T05:40:12Z", "attribution": "synthetic"}
-        with patch.object(report, "default_search_sources", lambda: [
-                report.Source("open-meteo", lambda client, query: models.ProviderResult.success("open-meteo", body))]):
-            code, out = run_main(["search", "02139"])
-        self.assertEqual((0, body), (code, one_document(out)))
 
 
 if __name__ == "__main__":

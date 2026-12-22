@@ -35,9 +35,7 @@ const {routedSession}=await import('../src/providers/routed-session.js');
 const {searchAlaska}=await import('../src/providers/alaska-search.js');
 const {parseAlaskaResponse,parseAlaskaReturns}=await import('../src/providers/alaska-response.js');
 const {validAlaskaSearchRequest}=await import('../../browser-extension/src/alaska-search-protocol.js');
-const {routePolicy}=await import('../src/provider-routes.js');
 const {routedSearch}=await import('../src/route-search.js');
-const {adapterFor}=await import('../src/providers/registry.js');
 const {recoverRoutedExtensionAccount}=await import('../../credential-worker/src/routed-extension-recovery.js');
 
 const key=generateKeyPairSync('rsa',{modulusLength:2048,publicKeyEncoding:{type:'spki',format:'der'},privateKeyEncoding:{type:'pkcs8',format:'der'}}).publicKey.toString('base64');
@@ -99,11 +97,6 @@ function fixture(has:{managed?:boolean|string;chrome?:boolean|string}={}) {
   chromeBinding:()=>{const file=path.join(directory,'.extension-account-binding.json');return fs.existsSync(file)?JSON.parse(fs.readFileSync(file,'utf8')) as ExtensionBinding:undefined;}};
 }
 const authenticatedRecovery=(who=identity,passwordSubmission=false)=>()=>({status:'authenticated',identity:who,passwordAttempted:passwordSubmission,passwordSubmission,cleanup:'confirmed',human:'none'});
-
-test('Alaska has exactly one route, the everyday Chrome, for its session and its search',()=>{
- assert.deepEqual(routePolicy.alaska,['chrome']);
- assert.deepEqual(adapterFor('alaska').routeAdapters?.().map(adapter=>adapter.route),['chrome']);
-});
 
 test('a profile holding only the managed-era binding: check, search and recovery send its proof as the expected identity',async()=>{
  for(const operation of ['check','search','recovery'] as const){

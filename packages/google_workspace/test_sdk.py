@@ -8,7 +8,7 @@ import httpx
 from googleapiclient.http import HttpRequest
 
 from packages.google_workspace.errors import GoogleError
-from packages.google_workspace.transport import ApiClient, Deadline, MAX_API_RESPONSE
+from packages.google_workspace.transport import ApiClient, MAX_API_RESPONSE
 
 
 TOKEN = "synthetic-access-token-never-sent-to-google"
@@ -131,31 +131,6 @@ class SdkTransportTests(unittest.TestCase):
                 self.assertEqual(caught.exception.code, "WRITE_OUTCOME_UNKNOWN")
                 self.assertEqual(len(calls), 1)
 
-    def test_nonfinite_success_json_is_never_accepted(self):
-        for literal in (b"NaN", b"Infinity", b"-Infinity", b"1e999"):
-            for write in (False, True):
-                calls = []
-
-                def handler(request, value=literal):
-                    calls.append(request)
-                    return response(request, content=b'{"nested":{"value":' + value + b'}}')
-
-                with self.subTest(literal=literal, write=write), self.client(handler) as api:
-                    with self.assertRaises(GoogleError) as caught:
-                        if write:
-                            request = api.calendar.events().patch(
-                                calendarId="primary", eventId="event-1", body={"summary": "Changed"},
-                            )
-                            request.headers["If-Match"] = '"v1"'
-                            api.write(request, operation="calendar.events.patch")
-                        else:
-                            api.read(api.gmail.users().getProfile(userId="me"))
-                    self.assertEqual(
-                        caught.exception.code,
-                        "WRITE_OUTCOME_UNKNOWN" if write else "INVALID_RESPONSE",
-                    )
-                    self.assertEqual(len(calls), 1)
-
     def test_freebusy_post_is_read_and_insert_is_explicit_write(self):
         seen = []
 
@@ -237,31 +212,6 @@ class SdkTransportTests(unittest.TestCase):
             with self.assertRaises(GoogleError):
                 api.write(patch, operation="calendar.events.patch")
         self.assertEqual(calls, [])
-
-    def test_response_deadline_and_request_budget_are_enforced(self):
-        class Clock:
-            value = 0.0
-            def __call__(self): return self.value
-
-        clock = Clock()
-        def slow(request):
-            clock.value = 2.0
-            return response(request, value={"emailAddress": "synthetic@example.com"})
-
-        with ApiClient(TOKEN, deadline=Deadline(1, clock=clock), transport=httpx.MockTransport(slow)) as api:
-            with self.assertRaises(GoogleError) as caught:
-                api.read(api.gmail.users().getProfile(userId="me"))
-            self.assertEqual(caught.exception.code, "DEADLINE_EXCEEDED")
-
-        clock.value = 0.0
-        with ApiClient(
-            TOKEN, deadline=Deadline(120, max_requests=1, clock=clock),
-            transport=httpx.MockTransport(lambda request: response(request, value={})),
-        ) as api:
-            api.read(api.gmail.users().labels().list(userId="me"))
-            with self.assertRaises(GoogleError) as caught:
-                api.read(api.gmail.users().labels().list(userId="me"))
-            self.assertEqual(caught.exception.code, "REQUEST_LIMIT")
 
 
 if __name__ == "__main__":

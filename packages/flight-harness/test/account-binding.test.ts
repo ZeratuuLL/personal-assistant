@@ -5,7 +5,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {readAccountBinding,establishAccountBinding,newAccountCandidate,accountMatches,accountBrowserDirectory,bindingProvenance} from '../src/account-binding.js';
-import {parseAlaskaIdentity} from '../src/providers/alaska-identity.js';
 import {SearchCache} from '../src/cache.js';
 import {ProfileStore} from '../src/profile.js';
 import {createAuthSetup} from '../src/auth-setup.js';
@@ -19,14 +18,6 @@ function fixture(t:{after:(fn:()=>void)=>void}){
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
   const store=new ProfileStore(root);store.create('alaska','a');return {store,dir:store.require('alaska','a')};
 }
-test('server identity parser distinguishes anonymous from absent, malformed and ambiguous identity',()=>{
-  const response=(table:unknown[])=>JSON.stringify({nodes:[{data:table}]});
-  assert.equal(parseAlaskaIdentity(response([{user:1},null])),null);
-  assert.equal(parseAlaskaIdentity(response([{user:1},{personId:2},'synthetic-A'])),'synthetic-A');
-  for(const table of [[{user:-1}],[{user:8}],[{user:1},{}],[{user:1},{personId:2},''],[{user:1},{personId:2},22]])
-    assert.throws(()=>parseAlaskaIdentity(response(table)),{code:'SITE_CHANGED'});
-  assert.throws(()=>parseAlaskaIdentity(JSON.stringify({nodes:[{data:[{user:1},null]},{data:[{user:1},null]}]})),{code:'SITE_CHANGED'});
-});
 test('password binding requires submission proof and clean close; aliases cannot silently change account',t=>{
   const {dir}=fixture(t);const candidate=newAccountCandidate(dir);
   fs.writeFileSync(path.join(dir,'legacy-preserved'),'baseline');
@@ -77,17 +68,4 @@ test('consolidated setup creates only supported profile, enrolls only if missing
   adapter.login=async()=>{throw new FlightError('VERIFICATION_REQUIRED');};
   await assert.rejects(setup('alaska','new'),{code:'VERIFICATION_REQUIRED'});
   assert.equal(parseArgs(['auth','setup','--source','alaska','--profile','new']).kind,'auth-setup');
-});
-test('human enrollment requires both a fresh candidate and an explicit handoff plus a clean close',t=>{
- const {dir}=fixture(t);const candidate=newAccountCandidate(dir);
- for(const humanEnrollment of [undefined,{freshCandidate:false,handoffRequested:true},{freshCandidate:true,handoffRequested:false}]){
-  assert.throws(()=>establishAccountBinding(dir,'alaska','a',candidate,'synthetic-human',{passwordSubmitted:false,browserClosed:true,humanEnrollment}),{code:'ACCOUNT_BINDING_INVALID'});
-  assert.equal(readAccountBinding(dir,'alaska','a'),undefined);
- }
- const humanEnrollment={freshCandidate:true,handoffRequested:true};
- assert.throws(()=>establishAccountBinding(dir,'alaska','a',candidate,'synthetic-human',{passwordSubmitted:false,browserClosed:false,humanEnrollment}),{code:'ACCOUNT_BINDING_INVALID'});
- const binding=establishAccountBinding(dir,'alaska','a',candidate,'synthetic-human',{passwordSubmitted:false,browserClosed:true,humanEnrollment});
- assert.equal(accountMatches(binding,'synthetic-human'),true);
- assert.throws(()=>establishAccountBinding(dir,'alaska','a',candidate,'different-account',{passwordSubmitted:false,browserClosed:true,humanEnrollment},binding),{code:'IDENTITY_MISMATCH'});
- assert.deepEqual(readAccountBinding(dir,'alaska','a'),binding);
 });

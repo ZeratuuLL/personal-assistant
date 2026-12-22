@@ -3,7 +3,7 @@
 // (ConnectorRuntime over a Chrome-shaped mock, packaged injections): the page rewrites its own
 // URL with history.replaceState and Chrome reports the new tab URL. Exact Chrome document
 // identity is checked first; equivalence is an additional guard. Rule 11: temporary roots only.
-import {isolatedHome} from './fixtures/legacy-install/isolated-home.js';
+import './fixtures/legacy-install/isolated-home.js';
 import test, {type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import {bundledPrimitiveInjections, primitiveFixture, salt, searchURL} from './fixtures/hotel-primitives.js';
@@ -21,8 +21,6 @@ const rooms = 'https://www.hilton.com/en/book/reservation/rooms/?ctyhocn=TPAHHHX
 const results = 'https://www.ihg.com/hotels/us/en/find-hotels/hotel-search?qDest=Tampa%2C%20FL&qCiD=4&qCoD=6&qCiMy=102026&qCoMy=102026&qAdlt=2&qRms=1&qChld=0&qRtP=6CBARC';
 const reversed = (href: string) => href.split('?')[0] + '?' + href.split('?')[1]!.split('&').reverse().join('&');
 const set = (href: string, key: string, value: string) => { const u = new URL(href); u.searchParams.set(key, value); return u.href; };
-
-test('HOME is isolated', () => { assert.ok(isolatedHome); });
 
 test('B4 table: Hilton rooms accepts only reorder and encoding of equal values', () => {
     const r = 'hilton.rooms';

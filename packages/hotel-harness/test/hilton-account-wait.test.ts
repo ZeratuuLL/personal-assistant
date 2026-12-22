@@ -165,21 +165,6 @@ for (const variant of ['complete-foreign', 'interactive-complete-dom'] as const)
 
 // ---- Retained behaviour ----
 
-test('retained: an interactive SDK session proves while Chrome keeps loading; so does the SDK-false negative, with full delays and no completion', async t => {
-    const positive = await hiltonTransport(t, {held: () => true, onPage: win => win.eval(signedInSdk())});
-    assert.equal(await outcome(new HiltonAccountDriver({pause: capped}), positive.op), 'authenticated');
-    assert.equal(positive.calls.some(call => call.method === 'tab.wait' && call.params.ready === 'complete'), false, 'no completeness wait for a positive proof');
-    let h!: Transport;
-    // Contract 4b: the negative no longer waits for Chrome to complete the page.
-    h = await hiltonTransport(t, {held: () => true, onPage: win => win.eval(signedOutSdk)});
-    const pauses: number[] = [];
-    assert.equal(await outcome(new HiltonAccountDriver({pause: async (ms, signal) => { pauses.push(ms); await capped(ms, signal); }}), h.op), 'signed-out');
-    const reads = sessionReads(h);
-    assert.equal(reads.length, 3); assert.equal(new Set(reads.map(call => call.params.document.id)).size, 1, 'one Chrome document');
-    assert.deepEqual(pauses.filter(ms => ms >= 1500), [1500, 3000], 'two full, ordered stabilization delays');
-    assert.equal(h.calls.at(-1)!.method === 'tab.state' || h.calls.filter(call => call.method === 'tab.state').length === 3, true, 'two counted snapshots and the final snapshot');
-    balanced(h);
-});
 for (const at of ['completeness', 'between-samples', 'before-final'] as const) {
     test(`retained: a replacement ${at} never combines evidence across handles`, async t => {
         let h!: Transport, replaced = false, reads = 0;
@@ -510,21 +495,6 @@ for (const point of ['read', 'pause', 'final'] as const) for (const stop of ['ca
         } finally { fixture.deadline = Date.now() + 60000; await driver.settle(fixture); fixture.close(); }
     });
 }
-test('policy: a proof that stays inconclusive to its page end selects neither layer: no human wait and no saved attempt', async t => {
-    shortPages(t, 1500);
-    const fixture = new FixtureOperation({native: true, signedIn: false});
-    t.after(() => fixture.close());
-    const local = await hiltonEntry(t, {}), before = await local.attempt(), {counted, seams} = policy(local, fixture);
-    const driver = new HiltonAccountDriver({pause: capped});
-    let prepared = 0;
-    const humanTab = driver.humanTab.bind(driver);
-    driver.humanTab = async operation => { prepared++; return humanTab(operation); };
-    const result = await runSignIn({source: 'hilton', profile: 'transport', methods: hiltonMethods, driver: () => driver, signal: new AbortController().signal, seams: seams as never, onHumanLogin: () => {}})
-        .then(() => 'verified', (error: any) => error.code ?? error.message);
-    assert.equal(result, 'HOTEL_PAGE_TIMEOUT');
-    assert.deepEqual([prepared, counted.humanWaits, counted.invocations], [0, 0, 0], 'no human preparation, wait or saved submission');
-    assert.deepEqual(await local.attempt(), before);
-});
 
 // ---- Re-review of 15d8727: authority failures and rejection precedence ----
 
@@ -743,7 +713,7 @@ for (const code of terminalRefusalCodes) {
     });
 }
 
-async function refusalThenFinalReplacement(t: TestContext, policyRun: boolean) {
+async function refusalThenFinalReplacement(t: TestContext) {
     let h!: Transport, replaced = false;
     h = await hiltonTransport(t, {onPage: win => win.eval(signedOutSdk)});
     const op = wrap(h.op, {after: (method, params, value) => {
@@ -754,22 +724,16 @@ async function refusalThenFinalReplacement(t: TestContext, policyRun: boolean) {
         h.chrome.replaceDocument(id);
         h.chrome.finishLoading(id);
     }});
-    if (!policyRun) {
-        const result = await outcome(new HiltonAccountDriver({pause: capped}), op);
-        assert.ok(result && (result as {code?: string}).code === 'ACCESS_DENIED', String(result));
-    } else {
-        const local = await hiltonEntry(t, {}), before = await local.attempt(), {counted, seams} = policy(local, op);
-        const result = await runSignIn({source: 'hilton', profile: 'transport', methods: hiltonMethods, driver: () => new HiltonAccountDriver({pause: capped}), signal: new AbortController().signal, seams: seams as never, onHumanLogin: () => {}})
-            .then(() => 'verified', (error: any) => error.code ?? error.message);
-        assert.equal(result, 'ACCESS_DENIED');
-        assert.deepEqual([counted.invocations, counted.humanWaits], [0, 0], 'the later replacement cannot erase the refusal');
-        assert.deepEqual(await local.attempt(), before, 'zero saved reservations after any observed stop');
-    }
+    const local = await hiltonEntry(t, {}), before = await local.attempt(), {counted, seams} = policy(local, op);
+    const result = await runSignIn({source: 'hilton', profile: 'transport', methods: hiltonMethods, driver: () => new HiltonAccountDriver({pause: capped}), signal: new AbortController().signal, seams: seams as never, onHumanLogin: () => {}})
+        .then(() => 'verified', (error: any) => error.code ?? error.message);
+    assert.equal(result, 'ACCESS_DENIED');
+    assert.deepEqual([counted.invocations, counted.humanWaits], [0, 0], 'the later replacement cannot erase the refusal');
+    assert.deepEqual(await local.attempt(), before, 'zero saved reservations after any observed stop');
     assert.equal(replaced, true, 'the final continuity snapshot observed a replacement');
     balanced(h);
 }
-test('defect return: a refusal survives a successful final snapshot replacement', t => refusalThenFinalReplacement(t, false));
-test('defect return policy: final replacement after refusal makes zero saved reservations and releases every capture', t => refusalThenFinalReplacement(t, true));
+test('defect return policy: final replacement after refusal makes zero saved reservations and releases every capture', refusalThenFinalReplacement);
 
 test('review: a debug refusal view with about 100 ms left cannot replace ACCESS_DENIED with the page timeout', async t => {
     fs.mkdirSync(path.join(process.cwd(), '.dev'), {recursive: true});

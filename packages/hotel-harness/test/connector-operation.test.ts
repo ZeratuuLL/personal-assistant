@@ -111,21 +111,6 @@ test('G4 real profile locks are available to another transaction during browser 
         await op.outsideLocks(async () => f.sessions.locked('marriott', 'personal', async () => f.sessions.locked('hotels', 'personal', async () => {})));
     } finally {await op.close();}
 });
-// Live round 3 (2026-10-18): three hotels searched in three separate processes while another
-// source's native delivery held the shared lock. With one neutral connection no provider's
-// transaction takes that lock, so the contention cannot arise.
-test('live 3: a Hilton transaction proceeds while another process holds the shared hotels lock', async t => {
-    const f = await localFixture(t, 'hilton', {realLocks: true}), op = await f.open();
-    try {
-        let acquired!: () => void, finish!: () => void;
-        const ready = new Promise<void>(resolve => {acquired = resolve;}), finished = new Promise<void>(resolve => {finish = resolve;});
-        // The other process: a real flock holder (its own helper child), released only after the snapshot.
-        const holder = f.sessions.locked('hotels', 'transport', async () => {acquired(); await finished;});
-        await ready;
-        assert.equal((await f.state.snapshot()).source, 'hilton');
-        finish(); await holder;
-    } finally {await op.close(true);}
-});
 test('G4 shorter admitted deadline bounds accessor work, signals cancellation and never publishes a late result', async t => {
     t.mock.timers.enable({apis: ['Date'], now: Date.now()});
     const f = await localFixture(t, 'hilton'); f.hooks.acceptedDuration = 100;

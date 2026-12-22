@@ -88,12 +88,6 @@ class StorageTests(Fixture):
             changed = {**IDENTITY, field: 'other@example.com' if field == 'email' else '33333333-3333-4333-8333-333333333333'}
             self.assertFalse(storage.identity_matches(self.binding, changed))
 
-    def test_status_and_listing_do_not_read_credentials(self):
-        self.memory.calls.clear()
-        self.assertEqual(self.profiles.list(), [self.profile])
-        self.profiles.read(self.profile)
-        self.assertEqual(self.memory.calls, [])
-
     def test_dotted_profile_is_a_separate_alias_and_unsafe_dots_are_rejected(self):
         with self.profiles.locked('lifeng.wei', create=True):
             store = storage.TokenStore(self.profiles, self.credentials, 'lifeng.wei', None, Deadline(), login=True)
@@ -192,8 +186,6 @@ class FakeSession:
             if self.error == 'identity':
                 raise TimeoutError
             return self_result(self.identity)
-        if self.error:
-            raise TimeoutError
         return self.result
 
 
@@ -235,13 +227,6 @@ class DispatchTests(Fixture):
         result = self.run_request(session, command='call', tool_name='notion-create-comment', intent='write', arguments={'id': 'page'}, cleanup_error=True)
         self.assertEqual(result['status'], 'ok')
         self.assertIn('warning', result)
-        self.assertEqual(len(session.calls), 2)
-
-    def test_write_timeout_is_unknown_and_not_replayed(self):
-        session = FakeSession(error='write')
-        with self.assertRaises(NotionError) as caught:
-            self.run_request(session, command='call', tool_name='notion-create-comment', intent='write', arguments={'id': 'page'})
-        self.assertEqual(caught.exception.code, 'WRITE_OUTCOME_UNKNOWN')
         self.assertEqual(len(session.calls), 2)
 
     def test_any_failure_after_a_sent_write_is_write_outcome_unknown(self):

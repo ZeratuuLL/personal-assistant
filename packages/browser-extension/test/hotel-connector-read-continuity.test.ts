@@ -4,7 +4,7 @@
 // comparison table, directly from their packaged text in a fresh page realm. The worker's
 // `equivalentObservedUrls` is the reference: page acceptance must be a subset of it.
 // Rule 11: temporary HOME, no Chrome, Keychain or real roots.
-import {isolatedHome} from './fixtures/legacy-install/isolated-home.js';
+import './fixtures/legacy-install/isolated-home.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
@@ -32,8 +32,6 @@ const set = (href: string, key: string, value: string) => { const u = new URL(hr
 const without = (href: string, key: string) => { const u = new URL(href); u.searchParams.delete(key); return u.href; };
 const availability = {ctyhocn: 'TPAHHHX', arrivalDate: '2026-11-04', departureDate: '2026-11-06', language: 'en', displayCurrency: 'USD'};
 const code = (work: Promise<unknown>) => work.then(() => 'ok', (e: any) => e?.code as string ?? 'thrown');
-
-test('HOME is isolated', () => { assert.ok(isolatedHome); });
 
 // ---- Provider-constant descriptors match the registry --------------------------------------
 test('B3-U descriptors: each page copy names exactly its registered route, presentation and comparison rule', () => {

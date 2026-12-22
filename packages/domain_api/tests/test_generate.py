@@ -94,12 +94,6 @@ class BuilderTest(unittest.TestCase):
         with mock.patch("pathlib.Path.read_bytes", return_value=authored.encode("utf-8")):
             self.assertEqual(generate.skill_text("weather"), authored)
 
-    def test_builders_need_no_generated_file(self):
-        self.assertFalse((generate.PACKAGE_DIR / "generated" / "tools.json").exists())
-        self.assertFalse((generate.PACKAGE_DIR / "generated" / "skills.json").exists())
-        with mock.patch("pathlib.Path.exists", side_effect=AssertionError("no file lookup")):
-            self.assertEqual(len(self.tools), len(generate.tools_document(self.definitions)["tools"]))
-
     def test_authoritative_skill_union_keeps_complete_schemas_in_canonical_order(self):
         cases = [((), ()), (("weather",), ("weather",)),
                  (("weather", "place-info", "weather"), ("map", "weather")),

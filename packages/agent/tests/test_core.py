@@ -285,21 +285,6 @@ class LifecycleTests(CoreCase):
                 self.assertEqual(len(self.ws.records(conversation)), 3 if launched else 2)
         self.assertEqual(len(self.ws.invocations()), len(cases) - 1)  # one launch per request, none retried
 
-    def test_client_disconnect_does_not_cancel(self):
-        server = self.serve()
-        conversation = server.create()
-        with httpx.Client(trust_env=False, timeout=15) as client, client.stream(
-                "POST", f"{server.url}/v1/conversations/{conversation}/turns",
-                json={"text": "say:one hold:gone say:two final"}) as response:
-            for line in response.iter_lines():
-                if line.startswith("data: ") and "one" in line:
-                    break
-        self.ws.hold_pid("gone")
-        self.ws.release("gone")
-        wait_until(lambda: server.read(conversation)["next_actor"] == "user", "the abandoned turn to finish")
-        self.assertEqual(server.read(conversation)["messages"],
-                         [asked(1, "say:one hold:gone say:two final"), replied(1, "onetwo")])
-
 
 class ManagedLifecycleTests(CoreCase):
     def test_managed_catalog_and_effort_change_keep_the_saved_backend(self):

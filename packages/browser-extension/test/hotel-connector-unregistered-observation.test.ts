@@ -4,7 +4,7 @@
 // probes may run on an unregistered page under the explicit opt-in (the location fact); without
 // it the any-page channel binds a route-null document and reports the URL.
 // Rule 11: temporary roots only.
-import {isolatedHome} from './fixtures/legacy-install/isolated-home.js';
+import './fixtures/legacy-install/isolated-home.js';
 import test, {type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import {bundledPrimitiveInjections} from './fixtures/hotel-primitives.js';
@@ -66,8 +66,6 @@ async function observed(t: TestContext, provider: Provider, options: {heldLoadin
         client.call(reference, 'tab.wait', {tab: created.tab, ready, pollMs: 100, ...params}, timeoutMs ? {timeoutMs} : {});
     return {chrome, client, reference, tab: created.tab, signIn: registered.document!, id, land, state, wait};
 }
-
-test('HOME is isolated', () => { assert.ok(isolatedHome); });
 
 for (const provider of ['ihg', 'marriott'] as const) {
     test(`${provider}: a complete landing on an unregistered provider path is positively observed with only the generic probes`, async t => {

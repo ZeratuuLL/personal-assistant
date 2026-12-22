@@ -1,10 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {performDeltaDomSearch} from '../src/delta-dom-search-flow.js';
-import {performDeltaSearch} from '../src/delta-search-flow.js';
 import type {TabsApi} from '../src/account-tabs.js';
 const common={source:'delta' as const,profile:'fixture',expected:{salt:'a'.repeat(64),identityDigest:'b'.repeat(64)}};
-for(const kind of ['dom','response'] as const)for(const known of [true,false])test(`Delta ${kind} search preserves the known unavailable-entry recovery contract: ${known}`,async()=>{
+for(const known of [true,false])test(`Delta dom search preserves the known unavailable-entry recovery contract: ${known}`,async()=>{
  const realNow=Date.now;let jump=0,url='about:blank',document=0,probes=0,removed=0;
  Date.now=()=>realNow()+jump;
  const api:TabsApi={permissions:{contains:async()=>true},windows:{getAll:async()=>[{id:1,type:'normal'}],update:async()=>{assert.fail('no human handoff in check');}},tabs:{
@@ -24,7 +23,7 @@ for(const kind of ['dom','response'] as const)for(const known of [true,false])te
  try{
   const query={origin:'SEA',destination:'LAX',depart:'2026-11-17',returnDate:null};
   const signal=new AbortController().signal;
-  const result=kind==='dom'?await performDeltaDomSearch({...common,action:'delta-dom-search',query:{...query,outboundFlight:null,outboundFare:null}},api,signal):await performDeltaSearch({...common,action:'delta-search',query:{...query,adults:1}},api,signal);
+  const result=await performDeltaDomSearch({...common,action:'delta-dom-search',query:{...query,outboundFlight:null,outboundFare:null}},api,signal);
   assert.deepEqual(result,{status:'account-required',account:{status:known?'login-required':'contract-unobserved',stage:'session',lastPageState:'unknown'}});
   assert.equal(probes,1);assert.equal(removed,1);
  }finally{Date.now=realNow;}

@@ -16,7 +16,7 @@ import zlib
 
 import httpx
 
-from packages.weather import models, report, timewindow, transport, units
+from packages.weather import models, timewindow, transport, units
 from packages.weather.conditions import CATEGORIES, from_wmo
 
 UTC = timezone.utc
@@ -140,10 +140,9 @@ class SyntheticWeatherProvider:
     """A replacement weather backend implementing the frozen adapter signature.
 
     ``fetch(client, query) -> ProviderResult``. It never touches the client; it builds a
-    canonical body from the query alone, or fails with ``fail_with`` when configured.
+    canonical body from the query alone.
     ``temperature``/``wmo`` shape the points and ``precipitation``/``snowfall``/
-    ``probability`` the periods; ``drop_last_rows``/``drop_last_periods`` remove
-    trailing entries. Its periods are preceding-hour fixtures, so it declares the
+    ``probability`` the periods. Its periods are preceding-hour fixtures, so it declares the
     gust maximum and UV mean its fixture contract supports; a replacement that
     establishes neither statistic overrides ``gust_meaning``/``uv_meaning`` with
     ``provider_unspecified``.
@@ -154,31 +153,20 @@ class SyntheticWeatherProvider:
     gust_meaning = "maximum"
     uv_meaning = "mean"
 
-    def __init__(self, *, retrieved_at=NOW, fail_with=None, drop_last_rows=0, drop_last_periods=0, **overrides):
-        self.retrieved_at, self.fail_with = retrieved_at, fail_with
-        self.drop_last_rows, self.drop_last_periods = drop_last_rows, drop_last_periods
+    def __init__(self, *, retrieved_at=NOW, **overrides):
+        self.retrieved_at = retrieved_at
         self.row_overrides = {k: v for k, v in overrides.items() if k in ("temperature", "wmo")}
         self.period_overrides = {k: v for k, v in overrides.items() if k in ("precipitation", "snowfall", "probability")}
         unknown = set(overrides) - set(self.row_overrides) - set(self.period_overrides)
         if unknown:
             raise ValueError(f"unknown overrides {sorted(unknown)}")
-        self.calls = 0
 
     def fetch(self, client, query: models.Query) -> models.ProviderResult:
-        self.calls += 1
-        if self.fail_with:
-            return models.ProviderResult.failure(self.name, self.fail_with, "configured failure")
         window = query.day
         availability = models.Availability()
-        instants = hourly_instants(window)
-        if self.drop_last_rows:
-            instants = instants[:-self.drop_last_rows]
-        endpoints = period_endpoints(window)
-        if self.drop_last_periods:
-            endpoints = endpoints[:-self.drop_last_periods]
-        rows = synthetic_rows(window, retrieved_at=self.retrieved_at, instants=instants, **self.row_overrides)
-        periods = synthetic_periods(window, retrieved_at=self.retrieved_at, endpoints=endpoints,
-                                    availability=availability, **self.period_overrides)
+        rows = synthetic_rows(window, retrieved_at=self.retrieved_at, **self.row_overrides)
+        periods = synthetic_periods(window, retrieved_at=self.retrieved_at, availability=availability,
+                                    **self.period_overrides)
         kinds = [r["data_kind"] for r in rows] + [p["data_kind"] for p in periods]
         source = models.source_block(self.name, self.product, data_kind=timewindow.section_data_kind(kinds),
                                      retrieved_at=self.retrieved_at,
@@ -239,10 +227,6 @@ def json_response(payload, status=200, headers=None, *, encoding=None, chunk_siz
     return raw_response(json.dumps(payload).encode(), status, headers, encoding=encoding, chunk_size=chunk_size)
 
 
-def gzip_response(payload, status=200) -> httpx.Response:
-    return json_response(payload, status, encoding="gzip")
-
-
 class ChunkStream(httpx.SyncByteStream):
     """A response body delivered in chunks; ``on_chunk`` runs before each chunk (e.g. advance a clock)."""
 
@@ -268,77 +252,6 @@ def streamed_response(chunks, status=200, on_chunk=None, headers=None) -> httpx.
 def mock_client(handler) -> httpx.Client:
     """A per-attempt client whose network is ``handler(request) -> httpx.Response``."""
     return transport.make_client(transport=httpx.MockTransport(handler))
-
-
-# ---------------------------------------------------------------- coordinator harness
-#
-# ``run_document`` drives the real coordinator (``report.run``) so that a test can show
-# what one adapter's body does to the emitted document: section and top status, exit
-# code, attempts. The other sections come from synthetic determinate backends unless a
-# real one is passed, so only the section under test can move the statuses. Every
-# section is given as ``(provider, fetch)``: the chain's provider name and the name the
-# body carries in ``source.provider`` are one value by construction, so a selected
-# attempt always names the same provider as its section's source. ``provenance``
-# reads both back for an assertion against explicit expected names.
-
-SYNTHETIC_AIR_QUALITY = "synthetic-aq"
-SYNTHETIC_ALERTS = "synthetic-alerts"
-
-
-def mocked_fetch(adapter, handler, *, now=NOW):
-    """A chain ``fetch`` that runs a real adapter over ``handler`` with ``now`` as its retrieval clock."""
-    def fetch(client, q):
-        with mock_client(handler) as own_client:
-            return adapter(own_client, q, now=lambda: now)
-    return fetch
-
-
-def synthetic_air_quality(client, q: models.Query) -> models.ProviderResult:
-    """A complete modeled air-quality day (``ok``) from the ``SYNTHETIC_AIR_QUALITY`` backend."""
-    rows = [models.air_quality_row(instant, us_aqi=52, pm2_5=10.4, pm10=14.2, ozone=61.0, nitrogen_dioxide=9.3,
-                                   sulphur_dioxide=1.2, carbon_monoxide=188.0) for instant in hourly_instants(q.day)]
-    source = models.source_block(SYNTHETIC_AIR_QUALITY, "synthetic-air-quality", data_kind="modeled", retrieved_at=NOW,
-                                 spatial=models.spatial_block("requested_point", q.latitude, q.longitude))
-    body = models.air_quality_body(q.day, source=source, hourly=rows, availability=models.Availability(),
-                                   attribution="Synthetic air quality; not a real provider",
-                                   summary=models.air_quality_summary(rows))
-    return models.ProviderResult.success(SYNTHETIC_AIR_QUALITY, body)
-
-
-def synthetic_alerts(client, q: models.Query) -> models.ProviderResult:
-    """A ``none_reported`` body from the secondary-role ``SYNTHETIC_ALERTS`` relay: determinate for any country."""
-    body = models.alerts_body(status="none_reported", as_of=NOW,
-                              coverage=models.coverage_block("secondary_unverified", SYNTHETIC_ALERTS, "provider_relay"),
-                              source=models.alerts_source_block(SYNTHETIC_ALERTS, "synthetic-relay", retrieved_at=NOW),
-                              items=[], attribution="Synthetic alert relay; not a real provider")
-    return models.ProviderResult.success(SYNTHETIC_ALERTS, body)
-
-
-SYNTHETIC_AIR_QUALITY_SOURCE = (SYNTHETIC_AIR_QUALITY, synthetic_air_quality)
-SYNTHETIC_ALERTS_SOURCE = (SYNTHETIC_ALERTS, synthetic_alerts)
-
-
-def run_document(q: models.Query, *, weather, air_quality=SYNTHETIC_AIR_QUALITY_SOURCE, alerts=SYNTHETIC_ALERTS_SOURCE):
-    """``(exit code, document)`` from the real coordinator, serialized and re-read exactly as the CLI emits it.
-
-    ``weather`` lists ``(provider, fetch)`` pairs in priority order; ``air_quality`` and
-    ``alerts`` are one ``(provider, fetch)`` pair each, the alerts source carrying the
-    secondary role. Pass the provider name the adapter's body carries in ``source``.
-    """
-    aq_provider, aq_fetch = air_quality
-    alerts_provider, alerts_fetch = alerts
-    sources = {"weather": [report.Source(provider, fetch) for provider, fetch in weather],
-               "air_quality": [report.Source(aq_provider, aq_fetch)],
-               "alerts": [report.Source(alerts_provider, alerts_fetch, role="secondary")]}
-    result = report.run(q, sources=sources)
-    return result.exit_code, json.loads(json.dumps(result.document, ensure_ascii=False, allow_nan=False))
-
-
-def provenance(section: dict) -> tuple:
-    """``(source.provider, [providers of selected attempts])`` of an emitted section, for comparison with explicit names."""
-    source = section["source"]
-    return (None if source is None else source["provider"],
-            [attempt["provider"] for attempt in section["attempts"] if attempt["outcome"] == "selected"])
 
 
 # ---------------------------------------------------------------- contract checks

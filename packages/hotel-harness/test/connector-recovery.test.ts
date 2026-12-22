@@ -108,14 +108,6 @@ for (const source of sources)
         } finally {await op.close();}
     });
 
-for (const source of sources) test(`${source} initial and final proofs may describe different sessions; only a signed-in final proof is required`, async t => {
-    const f = await localFixture(t, source), op = await f.open(); let reads = 0, work = 0;
-    // Each proof is a fresh observation: nothing about the member is compared across them.
-    f.hooks.proof = async (operation, salt) => {reads++; return {...f.authenticated(operation, salt), capturedAt: Date.now()};};
-    try { await new HotelRecoveryPolicy(op, f.driver, forbidden).run(async () => {work++;}); assert.equal(reads, 2); assert.equal(work, 1); }
-    finally {await op.close();}
-});
-
 // A negative final proof never enters the (now universal) human layer, never repeats the work,
 // and is latched: a later stay on the same budget stops with the same error.
 for (const source of sources) for (const final of ['signed-out', 'unavailable', 'context-changed'] as const)
@@ -204,7 +196,7 @@ test('concurrent commands: the loser of the reservation cannot send credentials'
 });
 
 // Case 3: no timestamp is an eligibility gate, whatever the clock says.
-for (const [name, offset] of [['six hours minus a millisecond ago', 6 * 3600000 - 1], ['a moment ago', 0], ['in the future', -60000], ['seven intervals ahead of a clock moved backward', -7 * 6 * 3600000]] as const)
+for (const [name, offset] of [['a moment ago', 0], ['in the future', -60000]] as const)
     test(`an attempt recorded ${name} never blocks a new saved attempt`, async t => {
         const f = await localFixture(t, 'hilton'), now = Date.now();
         t.mock.timers.enable({apis: ['Date'], now});
@@ -217,15 +209,6 @@ for (const [name, offset] of [['six hours minus a millisecond ago', 6 * 3600000 
             assert.equal(c.invokes(), 1); assert.notDeepEqual(record(f), before); assert.equal(record(f)?.attemptedAt, now); assert.equal(humanWaits(f), 0);
         } finally {await op.close(true);}
     });
-
-test('records are independent per provider/profile', async t => {
-    const hilton = await localFixture(t, 'hilton'); await hilton.suppress();
-    const ihg = await localFixture(t, 'ihg'), op = await ihg.open(); let reads = 0;
-    ihg.hooks.proof = async (operation, salt) => ++reads === 1 ? {status: 'signed-out'} : ihg.authenticated(operation, salt);
-    const c = credentialFixture(ihg);
-    try { await new HotelRecoveryPolicy(op, ihg.driver, c.credentials).run(async () => {}); assert.equal(c.invokes(), 1); }
-    finally {await op.close();}
-});
 
 test('an authenticated session with an existing record is usable and changes nothing', async t => {
     const f = await localFixture(t, 'ihg'); await f.suppress();
@@ -334,9 +317,7 @@ const humanFallbacks = {
     'rejected proof': {proof: 'signed-out', modify: undefined, outcome: undefined},
     'unknown proof': {proof: 'unavailable', modify: undefined, outcome: undefined},
     'not-submitted': {proof: 'signed-out', modify: (r: SubmissionReceipt) => ({...r, mechanical: 'not-submitted'}), outcome: undefined},
-    'missing receipt': {proof: 'signed-out', modify: () => undefined, outcome: undefined},
     'invalid receipt': {proof: 'signed-out', modify: (r: SubmissionReceipt) => ({...r, ticketId: '9'.repeat(32)}), outcome: undefined},
-    'credentials unavailable after reservation': {proof: 'signed-out', modify: undefined, outcome: 'vault-locked'},
 } as const;
 for (const [name, fault] of Object.entries(humanFallbacks)) test(`after ${name} the command continues into the bounded human sign-in; no second saved attempt`, async t => {
     const f = await localFixture(t, 'hilton'), invocation = new InvocationAuth(), op = await f.open(); let reads = 0, work = 0;

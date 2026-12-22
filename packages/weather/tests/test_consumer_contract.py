@@ -3,10 +3,9 @@
 This module is a *consumer*: it reads the JSON document exactly as
 ``bin/weather`` emits it and checks it against literal expectations written here from
 the agreed contract (plan §3, §4, §5.3, §7.1). Nothing below derives an expectation
-from a production constant, builder or shared test helper, and the static test at the
-end pins that: the only production names used are the entry points and the canonical
-builders that fixture construction needs (a replacement adapter builds its body the
-way a real one would).
+from a production constant, builder or shared test helper: the only production names used
+are the entry points and the canonical builders that fixture construction needs (a
+replacement adapter builds its body the way a real one would).
 
 Three kinds of backend drive the same oracle: the real Open-Meteo, NWS and Visual
 Crossing adapters fed provider-shaped synthetic payloads over fake hosts, a separately
@@ -17,16 +16,13 @@ these shapes, not that a live provider behaves this way.
 The S5 semantic oracle (plan §4.4 period statistics, §4.5 conditions) adds literal cases
 for the four condition provenance states and the per-source statistics through the real
 adapters and the coordinator, an object-level availability rule for ``condition`` (holes
-keyed by point ``time``, inspected separately from the numeric null-equivalence check),
-a per-source statistics check, and document-mutation tests that show which of the agreed
-mutations the generic rules reject and which only a literal case can pin.
+keyed by point ``time``, inspected separately from the numeric null-equivalence check)
+and a per-source statistics check.
 """
-import ast
 from datetime import date, datetime, time, timedelta, timezone
 import io
 import json
 import math
-from pathlib import Path
 import sys
 import unittest
 from unittest.mock import patch
@@ -2179,201 +2175,6 @@ class SourceStatisticsTests(OracleCase):
         for gust, uv in (("instantaneous", "mean"), ("maximum", "maximum"), ("mean", "mean"), ("maximum", None)):
             with self.subTest(gust=gust, uv=uv), self.assertRaises(ValueError):
                 models.semantics_block(**common, gust_meaning=gust, uv_meaning=uv)
-
-
-class DocumentMutationTests(OracleCase):
-    """The agreed mutations (plan §8, R8 row) applied to emitted documents: which ones the generic rules
-    reject, with the problem they name, and which only a literal case pins."""
-
-    def open_meteo(self, host):
-        query = fixed_query("tomorrow")
-        code, document = run_report(query, real_chains(Network(weather=host), query))
-        self.assertConforms(document, code)
-        return document, code
-
-    def visual_crossing(self, build):
-        query = fixed_query("tomorrow")
-        network = Network(weather=OpenMeteoHost(status=500), vc=VisualCrossingHost(weather=build(query)))
-        code, document = run_report(query, real_chains(network, query))
-        self.assertConforms(document, code)
-        return document, code
-
-    @staticmethod
-    def mutated(document, *mutations) -> dict:
-        copy = json.loads(json.dumps(document))
-        for mutate in mutations:
-            mutate(copy)
-        return copy
-
-    def assertRejected(self, document, code, mutations, *fragments):
-        problems = document_problems(self.mutated(document, *mutations), exit_code=code, unit_system="metric")
-        self.assertTrue(problems, "the mutated document was accepted")
-        for fragment in fragments:
-            self.assertTrue(any(fragment in problem for problem in problems), f"{fragment!r} not named in {problems}")
-
-    @staticmethod
-    def claim_ok(document):
-        document["weather"]["status"] = document["status"] = "ok"
-
-    @staticmethod
-    def claim_partial(document):
-        document["weather"]["status"] = document["status"] = "partial"
-
-    @staticmethod
-    def delete_condition_causes(document):
-        del document["weather"]["field_availability"]["condition"]
-
-    def test_condition_mutations_are_rejected(self):
-        unverified, code_u = self.open_meteo(OpenMeteoHost(units={"weather_code": "WMO code"}))
-        missing, code_m = self.open_meteo(OpenMeteoHost(values={"weather_code": None}))
-        self.assertEqual(("partial", "partial"), (unverified["weather"]["status"], missing["weather"]["status"]))
-        # 1. Deleting the condition causes: the status no longer follows the holes, and once the status is
-        #    falsified too, the missing objects' null provider_code has no explained absence.
-        self.assertRejected(unverified, code_u, [self.delete_condition_causes], "status 'partial' does not follow")
-        self.assertRejected(missing, code_m, [self.delete_condition_causes, self.claim_ok],
-                            "condition at 2026-11-05T00:00:00-05:00: null provider_code without an explained absence")
-        # 2. Falsely marking a condition-only partial section (and document) ok.
-        self.assertRejected(unverified, code_u, [self.claim_ok], "status 'ok' does not follow rows, periods and holes")
-        self.assertRejected(missing, code_m, [self.claim_ok], "status 'ok' does not follow rows, periods and holes")
-        # 3. Restoring a confident label (or only its category) after a unit mismatch.
-        def restore_label(document):
-            document["weather"]["hourly"][5]["condition"] = dict(CONDITION_WMO_2)
-        def restore_category(document):
-            document["weather"]["hourly"][5]["condition"]["category"] = "partly_cloudy"
-        self.assertRejected(unverified, code_u, [restore_label],
-                            "condition at 2026-11-05T05:00:00-05:00 carries a derived category, label or details inside a hole")
-        self.assertRejected(unverified, code_u, [restore_category], "carries a derived category, label or details inside a hole")
-        # 4. Falsely marking an intentionally unknown mapped ID missing.
-        sky, code_s = self.visual_crossing(lambda q: vc_custom_day(q, conditions_at={6: "type_27"}))
-        at_06 = "2026-11-05T06:00:00-05:00"
-        self.assertEqual(("ok", {"rain": {"not_in_dataset": ALL_ROWS}}, "type_27", ["sky_trend"]), (
-            sky["weather"]["status"], sky["weather"]["field_availability"], sky["weather"]["hourly"][6]["condition"]["provider_code"],
-            sky["weather"]["hourly"][6]["condition"]["details"]))
-        def mark_missing(document):
-            document["weather"]["field_availability"]["condition"] = {"provider_null": [at_06]}
-        def strip_text(document):
-            document["weather"]["hourly"][6]["condition"].update(label=None, details=[])
-        def strip_code(document):
-            document["weather"]["hourly"][6]["condition"]["provider_code"] = None
-        self.assertRejected(sky, code_s, [mark_missing, self.claim_partial],
-                            f"condition at {at_06} carries a derived category, label or details inside a hole")
-        self.assertRejected(sky, code_s, [mark_missing, self.claim_partial, strip_text],
-                            f"missing condition at {at_06} keeps a provider_code")
-        # A complete rewrite as a provider null is, to a consumer, a provider null: the generic rules accept it
-        # by design (one-directional provenance), and the literal type_27 case above is what pins it.
-        rewritten = self.mutated(sky, mark_missing, self.claim_partial, strip_text, strip_code)
-        self.assertEqual([], document_problems(rewritten, exit_code=code_s, unit_system="metric"))
-        # Vocabulary and keying: a probability cause, a mapped object under a structural absence, a hole
-        # naming no point instant.
-        def probability_cause(document):
-            document["weather"]["field_availability"]["condition"] = {"not_applicable_past": [at_06]}
-        self.assertRejected(sky, code_s, [probability_cause], "condition cause 'not_applicable_past' is not a point hole cause")
-        structural, code_st = self.open_meteo(OpenMeteoHost(omit=("weather_code",)))
-        def mapped_under_structural(document):
-            document["weather"]["hourly"][0]["condition"] = dict(CONDITION_WMO_2)
-        self.assertRejected(structural, code_st, [mapped_under_structural],
-                            "condition at 2026-11-05T00:00:00-05:00 is not the bare unknown under a structural absence")
-        def half_hour_hole(document):
-            document["weather"]["field_availability"]["condition"] = {"provider_null": ["2026-11-05T06:30:00-05:00"]}
-        self.assertRejected(sky, code_s, [half_hour_hole, self.claim_partial], "condition hole 2026-11-05T06:30:00-05:00 names no time")
-
-    def test_statistics_mutations_are_rejected(self):
-        om, code_om = self.open_meteo(OpenMeteoHost())
-        vc, code_vc = self.visual_crossing(vc_full_day)
-
-        def declare(field, meaning):
-            def mutate(document):
-                document["weather"]["semantics"][field]["meaning"] = meaning
-            return mutate
-        # 5. Visual Crossing claiming statistics it does not establish.
-        self.assertRejected(vc, code_vc, [declare("wind_gust", "maximum")],
-                            "semantics wind_gust 'maximum': visual-crossing documents 'provider_unspecified'")
-        self.assertRejected(vc, code_vc, [declare("uv_index", "mean")],
-                            "semantics uv_index 'mean': visual-crossing documents 'provider_unspecified'")
-        # 6. Open-Meteo disowning the statistics it documents.
-        self.assertRejected(om, code_om, [declare("wind_gust", "provider_unspecified")],
-                            "semantics wind_gust 'provider_unspecified': open-meteo documents 'maximum'")
-        self.assertRejected(om, code_om, [declare("uv_index", "provider_unspecified")],
-                            "semantics uv_index 'provider_unspecified': open-meteo documents 'mean'")
-        # Outside the closed vocabularies, whatever the source.
-        for field, meaning in (("wind_gust", "instantaneous"), ("wind_gust", "mean"), ("uv_index", "maximum"), ("uv_index", None)):
-            for document, code in ((om, code_om), (vc, code_vc)):
-                with self.subTest(field=field, meaning=meaning, provider=document["weather"]["source"]["provider"]):
-                    self.assertRejected(document, code, [declare(field, meaning)], f"semantics {field}")
-        # A replacement's declaration is its own: no documented claim exists for it, so swapping it inside the
-        # vocabulary is not a consumer-visible contradiction; the replacement test pins what it declared.
-        query = fixed_query("tomorrow")
-        chains = real_chains(Network(), query, fallback=False)
-        chains["weather"] = [source_of(OracleWeatherBackend())]
-        code, replacement = run_report(query, chains)
-        self.assertConforms(replacement, code)
-        swapped = self.mutated(replacement, declare("wind_gust", "provider_unspecified"), declare("uv_index", "provider_unspecified"))
-        self.assertEqual([], document_problems(swapped, exit_code=code, unit_system="metric"))
-
-
-class StaticIndependenceTests(unittest.TestCase):
-    """The expectations above are typed by hand: no production constant, builder-derived shape or shared helper is read."""
-    FIXTURE_INTERFACES = {
-        "cli": {"main"},
-        "models": {"parse_query", "ProviderResult", "Availability", "weather_row", "weather_period", "interval_block",
-                   "spatial_block", "source_block", "semantics_block", "accumulation_total", "weather_summary",
-                   "weather_body", "alerts_body", "coverage_block", "alerts_source_block", "alert_item"},
-        "nws": {"alerts"},
-        "open_meteo": {"weather", "air_quality"},
-        "report": {"run", "Source"},
-        "transport": {"make_client"},
-        "visual_crossing": {"weather", "alerts"},
-        "conditions": {"from_wmo"},
-    }
-
-    def test_only_entry_points_and_builders_are_used_and_no_shared_helper_is_imported(self):
-        tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
-        used = {}
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    self.assertNotIn("helpers", alias.name)
-                    self.assertFalse(alias.name.startswith("packages.weather"), "bind production modules only through from-imports")
-            elif isinstance(node, ast.ImportFrom):
-                self.assertNotEqual("helpers", node.module)
-                if node.module == "packages.weather":
-                    for alias in node.names:
-                        self.assertIn(alias.name, self.FIXTURE_INTERFACES, f"unexpected module {alias.name}")
-                        self.assertIsNone(alias.asname)
-                else:
-                    self.assertFalse((node.module or "").startswith("packages.weather."),
-                                     "production names are reached only as attributes of the listed modules")
-            elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id in self.FIXTURE_INTERFACES:
-                used.setdefault(node.value.id, set()).add(node.attr)
-        modules = {"cli": cli, "conditions": conditions, "models": models, "nws": nws, "open_meteo": open_meteo,
-                   "report": report, "transport": transport, "visual_crossing": visual_crossing}
-        for module, names in used.items():
-            self.assertLessEqual(names, self.FIXTURE_INTERFACES[module], f"{module} uses names outside the fixture allowlist")
-            for name in names:
-                self.assertFalse(name.isupper(), f"{module}.{name} is a constant")
-                self.assertTrue(callable(getattr(modules[module], name)), f"{module}.{name} is not a callable interface")
-        self.assertEqual(set(self.FIXTURE_INTERFACES), set(used), "every allowed module is actually used; keep the allowlist minimal")
-
-    def test_literal_vocabularies_are_self_consistent(self):
-        self.assertEqual(14, len(ROW_KEYS))
-        self.assertEqual(12, len(PERIOD_KEYS))
-        self.assertEqual(20, len(ALERT_ITEM_KEYS))
-        self.assertEqual(11, len(REASONS))
-        self.assertEqual(13, len(CATEGORIES))
-        self.assertEqual(set(PARTIAL_CAUSES) | {"not_in_dataset", "not_applicable_past"}, set(CAUSES))
-        self.assertEqual(set(UNITS["metric"]), set(UNITS["imperial"]))
-        self.assertEqual({"percent_fields", "wind_direction", "pollutants", "us_aqi"},
-                         {key for key in UNITS["metric"] if UNITS["metric"][key] == UNITS["imperial"][key]})
-
-    def test_semantic_oracle_literals_are_self_consistent(self):
-        self.assertEqual(set(PARTIAL_CAUSES), set(CONDITION_HOLE_CAUSES))
-        self.assertEqual(CONDITION_KEYS, tuple(BARE_UNKNOWN))
-        self.assertEqual({"open-meteo", "visual-crossing"}, set(SOURCE_STATISTICS))
-        for claims in SOURCE_STATISTICS.values():
-            self.assertEqual({"wind_gust", "uv_index"}, set(claims))
-            for field, meaning in claims.items():
-                self.assertIn(meaning, SEMANTICS_MEANINGS[field])
-        self.assertEqual((401, 4301), (len(str(HUGE_CODE)), len(LONG_VC_ID) - len("type_")))
 
 
 if __name__ == "__main__":

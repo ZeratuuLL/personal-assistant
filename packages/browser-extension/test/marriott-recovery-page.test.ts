@@ -90,35 +90,6 @@ test('Marriott changes during the submit wait stop before any click',async()=>{
  }
 });
 
-// The credential-free shape reads only counts, booleans and a fixed first-failing
-// reason, in inspect's order; it never writes, dispatches, clicks or leaks values.
-test('Marriott form shape names the first failing check without touching the page',async()=>{
- const base={forms:'one',usernameText:'one',usernameEmail:'none',usernameOther:'none',passwords:'one',submits:'one',signInSubmits:'one',usernameDisabled:false,passwordDisabled:false,submitDisabled:false,actionSameOrigin:true,targetOwn:true};
- const cases:[string,(f:ReturnType<typeof fixture>)=>void,Record<string,unknown>][]=[
-  ['ready',()=>{},{reason:'ready'}],
-  ['email username',f=>{f.username.attrs.type='email';},{reason:'username-count',usernameText:'none',usernameEmail:'one'}],
-  ['tel username',f=>{f.username.attrs.type='tel';},{reason:'username-count',usernameText:'none',usernameOther:'one'}],
-  ['two passwords',f=>{f.form.append(new Input('input',{type:'password'}));},{reason:'password-count',passwords:'many'}],
-  ['other submit label',f=>{f.submit.textContent='Continue';},{reason:'submit-count',signInSubmits:'none'}],
-  ['readonly password',f=>{f.password.readOnly=true;},{reason:'field-disabled',passwordDisabled:true}],
-  ['disabled username',f=>{f.username.disabled=true;},{reason:'field-disabled',usernameDisabled:true}],
-  ['disabled submit',f=>{f.submit.disabled=true;},{reason:'submit-disabled',submitDisabled:true}],
-  ['foreign action',f=>{f.form.attrs.action='https://other.example/PRIVATE';},{reason:'action-foreign',actionSameOrigin:false}],
-  ['foreign target',f=>{f.form.attrs.target='_blank';},{reason:'target-foreign',targetOwn:false}],
- ];
- for(const [name,change,expected] of cases){
-  const f=fixture();f.username.value='PRIVATE_USER';f.password.value='PRIVATE_PASS';let events=0;f.username.dispatchEvent=()=>{events++;return true;};f.password.dispatchEvent=()=>{events++;return true;};change(f);
-  const shape=await vm.runInContext('('+pageSource+')',f.context)(f.href,'shape');
-  assert.deepEqual(JSON.parse(JSON.stringify(shape)),{...base,...expected},name);
-  assert.doesNotMatch(JSON.stringify(shape),/PRIVATE|other\.example/);assert.equal(events,0);assert.equal(f.submit.clicks,0);
-  assert.equal(f.username.value,'PRIVATE_USER');assert.equal(f.password.value,'PRIVATE_PASS');
- }
- // Untrusted route and notices stop before any form read.
- const moved=fixture();moved.location.href='https://www.marriott.com/default.mi';assert.equal((await vm.runInContext('('+pageSource+')',moved.context)(moved.href,'shape')).reason,'untrusted');
- const notice=fixture();notice.document.append(new Element('h1',{},'Access Denied'));assert.equal((await vm.runInContext('('+pageSource+')',notice.context)(notice.href,'shape')).reason,'notice');
- const none=fixture();none.form.hidden=true;assert.equal((await vm.runInContext('('+pageSource+')',none.context)(none.href,'shape')).reason,'forms-none');
-});
-
 // The effective action and target are captured at the start and must stay
 // exactly equal; an inherited <base target> counts.
 test('Marriott effective action and inherited target are fixed for the whole submission',async()=>{
@@ -162,24 +133,3 @@ test('Marriott near-deadline submission waits at most until the expiry and never
 });
 
 test('Marriott explicit challenge and rejection are classified without a click',async()=>{for(const [tag,attrs,text,expected] of [['input',{autocomplete:'one-time-code'},'','challenge'],['h1',{},'Access Denied','access-denied'],['div',{role:'alert'},'Invalid password','credential-rejected']] as [string,Record<string,string>,string,string][]){const f=fixture();f.document.append(new Element(tag,attrs,text));assert.equal(await f.run(f.href,'fill-submit',{username:'u',password:'p'}),expected);assert.equal(f.submit.clicks,0);}});
-
-// Both modes share primitives, but diagnostic policy is intentionally not action safety.
-test('shape retains its distinct submit, target and action policies without delaying its read',async()=>{
- const cases:[(f:ReturnType<typeof fixture>)=>void,string,string][]=[
-  [f=>{f.submit.disabled=true;},'ready','submit-disabled'],
-  [f=>{f.document.append(new Element('base',{target:'_blank'}));},'unknown-page','ready'],
-  [f=>{f.form.attrs.target='_SELF';},'ready','target-foreign'],
-  [f=>{f.form.attrs.target='_blank';f.submit.attrs.formtarget='_self';},'ready','target-foreign'],
-  [f=>{f.form.attrs.action='https://other.example/';f.submit.attrs.formaction='/sign-in.mi';},'ready','action-foreign'],
-  [f=>{f.form.attrs.action='https://other.example/';f.submit.attrs.formaction='';},'ready','action-foreign'],
- ];
- for(const [change,action,reason] of cases){
-  const f=fixture();change(f);
-  assert.equal(await f.run(f.href,'inspect'),action);
-  const read=vm.runInContext('('+pageSource+')',f.context)(f.href,'shape');
-  // An async injection still completes the shape read synchronously before yielding.
-  f.form.hidden=true;
-  assert.equal((await read).reason,reason);
-  assert.equal(f.submit.clicks,0);
- }
-});

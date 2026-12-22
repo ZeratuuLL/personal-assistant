@@ -4,7 +4,7 @@
 // stay refused, route-specific authorities stay route-bound, and secret control values never leave.
 // Live 2026-10-19: Marriott's rateListMenu.mi redirects to an unregistered www.marriott.com path.
 // Rule 11: temporary roots only.
-import {isolatedHome} from './fixtures/legacy-install/isolated-home.js';
+import './fixtures/legacy-install/isolated-home.js';
 import test, {type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import {bundledPrimitiveInjections} from './fixtures/hotel-primitives.js';
@@ -41,8 +41,6 @@ async function fixture(t: TestContext) {
     const reference = await client.open({provider: 'marriott', purpose: 'search', admissionMs: 5000});
     return {chrome, client, reference};
 }
-
-test('HOME is isolated', () => { assert.ok(isolatedHome); });
 
 test('a site redirect to an unregistered same-origin path reports its URL and binds a route-null document that generic reads use', async t => {
     const {chrome, client, reference} = await fixture(t);

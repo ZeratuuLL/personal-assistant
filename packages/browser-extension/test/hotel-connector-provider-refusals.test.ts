@@ -2,7 +2,7 @@
 // Chrome-shaped mock, packaged injections). The page rewrites its own URL with
 // history.replaceState; `chromeSees` controls whether Chrome's tab URL already shows it.
 // Synthetic classes here are controls, not live observations. Rule 11: temporary roots only.
-import {isolatedHome} from './fixtures/legacy-install/isolated-home.js';
+import './fixtures/legacy-install/isolated-home.js';
 import test, {type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import {bundledPrimitiveInjections, salt} from './fixtures/hotel-primitives.js';
@@ -27,8 +27,6 @@ const reversed = (href: string) => href.split('?')[0] + '?' + href.split('?')[1]
 const pages = (url: string) => /^https:\/\/www\.(hilton|ihg)\.com\//.test(url) ? '<main><h1>Results</h1></main>' : undefined;
 const availability = {arrivalDate: '2026-11-04', departureDate: '2026-11-06', ctyhocn: 'TPAHHHX', language: 'en', numAdults: 2, numChildren: 0, numRooms: 1, displayCurrency: 'USD', specialRates: {hhonors: false}, knownGuest: true, modifyingReservation: false, childAges: null, adjoiningRoomStay: false};
 const catalog = {address: 'Tampa, FL', language: 'en', placeId: null, queryLimit: 150};
-
-test('HOME is isolated', () => { assert.ok(isolatedHome); });
 
 /** Capture the recorder's local output for one test; restores the console sink afterwards. */
 function records(t: TestContext): RefusalRecord[] {

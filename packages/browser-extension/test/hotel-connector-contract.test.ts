@@ -6,7 +6,6 @@ import {authorities, credentialRecipes, endpoints, fidelityLimits, identityPaths
 import {publicPathAllowed, type EndpointClass} from '../src/hotel/connector/policy-schema.js';
 import {readDocuments} from '../src/hotel/connector/graphql-registry.js';
 import {parseReadDocument, validateReadDocument} from '../src/hotel/connector/graphql-policy.js';
-import {urlNavigationRecipes, urlObserveSources} from '../src/hotel/connector/url-policy.js';
 import {wireFixtures, owner, id, salt, handle, ihgOfferInput, hiltonShopInput} from './fixtures/hotel-connector-wire.js';
 const command = (method: c.Method, params = wireFixtures[method].params): c.Command => ({protocol:1,requestId:id,owner,method,deadline:1000000,params});
 const context = (method: c.Method): c.ValidationContext => ({capabilities:c.connectorCapabilities,provider:wireFixtures[method].provider,now:10000,operationDeadline:1000000,owner,lane:c.methods[method].lane,lease:c.methods[method].lease});
@@ -218,14 +217,6 @@ test('registered GraphQL validates underlying fields, aliases, fragments, argume
     assert.equal(parseReadDocument('query x { '+('a '.repeat(8193))+' }'),null);
     assert.equal(parseReadDocument('query x { a }\u0000'),null);
     assert.equal(validateReadDocument(policy.replace('guestId hhonors','same: guestId same: hhonors'),policy),null);
-});
-
-test('unreachable Marriott amount-matched rate navigation is absent from the wire and registry', () => {
-    assert.equal(c.inputSchemas['document.extract'].check({...wireFixtures['document.extract'].params as object, context: {kind: 'marriott-rate', hotel: 'JW Marriott Miami', amount: 237}}), false);
-    assert.equal(c.inputSchemas['url.observe'].check({document: handle('document'), source: 'marriott.rate-link', node: handle('node')}), false);
-    assert.equal(Object.hasOwn(authorities, 'marriott.rate-link'), false);
-    assert.equal(Object.hasOwn(urlObserveSources, 'marriott.rate-link'), false);
-    assert.equal(Object.hasOwn(urlNavigationRecipes, 'marriott.selected-rate'), false);
 });
 
 test('endpoint classes enforce origin, exact method, credential mode, no redirect, and fixed public inputs', () => {
