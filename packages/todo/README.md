@@ -62,9 +62,10 @@ can produce; it does not guard against every hand edit. These gaps are accepted:
   calling the private backend directly. If a binding is removed by hand, repeating
   its add can create a second record instead of returning the first.
 - **Store metadata is checked loosely.** A `store_id` that is not a UUID, a negative
-  `generation` or a true/false `revision` is accepted. The tool never writes these,
-  and rejecting them would lock the whole list over values that do not affect the
-  records' content. A hand-edited value is kept and counted on from there.
+  `generation` or a `revision` of `true` (read as 1) is accepted. The tool never
+  generates these from a valid collection, and rejecting them would lock the whole
+  list over values that do not affect the records' content. A hand-edited store ID is
+  kept, and hand-edited numbers are counted on from there.
 
 ## Maintenance
 
