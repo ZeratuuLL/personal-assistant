@@ -64,10 +64,8 @@ Ticket and receipt claim files remain as replay tombstones; ordinary recovery
 does not garbage-collect or reinterpret them. N4 then performs fresh proof and
 retains its human-confirmation and final-proof policies.
 
-Synthetic gates are in `hotel-sealed-channel`, `hotel-credential-transport`,
-`hotel-credential-submission`, and `connector-sealed-recovery` tests. They do not
-read Keychain, validate a production signing identity, install anything or
-establish live hotel acceptance.
+Sealed delivery and credential submission have no automated test; live sign-ins
+cover them.
 
 ## Installation-only pairing ingress (Ruling 5 Q1/Q11)
 

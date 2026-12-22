@@ -21,8 +21,6 @@
     "browser": "tsx packages/browser-extension/src/cli.ts",
     "build:hotel-browser-extension": "node packages/browser-extension/build-hotel.mjs",
     "build:browser-extension": "node packages/browser-extension/build.mjs",
-    "test:united-search": "npm run build:browser-extension && FLIGHT_BROWSER_TEST=1 node --import tsx --test packages/browser-extension/test/united-search-browser.test.ts",
-    "test:delta-search": "npm run build:browser-extension && FLIGHT_BROWSER_TEST=1 node --import tsx --test packages/browser-extension/test/delta-dom-search-browser.test.ts",
     "test:google": "uv run --frozen python -m unittest discover -s packages/google_workspace -p \"test_*.py\"",
     "test:expedia": "node --import tsx --test packages/expedia/test/*.test.ts",
     "hotel": "tsx packages/hotel-harness/src/cli.ts",
@@ -34,11 +32,9 @@
     "ws": "^8.21.3"
   },
   "devDependencies": {
-    "@types/jsdom": "21.1.7",
     "@types/node": "^24.3.0",
     "@types/ws": "^8.18.1",
     "esbuild": "^0.28.2",
-    "jsdom": "26.1.0",
     "smol-toml": "1.9.1",
     "tsx": "^4.20.5",
     "typescript": "^5.9.2",

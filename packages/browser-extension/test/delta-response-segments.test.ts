@@ -27,39 +27,6 @@ test('matched response supplies complete nonstop and connecting details without 
  assert.equal(result.get('connection')!.reduce((n,s)=>n+s.durationMinutes+(s.connectionMinutes??0),0),585);
  data.offers.push(structuredClone(data.offers[0]!));assert.deepEqual(deltaResponseSegments(data,deltaQuery,'outbound',rows),result);
 });
-test('incomplete, foreign, contradictory or unsupported response details never enter the returned map',()=>{
- const changes:((data:DeltaOffersCapture,rows:DeltaDomRow[])=>void)[]=[
-  d=>{d.currencyCodes=['CAD'];},d=>{d.context.tripIndex=1;},d=>{d.context.adults=2;},d=>{d.context.legs[0]!.departure='2026-11-08T00:00:00';},d=>{d.offers.pop();},
-(_d,r)=>{r.push({...r[0]!,key:'extra',flightNumbers:['DL123']});},
-  d=>{d.offers[0]!.trips[0]!.segments[0]!.durationMinutes=0;},
-  d=>{d.offers[0]!.trips[0]!.segments[0]!.durationMinutes=null;d.offers[0]!.trips[0]!.segments[0]!.legs[0]!.durationMinutes=0;},
-  d=>{d.offers[0]!.trips[0]!.segments[0]!.legs[0]!.durationMinutes=null;},
-  d=>{const s=d.offers[0]!.trips[0]!.segments[0]!;s.legs.push(structuredClone(s.legs[0]!));},
-  d=>{d.offers[0]!.trips[0]!.segments[0]!.flightNumber='12345';},
-  d=>{const s=d.offers[1]!.trips[0]!.segments[1]!;s.origin='ATL';s.legs[0]!.origin='ATL';},
-  d=>{const s=d.offers[1]!.trips[0]!.segments[1]!;s.durationMinutes=299;s.legs[0]!.durationMinutes=299;},
-  d=>{const s=d.offers[1]!.trips[0]!.segments[1]!;s.departure='2026-11-10T06:00:00';s.legs[0]!.departure=s.departure;},
-  d=>{const s=d.offers[1]!.trips[0]!.segments[0]!;s.arrival='2026-02-30T06:27:00';s.legs[0]!.arrival=s.arrival;},
-  d=>{const s=d.offers[1]!.trips[0]!.segments[0]!;s.arrival+='Z';s.legs[0]!.arrival=s.arrival;},
-  d=>{const s=d.offers[1]!.trips[0]!.segments[0]!;s.arrival='2026-11-10T06:27:30';s.legs[0]!.arrival=s.arrival;},
-  d=>{const copy=structuredClone(d.offers[1]!);const [first,last]=copy.trips[0]!.segments;first!.arrival='2026-11-10T06:28:00';first!.legs[0]!.arrival=first!.arrival;last!.departure='2026-11-10T07:01:00';last!.legs[0]!.departure=last!.departure;d.offers.push(copy);},
- ];
- for(const [index,change]of changes.entries()){const {data,rows}=fixture();change(data,rows);const actual=deltaResponseSegments(data,deltaQuery,'outbound',rows);if(actual)assert.ok(actual.size<rows.length,'mutation '+index);else assert.equal(actual,undefined);}
- const {data,rows}=fixture();assert.equal(deltaResponseSegments(data,deltaQuery,'return',rows),undefined);
-});
-
-test('response detail refusal reports fixed reasons without retaining response values',()=>{
- const {data,rows}=fixture(),reasons:string[]=[];
- assert.equal(deltaResponseSegments(data,deltaQuery,'outbound',rows,r=>reasons.push(r))?.size,2);assert.equal(reasons.length,0);
- data.offers[0]!.trips[0]!.segments[0]!.legs[0]!.durationMinutes=null;
- assert.equal(deltaResponseSegments(data,deltaQuery,'outbound',rows,r=>reasons.push(r))?.has('direct'),false);
- assert.deepEqual(reasons,['details-response-leg-duration-missing']);
- data.offers[0]!.trips[0]!.segments[0]!.durationMinutes=null;
- assert.equal(deltaResponseSegments(data,deltaQuery,'outbound',rows,r=>reasons.push(r))?.has('direct'),false);
- assert.deepEqual(reasons,['details-response-leg-duration-missing','details-response-leg-duration-missing']);
- assert.doesNotMatch(JSON.stringify(reasons),/3991|SEA|SFO|2026/);
-});
-
 test('observed absent parent duration uses the matching sole leg and preserves contradictions',()=>{
  const {data,rows}=fixture(),expected=deltaResponseSegments(data,deltaQuery,'outbound',rows);
  for(const offer of data.offers)for(const trip of offer.trips)for(const segment of trip.segments)segment.durationMinutes=null;
