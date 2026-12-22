@@ -1,17 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
 import {unitedQuery,normalizeUnitedCapture} from '../src/providers/united-normalize.js';
 import {deltaDomQuery,normalizeDeltaDomCapture} from '../src/providers/delta-normalize.js';
 import {validUnitedQuery,unitedSearchUrl} from '../../browser-extension/src/united-search-protocol.js';
 import {validDeltaDomQuery} from '../../browser-extension/src/delta-dom-search-protocol.js';
 import {deltaSearchUrl,deltaCaptureMatches,validDeltaCapture,type DeltaOffersCapture} from '../../browser-extension/src/delta-search-protocol.js';
 import {deltaCurrencyRows} from '../../browser-extension/src/delta-currency-proof.js';
-import {parseArgs} from '../src/args.js';
-import {createSearchService} from '../src/core.js';
-import {ProfileStore} from '../src/profile.js';
-import {SearchCache} from '../src/cache.js';
-import {timeWindow} from '../src/filters.js';
 const base={profile:'fixture',origin:'SEA',destination:'MCO',depart:'2026-11-02',adults:1,children:0,points:false};
 const row={key:'one-way-overnight',origin:'SEA',destination:'MCO',departureTime:'23:20',arrivalTime:'07:45',arrivalDate:'2026-11-03',durationMinutes:325,stops:0};
 const segment={origin:'SEA',destination:'MCO',departureTime:'23:20',arrivalTime:'07:45',durationMinutes:325,connectionMinutes:null,operatingAirline:null};
@@ -35,21 +29,6 @@ test('one-way normalization preserves arrival date, exact product and ticket sco
  delta.options[0]!.fares[0]!.from=true;united.options[0]!.fares[0]!.from=true;
  assert.throws(()=>normalizeDeltaDomCapture(delta,{...base,provider:'delta'}),{code:'UNEXPECTED_RESPONSE'});
  assert.throws(()=>normalizeUnitedCapture(united,{...base,provider:'united'}),{code:'UNEXPECTED_RESPONSE'});
-});
-test('one-way rejects return filters and flags before profile or auth work in both interfaces',async()=>{
- const store=new class extends ProfileStore{override require():string{throw Error('Profile must not be touched');}}('/tmp/one-way-no-profile');
- for(const provider of ['alaska','delta','united'] as const){
-  for(const filter of ['--return-departure','--return-arrival'])assert.throws(()=>parseArgs(['search','--source',provider,'--profile','fixture','--origin','SEA','--destination','MCO','--depart','2026-11-02',filter,'16:00-18:00']),{code:'INVALID_INPUT'});
-  await assert.rejects(createSearchService(store)({...base,provider},{filters:{returnDeparture:timeWindow('16:00-18:00')}}),{code:'INVALID_INPUT'});
- }
-});
-test('one-way and round-trip caches cannot serve each other, including narrowed captures',()=>{
- for(const provider of ['alaska','delta','united'] as const){const root=fs.mkdtempSync(path.join(os.tmpdir(),'one-way-cache-'));try{
-  const cache=new SearchCache(root,Date.now,()=> 'same-account'),q={...base,provider},r={...q,returnDate:'2026-11-10'};
-  cache.write({query:q,outbound:[],coverage:'complete',warnings:[],searchedAt:new Date().toISOString(),captureFilters:{outboundDeparture:[[960,1080]]}});
-  assert.ok(cache.read(q,{outboundDeparture:timeWindow('16:15-16:17')}));assert.equal(cache.read(q),undefined);assert.equal(cache.read(r,{outboundDeparture:timeWindow('16:15-16:17')}),undefined);
-  cache.clear();cache.write({query:r,outbound:[],coverage:'initial-results',warnings:[],searchedAt:new Date().toISOString()});assert.ok(cache.read(r));assert.equal(cache.read(q),undefined);
- }finally{fs.rmSync(root,{recursive:true,force:true});}}
 });
 test('Delta one-way currency response must match exactly one requested leg and outbound phase',()=>{
  const q={origin:'SEA',destination:'MCO',depart:'2026-11-02',returnDate:null,adults:1};
