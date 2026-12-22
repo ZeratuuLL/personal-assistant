@@ -170,10 +170,10 @@ class ValidationTest(unittest.TestCase):
                 request = self.check(example)
                 self.assertEqual(loaded.command(name, request.arguments), self.sample.command(name, request.arguments))
 
-    def test_every_operation_has_valid_examples_and_all_49_rules_remain(self):
+    def test_every_operation_has_valid_examples_and_all_61_rules_remain(self):
         definitions = definition.load_all()
         rules = [rule for tool in definitions.values() for op in tool.operations.values() for rule in op.rules]
-        self.assertEqual(len(rules), 49)
+        self.assertEqual(len(rules), 61)
         self.assertEqual({rule["kind"] for op in self.sample.operations.values() for rule in op.rules},
                          set(definition.RULE_KINDS))
         for tool in [self.sample, *definitions.values()]:

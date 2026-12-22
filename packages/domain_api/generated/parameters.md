@@ -382,6 +382,72 @@ Rules:
 - `search`: Give at least one of `keywords` or `filters`.
 - `send_message`: `reply_broadcast` needs `thread_ts`.
 
+## todo
+
+The person's saved tasks and notes: add, find, edit, complete, reopen and delete them. Lookup matches exact people, locations and tags or a text search. It sends no reminders and acts on nothing outside the saved list.
+
+| Parameter | Type or values | Description |
+| --- | --- | --- |
+| `kind` | `task` \| `note` | task: something to do; add uses it when omitted. note: information the person explicitly asked to save. Lookups cover both when omitted. |
+| `status` | `open` \| `completed` \| `deleted` \| `all`, default `"open"` | Which records to include. |
+| `search` | string | Text to find, as one phrase within the text, the notes, one person or one location. |
+| `people` | list of string | People labels, such as Alex Chen. A lookup matches records with any of them, comparing whole labels without case. |
+| `locations` | list of string | Location labels, such as grocery store. A lookup matches records with any of them, comparing whole labels without case. |
+| `tags` | list of string | Tags. A lookup matches records that have all of them. |
+| `due_before` | string (date) | Only tasks due on or before this date. |
+| `due_after` | string (date) | Only tasks due on or after this date. |
+| `due_state` | `overdue` \| `undated` | Only open tasks past their due time, or only tasks without a due value. |
+| `timezone` | string | IANA time zone, such as America/Los_Angeles. Saved with a task's due value; in a lookup, used for tasks saved without one. |
+| `sort` | `due` \| `created`, default `"due"` | Order: by due value with undated records last, or by creation time. |
+| `limit` | integer | Most entries to return; list uses 50 and values 100 when omitted. |
+| `reference` | string | The record: its number, such as #41, or its UUID. |
+| `dimension` | `people` \| `locations` | Which saved labels to return. |
+| `text` | string | Short title of the record, on one line. |
+| `notes` | string | Further details, without line breaks. An update replaces the saved details. |
+| `due` | string | When a task is due: YYYY-MM-DD, or an RFC 3339 timestamp with seconds and offset that agrees with timezone. |
+| `due_text` | string | The person's own wording of when, such as next week, kept when it names no exact date. |
+| `origin` | `direct` \| `implicit`, default `"direct"` | direct: the person asked to save it. implicit: you captured a need they stated. |
+| `quote` | string | The person's words that led to the record. |
+| `by` | string | Name of the assistant saving the record. |
+| `request_id` | string | A new random UUID you make up for each add. Repeat it only to retry the same add with identical fields after an uncertain outcome; that never saves a second record. |
+| `allow_duplicate` | boolean, default `false` | Save a separate record even when the same one is already open. |
+| `clear` | list of `notes` \| `due` \| `due_text` \| `timezone` | Saved fields to empty. |
+| `add_tags` | list of string | Tags to add. |
+| `remove_tags` | list of string | Tags to remove. |
+| `add_people` | list of string | People labels to add. |
+| `remove_people` | list of string | People labels to remove. |
+| `add_locations` | list of string | Location labels to add. |
+| `remove_locations` | list of string | Location labels to remove. |
+| `expected_revision` | integer | Change the record only if it still has this revision; for one record. |
+| `references` | list of string | The records, by number such as #41 or by UUID. Either all change or none does. |
+
+| Operation (`operation`) | Effect | Required | Also accepted |
+| --- | --- | --- | --- |
+| `list` | read | — | `kind`, `status`, `search`, `people`, `locations`, `tags`, `due_before`, `due_after`, `due_state`, `timezone`, `sort`, `limit` |
+| `show` | read | `reference` | — |
+| `values` | read | `dimension` | `kind`, `status`, `limit` |
+| `status` | read | — | — |
+| `add` | write | `text`, `request_id` | `kind`, `notes`, `people`, `locations`, `tags`, `due`, `due_text`, `timezone`, `origin`, `quote`, `by`, `allow_duplicate` |
+| `update` | write | `reference` | `text`, `notes`, `due`, `due_text`, `timezone`, `clear`, `add_tags`, `remove_tags`, `add_people`, `remove_people`, `add_locations`, `remove_locations`, `expected_revision` |
+| `complete` | write | `references` | `expected_revision` |
+| `reopen` | write | `references` | `expected_revision` |
+| `delete` | write | `references` | `expected_revision` |
+
+Rules:
+
+- `list`: `due_before` is not allowed when `kind` is "note".
+- `list`: `due_after` is not allowed when `kind` is "note".
+- `list`: `due_state` is not allowed when `kind` is "note".
+- `add`: `due` is not allowed when `kind` is "note".
+- `add`: `due_text` is not allowed when `kind` is "note".
+- `add`: `timezone` is not allowed when `kind` is "note".
+- `add`: `origin` may only be "direct" when `kind` is "note".
+- `update`: Give at least one of `text`, `notes`, `due`, `due_text`, `timezone`, `clear`, `add_tags`, `remove_tags`, `add_people`, `remove_people`, `add_locations` or `remove_locations`.
+- `update`: `notes` is not allowed when `clear` includes "notes".
+- `update`: `due` is not allowed when `clear` includes "due".
+- `update`: `due_text` is not allowed when `clear` includes "due_text".
+- `update`: `timezone` is not allowed when `clear` includes "timezone".
+
 ## weather
 
 Find a location, then read one local day of hourly weather, air quality and official alerts for it, from 1940 through 15 days ahead.
