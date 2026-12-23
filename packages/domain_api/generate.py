@@ -40,7 +40,7 @@ REFERENCE_FILE = PACKAGE_DIR / "generated" / "parameters.md"
 SKILLS_DIR = PACKAGE_DIR.parents[1] / "skills"
 # The skills whose maintained text ``skill_text`` may return, by directory under ``skills/``.
 SKILLS = ("calendar-events", "flight-search", "gmail-reading", "hotel-search", "meeting-scheduling",
-          "notion", "place-info", "route-planning", "slack", "weather")
+          "notion", "place-info", "route-planning", "slack", "todo", "weather")
 # Canonical bindings named by each authored skill; unassociated bindings are direct.
 SKILL_TOOLS = {
     "calendar-events": ("calendar", "calendar_write"),
@@ -52,6 +52,7 @@ SKILL_TOOLS = {
     "place-info": ("map",),
     "route-planning": ("map",),
     "slack": ("slack", "slack_write"),
+    "todo": ("todo", "todo_write"),
     "weather": ("weather",),
 }
 WRITE_SUFFIX = "_write"

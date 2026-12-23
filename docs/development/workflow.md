@@ -73,6 +73,7 @@ briefs.
 | Notion | [Notion connection](../notion.md) |
 | Slack | [Slack connection](../slack.md) |
 | Routes and place information | [Route utility](../route-planning.md), [place utility](../place-info.md), [place component](../../packages/place_info/README.md) |
+| Tasks and saved notes | [Todo component](../../packages/todo/README.md) |
 | Weather | [Weather component](../../packages/weather/README.md) |
 | Local assistant runtime and frontend | [Agent setup](../../packages/agent/README.md), [browser app](../../packages/app/README.md) |
 

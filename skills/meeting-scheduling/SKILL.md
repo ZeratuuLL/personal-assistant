@@ -10,6 +10,11 @@ Compose the registered `gmail` and `calendar` read tools with
 skills for message interpretation, invitations, recurrence and conditional edits.
 Do not construct command lines or use raw provider operations.
 
+A request to actually arrange a meeting belongs here. A request to add or remember
+the task of scheduling one belongs to the `todo` skill; recording that task does not
+authorize invitations, email or calendar changes. Resolve genuinely ambiguous
+intent from context before writing to either.
+
 Resolve the intended saved Google profile or account email and calendar from the
 user or established context. Each request verifies its selected account and owns
 eligible authentication recovery. Do not call separate login/setup tools,
