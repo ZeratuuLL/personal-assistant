@@ -10,6 +10,7 @@ Launch (the driver prepends the resolved ``codex``; the prompt arrives on stdin)
          -c mcp_servers.pa.env_vars=["PA_EVENT_SINK","PA_EVENT_TOKEN"]
          -c mcp_servers.pa.enabled_tools=[...] -c mcp_servers.pa.tool_timeout_sec=LIMIT
          -c mcp_servers.pa.startup_timeout_sec=60
+         -c mcp_servers.pa.tool_input_schema_max_bytes=20000
          -c mcp_servers.pa.default_tools_approval_mode="approve"
          -c approval_policy="never" -c web_search="disabled" -s read-only
          -c features.code_mode.direct_only_tool_namespaces=["mcp__pa","mcp__pa__","pa"]
@@ -28,7 +29,9 @@ host off, ``direct_only_tool_namespaces`` is what offers the project tools to th
 model (three spellings are passed; which one Codex matches was not isolated).
 ``TEXT`` is ``assistant-mode.md`` and the skill catalog. The app MCP server exposes
 every public task definition from startup; enabled_tools contains every callable
-binding. Skills provide usage guidance, not execution permission. Observed with the older
+binding. Skills provide usage guidance, not execution permission. Codex strips every field
+description from a tool schema over ``tool_input_schema_max_bytes`` (5,000 by default, seen
+with codex-cli 0.175.0), so that limit is raised above all of ours. Observed with the older
 codex-cli 0.153.4 on one model: a forecast called the skill loader and weather directly, and
 a request to run a command was declined with nothing run or written. A turn Codex
 denies or fails is reported as it ended.
@@ -52,6 +55,7 @@ from .base import CatalogFailed, CatalogModel, Final, Launch, Native, Text, Turn
 DISABLED_FEATURES = ("shell_tool", "unified_exec", "apps", "plugins", "code_mode_host", "multi_agent",
                      "image_generation", "goals", "view_image", "sleep_tool")
 SERVER_START_SECONDS = 60
+SCHEMA_MAX_BYTES = 20_000  # the largest tool schema that keeps its field descriptions
 # Candidate spellings of the project server's tool namespace; which one Codex matches is not documented.
 DIRECT_NAMESPACES = (f"mcp__{assistant_mode.SERVER_NAME}", f"mcp__{assistant_mode.SERVER_NAME}__", assistant_mode.SERVER_NAME)
 
@@ -104,6 +108,7 @@ class CodexLocal:
             f"{server}.enabled_tools": assistant_mode.bindings(),
             f"{server}.tool_timeout_sec": assistant_mode.CALL_LIMIT_SECONDS,
             f"{server}.startup_timeout_sec": SERVER_START_SECONDS,
+            f"{server}.tool_input_schema_max_bytes": SCHEMA_MAX_BYTES,
             f"{server}.default_tools_approval_mode": "approve",
             "approval_policy": "never",
             "web_search": "disabled",

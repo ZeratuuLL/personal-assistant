@@ -1,4 +1,4 @@
-"""The ``notion`` definition: the A18 and A19 requests, the read/write split, open property
+"""The ``notion`` definition: the A18 and A19 requests, declared effects, open property
 keys as data, and the error table's uncertain and catch-all entries."""
 import unittest
 

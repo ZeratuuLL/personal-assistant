@@ -109,25 +109,25 @@ class TodoToolTest(StoreCase):
         self.assertTrue(Path.home().is_relative_to(REPO / ".dev"))
         self.registry = Registry(definitions={"todo": TODO})
 
-    def call(self, tool, **arguments):
-        return self.registry.begin(tool, arguments).wait()
+    def call(self, **arguments):
+        return self.registry.begin("todo", arguments).wait()
 
-    def data(self, tool, **arguments):
-        result = self.call(tool, **arguments)
+    def data(self, **arguments):
+        result = self.call(**arguments)
         self.assertEqual("ok", result["status"], result)
         return result["data"]
 
     def test_records_live_through_the_real_launcher(self):
         text = "--due \"Alex's\" list"
         add = {"operation": "add", "text": text, "people": ["Alex Chen"], "request_id": FIRST}
-        self.assertTrue(self.data("todo_write", **add)["created"])
-        self.assertTrue(self.data("todo_write", operation="complete", references=["#1"], expected_revision=1)["changed"])
-        replay = self.data("todo_write", **add)
+        self.assertTrue(self.data(**add)["created"])
+        self.assertTrue(self.data(operation="complete", references=["#1"], expected_revision=1)["changed"])
+        replay = self.data(**add)
         self.assertEqual((True, False, "completed"), (replay["replayed"], replay["created"], replay["item"]["status"]))
-        found = self.data("todo", operation="list", people=["alex  chen"], status="all")
+        found = self.data(operation="list", people=["alex  chen"], status="all")
         self.assertEqual([(1, text)], [(item["ordinal"], item["text"]) for item in found["items"]])
         self.assertEqual((1, False), (found["total_matching"], found["truncated"]))
-        self.assertEqual(1, self.data("todo", operation="status")["counts"]["task"]["completed"])
+        self.assertEqual(1, self.data(operation="status")["counts"]["task"]["completed"])
         self.assertTrue(self.store.path.is_file())
 
     def test_a_write_that_cannot_be_checked_stays_uncertain(self):
@@ -136,27 +136,26 @@ class TodoToolTest(StoreCase):
         (root / "bin" / "todo").write_text(UNCHECKABLE_WRITE)
         (root / "bin" / "todo").chmod(0o700)
         add = {"operation": "add", "text": "Pay rent", "request_id": FIRST}
-        failed = Registry(definitions={"todo": TODO}, root=root).begin("todo_write", add).wait()
+        failed = Registry(definitions={"todo": TODO}, root=root).begin("todo", add).wait()
         self.store.root.chmod(0o700)
         self.assertEqual(("WRITE_OUTCOME_UNKNOWN", True), (failed["error"], failed.get("uncertain")))
-        self.assertTrue(self.data("todo_write", **add)["replayed"])
+        self.assertTrue(self.data(**add)["replayed"])
 
     def test_failures_keep_their_meaning_and_certainty(self):
-        self.data("todo_write", operation="add", text="Pay rent", due="2020-01-01", request_id=FIRST)
-        for expected, tool, arguments in (
-            (("REQUEST_ID_CONFLICT", None), "todo_write", dict(operation="add", text="Other", request_id=FIRST)),
-            (("NOT_FOUND", None), "todo_write", dict(operation="delete", references=["#1", "#9"])),
-            (("INVALID_INPUT", "TIMEZONE_NEEDED"), "todo", dict(operation="list", due_state="overdue")),
-            (("INVALID_INPUT", "TEXT_CHARACTERS"), "todo_write", dict(operation="add", text="a\nb", request_id=SECOND)),
+        self.data(operation="add", text="Pay rent", due="2020-01-01", request_id=FIRST)
+        for expected, arguments in (
+            (("REQUEST_ID_CONFLICT", None), dict(operation="add", text="Other", request_id=FIRST)),
+            (("NOT_FOUND", None), dict(operation="delete", references=["#1", "#9"])),
+            (("INVALID_INPUT", "TIMEZONE_NEEDED"), dict(operation="list", due_state="overdue")),
+            (("INVALID_INPUT", "TEXT_CHARACTERS"), dict(operation="add", text="a\nb", request_id=SECOND)),
         ):
             with self.subTest(expected):
-                failed = self.call(tool, **arguments)
+                failed = self.call(**arguments)
                 self.assertEqual(expected, (failed["error"], failed.get("detail")))
                 self.assertNotIn("uncertain", failed)
         with FileLock(self.store.lock_path, timeout=0, mode=0o600):
-            self.assertEqual("BUSY", self.call("todo", operation="list")["error"])
-        self.assertEqual(results.unsupported_operation(), self.call("todo", operation="delete", references=["#1"]))
-        self.assertEqual("open", self.data("todo", operation="show", reference="#1")["item"]["status"])
+            self.assertEqual("BUSY", self.call(operation="list")["error"])
+        self.assertEqual("open", self.data(operation="show", reference="#1")["item"]["status"])
 
 
 if __name__ == "__main__":

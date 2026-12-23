@@ -5,10 +5,9 @@ description: Search and read Slack messages, threads, and canvases; send message
 
 # Slack
 
-Use `slack` for reads and `slack_write` for authorized messages and canvas
-changes. Select the action with `operation`. Honor the user's intended
-workspace and destination. Do not discover arbitrary provider tools or forward
-a raw provider request.
+Use `slack` for reads and for authorized messages and canvas changes. Select the
+action with `operation`. Honor the user's intended workspace and destination. Do
+not discover arbitrary provider tools or forward a raw provider request.
 
 Use the selected operation's declared fields. For canvas replacement/deletion,
 use an actual section ID from the current canvas and preserve unrelated sections.

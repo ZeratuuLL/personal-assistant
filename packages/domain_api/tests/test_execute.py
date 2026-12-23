@@ -165,7 +165,7 @@ execute.start(['bin/fixture-tool', 'emit', '--stdout', 'ran'], None, None,
         def reject(identity):
             raise RuntimeError("private ownership persistence failed")
         registry = invoke.Registry(definitions=self.definitions, root=self.root)
-        result = registry.begin("probe_write", {"operation": "write"}, on_child=reject).wait()
+        result = registry.begin("probe", {"operation": "write"}, on_child=reject).wait()
         self.assertEqual(result["error"], "unknown_error")
         self.assertNotIn("private", str(result))
         self.assertEqual(self.launches(), [])

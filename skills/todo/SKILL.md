@@ -5,9 +5,9 @@ description: Manage saved tasks and notes, including implied personal needs and 
 
 # Tasks and saved notes
 
-Use `todo` for lookups and `todo_write` for changes. The tool owns the record
-format, validation and storage. Refer to records by their returned number, such
-as `#41`.
+Use `todo` for lookups and changes; select the action with `operation`. The tool
+owns the record format, validation and storage. Refer to records by their returned
+number, such as `#41`.
 
 ## Capture
 
@@ -98,7 +98,9 @@ a saved zone need it.
 ## Dates
 
 Resolve relative dates in the user's established IANA timezone, save that
-`timezone`, and say what was stored. Keep vague wording such as "next week" in
+`timezone`, and say what was stored. `due` is a date such as `2027-03-08`, or an
+RFC 3339 timestamp with seconds and offset. `due_before` and `due_after` are dates
+and include that day. Keep vague wording such as "next week" in
 `due_text`; do not invent a date. Due values do not send reminders.
 
 ## Edit, complete, reopen and delete
