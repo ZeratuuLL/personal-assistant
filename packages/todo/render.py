@@ -11,8 +11,6 @@ def item_line(item):
         suffix.append(value)
     elif item.get("due_text"):
         suffix.append(item["due_text"])
-    if item.get("tags"):
-        suffix.append("[" + ", ".join(item["tags"]) + "]")
     if item.get("people"):
         suffix.append("with " + ", ".join(item["people"]))
     if item.get("locations"):

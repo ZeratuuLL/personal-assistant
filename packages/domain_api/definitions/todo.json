@@ -1,6 +1,6 @@
 {
   "tool": "todo",
-  "description": "The person's saved tasks and notes: add, find, edit, complete, reopen and delete them. Lookup matches exact people, locations and tags or a text search. It sends no reminders and acts on nothing outside the saved list.",
+  "description": "The person's saved tasks and notes: add, find, edit, complete, reopen and delete them. Lookup matches exact people and locations or a text search. It sends no reminders and acts on nothing outside the saved list.",
   "selector": "operation",
   "launcher": ["bin/todo"],
   "payload": true,
@@ -10,7 +10,6 @@
     "text": {"type": "string", "description": "Short title of the record, on one line.", "minLength": 1, "maxLength": 500},
     "kind": {"type": "string", "description": "task: something to do; add uses it when omitted. note: information the person explicitly asked to save. Lookups cover both when omitted.", "enum": ["task", "note"]},
     "notes": {"type": "string", "description": "Further details, without line breaks. An update replaces the saved details.", "maxLength": 4000},
-    "tags": {"type": "array", "description": "Tags. A lookup matches records that have all of them.", "maxItems": 20, "items": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,32}$"}},
     "people": {"type": "array", "description": "People labels, such as Alex Chen. A lookup matches records with any of them, comparing whole labels without case.", "maxItems": 20, "items": {"type": "string", "minLength": 1, "maxLength": 100}},
     "locations": {"type": "array", "description": "Location labels, such as grocery store. A lookup matches records with any of them, comparing whole labels without case.", "maxItems": 20, "items": {"type": "string", "minLength": 1, "maxLength": 100}},
     "due": {"type": "string", "description": "When a task is due: YYYY-MM-DD, or an RFC 3339 timestamp with seconds and offset that agrees with timezone.", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?(Z|[+-][0-9]{2}:[0-9]{2}))?$"},
@@ -32,8 +31,6 @@
     "reference": {"type": "string", "description": "The record: its number, such as #41, or its UUID.", "pattern": "^(#?[1-9][0-9]*|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})$"},
     "references": {"type": "array", "description": "The records, by number such as #41 or by UUID. Either all change or none does.", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "pattern": "^(#?[1-9][0-9]*|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})$"}},
     "clear": {"type": "array", "description": "Saved fields to empty.", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "enum": ["notes", "due", "due_text", "timezone"]}},
-    "add_tags": {"type": "array", "description": "Tags to add.", "minItems": 1, "maxItems": 20, "items": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,32}$"}},
-    "remove_tags": {"type": "array", "description": "Tags to remove.", "minItems": 1, "maxItems": 20, "items": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,32}$"}},
     "add_people": {"type": "array", "description": "People labels to add.", "minItems": 1, "maxItems": 20, "items": {"type": "string", "minLength": 1, "maxLength": 100}},
     "remove_people": {"type": "array", "description": "People labels to remove.", "minItems": 1, "maxItems": 20, "items": {"type": "string", "minLength": 1, "maxLength": 100}},
     "add_locations": {"type": "array", "description": "Location labels to add.", "minItems": 1, "maxItems": 20, "items": {"type": "string", "minLength": 1, "maxLength": 100}},
@@ -44,7 +41,7 @@
     "list": {
       "description": "Find records; filters combine, and total_matching and truncated say whether more match.",
       "effect": "read",
-      "fields": ["kind", "status", "search", "people", "locations", "tags", "due_before", "due_after", "due_state", "timezone", "sort", "limit"],
+      "fields": ["kind", "status", "search", "people", "locations", "due_before", "due_after", "due_state", "timezone", "sort", "limit"],
       "rules": [
         {"forbidden_if": "due_before", "when": {"field": "kind", "equals": "note"}},
         {"forbidden_if": "due_after", "when": {"field": "kind", "equals": "note"}},
@@ -79,7 +76,7 @@
     "add": {
       "description": "Save a task or note, or return the same one already open.",
       "effect": "write",
-      "fields": ["text", "kind", "notes", "people", "locations", "tags", "due", "due_text", "timezone", "origin", "quote", "by", "request_id", "allow_duplicate"],
+      "fields": ["text", "kind", "notes", "people", "locations", "due", "due_text", "timezone", "origin", "quote", "by", "request_id", "allow_duplicate"],
       "required": ["text", "request_id"],
       "rules": [
         {"forbidden_if": "due", "when": {"field": "kind", "equals": "note"}},
@@ -95,10 +92,10 @@
     "update": {
       "description": "Edit one open or completed record; fields left out stay as they are.",
       "effect": "write",
-      "fields": ["reference", "text", "notes", "due", "due_text", "timezone", "clear", "add_tags", "remove_tags", "add_people", "remove_people", "add_locations", "remove_locations", "expected_revision"],
+      "fields": ["reference", "text", "notes", "due", "due_text", "timezone", "clear", "add_people", "remove_people", "add_locations", "remove_locations", "expected_revision"],
       "required": ["reference"],
       "rules": [
-        {"at_least_one_of": ["text", "notes", "due", "due_text", "timezone", "clear", "add_tags", "remove_tags", "add_people", "remove_people", "add_locations", "remove_locations"]},
+        {"at_least_one_of": ["text", "notes", "due", "due_text", "timezone", "clear", "add_people", "remove_people", "add_locations", "remove_locations"]},
         {"forbidden_if": "notes", "when": {"field": "clear", "contains": "notes"}},
         {"forbidden_if": "due", "when": {"field": "clear", "contains": "due"}},
         {"forbidden_if": "due_text", "when": {"field": "clear", "contains": "due_text"}},
@@ -136,7 +133,7 @@
       "line": "The request's values could not be used. Nothing was changed.",
       "details": {
         "TEXT_CHARACTERS": "Text cannot contain line breaks or other control characters. Nothing was changed.",
-        "TOO_MANY_VALUES": "A record holds at most 20 tags, 20 people and 20 locations. Nothing was changed.",
+        "TOO_MANY_VALUES": "A record holds at most 20 people and 20 locations. Nothing was changed.",
         "TIMEZONE_UNKNOWN": "The timezone is not a known IANA name such as America/Los_Angeles. Nothing was changed.",
         "TIMEZONE_NEEDED": "A matching task is due on a date without a time zone, so whether it is overdue depends on the zone. Give timezone.",
         "DUE_INVALID": "The due value is not an existing date or time. Nothing was changed.",

@@ -384,7 +384,7 @@ Rules:
 
 ## todo
 
-The person's saved tasks and notes: add, find, edit, complete, reopen and delete them. Lookup matches exact people, locations and tags or a text search. It sends no reminders and acts on nothing outside the saved list.
+The person's saved tasks and notes: add, find, edit, complete, reopen and delete them. Lookup matches exact people and locations or a text search. It sends no reminders and acts on nothing outside the saved list.
 
 | Parameter | Type or values | Description |
 | --- | --- | --- |
@@ -393,7 +393,6 @@ The person's saved tasks and notes: add, find, edit, complete, reopen and delete
 | `search` | string | Text to find, as one phrase within the text, the notes, one person or one location. |
 | `people` | list of string | People labels, such as Alex Chen. A lookup matches records with any of them, comparing whole labels without case. |
 | `locations` | list of string | Location labels, such as grocery store. A lookup matches records with any of them, comparing whole labels without case. |
-| `tags` | list of string | Tags. A lookup matches records that have all of them. |
 | `due_before` | string (date) | Only tasks due on or before this date. |
 | `due_after` | string (date) | Only tasks due on or after this date. |
 | `due_state` | `overdue` \| `undated` | Only open tasks past their due time, or only tasks without a due value. |
@@ -412,8 +411,6 @@ The person's saved tasks and notes: add, find, edit, complete, reopen and delete
 | `request_id` | string | A new random UUID you make up for each add. Repeat it only to retry the same add with identical fields after an uncertain outcome; that never saves a second record. |
 | `allow_duplicate` | boolean, default `false` | Save a separate record even when the same one is already open. |
 | `clear` | list of `notes` \| `due` \| `due_text` \| `timezone` | Saved fields to empty. |
-| `add_tags` | list of string | Tags to add. |
-| `remove_tags` | list of string | Tags to remove. |
 | `add_people` | list of string | People labels to add. |
 | `remove_people` | list of string | People labels to remove. |
 | `add_locations` | list of string | Location labels to add. |
@@ -423,12 +420,12 @@ The person's saved tasks and notes: add, find, edit, complete, reopen and delete
 
 | Operation (`operation`) | Effect | Required | Also accepted |
 | --- | --- | --- | --- |
-| `list` | read | — | `kind`, `status`, `search`, `people`, `locations`, `tags`, `due_before`, `due_after`, `due_state`, `timezone`, `sort`, `limit` |
+| `list` | read | — | `kind`, `status`, `search`, `people`, `locations`, `due_before`, `due_after`, `due_state`, `timezone`, `sort`, `limit` |
 | `show` | read | `reference` | — |
 | `values` | read | `dimension` | `kind`, `status`, `limit` |
 | `status` | read | — | — |
-| `add` | write | `text`, `request_id` | `kind`, `notes`, `people`, `locations`, `tags`, `due`, `due_text`, `timezone`, `origin`, `quote`, `by`, `allow_duplicate` |
-| `update` | write | `reference` | `text`, `notes`, `due`, `due_text`, `timezone`, `clear`, `add_tags`, `remove_tags`, `add_people`, `remove_people`, `add_locations`, `remove_locations`, `expected_revision` |
+| `add` | write | `text`, `request_id` | `kind`, `notes`, `people`, `locations`, `due`, `due_text`, `timezone`, `origin`, `quote`, `by`, `allow_duplicate` |
+| `update` | write | `reference` | `text`, `notes`, `due`, `due_text`, `timezone`, `clear`, `add_people`, `remove_people`, `add_locations`, `remove_locations`, `expected_revision` |
 | `complete` | write | `references` | `expected_revision` |
 | `reopen` | write | `references` | `expected_revision` |
 | `delete` | write | `references` | `expected_revision` |
@@ -442,7 +439,7 @@ Rules:
 - `add`: `due_text` is not allowed when `kind` is "note".
 - `add`: `timezone` is not allowed when `kind` is "note".
 - `add`: `origin` may only be "direct" when `kind` is "note".
-- `update`: Give at least one of `text`, `notes`, `due`, `due_text`, `timezone`, `clear`, `add_tags`, `remove_tags`, `add_people`, `remove_people`, `add_locations` or `remove_locations`.
+- `update`: Give at least one of `text`, `notes`, `due`, `due_text`, `timezone`, `clear`, `add_people`, `remove_people`, `add_locations` or `remove_locations`.
 - `update`: `notes` is not allowed when `clear` includes "notes".
 - `update`: `due` is not allowed when `clear` includes "due".
 - `update`: `due_text` is not allowed when `clear` includes "due_text".

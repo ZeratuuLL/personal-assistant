@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 from .models import (TodoError, association_key, association_values, canonical_add, due,
                      due_point, due_text, fingerprint, normalize_title, notes, parse_ref,
-                     request_uuid, tags, title, utc_iso, utc_now, zone)
+                     request_uuid, title, utc_iso, utc_now, zone)
 
 
 def public_item(item):
@@ -28,12 +28,12 @@ def envelope(document, **values):
             "generation": document["generation"], **values}
 
 
-def add_operation(store, *, text, note="", tag_values=(), people_values=(), location_values=(),
+def add_operation(store, *, text, note="", people_values=(), location_values=(),
                   record_kind="task", due_value=None, timezone_name=None,
                   due_phrase=None, origin_kind="direct", origin_quote=None, origin_by=None,
                   request_id=None, allow_duplicate=False, now=None, id_factory=None):
-    canonical = canonical_add(text=text, note=note, tag_values=tag_values,
-                              people_values=people_values, location_values=location_values,
+    canonical = canonical_add(text=text, note=note, people_values=people_values,
+                              location_values=location_values,
                               record_kind=record_kind, due_value=due_value,
                               timezone_name=timezone_name, due_phrase=due_phrase,
                               origin_kind=origin_kind, origin_quote=origin_quote,
@@ -63,9 +63,7 @@ def add_operation(store, *, text, note="", tag_values=(), people_values=(), loca
                         or {association_key(value) for value in item["locations"]}
                         != {association_key(value) for value in canonical["locations"]}):
                     return False
-                return item["kind"] == "task" or (
-                    item["notes"] == canonical["notes"] and item["tags"] == canonical["tags"]
-                )
+                return item["kind"] == "task" or item["notes"] == canonical["notes"]
             duplicate = next((item for item in document["items"] if is_duplicate(item)), None)
         if duplicate is not None:
             changed = False
@@ -80,7 +78,7 @@ def add_operation(store, *, text, note="", tag_values=(), people_values=(), loca
         stamp = utc_iso(now)
         item = {"id": str(uuid.UUID(id_factory())), "ordinal": document["next_ordinal"], "revision": 1,
                 "kind": canonical["kind"],
-                "text": canonical["text"], "notes": canonical["notes"], "tags": canonical["tags"],
+                "text": canonical["text"], "notes": canonical["notes"],
                 "people": canonical["people"], "locations": canonical["locations"],
                 "status": "open", "due": canonical["due"], "due_timezone": canonical["due_timezone"],
                 "due_text": canonical["due_text"], "created_at": stamp, "updated_at": stamp,
@@ -105,7 +103,7 @@ def update_operation(store, reference, patch, *, expected_revision=None, now=Non
         raise TodoError("INVALID_INPUT", "Expected revision must be a positive integer.")
     if not patch:
         raise TodoError("INVALID_INPUT", "Update needs at least one changed field.")
-    allowed = {"text", "notes", "due", "due_timezone", "due_text", "add_tags", "remove_tags",
+    allowed = {"text", "notes", "due", "due_timezone", "due_text",
                "add_people", "remove_people", "add_locations", "remove_locations"}
     if set(patch) - allowed:
         raise TodoError("INVALID_INPUT", "Update contains an unsupported field.")
@@ -122,10 +120,6 @@ def update_operation(store, reference, patch, *, expected_revision=None, now=Non
         if "due_timezone" in patch: item["due_timezone"] = zone(patch["due_timezone"])
         if "due" in patch: item["due"] = due(patch["due"], item.get("due_timezone"))
         if "due_text" in patch: item["due_text"] = due_text(patch["due_text"])
-        current_tags = set(item["tags"])
-        current_tags.update(tags(patch.get("add_tags", [])))
-        current_tags.difference_update(tags(patch.get("remove_tags", [])))
-        item["tags"] = tags(sorted(current_tags))
         for field, add_field, remove_field, label in (
                 ("people", "add_people", "remove_people", "People"),
                 ("locations", "add_locations", "remove_locations", "Locations")):
@@ -206,7 +200,7 @@ def transition_operation(store, references, action, *, expected_revision=None, n
     return store.mutate(operation)
 
 
-def list_items(document, *, status="open", item_kind="all", search=None, tag_values=(),
+def list_items(document, *, status="open", item_kind="all", search=None,
                people_values=(), location_values=(), due_before=None,
                due_after=None, overdue=False, undated=False, sort="due", limit=50,
                timezone_name=None, now=None):
@@ -220,7 +214,6 @@ def list_items(document, *, status="open", item_kind="all", search=None, tag_val
     if item_kind == "note" and has_due_filter:
         raise TodoError("INVALID_INPUT", "Due filters apply only to tasks.")
     timezone_name = zone(timezone_name)
-    selected_tags = set(tags(tag_values))
     selected_people = {association_key(value) for value in association_values(people_values, "People")}
     selected_locations = {association_key(value) for value in association_values(location_values, "Locations")}
     try:
@@ -240,7 +233,6 @@ def list_items(document, *, status="open", item_kind="all", search=None, tag_val
         searchable = [item["text"], item["notes"], *item["people"], *item["locations"]]
         if needle and not any(needle in " ".join(unicodedata.normalize("NFC", value).casefold().split())
                               for value in searchable): continue
-        if not selected_tags.issubset(item["tags"]): continue
         item_people = {association_key(value) for value in item["people"]}
         item_locations = {association_key(value) for value in item["locations"]}
         if selected_people and not selected_people.intersection(item_people): continue

@@ -62,23 +62,6 @@ def quote(value):
     return plain_text(value, "Origin quote", 500, empty=True)
 
 
-def tag(value):
-    if not isinstance(value, str) or not re.fullmatch(r"[a-z0-9_-]{1,32}", value.lower()):
-        invalid("Tags use 1–32 lowercase letters, digits, underscores, or hyphens.")
-    return value.lower()
-
-
-def tags(values):
-    if values is None:
-        return []
-    if not isinstance(values, (list, tuple)) or len(values) > 20:
-        invalid("A task can have at most 20 tags.", "TOO_MANY_VALUES")
-    result = sorted({tag(value) for value in values})
-    if len(result) > 20:
-        invalid("A task can have at most 20 tags.", "TOO_MANY_VALUES")
-    return result
-
-
 def association_key(value):
     return unicodedata.normalize("NFC", value).casefold()
 
@@ -170,7 +153,7 @@ def fingerprint(value):
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
-def canonical_add(*, text, note="", tag_values=(), people_values=(), location_values=(),
+def canonical_add(*, text, note="", people_values=(), location_values=(),
                   record_kind="task", due_value=None, timezone_name=None,
                   due_phrase=None, origin_kind="direct", origin_quote=None,
                   origin_by=None, allow_duplicate=False):
@@ -181,7 +164,6 @@ def canonical_add(*, text, note="", tag_values=(), people_values=(), location_va
         "kind": record_kind,
         "text": title(text),
         "notes": notes(note),
-        "tags": tags(tag_values),
         "people": association_values(people_values, "People"),
         "locations": association_values(location_values, "Locations"),
         "due": due(due_value, timezone_name),

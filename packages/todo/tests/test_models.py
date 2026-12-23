@@ -1,15 +1,12 @@
 import unittest
 
 from packages.todo.models import (TodoError, association_values, canonical_add, due,
-                                  normalize_title, parse_ref, tags)
+                                  normalize_title, parse_ref)
 
 
 class ModelTests(unittest.TestCase):
     def test_title_normalization(self):
         self.assertEqual(normalize_title("  BUY   Soy Sauce!! "), "buy soy sauce")
-
-    def test_tags_are_normalized_and_unique(self):
-        self.assertEqual(tags(["Groceries", "groceries", "home_2"]), ["groceries", "home_2"])
 
     def test_due_accepts_date_and_matching_offset(self):
         self.assertEqual(due("2026-11-01", "America/Los_Angeles"), "2026-11-01")

@@ -61,7 +61,7 @@ class TodoDefinitionTest(unittest.TestCase):
             ({"operation": "add", "text": "Lamp"}, "request_id"),
             ({**add, "request_id": "1"}, "request_id"),
             ({**add, "text": "x" * 501}, "text"),
-            ({**add, "tags": ["bad tag"]}, "tags"),
+            ({**add, "locations": [""]}, "locations"),
             ({**add, "people": ["p"] * 21}, "people"),
             ({**add, "kind": "note", "due": "2026-12-24"}, "due"),
             ({**add, "kind": "note", "due_text": "later"}, "due_text"),

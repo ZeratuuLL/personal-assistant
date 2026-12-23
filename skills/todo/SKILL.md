@@ -55,7 +55,7 @@ genuinely new add, use a new ID. If a new add unexpectedly returns
 ### Duplicates
 
 When the same record is already open, the tool returns it unchanged with
-`duplicate_of`. Report that, and do not claim that different tags, notes or timing
+`duplicate_of`. Report that, and do not claim that different notes or timing
 were saved; update the record only when authorized. Use `allow_duplicate` only when
 the user wants a separate record.
 
@@ -63,7 +63,7 @@ the user wants a separate record.
 
 These are the only structured associations. They say where or with whom a record is
 useful, not who someone is, where they live, who attends, or where the user is now.
-Do not invent activity or topic contexts, or hide them in tags.
+Do not invent activity or topic contexts.
 
 A person is a stable descriptive label such as `Alex Chen` or `Alex — neighbor`.
 Case and extra spaces are ignored, but `Alex`, `Alex Chen` and `Alexander Chen` are
@@ -79,10 +79,10 @@ Check the labels already in use when it prevents a spelling mismatch:
 
 ## Look up
 
-Several people match any of them, and so do several locations. Several tags must
-all match. Different filters combine, so every one must match. People and locations
-compare whole labels; `search` finds one phrase within the text, the notes or a
-single label. There is no fuzzy, alias, meaning-based, image or nearby-place search.
+Several people match any of them, and so do several locations. Different filters
+combine, so every one must match. People and locations compare whole labels;
+`search` finds one phrase within the text, the notes or a single label. There is no
+fuzzy, alias, meaning-based, image or nearby-place search.
 
 "I'm at a grocery store, what should I buy?" is a lookup with
 `locations: ["grocery store"]`. Never save the user's present location. For "I'm at

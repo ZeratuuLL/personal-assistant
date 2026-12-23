@@ -83,7 +83,7 @@ times, send invitations, and arrange video calls when requested.
 
 ## Tasks and saved notes
 
-Save tasks and notes, find them by person, place, tag, text or due date, and
+Save tasks and notes, find them by person, place, text or due date, and
 complete, reopen or delete them. No reminders.
 
 - Stored on this device

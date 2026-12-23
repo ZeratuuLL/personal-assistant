@@ -54,7 +54,7 @@ class OperationTests(StoreCase):
         self.assertEqual(caught.exception.code, "REQUEST_ID_CONFLICT")
 
     def test_update_revision_and_noop(self):
-        self.add("Buy soy sauce", tag_values=["groceries"])
+        self.add("Buy soy sauce")
         changed = update_operation(self.store, "#1", {"notes": "Low sodium"}, now=NOW)
         self.assertTrue(changed["changed"])
         self.assertEqual(changed["item"]["revision"], 2)
@@ -95,13 +95,13 @@ class OperationTests(StoreCase):
         self.assertEqual(caught.exception.code, "INVALID_TRANSITION")
         self.assertEqual(self.snapshots(), before)
 
-    def test_list_filters_search_tags_due_and_status(self):
-        self.add("Buy soy sauce", tag_values=["groceries"], due_value="2026-09-20",
+    def test_list_filters_search_due_and_status(self):
+        self.add("Buy soy sauce", due_value="2026-09-20",
                  timezone_name="America/Los_Angeles", note="Low sodium")
-        self.add("Call dentist", tag_values=["health"], due_phrase="next week")
+        self.add("Call dentist", due_phrase="next week")
         document = self.store.read()
         self.assertEqual(list_items(document, search="sodium")["total_matching"], 1)
-        self.assertEqual(list_items(document, tag_values=["health"])["items"][0]["ordinal"], 2)
+        self.assertEqual(list_items(document, search="sodium", undated=True)["total_matching"], 0)
         self.assertEqual(list_items(document, due_before="2026-09-20")["total_matching"], 1)
         self.assertEqual(list_items(document, undated=True)["items"][0]["ordinal"], 2)
         transition_operation(self.store, ["#1"], "complete", now=NOW)

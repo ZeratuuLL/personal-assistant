@@ -25,7 +25,7 @@ class CliTests(StoreCase):
         return code, json.loads(printed[printed.index("{"):])
 
     def test_full_management_flow(self):
-        code, added = self.json("add", text="Buy soy sauce", tags=["groceries"])
+        code, added = self.json("add", text="Buy soy sauce")
         self.assertEqual(code, 0)
         self.assertEqual(added["item"]["ordinal"], 1)
         self.assertEqual(self.json("list", search="soy")[1]["total_matching"], 1)
@@ -40,7 +40,7 @@ class CliTests(StoreCase):
         self.assertEqual((code, added["item"]["text"], added["item"]["notes"]), (0, text, "-n"))
 
     def test_invalid_input_is_structured_and_names_its_cause(self):
-        code, result = self.json("add", text="x", tags=["bad tag"])
+        code, result = self.json("add", text=" ")
         self.assertEqual((code, result["code"], result["write_outcome"]), (2, "INVALID_INPUT", "not_applied"))
         code, printed = self.call("add", "--json", text="x", timezone="Mars/Base")
         self.assertEqual(code, 2)

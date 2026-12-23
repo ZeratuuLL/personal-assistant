@@ -15,8 +15,8 @@ from .render import render
 from .store import Store, present
 
 EXIT_CODES = {"INVALID_INPUT": 2, "BUSY": 3, "WRITE_OUTCOME_UNKNOWN": 4}
-_FILTERS = {"kind": "item_kind", "tags": "tag_values", "people": "people_values",
-            "locations": "location_values", "timezone": "timezone_name"}
+_FILTERS = {"kind": "item_kind", "people": "people_values", "locations": "location_values",
+            "timezone": "timezone_name"}
 _ADD = {**_FILTERS, "kind": "record_kind", "notes": "note", "due": "due_value", "due_text": "due_phrase",
         "origin": "origin_kind", "quote": "origin_quote", "by": "origin_by"}
 

@@ -13,7 +13,6 @@ from .models import TodoError, acceptable_text, association_values
 MAX_BYTES = 8 * 1024 * 1024
 MAX_ITEMS = 10_000
 UUID_PATTERN = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
-TAG_PATTERN = re.compile(r"[a-z0-9_-]{1,32}")
 INSTANT_PATTERN = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})")
 
 
@@ -67,10 +66,6 @@ def validate_document(value):
             if not isinstance(item.get("revision"), int) or item["revision"] < 1:
                 raise ValueError()
             if not stored_text(item.get("text"), 500) or not stored_text(item.get("notes"), 4000, empty=True):
-                raise ValueError()
-            item_tags = item.get("tags")
-            if (not isinstance(item_tags, list) or len(item_tags) > 20 or item_tags != sorted(set(item_tags))
-                    or any(not isinstance(value, str) or not TAG_PATTERN.fullmatch(value) for value in item_tags)):
                 raise ValueError()
             for field, label in (("people", "People"), ("locations", "Locations")):
                 values = item.get(field)
