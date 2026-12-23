@@ -91,7 +91,8 @@ operations declares `readOnlyHint`.
 What the assistant must see to choose an operation belongs in the tool description,
 within `DESCRIPTION_LIMIT` in [`generate.py`](generate.py). Hosts can drop field
 descriptions: Codex removes all of them from an input schema over 5,000 bytes unless
-`tool_input_schema_max_bytes` is raised for the server. Rules that matter without
+`tool_input_schema_max_bytes` is raised for the server. The app raises it; a
+standalone Codex connection uses its own configuration. Rules that matter without
 field descriptions also belong in the skill.
 
 ## Hosts, events and private evidence

@@ -172,6 +172,7 @@ def launch_line(model: str, effort: str, thread: str | None = None, *, clock: st
             "-c", "mcp_servers.pa.enabled_tools=" + json.dumps(BINDINGS),
             "-c", f"mcp_servers.pa.tool_timeout_sec={CALL_LIMIT_SECONDS}",
             "-c", "mcp_servers.pa.startup_timeout_sec=60",
+            "-c", "mcp_servers.pa.tool_input_schema_max_bytes=20000",
             "-c", 'mcp_servers.pa.default_tools_approval_mode="approve"',
             "-c", 'approval_policy="never"',
             "-c", 'web_search="disabled"',
