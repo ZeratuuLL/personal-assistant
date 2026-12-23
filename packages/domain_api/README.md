@@ -80,9 +80,19 @@ there is no separate command catalog. The executor awaits the child process
 without a shell. Model data cannot select a program, evaluate code or forward an
 arbitrary provider operation.
 
-Read and write effects are declared by operation. Host bindings preserve those
-boundaries; an approved read binding cannot invoke a write operation. Aliases are
-registered explicitly, without arbitrary namespace-prefix stripping.
+Each definition is one tool that offers all its operations, by its exact name.
+Read and write effects are declared by operation: the tool's description lists the
+operations that make changes separately, for use only when the person authorized
+the change, and an interrupted or unclassified write is reported as uncertain.
+Hosts approve tools by name, so allowing a tool allows its writes too; a host
+cannot allow lookups while asking before changes. Only a tool without write
+operations declares `readOnlyHint`.
+
+What the assistant must see to choose an operation belongs in the tool description,
+within `DESCRIPTION_LIMIT` in [`generate.py`](generate.py). Hosts can drop field
+descriptions: Codex removes all of them from an input schema over 5,000 bytes unless
+`tool_input_schema_max_bytes` is raised for the server. Rules that matter without
+field descriptions also belong in the skill.
 
 ## Hosts, events and private evidence
 
@@ -104,7 +114,7 @@ restart. Unloaded skills expose no functional schemas or deferred inventories.
 The future local runtime follows the owned policy but is unimplemented.
 
 Visibility never gates execution: complete valid registered calls work before
-loading, subject to operation, parameter and read/write authorization.
+loading, subject to operation and parameter validation.
 
 ### Skill loading and structured calls
 
@@ -117,10 +127,9 @@ The vendor CLI owns native MCP correlation and full tool/session history.
 The app keeps a visible copy, not native execution acknowledgements. Owned API
 loops retain complete typed calls/results. See [continuation limits](../agent/README.md#native-runtime-boundaries).
 
-The host owns model context, authorized bindings and lifecycle delivery. Model
+The host owns model context, authorized tools and lifecycle delivery. Model
 data cannot change trusted definitions or their private utility mappings. Export
-normal schemas under the mode-specific visibility policy and preserve the
-read/write boundary when authorizing execution.
+normal schemas under the mode-specific visibility policy.
 
 ### Delivery and evidence
 

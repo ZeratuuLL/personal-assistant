@@ -1,8 +1,8 @@
 # Todo component
 
 `packages/todo` keeps the person's tasks and explicitly saved notes in one local
-collection. Assistants use the registered `todo` and `todo_write`
-[task tools](../domain_api/README.md); the [todo skill](../../skills/todo/SKILL.md)
+collection. Assistants use the registered `todo`
+[task tool](../domain_api/README.md); the [todo skill](../../skills/todo/SKILL.md)
 owns capture, lookup and authorization decisions, and
 [`definitions/todo.json`](../domain_api/definitions/todo.json) owns the fields,
 bounds and combinations. The component contacts no provider and sends no reminders.
@@ -57,7 +57,7 @@ This is neither synchronization between devices nor a backup.
 This is a personal tool. The store checks what its own writes and real file failures
 can produce; it does not guard against every hand edit. These gaps are accepted:
 
-- **Records without a request ID are valid.** `todo_write` requires `request_id` on
+- **Records without a request ID are valid.** The `todo` tool requires `request_id` on
   every add, so a record without one comes only from editing the file by hand or
   calling the private backend directly. If a binding is removed by hand, repeating
   its add can create a second record instead of returning the first.

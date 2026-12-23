@@ -5,6 +5,7 @@ runs. The sink is a listener on a loopback port that this test opens.
 """
 import json
 import os
+import re
 import socket
 import threading
 import time
@@ -18,7 +19,6 @@ from packages.domain_api.mcp_server import Sink, ToolServer
 from packages.domain_api.tests.test_dispatch import PROBE, READY_MESSAGE, DispatchCase
 from packages.domain_api.tests.test_execute import alive
 
-WRITES = sorted(name for name, operation in PROBE["operations"].items() if operation["effect"] == "write")
 EMIT = {"operation": "read", "stdout_text": '{"hours":[1,2]}', "stderr_text": "", "exit_code": 0}
 
 
@@ -60,21 +60,36 @@ class ServerCase(DispatchCase):
 
 
 class ToolServerTest(ServerCase):
-    def test_a_stub_client_lists_all_bindings_and_canonical_skill_expansion(self):
+    def test_a_stub_client_lists_all_tools_and_canonical_skill_expansion(self):
         async def listed(session):
             return (await session.list_tools()).tools
-        self.assertEqual([tool.name for tool in self.with_client(listed)], ["probe", "probe_write", "expand_skill_details"])
+        self.assertEqual([tool.name for tool in self.with_client(listed)], ["probe", "expand_skill_details"])
         expected = generate.tools_document()["tools"]
         actual = self.with_client(listed, ToolServer(sink=Sink(None)))
         self.assertEqual([tool.name for tool in actual], [*(entry["name"] for entry in expected), "expand_skill_details"])
-        for name in ("calendar_write", "notion_write", "slack_write"):
-            self.assertIn(name, [tool.name for tool in actual])
         self.assertEqual(len(actual), len(expected) + 1)
         for tool, entry in zip(actual, expected):
             self.assertEqual((tool.name, tool.description, tool.inputSchema),
                              (entry["name"], entry["description"], entry["input_schema"]))
-            self.assertEqual(tool.annotations.readOnlyHint, entry["effect"] == "read")
-        self.assertTrue(actual[-1].annotations.readOnlyHint)
+        self.assertEqual({tool.name for tool in actual if tool.annotations.readOnlyHint},
+                         {"flight", "gmail", "hotel", "map", "weather", "expand_skill_details"})
+
+    def test_a_client_sees_every_operation_its_needs_and_whether_it_writes(self):
+        async def listed(session):
+            return (await session.list_tools()).tools
+        received = {tool.name: tool.description for tool in self.with_client(listed, ToolServer(sink=Sink(None)))}
+        for name, loaded in definition.load_all().items():
+            reads, _, writes = received[name].partition(
+                "\nOperations that make changes; use only for a change the person authorized:\n")
+            shared, _, reads = reads.partition("\nOperations that only read:\n")
+            shown = {(re.match(r"- (\w+): ", line)[1], effect): line
+                     for effect, part in (("read", reads), ("write", writes)) for line in part.splitlines()}
+            self.assertEqual(set(shown), {(op.name, op.effect) for op in loaded.operations.values()}, name)
+            for op in loaded.operations.values():
+                line = shown[op.name, op.effect]
+                self.assertTrue(line.startswith(f"- {op.name}: {op.description}"), line)
+                for field in op.required:
+                    self.assertIn(f"`{field}`", line.partition(" Needs ")[2] + shared, (name, line))
 
     def test_standalone_weather_search_executes_without_loading_a_skill(self):
         # Real maintained weather definition, registry, validator and executor;
@@ -104,7 +119,7 @@ class ToolServerTest(ServerCase):
         before, expanded, after, names = self.with_client(work)
         self.assertEqual(self.document(before), self.document(after))
         self.assertEqual(expanded.content[0].text, generate.skill_text("weather"))
-        self.assertEqual(names, ["probe", "probe_write", "expand_skill_details"])
+        self.assertEqual(names, ["probe", "expand_skill_details"])
         self.assertEqual(len(self.launches()), 2)
 
     def test_a_call_returns_the_dispatchers_result(self):
@@ -122,18 +137,17 @@ class ToolServerTest(ServerCase):
         self.assertEqual(self.document(failed)["partial"], {"facts": [1]})
         self.assertTrue(self.wait_until(lambda: sum(line.get("kind") == "readiness" for line in self.lines) == 1))
 
-    def test_an_unregistered_name_and_an_operation_outside_the_binding_are_refused(self):
+    def test_an_unregistered_name_and_an_undeclared_operation_are_refused(self):
         for name, arguments in [("nope", EMIT), ("PROBE", EMIT), ("probe_write", EMIT), ("probe", {}),
                                 ("run_task", {"tool": "probe", "arguments": EMIT}),
                                 ("skill_text", {"skill": "weather"}), ("mcp__pa__probe", EMIT),
-                                ("probe", {"operation": "unknown"}), ("probe", {"operation": []}),
-                                *(("probe", {"operation": operation, "text": "x", "seconds": 1}) for operation in WRITES)]:
+                                ("probe", {"operation": "unknown"}), ("probe", {"operation": []})]:
             result = self.call(name, arguments)
             self.assertEqual((result.isError, self.document(result)), (True, results.unsupported_operation()), name)
         for field, value in (("exit_code", "bad"), ("unknown", 1)):
             self.assertEqual(self.document(self.call("probe", {**EMIT, field: value})), results.invalid_parameter(field))
         self.assertEqual(self.launches(), [])
-        self.assertEqual(self.document(self.call("probe_write", {**EMIT, "operation": "write"}))["status"], "ok")
+        self.assertEqual(self.document(self.call("probe", {**EMIT, "operation": "write"}))["status"], "ok")
 
     def test_expansion_returns_a_canonical_skill_and_refuses_everything_else(self):
         result = self.call("expand_skill_details", {"name": "weather"})
@@ -174,7 +188,7 @@ class ToolServerTest(ServerCase):
     def test_a_closed_connection_stops_the_call_and_a_stopped_write_is_uncertain(self):
         async def work(session):
             async with anyio.create_task_group() as group:
-                group.start_soon(session.call_tool, "probe_write", {"operation": "slow_write", "seconds": 30})
+                group.start_soon(session.call_tool, "probe", {"operation": "slow_write", "seconds": 30})
                 await self.until_ready()
                 group.cancel_scope.cancel()  # the client leaves with the write pending
         self.with_client(work)

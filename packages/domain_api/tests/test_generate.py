@@ -1,5 +1,5 @@
-"""The builders and the parameter reference: bindings follow the definitions, reads stay apart
-from writes, the committed reference is current, and nothing needs a generated file on disk."""
+"""The builders and the parameter reference: tools follow the definitions, writes are marked,
+the committed reference is current, and nothing needs a generated file on disk."""
 import contextlib
 import copy
 import io
@@ -25,37 +25,41 @@ class BuilderTest(unittest.TestCase):
         cls.definitions = definition.load_all()
         cls.tools = {tool["name"]: tool for tool in generate.tools_document(cls.definitions)["tools"]}
 
-    def test_bindings_follow_the_definitions_and_split_reads_from_writes(self):
-        expected = {}
+    def test_each_definition_is_one_tool_with_all_its_operations(self):
+        self.assertEqual(sorted(self.definitions), list(self.tools))
         for name, loaded in self.definitions.items():
             self.assertEqual([], check_examples(loaded))
-            for operation in loaded.operations.values():
-                binding = name if operation.effect == "read" else name + "_write"
-                expected.setdefault(binding, (name, operation.effect, []))[2].append(operation.name)
-        self.assertEqual(set(expected), set(self.tools))
-        for binding, (tool, effect, operations) in expected.items():
-            entry = self.tools[binding]
-            self.assertEqual((tool, effect, operations), (entry["tool"], entry["effect"], entry["operations"]))
-            self.assertEqual(operations, entry["input_schema"]["properties"][self.definitions[tool].selector]["enum"])
-            self.assertLessEqual(len(entry["description"]), generate.DESCRIPTION_LIMIT, binding)
+            entry = self.tools[name]
+            self.assertEqual(list(loaded.operations), entry["operations"])
+            self.assertEqual(list(loaded.operations), entry["input_schema"]["properties"][loaded.selector]["enum"])
+            self.assertLessEqual(len(entry["description"]), generate.DESCRIPTION_LIMIT, name)
+
+    def test_field_notes_cover_the_whole_operation_set(self):
+        def described(tool, field):
+            return self.tools[tool]["input_schema"]["properties"][field]["description"]
+        self.assertIn("Not used by: list_profiles.", described("notion", "profile"))
+        self.assertIn("Used by: create_private_page, create_subpage, create_database_page, insert_page_content, "
+                      "replace_page_content. Required by: insert_page_content, replace_page_content.", described("notion", "content"))
+        self.assertIn("Used by: list, freebusy, create, update, propose_time. Required by: propose_time. "
+                      "In update: `timezone` needs `start`.", described("calendar", "timezone"))
+        self.assertIn('In add: `due` is not allowed when `kind` is "note".', described("todo", "due"))
 
     def test_schemas_are_flat_accept_examples_and_refuse_other_operations(self):
         for tool, loaded in self.definitions.items():
             for operation in loaded.operations.values():
-                entry = self.tools[generate.binding_name(tool, operation.effect)]
+                entry = self.tools[tool]
                 jsonschema.Draft202012Validator.check_schema(entry["input_schema"])
                 self.assertFalse({"oneOf", "anyOf", "allOf", "not"} & set(entry["input_schema"]))
                 for example in operation.examples:
                     jsonschema.validate(example, entry["input_schema"])
-        write = next(op for op in self.definitions["slack"].operations.values() if op.effect == "write")
         with self.assertRaises(jsonschema.ValidationError):
-            jsonschema.validate(write.examples[0], self.tools["slack"]["input_schema"])
+            jsonschema.validate({"operation": "create_view"}, self.tools["slack"]["input_schema"])
 
     def test_every_rule_is_described_on_one_of_its_fields(self):
         for entry in self.tools.values():
             properties = entry["input_schema"]["properties"]
             for operation in entry["operations"]:
-                for rule in self.definitions[entry["tool"]].operations[operation].rules:
+                for rule in self.definitions[entry["name"]].operations[operation].rules:
                     text = generate.rule_text(rule)
                     self.assertTrue(any(text in properties[f]["description"] for f in generate.rule_subjects(rule)), text)
 
@@ -76,7 +80,7 @@ class BuilderTest(unittest.TestCase):
         with mock.patch("pathlib.Path.read_bytes", side_effect=OSError("private/path")):
             self.assertEqual(registry.begin("expand_skill_details", {"name": "weather"}).wait()["error"], "unknown_error")
 
-    def test_skill_associations_reference_all_bindings_named_in_authored_usage(self):
+    def test_skill_associations_reference_all_tools_named_in_authored_usage(self):
         self.assertEqual(set(generate.SKILL_TOOLS), set(generate.SKILLS))
         for skill, names in generate.SKILL_TOOLS.items():
             text = generate.skill_text(skill)
@@ -84,9 +88,6 @@ class BuilderTest(unittest.TestCase):
             for name in names:
                 self.assertIn(name, self.tools)
                 self.assertIn(f"`{name}`", text, skill)
-                domain = self.tools[name]["tool"]
-                self.assertTrue({entry["name"] for entry in self.tools.values() if entry["tool"] == domain}
-                                <= set(names), skill)
         self.assertEqual({name for names in generate.SKILL_TOOLS.values() for name in names}, set(self.tools))
 
     def test_skill_expansion_preserves_authored_line_endings_and_unicode(self):
@@ -103,7 +104,7 @@ class BuilderTest(unittest.TestCase):
     def test_authoritative_skill_union_keeps_complete_schemas_in_canonical_order(self):
         cases = [((), ()), (("weather",), ("weather",)),
                  (("weather", "place-info", "weather"), ("map", "weather")),
-                 (("meeting-scheduling",), ("calendar", "calendar_write", "gmail")),
+                 (("meeting-scheduling",), ("calendar", "gmail")),
                  (("place-info", "route-planning"), ("map",)), (generate.SKILLS, tuple(self.tools))]
         for loaded, names in cases:
             with self.subTest(loaded=loaded):
@@ -112,9 +113,9 @@ class BuilderTest(unittest.TestCase):
         with self.assertRaises(generate.UnknownSkill):
             invoke.visible_definitions(["not-a-skill"])
 
-    def test_direct_bindings_and_independent_fresh_results(self):
+    def test_direct_tools_and_independent_fresh_results(self):
         direct = copy.deepcopy(self.tools["weather"])
-        direct.update(name="direct_fixture", tool="direct_fixture")
+        direct.update(name="direct_fixture")
         with mock.patch.object(generate, "tools_document", return_value={"tools": [direct, *self.tools.values()]}):
             self.assertEqual(invoke.visible_definitions([]), [invoke.loader_definition(), direct])
             self.assertEqual(invoke.visible_definitions(["weather"])[1], direct)
