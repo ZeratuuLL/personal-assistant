@@ -1,16 +1,19 @@
 /** The one composed hello metadata (R-compose; N9a-4-1(c)). The worker runtime and
  * the deliberate installer both import this module, so the discovery the installer
  * publishes is exactly the hello the composed worker accepts. */
-import {connectorCapabilities, connectorProtocol} from '../contract.js';
-import type {ConnectorHello} from '../transport/wire.js';
+import {connectorProtocol, coreContract, credentialLaneCapability} from '../core-contract.js';
+import {observerFinalizeCapability, primitiveCapability} from '../../../primitives/wire.js';
+import {admissionEventsCapability, type ConnectorHello} from '../transport/wire.js';
 
-/** Must equal manifest.hotel.json `version` (asserted by the runtime tests). */
-export const connectorRelease = '1.0.0';
+/** Must equal manifest.json `version` (asserted by the runtime tests). */
+declare const __PA_CONNECTOR_RELEASE__: string | undefined;
+export const connectorRelease = typeof __PA_CONNECTOR_RELEASE__ === 'string' ? __PA_CONNECTOR_RELEASE__ : '1.0.1';
 export const connectorRegistryVersion = 1;
-/** N1 session methods, every composed executor method and the extended
- * capabilities: everything N0 defines. The composed worker refuses to start
- * unless its sessions advertise exactly this set. */
-export const composedCapabilities: readonly string[] = Object.freeze([...connectorCapabilities]);
-export function connectorHello(build: string, release: string = connectorRelease): ConnectorHello {
-    return {release, build, protocol: {major: connectorProtocol.major, minor: connectorProtocol.minor}, capabilities: [...composedCapabilities], registryVersion: connectorRegistryVersion};
+/** The build's set: the session's `operation.*` methods and cleanup observations (core-contract.ts),
+ * the reserved credential lane, the admission-span frames, the `primitive` method and its observer finalization. The composed worker refuses to start
+ * unless its sessions and transport advertise exactly its composer's set. */
+export const composedCapabilities: readonly string[] = Object.freeze([...coreContract.capabilities, credentialLaneCapability, admissionEventsCapability, primitiveCapability, observerFinalizeCapability]);
+/** `capabilities`: the composer's set (default: the build's). */
+export function connectorHello(build: string, release: string = connectorRelease, capabilities: readonly string[] = composedCapabilities): ConnectorHello {
+    return {release, build, protocol: {major: connectorProtocol.major, minor: connectorProtocol.minor}, capabilities: [...capabilities], registryVersion: connectorRegistryVersion};
 }

@@ -207,7 +207,9 @@ def _ending(status: str, error_code: str | None = None, reply: str = "") -> dict
 
 
 class Turns:
-    def __init__(self, store: Store, cwd: str, lookup):
+    def __init__(self, store: Store, cwd: str, lookup, *, browser_installation=None):
+        from ..domain_api.browser_installation import checked
+        self.browser_installation = checked(browser_installation)
         self.store = store
         self.cwd = cwd
         self.lookup = lookup            # runtime name -> description or None
@@ -372,7 +374,7 @@ class Turns:
                 raise NativeHistoryUnavailable()
         turn.token = self.sink.open(turn)
         context = TurnContext(turn.conversation_id, turn.number, Path(self.cwd), self.store.root / "turns",
-                              self.sink.address, turn.token, context_update=clock)
+                              self.sink.address, turn.token, context_update=clock, browser_installation=self.browser_installation)
         launch_with = (runtime.launch(model, meta["effort"], dict(turn.native), context)
                        if hasattr(runtime, "launch") else Launch(runtime.argv(model, meta["effort"], turn.native)))
         turn.files = launch_with.files
@@ -473,7 +475,7 @@ class Turns:
             turn.launch_acknowledged = True
         updates.append({"turn": turn.number, "text": clock})
         request = ManagedRequest(turn.conversation_id, turn.number, meta["runtime"], meta["model"], meta["effort"],
-                                 public_history(records), continuation, context_updates=updates)
+                                 public_history(records), continuation, context_updates=updates, browser_installation=self.browser_installation)
         callbacks = ManagedCallbacks(lambda item: self._event(turn, item), turn.tool_event,
                                      lambda child: self._on_child(turn, child))
         final = runtime.run(request, callbacks, turn.cancel)

@@ -8,20 +8,18 @@ import type { FlightSearch } from "./types.js";
 export type Command =
   | { kind: "help" | "sources" }
   | { kind: "profiles"; source: SourceName }
-  | { kind: "profile-migrate"; source: AccountSource; profile: string; from: string }
   | { kind: "profile-add" | "profile-delete" | "auth-enroll" | "auth-check"; source: SourceName; profile: string; confirmed: boolean }
-  | { kind: "auth-setup" | "auth-migrate" | "auth-login" | "browser-start" | "browser-status" | "browser-inspect" | "browser-login" | "browser-open"; source: AccountSource; profile: string; confirmed: boolean; interactive?: boolean }
+  | { kind: "auth-associate" | "auth-migrate"; source: AccountSource; profile: string; confirmed: boolean; interactive?: boolean }
   | { kind: "search"; query: FlightSearch; options?: SearchOptions };
-/** Commands that act on an airline's browser session, password or legacy browser profile. Expedia has none of them. */
-const accountSourceCommands = ["profile-migrate", "auth-setup", "auth-migrate", "auth-login"];
+/** Commands that act on an airline's browser session or password. Expedia has none of them. */
+const accountSourceCommands = ["auth-migrate", "auth-associate"];
 /** Words that take a second word: `profile add` is the command `profile-add` in `commandOptions`. */
-export const commandGroups = ["profile", "auth", "browser"];
+export const commandGroups = ["profile", "auth"];
 const common = ["source", "provider", "profile"];
 /** Per command, the option names (without `--`) it accepts. */
 export const commandOptions: Record<string, string[]> = {
   sources: [], profiles: ["source", "provider"], "profile-add": common, "profile-delete": [...common, "confirm"],
-  "auth-setup": common, "auth-enroll": common, "auth-migrate": common, "auth-check": common, "auth-login": [...common, "interactive"], "profile-migrate": [...common, "from"],
-  "browser-start": common, "browser-status": common, "browser-inspect": common, "browser-login": common, "browser-open": common,
+  "auth-associate":[...common,"interactive"], "auth-enroll": common, "auth-migrate": common, "auth-check": common,
   search: [...common, "origin", "destination", "depart", "return", "adults", "children", "points", "refresh", "outbound-flight", "outbound-fare", ...filterFlags],
 };
 /** Options that take no value; every other option takes one. */
@@ -49,10 +47,9 @@ export function parseArgs(argv: string[]): Command {
   if (options.has("source") && options.has("provider")) bad();
   const source = requireSource(options.get("source") ?? options.get("provider"));
   if (kind === "profiles") return { kind, source };
-  if (kind?.startsWith("browser-") && source !== "united") bad();
   if (accountSourceCommands.includes(kind!) && !isAccountSource(source)) bad();
-  const profile = validateProfileName(required("profile"));
-  if (kind === "profile-migrate" && isAccountSource(source)) return {kind, source, profile, from: required("from")};
+  // A search may omit its profile: it then reads the site as a visitor would (signed-out spec).
+  const profile = kind === "search" && !options.has("profile") ? "" : validateProfileName(required("profile"));
   if (kind === "search") {
     const count = (key: string, fallback: string): number => {
       const value = options.get(key) ?? fallback;
@@ -77,32 +74,29 @@ export function parseArgs(argv: string[]): Command {
 export const usage = `Flight search harness (run sources for current capabilities)
 
   flight sources
-  flight browser start --source united --profile NAME     (local selected-tab connection)
-  flight browser status|inspect|login|open --source united --profile NAME
   flight profiles --source alaska
-  flight profile migrate --source alaska --profile NAME --from /absolute/legacy/browser-profiles
   flight profile add --source alaska --profile NAME
   flight profile delete --source alaska --profile NAME --confirm
-  flight auth setup --source SOURCE --profile NAME          (secure credentials and verified account session)
   flight auth enroll --source alaska --profile NAME         (native Keychain setup)
   flight auth migrate --source alaska --profile NAME      (move a legacy record into the shared credential service)
   flight auth check --source alaska --profile NAME
-  flight auth login --source alaska --profile NAME          (background session reuse, then Keychain recovery)
-  flight auth login --source alaska --profile NAME --interactive (explicit manual browser login)
-  flight search --source alaska --profile NAME --origin SEA --destination LAX --depart YYYY-MM-DD
+  flight auth associate --source SOURCE --profile NAME      (credential-free account proof for this Mac's browser extension)
+  flight search --source alaska [--profile NAME] --origin SEA --destination LAX --depart YYYY-MM-DD
                 [--return YYYY-MM-DD] [--adults 1] [--children 0] [--points]
   flight profile add --source expedia --profile NAME        (device owner: register an Expedia alias)
   flight auth enroll --source expedia --profile NAME        (device owner: contact email in a private dialog; Expedia is not contacted)
   flight auth check --source expedia --profile NAME         (read-only: verifies saved Expedia access; never requests a code)
 
 No default source. All profile, auth, and search commands require --source.
-Auth setup supports alaska, delta and united; Delta/United require the device extension.
-Expedia is a direct API: it has no auth setup, login or migrate, no profile migrate and no browser commands.
+Alaska, Delta and United run in this Mac's browser extension. A search with a profile that is not set up
+on this Mac runs signed out and says so in its result.
+Expedia is a direct API: it has no browser association or migrate.
 --provider remains an explicit alias for --source; do not pass both.
 Maximum 6 passengers; at least one adult. No booking or account changes.
 Profile deletion removes its local browser session. Credentials are enrolled only through the native macOS Keychain Accessor.
 Local filters (quote comparison operators in your shell):
   --stops "<=1" --cabin ">=Main"  (Saver < Main < First; unknown tiers excluded)
+  --cabin "<=Main" keeps Saver/Basic and Main fares, ordered by each flight's standard main fare
   --outbound-departure HH:MM-HH:MM --outbound-arrival HH:MM-HH:MM
   --return-departure HH:MM-HH:MM --return-arrival HH:MM-HH:MM
   --max-price AMOUNT --currency USD --max-points POINTS

@@ -54,7 +54,9 @@ def expand_skill_details(arguments) -> str | dict:
 class Registry:
     """The task tools of the maintained definitions and the skill loader, by exact name."""
 
-    def __init__(self, *, definitions=None, root=None):
+    def __init__(self, *, definitions=None, root=None, browser_installation=None):
+        from .browser_installation import checked
+        self.browser_installation = checked(browser_installation)
         self.definitions = dispatch._definitions() if definitions is None else definitions
         self.root = root
 
@@ -68,4 +70,5 @@ class Registry:
         if name == EXPAND_SKILL_DETAILS:
             return dispatch.Dispatched(trace.call_id_for(call_id), settled=expand_skill_details(arguments))
         return dispatch.begin(name, arguments, sink, call_id,
-                              definitions=self.definitions, root=self.root, on_child=on_child)
+                              definitions=self.definitions, root=self.root, on_child=on_child,
+                              browser_installation=self.browser_installation)

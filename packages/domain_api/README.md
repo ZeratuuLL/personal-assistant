@@ -22,14 +22,39 @@ Authentication belongs to the backend. An ordinary task reuses the selected
 saved connection and supported credentials, then requests human sign-in only
 when needed. The same call resumes after verified sign-in. There is no separate
 assistant login or enrollment operation, and an unregistered account does not
-silently use another account. A read-only connection check must not start login.
+silently use another account. The one exception is Expedia: a search without a
+profile uses the device's single enrolled Expedia contact, and fails plainly when
+there is none or several. A read-only connection check must not start login.
 
-Human sign-in has a 10-minute window from the first human prompt. That prompt and
-intermediate progress go to the app and person, never model context. On timeout,
-`LOGIN_TIMEOUT` returns:
+Hotel and airline searches may leave the profile out and then read as a visitor
+who is not signed in. A search whose sign-in ends without a proven sign-in (tab
+closed, timed out, not accepted, not set up, another account) also continues
+signed out. Each result's `pricing_session` and `pricing_note` say so; only a
+sign-in proven for the requested profile is `signed_in`. Expedia results are
+always `not_member_priced`. Site blocks, network failures, refusals and
+cancellation stay errors.
+
+On hotel and airline sites the person has two minutes to sign in, counted from
+when the sign-in tab is actually shown, and at most three minutes from the
+handoff; closing the tab ends the wait at once. Other human sign-in, such as
+Google, Slack or Notion consent, has a 10-minute window from the first human prompt.
+That prompt and
+intermediate progress go to the app and person, never model context. When no app
+sink exists (a standalone host registers the tool server without one), the
+prompt's authored readiness sentence may go to the host as MCP progress on the
+host's own progress token: out of band, never in tool results, and nothing else
+is sent that way. How the host displays it is host-dependent and not guaranteed.
+On timeout, `LOGIN_TIMEOUT` returns the tool's own line. For Google, Slack and
+Notion consent, and any tool without a line of its own:
 
 > Human login is still needed. This attempt timed out after 10 minutes. Make sure
 > the person is available to sign in before calling this tool again.
+
+For hotel and airline sites:
+
+> Human login is still needed. The person did not sign in within the sign-in time
+> (two minutes once the tab was shown). Make sure the person is available to sign
+> in before calling this tool again.
 
 Do not retry automatically. Wait for renewed human availability. The model
 receives only final task data or a terminal error; it does not obtain a job
@@ -150,5 +175,24 @@ path or debugging identifier. See [device storage](../../docs/device-local-state
 for integration-specific state.
 
 Maintainers read the private `<call-id>.json` file in the trace directory using
-the internal call ID. Trace retention is 24 hours. There is no registered trace
-lookup tool or separate operator command.
+the internal call ID. Trace retention is 24 hours. Each call also has a value-free
+request trace under the same ID. `request-trace.ts` writes it from the Node
+utilities, including the events the extension relays. `request_trace.py` writes
+the dispatcher's records and prunes old files. Each accepts only its own closed
+fields. Python takes those the dispatcher writes: `source`, `operation`, `stage`,
+`step`, `phase`, `outcome`, `error`, `cause` and `dur`. TypeScript also takes
+`coverage`, `counts`, `tier`, `lane`, `blocker`, `at` and `child`.
+`traceChildTab` writes the one record shape for the browser
+primitives' child-tab events, whatever tool receives them. The extension closes no
+child tab and decides nothing about it. Maintainers read the JSON-lines files
+directly; their location, retention and record fields are in
+[device storage](../../docs/device-local-state.md).
+Neither trace has a registered lookup tool.
+
+### Browser placement
+
+The browser extension carries no provider knowledge. Its executors place a tab
+exactly as asked. `tab-placement.ts` holds the one local choice of where each
+source's primitive tabs open: an inactive tab in an existing window by default,
+and Marriott in its own unfocused window. Flight and hotel providers read it for
+every primitive `tab.create`, so changing a placement needs no extension change.

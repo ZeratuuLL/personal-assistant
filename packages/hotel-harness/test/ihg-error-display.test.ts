@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { hotelAccountStages } from '../../browser-extension/src/hotel/protocol.js';
+import { hotelAccountStages } from '../src/connector/compat/account-stages.js';
 import { ihgErrorDisplay,ihgLayerSteps } from '../src/providers/ihg/errors.js';
 
 test('IHG error display shows only complete steps of its closed grammar',()=>{

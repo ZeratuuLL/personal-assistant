@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "source": "united",
+  "documents": ["https://www.united.com"],
+  "classes": ["tab", "read", "act", "observe", "credential"],
+  "observe": [
+    {"id": "flights.fetch", "origin": "https://www.united.com", "path": "/api/flight/FetchSSENestedFlights", "methods": ["POST"], "export": "body", "maxBodyBytes": 4194304},
+    {"id": "flights.select-fetch", "origin": "https://www.united.com", "path": "/api/flight/SelectAndFetchSSENestedFlights", "methods": ["POST"], "export": "body", "maxBodyBytes": 4194304}
+  ],
+  "request": [],
+  "pageValues": {"readable": [], "bindable": []}
+}

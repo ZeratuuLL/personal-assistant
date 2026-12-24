@@ -1,19 +1,18 @@
 {
   "scripts": {
-    "worker.js": "src/hotel/connector/runtime/entry.ts",
+    "worker.js": "src/entry.ts",
     "bridge-wakeup.js": "src/hotel/connector/runtime/wakeup-page.ts",
     "bridge-wakeup-worker.js": "src/hotel/bridge-wakeup-worker.ts",
-    "hotel-injections.js": "src/hotel/connector/primitives/generated/injections.mjs",
-    "install.js": "src/hotel/connector/credentials/installation-page.ts"
+    "install.js": "src/hotel/connector/credentials/installation-page.ts",
+    "sites.js": "src/pages/popup.ts",
+    "reload.js": "src/pages/reload.ts"
   },
   "assets": {
     "install.html": "assets/hotel/install.html",
     "staging.html": "assets/hotel/staging.html",
-    "manifest.json": "manifest.hotel.json",
+    "manifest.json": "manifest.json",
     "sites.html": "assets/hotel/sites.html",
-    "sites.js": "assets/hotel/sites.js",
     "bridge-wakeup.html": "assets/hotel/bridge-wakeup.html",
-    "reload.html": "assets/hotel/reload.html",
-    "reload.js": "assets/hotel/reload.js"
+    "reload.html": "assets/reload.html"
   }
 }

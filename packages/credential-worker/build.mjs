@@ -12,7 +12,7 @@ fs.writeFileSync(path.join(output,'package.json'),JSON.stringify({type:'module',
 // Enrollment is source-agnostic. Recovery remains explicitly gated in entry.ts.
 // flightAlaskaRecovery tells the flight harness that this worker recovers Alaska
 // in the everyday Chrome; the harness asks no worker without it.
-fs.writeFileSync(path.join(output,'manifest.json'),JSON.stringify({sources:['alaska','delta','united','marriott','hilton','ihg'],flightAlaskaRecovery:'extension-v1',hotelCredentialChannel:1,accessorProtocol:{minimum:4,maximum:4}}));
+fs.writeFileSync(path.join(output,'manifest.json'),JSON.stringify({sources:['alaska','delta','united','marriott','hilton','ihg'],flightAlaskaRecovery:'extension-v1',hotelCredentialChannel:1,jointRecovery:1,preparedRecovery:1,accessorProtocol:{minimum:4,maximum:4}}));
 const dependency=path.join(root,'node_modules','playwright-core');
 fs.cpSync(dependency,path.join(output,'node_modules','playwright-core'),{recursive:true});
 fs.cpSync(path.join(root,'node_modules','ws'),path.join(output,'node_modules','ws'),{recursive:true});

@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "source": "marriott",
+  "documents": ["https://www.marriott.com"],
+  "classes": ["tab", "read", "act", "observe", "request", "credential"],
+  "observe": [
+    {"id": "marriott.login-observer", "origin": "https://www.marriott.com", "path": "/mi/phoenix-account-auth/*", "methods": ["POST"], "export": "status", "maxBodyBytes": 65536}
+  ],
+  "request": [
+    {"id": "marriott.identity", "origin": "https://www.marriott.com", "path": "/mi/phoenix-account-auth/v2/userDetails", "methods": ["GET"], "headers": [], "credentials": "include", "redirects": [], "export": "sealed", "maxBodyBytes": 262144, "bind": [],
+      "digests": [{"id": "status", "paths": [["status"]]}, {"id": "member", "paths": [["memberNumber"]]}],
+      "classify": [{"id": "status-kind", "path": ["status"]}, {"id": "member-kind", "path": ["memberNumber"]}]},
+    {"id": "marriott.session", "origin": "https://www.marriott.com", "path": "/mi/phoenix-gateway/session", "methods": ["GET"], "headers": ["accept"], "credentials": "include", "redirects": [], "export": "sealed", "maxBodyBytes": 65536, "bind": [],
+      "classify": [{"id": "authenticated", "path": ["authenticated"], "boolean": true}]}
+  ],
+  "pageValues": {"readable": [], "bindable": []}
+}

@@ -19,5 +19,7 @@ test('payments, distance and source/profile pairing are explicit',()=>{
  for(const pair of [[undefined,'mi'],['30',undefined],['0','km'],['-1','km'],['Infinity','km'],['NaN','km'],['1','miles'],['','km']] as const)assert.throws(()=>parseMaxDistance(pair[0],pair[1]),error=>error instanceof HotelError&&error.step==='max-distance');
  assert.deepEqual(comparisonTargets(['ihg','hilton'],['selected']),[{source:'ihg',profile:'selected'},{source:'hilton',profile:'selected'}]);
  assert.deepEqual(comparisonTargets(['ihg','hilton'],['first','second']),[{source:'ihg',profile:'first'},{source:'hilton',profile:'second'}]);
- for(const [sources,profiles] of [[['ihg'],[]],[['ihg','hilton'],['a','b','c']],[['ihg','ihg'],['a']]])assert.throws(()=>comparisonTargets(sources!,profiles!),{code:'INVALID_COMPARISON'});
+ // No profile at all names no account (the signed-out fallback); a count that pairs with neither one nor every source does not.
+ assert.deepEqual(comparisonTargets(['ihg'],[]),[{source:'ihg'}]);
+ for(const [sources,profiles] of [[['ihg','hilton'],['a','b','c']],[['ihg','ihg'],['a']]])assert.throws(()=>comparisonTargets(sources!,profiles!),{code:'INVALID_COMPARISON'});
 });

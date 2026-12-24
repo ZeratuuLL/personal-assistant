@@ -2,8 +2,7 @@
  * No credential payload is part of the ordinary CLI protocol. Bootstrap is
  * credential-free and allowed only by deliberate installation/re-pairing.
  */
-import type {Handle, OperationOwner} from './contract.js';
-import type {Provider} from './policy-schema.js';
+import type {Handle, HotelSource, OperationOwner} from './core-contract.js';
 export type EndpointRole = 'connector' | 'signed-worker';
 export interface EndpointIdentity<R extends EndpointRole = EndpointRole> {
     role: R;
@@ -45,7 +44,7 @@ export interface CredentialTicket {
     version: 1;
     ticket: Handle & {kind: 'credential-ticket'};
     owner: OperationOwner;
-    provider: Provider;
+    provider: HotelSource;
     actionId: string;
     correlationId: string;
     expiresAt: number;
@@ -69,7 +68,7 @@ export interface SubmissionReceipt {
     version: 1;
     receiptId: string;
     owner: OperationOwner;
-    provider: Provider;
+    provider: HotelSource;
     actionId: string;
     ticketId: string;
     workerKeyId: string;

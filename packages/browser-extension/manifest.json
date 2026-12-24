@@ -1,12 +1,14 @@
 {
   "manifest_version": 3,
-  "name": "Personal Assistant - Flights",
-  "version": "0.6.86",
+  "name": "Personal Assistant",
+  "version": "1.0.1",
   "minimum_chrome_version": "120",
-  "description": "Background airline account access through fixed website operations.",
+  "description": "Airline and hotel access through fixed website operations.",
   "permissions": [
     "alarms",
-    "scripting"
+    "offscreen",
+    "scripting",
+    "storage"
   ],
   "host_permissions": [
     "https://www.delta.com/*",
@@ -14,15 +16,19 @@
     "https://www.united.com/*",
     "https://www.alaskaair.com/*",
     "https://auth0.alaskaair.com/*",
-    "http://127.0.0.1/*"
+    "http://127.0.0.1/*",
+    "https://www.hilton.com/*",
+    "https://www.ihg.com/*",
+    "https://www.marriott.com/*"
   ],
   "background": {
     "service_worker": "worker.js"
   },
   "action": {
-    "default_title": "Personal Assistant background connection"
+    "default_title": "Personal Assistant",
+    "default_popup": "sites.html"
   },
   "content_security_policy": {
-    "extension_pages": "script-src 'self'; object-src 'self'; connect-src 'self' https://www.delta.com https://signin.delta.com https://www.united.com http://127.0.0.1:* ws://127.0.0.1:*"
+    "extension_pages": "script-src 'self'; worker-src 'self'; object-src 'self'; connect-src 'self' https://www.delta.com https://signin.delta.com https://www.united.com http://127.0.0.1:* ws://127.0.0.1:*"
   }
 }

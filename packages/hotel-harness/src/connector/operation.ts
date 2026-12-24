@@ -1,29 +1,51 @@
 import {isDeepStrictEqual} from 'node:util';
-import {bounds, clientHelloSchema, methods, negotiate, refusalDiagnosticMinor, type CapturedObservationPolicy, type Handle, type Method, type Params, type Results} from '../../../browser-extension/src/hotel/connector/contract.js';
+import {bounds, clientHelloSchema, methods, negotiate, refusalDiagnosticMinor, type Method, type Params} from './compat/legacy-contract.js';
 import type {CredentialTicket} from '../../../browser-extension/src/hotel/connector/pairing.js';
 import {randomHex, type ClientHello} from '../../../browser-extension/src/hotel/connector/transport/wire.js';
 import {immutableAccountSnapshot} from '../verified-account-work.js';
 import {HotelError} from '../errors.js';
+import {AsyncLocalStorage} from 'node:async_hooks';
 import {HotelConnectorClient, ConnectorError, type OperationReference} from './client.js';
+import type {ConnectorDial} from '../../../browser-extension/src/hotel/connector/transport/host.js';
 import {readConnectorDiscovery} from './client-discovery.js';
-import {attachConnectorStep, markBoundary, marked} from './diagnostics.js';
+import {attachConnectorStep, markBoundary, marked, markHumanWaitCancellation} from './diagnostics.js';
 import {defaultExtensionWake, wakeRetryMs, type ExtensionWake} from './wake.js';
-import {debugClient} from './debug-log.js';
+import {elapsedSince, hotelTrace, outcomeOfCode, slug, traceClient} from './trace.js';
 import {LocalHotelState, type LocalStateSnapshot} from './state.js';
 import {acquireCredentialLane} from './credential-lane.js';
+import {readInstallationConnection} from '../../../browser-extension/src/installation-target.js';
+import {primitiveCapability, primitiveLimits} from '../../../browser-extension/src/primitives/wire.js';
+import type {PrimitiveClient, PrimitiveGrant} from '../../../browser-extension/src/primitives/client.js';
+import {loadSourcePolicy} from '../../../browser-policy/load.js';
+import {traceCall} from './trace.js';
+import {traceChildTab} from '../../../domain_api/request-trace.js';
+import {frontTurns} from '../../../domain_api/front-turn.js';
+import type {HumanProofTrigger} from './primitive-human.js';
 
-/** One human sign-in step: ten minutes from the moment the owned tab is handed to the person
- * (inside the connector's own, longer `bounds.humanWaitMs`). */
-export const humanLoginWindowMs = 600000;
+/** The pseudo-method every hotel run requires: the connector's `primitive` method
+ * (browser-primitives v1). */
+export const primitiveMethod = 'primitive' as unknown as Method;
 
-export type OperationClient = Pick<HotelConnectorClient, 'open' | 'call' | 'cancel' | 'finish' | 'close'>;
+/** One human sign-in step (the signed-out fallback spec, 2026-12-23): the person has
+ * `humanPersonWindowMs` from the moment the sign-in tab is actually shown to them (presented in its
+ * front turn), and the whole step ends at most `humanLoginWindowMs` after the handoff starts (up to
+ * `signInTurnWaitMs` waiting for the turn, then the person's two minutes). Nothing extends either,
+ * a person partway through included. Inside the connector's own, longer `bounds.humanWaitMs`. */
+export const humanPersonWindowMs = 120_000;
+export const humanLoginWindowMs = 180_000;
+/** The primitive human wait (`watchHuman`): one `tab.state` poll, one proof slice, one tab step's bound (tests shorten them). */
+export const humanWaitTiming = {pollMs: 2000, sliceMs: 30_000, stepMs: 10_000};
+/** The sign-in's longest wait for a front turn (r30 shared contract): any holder's hold limit is
+ * 20 s (`frontTurnTiming.holdMs`), so the sign-in gets the next turn after at most one held one. */
+export const signInTurnWaitMs = 21_000;
+
+export type OperationClient = Pick<HotelConnectorClient, 'open' | 'cancel' | 'finish' | 'close'>;
 export interface LocalOperationOptions {
     state: LocalHotelState;
     logicVersion: string;
     /** Profile sessions only: a shared `search` or an exclusive `authentication`. */
     purpose: 'search' | 'authentication';
     requiredMethods: readonly Method[];
-    capabilities?: readonly string[];
     durationMs?: number;
     admissionMs?: number;
     signal?: AbortSignal;
@@ -32,12 +54,6 @@ export interface LocalOperationOptions {
     /** Wake on connect failure (wake.ts). Defaults to the process-wide wake the CLI configures;
      * absent there (library, tests), a connect timeout fails as before. */
     wake?: ExtensionWake;
-}
-/** The IHG anchor reference. The connector ledger alone decides adoption and creation. */
-export interface RetainedReference {
-    provider: 'ihg';
-    purpose: 'ihg-anchor';
-    resource: Handle & {kind: 'retained-resource'};
 }
 
 /** One local request. No reconnect, replay, recovery or installation.
@@ -61,6 +77,16 @@ export class LocalHotelOperation {
     private current!: LocalStateSnapshot;
     private discovery!: Awaited<ReturnType<typeof readConnectorDiscovery>>['discovery'];
     private humanEnd?: number;
+    /** The tab handle this operation last presented (`tab.present`), once per handle. */
+    private presented?: string;
+    /** The human wait's sign-in tab and whether it last read visible (`watchHuman`): a visible read
+     * arms one notice, the next hidden read (another tab covered it) sends it. */
+    private humanCover?: {tab: string; shown: boolean};
+    /** The run's site-named sign-in notice, repeated once per cover of the waiting tab. */
+    private humanCoverNotice?: () => void;
+    /** The sign-in's hold on the front (`frontTurns.signIn`), given back when the human phase ends, or
+     * before a closed tab's replacement takes its turn. */
+    private signInProtection?: {release(): Promise<void>};
     private terminal = false;
     private stoppedBy?: 'cancelled' | 'timeout';
     /** The attempt (credential ticket) ID this operation durably reserved, if any. */
@@ -70,20 +96,21 @@ export class LocalHotelOperation {
      * `releaseCredential` (deferred until a running native delivery settles). */
     private lane?: () => void;
     private native?: Promise<void>;
-    /** B3-F: connector command records this operation may have used (see `commands`). */
-    private issued = 0;
+    /** The listener's own client, before the trace wrapper (its `primitive` method). */
+    private raw?: Partial<Pick<HotelConnectorClient, 'primitive'>>;
+    private primitiveValue?: PrimitiveGrant;
     private constructor(private readonly options: LocalOperationOptions) {
         const duration = options.durationMs ?? bounds.operationDefaultMs;
         if (!Number.isSafeInteger(duration) || duration < 1 || duration > bounds.operationMaxMs) throw new ConnectorError('invalid-input');
         if (options.admissionMs !== undefined && (!Number.isSafeInteger(options.admissionMs) || options.admissionMs < 1 || options.admissionMs > bounds.admissionMaxMs)) throw new ConnectorError('invalid-input');
-        if (!['search', 'authentication'].includes(options.purpose) || options.requiredMethods.some(method => !Object.hasOwn(methods, method))) throw new ConnectorError('invalid-input');
+        if (!['search', 'authentication'].includes(options.purpose) || options.requiredMethods.some(method => method !== primitiveMethod && !Object.hasOwn(methods, method))) throw new ConnectorError('invalid-input');
         this.requestedDeadline = Date.now() + duration;
         this.signal = this.controller.signal;
         this.abortListener = () => this.controller.abort();
         options.signal?.addEventListener('abort', this.abortListener, {once: true});
         if (options.signal?.aborted) this.controller.abort();
         this.hello = immutableAccountSnapshot({clientId: randomHex(), logicVersion: options.logicVersion, protocols: [{major: 1, minMinor: 0, maxMinor: refusalDiagnosticMinor}], // minor 1: the 2.7.1 error-diagnostic opt-in, not a version
-            requiredCapabilities: [...new Set([...['operation.open', 'operation.state', 'operation.cancel', 'operation.close', ...options.requiredMethods].map(method => methods[method as Method].capability), ...options.capabilities ?? []])]});
+            requiredCapabilities: [...new Set([...['operation.open', 'operation.state', 'operation.cancel', 'operation.close', ...options.requiredMethods.filter(method => method !== primitiveMethod)].map(method => methods[method as Method].capability), ...options.requiredMethods.includes(primitiveMethod) ? [primitiveCapability] : []])]});
         if (!clientHelloSchema.check(this.hello)) throw new ConnectorError('invalid-input');
     }
     static async open(options: LocalOperationOptions): Promise<LocalHotelOperation> {
@@ -98,10 +125,36 @@ export class LocalHotelOperation {
             if (!compatible.ok) throw new ConnectorError(compatible.code);
             op.check();
             const admissionMs = Math.min(options.admissionMs ?? bounds.admissionDefaultMs, op.remaining());
-            op.issued = 1; // `operation.open` takes the operation's first record.
             // No file lock survives snapshot(), including while all slots/site
             // leases are occupied or while Chrome is absent.
-            const connect = (ms: number) => marked((options.connect ?? HotelConnectorClient.connect)({enabled: true, root: op.current.connectionRoot, hello: op.hello, admissionMs: ms, signal: op.signal}), {at: 'connect'});
+            const connect = async (ms: number) => {
+                const started = performance.now(), source = options.state.source;
+                // What reached this command's listener before the extension connected: the listener
+                // bound, then the first offscreen probe, upgrade and transport challenge (each with its
+                // time since the bind), and their counts on the end record. Socket callbacks run outside
+                // the call's trace scope, so the points are written in this one. Once the connect settles the
+                // observer records nothing: no point follows the end record and its counts stay as written.
+                const inScope = AsyncLocalStorage.snapshot(), counts = {upgrades: 0, refused: 0, probe: 0}, first = new Set<string>();
+                let settled = false;
+                const observe = (dial: ConnectorDial) => {
+                    if (settled) return;
+                    if (dial.kind === 'upgrade') counts.upgrades++; else if (dial.kind === 'refused') counts.refused++; else if (dial.kind === 'probe') counts.probe++;
+                    if (dial.kind === 'refused' || first.has(dial.kind)) return;
+                    if (dial.kind !== 'listen') first.add(dial.kind);
+                    inScope(() => hotelTrace({source, stage: 'admission', step: 'connector-' + dial.kind, phase: 'point', ...dial.kind === 'listen' ? {} : {dur: dial.ms}}));
+                };
+                try {
+                    const client = await marked((options.connect ?? HotelConnectorClient.connect)({enabled: true, root: op.current.connectionRoot, hello: op.hello, admissionMs: ms, signal: op.signal, source, observe}), {at: 'connect'});
+                    settled = true;
+                    hotelTrace({source, stage: 'admission', step: 'connector-connect', phase: 'end', outcome: 'completed', dur: elapsedSince(started), counts: {...counts}});
+                    return client;
+                } catch (error) {
+                    settled = true;
+                    const code = error instanceof ConnectorError ? error.code : undefined;
+                    hotelTrace({source, stage: 'admission', step: 'connector-connect', phase: 'end', outcome: code ? outcomeOfCode(code) : 'failed', error: slug(code) ?? 'other', dur: elapsedSince(started), counts: {...counts}});
+                    throw error;
+                }
+            };
             try { op.client = await connect(admissionMs); }
             catch (error) {
                 // Nothing dialled this command's listener: Chrome may not have started the extension's
@@ -109,21 +162,38 @@ export class LocalHotelOperation {
                 const wake = options.wake ?? defaultExtensionWake();
                 if (!(error instanceof ConnectorError && error.code === 'admission-timeout') || !wake || op.signal.aborted || op.deadline - Date.now() <= 0) throw error;
                 const notStarted = () => attachConnectorStep(new HotelError('HOTEL_EXTENSION_NOT_STARTED'), 'connector-connect-admission-timeout');
-                if (!await wake(op.discovery.extensionId)) throw notStarted();
+                const woke = await wake(op.discovery.extensionId);
+                hotelTrace({source: options.state.source, stage: 'admission', step: 'extension-wake', phase: 'point', outcome: woke ? 'completed' : 'failed'});
+                if (!woke) throw notStarted();
                 op.check();
                 try { op.client = await connect(Math.max(1, Math.min(wakeRetryMs, op.remaining()))); }
                 catch (retry) { throw retry instanceof ConnectorError && retry.code === 'admission-timeout' ? notStarted() : retry; }
             }
-            // `--debug` only: public payloads are redacted; sensitive calls stay value-free (debug-log.ts).
-            op.client = debugClient(op.client, options.state.source);
+            op.raw = op.client as Partial<Pick<HotelConnectorClient, 'primitive'>>;
+            // Always on: every connector call's method, route class, outcome and duration (trace.ts).
+            op.client = traceClient(op.client, options.state.source);
             // Only an authentication operation can hold a human step: the connector's operation covers
             // the working time plus one human window, inside its own maximum.
             const humanRoom = options.purpose === 'authentication' ? humanLoginWindowMs : 0;
-            const opening = op.opening = op.client.open({provider: options.state.source, purpose: options.purpose, durationMs: Math.min(op.remaining() + humanRoom, bounds.operationMaxMs), admissionMs: Math.min(admissionMs, op.remaining())});
+            const durationMs = Math.min(op.remaining() + humanRoom, bounds.operationMaxMs);
+            // The requested length is how long a process that dies without a cancel holds the site lease.
+            hotelTrace({source: options.state.source, stage: 'admission', step: 'operation-duration', phase: 'point', counts: {'requested-ms': Math.max(0, Math.round(durationMs))}});
+            const opening = op.opening = op.client.open({provider: options.state.source, purpose: options.purpose, durationMs, admissionMs: Math.min(admissionMs, op.remaining())});
             // An abandoned admission may finish later. Cancel its exact owner;
             // never open another operation or silently release an uncertain lease.
             const reference = await marked(op.bounded(() => opening), {at: 'admission'});
             op.referenceValue = immutableAccountSnapshot({...reference, deadline: Math.min(reference.deadline, op.requestedDeadline + humanRoom)});
+            // On an installation with the `primitive` method this operation's one grant, over every
+            // class the source's reviewed policy names, for the operation's whole connector life.
+            if (op.discovery.connector.capabilities.includes(primitiveCapability) && op.raw?.primitive) {
+                const call = traceCall(options.state.source);
+                const client = await marked(op.bounded(() => op.raw!.primitive!(options.state.source, call.operation)), {at: 'admission'});
+                const {classes} = (await loadSourcePolicy(options.state.source)).policy;
+                op.primitiveValue = await marked(op.bounded(() => client.open({classes, ttlMs: Math.max(1, Math.min(primitiveLimits.grantMaxMs, op.referenceValue.deadline - Date.now()))})), {at: 'admission'});
+                // The grant's child-tab ancestry, for the whole grant (until its close): evidence for the
+                // request trace's child-tab check, never a decision here.
+                op.primitiveValue.onEvent(event => traceChildTab(call, event));
+            }
             return op;
         } catch (error) {
             op.terminal = true;
@@ -148,15 +218,29 @@ export class LocalHotelOperation {
     /** Time spent in this operation's human sign-in step so far; it is outside the working time. */
     get humanMs(): number { return this.humanSpent; }
     get snapshot(): LocalStateSnapshot { return immutableAccountSnapshot(this.current); }
+    /** The lane's grant (browser-primitives v1), opened at admission; undefined before that. */
+    get primitive(): PrimitiveGrant | undefined { return this.primitiveValue; }
+    /** A client view whose grant is this operation's own: it is opened once, kept for the operation's
+     * life and closed by `close`, so a provider's `close` of it does nothing. */
+    primitives(): PrimitiveClient {
+        const grant = this.primitiveValue;
+        if (!grant) throw new ConnectorError('update-required');
+        const shared: PrimitiveGrant = {id: grant.id, deadline: grant.deadline, epoch: grant.epoch, call: (command, params, options) => grant.call(command, params, options),
+            onEvent: listener => grant.onEvent(listener), close: async () => ({cleanup: 'confirmed'})};
+        return {source: this.current.source, policyDigest: '', open: async () => shared};
+    }
+    get installationId(): string { return this.discovery.installationId; }
     get purpose(): LocalOperationOptions['purpose'] { return this.options.purpose; }
     /** The attempt ID this operation reserved before its one credential dispatch. */
     get reservedAttempt(): string | undefined { return this.reserved; }
-    /** A conservative local count of the connector command records (`bounds.handlesPerOperation`)
-     * this operation may have used: `operation.open`, then one before submitting each ordinary
-     * call and human wait, whether it succeeds or fails, and one for the reserved-lane
-     * credential submission. `operation.state/cancel/close` take no record. Scheduling information only: no wire field, never reset,
-     * and it neither bypasses nor replaces the connector's own record, memory or deadline checks. */
-    get commands(): number { return this.issued; }
+    /** The installation pin (the connection file and each profile's joint proof) is still the one this
+     * operation opened with. Checked at the boundaries, not before every browser call; recovery runs it
+     * immediately before the saved-password entry. */
+    assertInstallation(): void {
+        if (this.current?.target?.kind !== 'joint') return;
+        if (!isDeepStrictEqual(readInstallationConnection(this.current.target), this.current.installationConnection)) throw new HotelError('HOTEL_BROWSER_STATE_INVALID');
+        this.options.state.assertInstallation();
+    }
     remaining(): number { this.check(); return Math.min(this.deadline, this.referenceValue?.deadline ?? Infinity) - Date.now(); }
     check(): void {
         if (this.stoppedBy) throw new ConnectorError(this.stoppedBy);
@@ -164,17 +248,26 @@ export class LocalHotelOperation {
         if (Date.now() >= Math.min(this.deadline, this.referenceValue?.deadline ?? Infinity)) throw new ConnectorError('timeout');
         if (this.terminal) throw new ConnectorError('effect-unknown');
     }
-    private async bounded<T>(work: () => Promise<T>, end = this.deadline): Promise<T> {
+    private async bounded<T>(work: () => Promise<T>): Promise<T> {
         this.check();
-        // Contract 4b: nothing starts at or after the fixed end a caller passed. A continuation held
-        // before dispatch (for example in the pre-call revalidation) finds the end passed and never
-        // dispatches; the operation itself stays live.
-        if (end < this.deadline && Date.now() >= end) throw new ConnectorError('timeout');
         let timer: ReturnType<typeof setTimeout> | undefined, abort: () => void = () => {};
         try {
             return await Promise.race([work(), new Promise<never>((_resolve, reject) => {
-                timer = setTimeout(() => {this.terminal = true; this.stoppedBy = 'timeout'; reject(new ConnectorError('timeout')); this.controller.abort();}, Math.max(0, Math.min(end, this.deadline) - Date.now()));
-                abort = () => {this.terminal = true; this.stoppedBy ??= 'cancelled'; reject(new ConnectorError(this.stoppedBy));};
+                timer = setTimeout(() => {
+                    // A caller abort or existing stop wins over the expiry.
+                    try { this.check(); }
+                    catch (error) {
+                        if (error instanceof ConnectorError && error.code === 'timeout' && !this.stoppedBy) {
+                            this.terminal = true; this.stoppedBy = 'timeout'; this.controller.abort();
+                        }
+                        reject(error); return;
+                    }
+                    this.terminal = true; this.stoppedBy = 'timeout'; reject(new ConnectorError('timeout')); this.controller.abort();
+                }, Math.max(0, this.deadline - Date.now()));
+                abort = () => {
+                    this.terminal = true; this.stoppedBy ??= 'cancelled';
+                    reject(new ConnectorError(this.stoppedBy));
+                };
                 this.signal.addEventListener('abort', abort, {once: true});
                 if (this.signal.aborted) abort();
             })]);
@@ -183,55 +276,140 @@ export class LocalHotelOperation {
     /** N5 accessor and N6–N8 engine seam: bounded by the operation's deadline and signal; a late
      * completion is never published. */
     outsideLocks<T>(work: (signal: AbortSignal, deadline: number) => Promise<T>): Promise<T> { return this.bounded(() => work(this.signal, this.deadline)); }
-    /** One connector call; a failure without an earlier boundary is labelled with this call. */
-    private remote<M extends Method, T>(method: M, work: () => Promise<T>, end?: number): Promise<T> {
-        return marked(this.bounded(work, end), {at: 'call', method});
+    /** A wait of the human phase that resolves early on the operation's abort (the caller's `check`
+     * then gives the outcome), or when the `done` handed to `started` is called. */
+    rest(ms: number, started?: (done: () => void) => void): Promise<void> {
+        return this.outsideLocks(signal => new Promise<void>(resolve => {
+            const done = () => { clearTimeout(timer); signal.removeEventListener('abort', done); resolve(); };
+            const timer = setTimeout(done, Math.max(0, ms));
+            signal.addEventListener('abort', done, {once: true});
+            started?.(done);
+        }));
     }
-    /** `end` (contract 4b): the page step's fixed absolute end. It is sent as this command's request
-     * deadline, capped by the operation's own, so the connector retires the command there; it never
-     * renews or extends either deadline. */
-    async call<M extends Method>(method: M, params: Params<M>, options: {timeoutMs?: number; capture?: CapturedObservationPolicy; end?: number} = {}): Promise<Results<M>> {
-        // A method outside the negotiated list (account confirmation included) fails locally.
-        if (!this.hello.requiredCapabilities.includes(methods[method].capability)) throw new ConnectorError('update-required');
-        if (method === 'credentials.submit') throw new ConnectorError('unauthorized-action'); // N5 reserved lane only.
-        if (method === 'human.wait') throw new ConnectorError('unauthorized-action'); // fixed window below
-        if (method.startsWith('operation.') && method !== 'operation.state') throw new ConnectorError('unauthorized-action');
-        this.issued++;
-        const {end, ...rest} = options;
-        if (end !== undefined && !Number.isSafeInteger(end)) throw new ConnectorError('invalid-input');
-        return this.remote(method, () => {
-            if (end !== undefined && Date.now() >= end) throw new ConnectorError('timeout');
-            return this.client.call({owner: this.referenceValue.owner, deadline: Math.min(end ?? Infinity, this.deadline)}, method, params, rest);
-        }, end);
-    }
-    /** One human wait inside the phase (a direct call outside one is its own phase), bounded by the
-     * window's fixed end alone: the working end does not cut it short. It reports how the connector's
-     * wait ended: `completed`, or `closed` for the tab's confirmed disappearance. Neither is session
-     * proof, and `closed` is not a user cancellation. Reaching the end is `LOGIN_TIMEOUT` and stops the
-     * operation; every other failure keeps its own outcome. */
-    async waitForHuman(tab: Params<'human.wait'>['tab']): Promise<Results<'human.wait'>['ended']> {
+    /** Whether this operation showed `tab` to the person (`tab.present` in the human wait): a
+     * confirmed removal after that is the person closing the sign-in tab (recovery.ts). */
+    shown(tab: string): boolean { return this.presented === tab; }
+    /** The human wait (connector/primitive-human.ts); the extension has no human step. The owned
+     * tab is presented once per handle (`tab.present`, during this authorized handoff only), then followed through `tab.state` every two seconds and the
+     * grant's tab events, until its address changes or a 30 s slice passes; the chain's local proof
+     * then decides. Only a confirmed removal (`tab-gone`, or the grant's `tab.removed` event for this
+     * handle) is `closed`. A null address is no removal: it can also be an off-policy page. The
+     * window's fixed end is `LOGIN_TIMEOUT`. */
+    async watchHuman(tab: Params<'human.wait'>['tab']): Promise<'closed' | HumanProofTrigger> {
         if (this.purpose === 'search') throw new ConnectorError('unauthorized-action');
-        if (!this.hello.requiredCapabilities.includes(methods['human.wait'].capability)) throw new ConnectorError('update-required');
+        const grant = this.primitiveValue;
+        if (!grant) throw new ConnectorError('update-required');
         this.check();
         const own = this.humanStarted === undefined;
         const end = this.beginHuman();
-        const started = Date.now();
+        let removed = false, wake: (() => void) | undefined;
+        const off = grant.onEvent(event => {
+            if (event.tab !== tab.id) return;
+            if (event.kind === 'tab.removed') removed = true;
+            if (event.kind === 'tab.removed' || event.urlChanged === true) wake?.();
+        });
+        const gone = (error: unknown) => (error as {code?: unknown}).code === 'tab-gone';
         try {
-            if (end <= started) throw new ConnectorError('timeout');
-            this.issued++;
-            const result = await this.remote('human.wait', () => this.client.call({owner: this.referenceValue.owner, deadline: end}, 'human.wait', {tab, purpose: 'sign-in', durationMs: end - started}, {timeoutMs: end - started}), end);
-            return result.ended;
+            if (end <= Date.now()) throw this.loginTimeout();
+            const href = async (): Promise<string | null | 'closed'> => {
+                if (removed) return 'closed';
+                let state: {href: string | null; visibilityState?: string};
+                try { state = await grant.call('tab.state', {tab: tab.id}, {timeoutMs: humanWaitTiming.stepMs}); }
+                catch (error) { if (gone(error)) return 'closed'; throw error; }
+                // Outside the tab read: the repeat notice can never change the wait's outcome.
+                this.followCover(tab.id, state.visibilityState);
+                return state.href;
+            };
+            if (this.presented !== tab.id) {
+                const shown = await this.presentInTurn(tab.id, end, async () => {
+                    try { await grant.call('tab.present', {tab: tab.id}, {timeoutMs: humanWaitTiming.stepMs}); return true; }
+                    catch (error) { if (gone(error)) return false; throw error; }
+                });
+                if (shown === 'closed') return 'closed';
+                // r37: no turn yet. The chain's own signed-in proof reads the tab as it stands, so an
+                // account that is already signed in ends the phase with nothing shown; otherwise the
+                // next wait takes again.
+                if (shown === 'waiting') {
+                    const now = await href();
+                    return now === 'closed' ? 'closed' : {kind: 'slice', href: now};
+                }
+            }
+            const first = await href();
+            if (first === 'closed') return 'closed';
+            const sliceEnd = Math.min(end, Date.now() + humanWaitTiming.sliceMs);
+            for (let left = sliceEnd - Date.now(); left > 0; left = sliceEnd - Date.now()) {
+                await this.rest(Math.min(humanWaitTiming.pollMs, left), done => { wake = done; });
+                this.check();
+                const now = await href();
+                if (now === 'closed') return 'closed';
+                if (now !== first) return {kind: 'url-changed', href: now};
+            }
+            if (Date.now() >= end) throw this.loginTimeout();
+            return {kind: 'slice', href: first};
         } catch (error) {
-            // Only the window's actual expiry is LOGIN_TIMEOUT (then nothing further runs). A timeout
-            // before the fixed end (the connector's, or the operation's own end) keeps its own outcome.
-            if (!(error instanceof ConnectorError && error.code === 'timeout') || Date.now() < end) throw error;
-            throw this.loginTimeout();
-        } finally {
-            if (own) this.endHuman();
+            // A cancelled wait keeps its observed cause, as on the connector's human.wait: a cancellation
+            // after the tab's confirmed removal, or the local abort. Its code is unchanged.
+            const cause = removed ? 'human-tab-closed' : this.signal.aborted ? 'local-abort' : undefined;
+            if (cause && error instanceof ConnectorError && error.code === 'cancelled') {
+                markHumanWaitCancellation(error, cause);
+                markBoundary(error, {at: 'call', method: 'human.wait'});
+            }
+            throw error;
+        } finally { off(); if (own) this.endHuman(); }
+    }
+    /** The sign-in tab's one show (r30 shared contract): a priority front turn, waited for beside at
+     * most one held turn (`signInTurnWaitMs`), then `frontTurns.signIn` keeps the front from the first
+     * show (`SIGN_IN_FRONT_MS`) until the human phase ends. The readiness notice has already gone out.
+     * With no turn (something took the front in the gap), or a show that was not protected, it waits one
+     * poll and returns `waiting`: the caller's chain proof reads the tab between attempts (r37), and the
+     * next human wait takes again while the window lasts. It never presents without a turn. A replacement for a closed tab first gives
+     * back that tab's protection: a held protection refuses every take, this sign-in's own included. */
+    private async presentInTurn(tab: string, end: number, present: () => Promise<boolean>): Promise<'closed' | 'shown' | 'waiting'> {
+        await this.releaseProtection();
+        this.check();
+        if (Date.now() >= end) throw this.loginTimeout();
+        const turn = await this.outsideLocks(signal => frontTurns.take({source: this.current.source, operation: 'sign-in', stage: 'sign-in'},
+            {priority: true, waitMs: Math.min(signInTurnWaitMs, end - Date.now()), signal}));
+        if (turn.got) {
+            let shown = false;
+            const protection = await frontTurns.signIn(turn, async () => { shown = await present(); });
+            // Not protected: nothing was shown (another protection, or the turn was gone); take again.
+            if (protection.protected && !shown) { await protection.release(); return 'closed'; }
+            if (protection.protected) {
+                this.signInProtection = protection;
+                this.presented = tab;
+                this.shownToPerson();
+                return 'shown';
+            }
+        }
+        await this.rest(Math.min(humanWaitTiming.pollMs, end - Date.now()));
+        this.check();
+        if (Date.now() >= end) throw this.loginTimeout();
+        return 'waiting';
+    }
+    /** The run's sign-in notice for a covered waiting tab (connector-run.ts `runWork`). */
+    onHumanCovered(notice: () => void): void { this.humanCoverNotice = notice; }
+    /** One `tab.state` read of the waiting tab: visible arms the notice, the next hidden read sends it
+     * once (one notice per cover). An unread value changes nothing; a new handle starts unarmed.
+     * Delivery is best-effort: anything the notice throws is dropped. */
+    private followCover(tab: string, visibility: string | undefined): void {
+        if (this.humanCover?.tab !== tab) this.humanCover = {tab, shown: false};
+        if (visibility === 'visible') this.humanCover.shown = true;
+        else if (visibility === 'hidden' && this.humanCover.shown) {
+            this.humanCover.shown = false;
+            try { this.humanCoverNotice?.(); } catch { /* a repeat is best-effort */ }
         }
     }
-    /** Starts (or rejoins) the one human phase: `humanLoginWindowMs` is fixed once, by the first call,
-     * immediately before the first readiness notification, and nothing restarts or extends it. Until
+    /** The sign-in tab is visible to the person for the first time in this phase: their two minutes
+     * start now, inside the phase's overall end (which only ever moves earlier). Returns the end. */
+    private shownToPerson(): number {
+        if (!this.personShown) { this.personShown = true; this.humanEnd = Math.min(this.humanEnd!, Date.now() + humanPersonWindowMs); }
+        return this.humanEnd!;
+    }
+    private personShown = false;
+    /** Starts (or rejoins) the one human phase: `humanLoginWindowMs` (the overall cap) is fixed once, by
+     * the first call, immediately before the first readiness notification; the first show of the tab
+     * brings it in to the person's window (`shownToPerson`), and nothing restarts or extends it. Until
      * `endHuman` the working clock stands still for everything in the phase (waits, replacement
      * preparation and proofs alike); the connector's own operation end still bounds it. Returns the
      * fixed end. */
@@ -248,6 +426,12 @@ export class LocalHotelOperation {
         if (this.humanStarted === undefined) return;
         this.humanSpent += Date.now() - this.humanStarted;
         this.humanStarted = undefined;
+        void this.releaseProtection();
+    }
+    private async releaseProtection(): Promise<void> {
+        const protection = this.signInProtection;
+        this.signInProtection = undefined;
+        await protection?.release();
     }
     /** The human window's fixed end, once a phase began. */
     get humanWindowEnd(): number | undefined { return this.humanEnd; }
@@ -258,20 +442,14 @@ export class LocalHotelOperation {
         this.controller.abort();
         return new HotelError('LOGIN_TIMEOUT');
     }
-    async retain(tab: Params<'tab.retain'>['tab']): Promise<RetainedReference> {
-        const {resource} = await this.call('tab.retain', {tab, purpose: 'ihg-anchor'});
-        return immutableAccountSnapshot({provider: 'ihg', purpose: 'ihg-anchor', resource});
-    }
-    adopt(reference: RetainedReference): Promise<Results<'tab.adopt'>> {
-        return this.call('tab.adopt', {resource: reference.resource, purpose: 'ihg-anchor'});
-    }
     /** The in-process credential lane, before the saved slot is taken, a ticket is reserved or a
      * dispatch is published. The wait holds no file lock and ends at `end` (the credential-preparation
      * page end), the operation deadline or its signal. It supplies no session evidence or authority. */
     async admitCredential(end = this.deadline): Promise<void> {
         if (this.purpose === 'search' || this.reserved || this.lane) throw new ConnectorError('unauthorized-action');
         this.check();
-        this.lane = await acquireCredentialLane(Math.min(end, this.deadline), this.signal);
+        // The accessor takes no shared lock, so each source has its own lane.
+        this.lane = await acquireCredentialLane(Math.min(end, this.deadline), this.signal, this.primitiveValue ? this.snapshot.source : undefined);
     }
     /** This operation is done with the lane. A still-running accessor keeps it until it settles. */
     releaseCredential(): void {
@@ -300,18 +478,21 @@ export class LocalHotelOperation {
         if (!isDeepStrictEqual(read.connection, this.current.connection) || !isDeepStrictEqual(read.discovery, this.discovery)) throw new HotelError('PROFILE_MISMATCH');
         this.current = await this.options.state.reserve(this.current, ticket.ticket.id);
         this.reserved = ticket.ticket.id;
-        this.issued++; // the one `credentials.submit` the reserved lane sends for this ticket
         this.check();
     }
     async close(cancel = false): Promise<void> {
-        await this.end(cancel);
-    }
-    private async end(cancel: boolean): Promise<void> {
         // Cleanup uses N1's fixed original reference; never renew the deadline.
         // Cancellation remains possible even when local state has drifted.
         try {
+            // The grant closes first, closing its tabs; the listener's close disposes the lane anyway.
+            let grantClosed = true;
+            if (this.primitiveValue) {
+                const grant = this.primitiveValue;
+                this.primitiveValue = undefined;
+                grantClosed = (await grant.close().catch(() => undefined))?.cleanup === 'confirmed';
+            }
             const result = cancel || this.signal.aborted || this.terminal ? await this.client.cancel(this.referenceValue) : await this.client.finish(this.referenceValue);
-            if (result.cleanup === 'pending' || result.cleanup === 'unconfirmed') throw new ConnectorError('cleanup-unconfirmed');
+            if (result.cleanup === 'pending' || result.cleanup === 'unconfirmed' || !grantClosed) throw new ConnectorError('cleanup-unconfirmed');
         } catch (error) {
             markBoundary(error, {at: 'cleanup'});
             throw error;

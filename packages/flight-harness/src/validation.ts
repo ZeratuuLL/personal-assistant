@@ -6,7 +6,8 @@ import type { FlightSearch } from "./types.js";
 export function validateSearch(query: FlightSearch, now = new Date()): FlightSearch {
   const fail = () => { throw new FlightError("INVALID_INPUT"); };
   requireSource(query.provider);
-  validateProfileName(query.profile);
+  // No profile: a signed-out search (signed-out spec).
+  if (query.profile !== "") validateProfileName(query.profile);
   if (query.outboundFlight !== undefined || query.outboundFare !== undefined) {
     if (!query.returnDate || !query.outboundFlight || !/^[A-Z0-9]{2}\d{1,4}(?:,[A-Z0-9]{2}\d{1,4})*$/.test(query.outboundFlight) || !validOutboundFare(query.provider,query.outboundFare)) fail();
   }

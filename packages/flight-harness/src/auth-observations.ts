@@ -7,7 +7,7 @@ import {exitCodes, type ErrorCode} from './errors.js';
 
 // Append-only evidence, never a cached healthy flag. No account/page/storage data.
 export function recordAuthObservation(source: SourceName, profile: string,
-  operation: 'auth-check' | 'auth-login', result: 'authenticated' | ErrorCode,
+  operation: 'auth-check', result: 'authenticated' | ErrorCode,
   root = profilesDir): boolean {
   try {
     requireSource(source); validateProfileName(profile);

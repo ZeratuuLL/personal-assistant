@@ -2,7 +2,8 @@ import readline from 'node:readline';
 import {beginPairing, finishPairing, pairingSignature, type PairingSession} from '../../../browser-extension/src/hotel/connector/credentials/bootstrap.js';
 import {identitySchema} from '../../../browser-extension/src/hotel/connector/credentials/crypto.js';
 import * as s from '../../../browser-extension/src/hotel/connector/schema.js';
-import {fileIdentityStore, forgetWorkerIdentity, workerIdentityDirectory} from './store.js';
+import {fileIdentityStore, forgetWorkerIdentity, workerIdentityDirectory,prepareJointWorkerDirectory} from './store.js';
+import {assertInstallationTarget,readInstallationConnection,type InstallationTarget} from '../../../browser-extension/src/installation-target.js';
 const authorization = s.object({mode: s.literal('trusted-deliberate-installation'), installationId: s.installationId});
 const offer = s.object({mode: s.literal('credential-free-pairing'), version: s.literal(1), bootstrapId: s.id, endpoint: identitySchema, challenge: s.digest, expiresAt: s.timestamp});
 const start = s.object({action: s.literal('begin'), installation: s.enumeration(['first-install', 'upgrade']), authorization, bootstrapId: s.id});
@@ -11,29 +12,39 @@ const finish = s.object({action: s.literal('finish'), connectorSignature: s.text
 /** Invoked directly by the trusted deliberate installer against the verified
  * signed worker, never through `recover` or the native accessor. Public JSON
  * only; extra fields (including credential payloads) are rejected. */
-export async function runHotelPairingMode(): Promise<void> {
+export async function runHotelPairingMode(target:InstallationTarget={kind:'legacy'}): Promise<void> {
+    assertInstallationTarget(target);
+    target=Object.freeze({...target});
+    const expected=target.kind==='joint'?JSON.stringify(readInstallationConnection(target)):undefined;
+    const check=()=>{if(expected!==undefined&&JSON.stringify(readInstallationConnection(target))!==expected)throw Error();};
     let bytes = 0;
     const cap = (chunk: Buffer) => { bytes += chunk.length; if (bytes > 24576) process.stdin.destroy(); };
     process.stdin.on('data', cap);
     const lines = readline.createInterface({input: process.stdin, crlfDelay: Infinity});
     const timer = setTimeout(() => { lines.close(); process.stdin.destroy(); }, 60000);
-    const directory = workerIdentityDirectory(), store = fileIdentityStore(directory);
+    let store:ReturnType<typeof fileIdentityStore>|undefined;
     let session: PairingSession | undefined, other: s.Infer<typeof offer> | undefined, auth: s.Infer<typeof authorization> | undefined;
     try {
         for await (const line of lines) {
             if (line.length > 8192) throw Error();
             const value: unknown = JSON.parse(line);
+            check();
             if (!session && start.check(value)) {
                 auth = value.authorization;
+                if(target.kind==='joint'&&value.installation!=='first-install')throw Error();
+                const directory=target.kind==='joint'?prepareJointWorkerDirectory(target,auth.installationId):workerIdentityDirectory();
+                store=fileIdentityStore(directory);
                 // A fresh install has a new installation ID, so the previous worker pairing is obsolete.
-                if (value.installation === 'first-install') forgetWorkerIdentity(directory);
+                if (target.kind==='legacy'&&value.installation === 'first-install') forgetWorkerIdentity(directory);
                 session = await beginPairing(store, 'signed-worker', auth, value.bootstrapId);
                 process.stdout.write(JSON.stringify(session.offer) + '\n');
             } else if (session && !other && peer.check(value)) {
                 other = value.offer;
                 process.stdout.write(JSON.stringify({signature: await pairingSignature(session, other)}) + '\n');
-            } else if (session && other && auth && finish.check(value)) {
+            } else if (session && other && auth && store && finish.check(value)) {
+                if(target.kind==='joint'&&value.replacePin)throw Error();
                 const result = await finishPairing(store, session, other, value.connectorSignature, value.workerSignature, auth, value.replacePin);
+                check();
                 process.stdout.write(JSON.stringify(result) + '\n'); return;
             } else throw Error();
         }

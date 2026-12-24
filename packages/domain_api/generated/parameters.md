@@ -68,12 +68,12 @@ Rules:
 
 ## flight
 
-Search flights on Alaska, Delta, United or Expedia with a saved account, reuse a saved copy of an earlier search, list sources and saved accounts, and check a saved connection without signing in. It never books or changes an account.
+Search flights on Alaska, Delta, United or Expedia, signed in with a saved account or as a visitor who is not signed in, reuse a saved copy of an earlier search, list sources and saved accounts, and check a saved connection without signing in. It never books or changes an account.
 
 | Parameter | Type or values | Description |
 | --- | --- | --- |
 | `source` | `alaska` \| `delta` \| `united` \| `expedia` | The airline, or Expedia, to search. There is no default; ask when the request does not name one. |
-| `profile` | string | The saved account alias for that source, as list_profiles shows it. |
+| `profile` | string | The saved account alias for that source, as list_profiles shows it. A search may leave it out to search as a visitor who is not signed in; connection_status needs it. |
 | `origin` | string | Departure airport, as its three-letter code. |
 | `destination` | string | Arrival airport, as its three-letter code. It differs from the origin. |
 | `depart` | string (date) | Departure date. Not in the past. |
@@ -81,8 +81,9 @@ Search flights on Alaska, Delta, United or Expedia with a saved account, reuse a
 | `adults` | integer, default `1` | Number of adults. Adults and children together are at most six. |
 | `children` | integer, default `0` | Number of children. Expedia searches adults only. |
 | `payment` | `cash` \| `points`, default `"cash"` | Prices in cash or in points. Delta, United and Expedia support cash only. |
-| `cabin` | `saver` \| `main` \| `first` | Keep only fares of exactly this cabin group. Use main for standard economy. Expedia supports main and first. |
+| `cabin` | `saver` \| `main` \| `first` | Keep only fares of exactly this cabin group (saver, then main, then first). For ordinary economy on an airline use cabin_at_most instead; Expedia supports main and first here. |
 | `cabin_at_least` | `saver` \| `main` \| `first` | Keep fares of this cabin group or better (saver, then main, then first). Not available for Expedia. |
+| `cabin_at_most` | `main` | Keep fares of this cabin group or lower. main keeps every fare below business and first, Basic and Saver included, ordered by each flight's standard main fare. Not available for Expedia. |
 | `max_stops` | integer | Most stops allowed on each leg; 0 keeps nonstop flights only. |
 | `outbound_departure` | string | Outbound departure window in airport-local time, HH:MM-HH:MM, minutes included. |
 | `outbound_arrival` | string | Outbound arrival window in airport-local time, HH:MM-HH:MM. |
@@ -104,7 +105,7 @@ Search flights on Alaska, Delta, United or Expedia with a saved account, reuse a
 
 | Operation (`operation`) | Effect | Required | Also accepted |
 | --- | --- | --- | --- |
-| `search` | read | `source`, `profile`, `origin`, `destination`, `depart` | `return`, `adults`, `children`, `payment`, `cabin`, `cabin_at_least`, `max_stops`, `outbound_departure`, `outbound_arrival`, `return_departure`, `return_arrival`, `max_price`, `currency`, `max_points`, `max_duration`, `min_layover`, `max_layover`, `exclude_connections`, `operating_airlines`, `outbound_flight`, `outbound_fare`, `sort`, `limit`, `fresh` |
+| `search` | read | `source`, `origin`, `destination`, `depart` | `profile`, `return`, `adults`, `children`, `payment`, `cabin`, `cabin_at_least`, `cabin_at_most`, `max_stops`, `outbound_departure`, `outbound_arrival`, `return_departure`, `return_arrival`, `max_price`, `currency`, `max_points`, `max_duration`, `min_layover`, `max_layover`, `exclude_connections`, `operating_airlines`, `outbound_flight`, `outbound_fare`, `sort`, `limit`, `fresh` |
 | `list_sources` | read | — | — |
 | `list_profiles` | read | `source` | — |
 | `connection_status` | read | `source`, `profile` | — |
@@ -112,7 +113,7 @@ Search flights on Alaska, Delta, United or Expedia with a saved account, reuse a
 Rules:
 
 - `search`: `depart` must be on or before `return` when both are given.
-- `search`: Give at most one of `cabin` or `cabin_at_least`; if several are given, the rejection names one of them.
+- `search`: Give at most one of `cabin`, `cabin_at_least` or `cabin_at_most`; if several are given, the rejection names one of them.
 - `search`: `outbound_flight` needs `outbound_fare` and `return`.
 - `search`: `outbound_fare` needs `outbound_flight` and `return`.
 - `search`: `return_departure` needs `return`.
@@ -149,11 +150,11 @@ Search and read Gmail of a saved Google profile, list its labels, list saved pro
 
 ## hotel
 
-Browse hotels with the person's saved IHG, Hilton, Marriott and Expedia accounts, in layers: hotels in an area, then chosen hotels' details and room types, then chosen rooms' rates; and read points balances. Expedia offers only the hotels view, with cash prices. One to three sources per request, each reported on its own. Nothing is booked.
+Browse IHG, Hilton, Marriott and Expedia hotels, signed in with the person's saved accounts or as a visitor who is not signed in, in layers: hotels in an area, then chosen hotels' details and room types, then chosen rooms' rates; and read points balances. Expedia offers only the hotels view, with cash prices. One to three sources per request, each reported on its own. Nothing is booked.
 
 | Parameter | Type or values | Description |
 | --- | --- | --- |
-| `accounts` | list of object | The saved accounts to use: one to three, at most one per source. Each source is read and reported separately. |
+| `accounts` | list of object | The sources to read, each with the saved account to sign in with: one to three, at most one per source. Each source is read and reported separately. |
 | `destination` | string | Where to stay: a city or area with its state and country, as specific as the person gave it. |
 | `check_in` | string (date) | Check-in date for one exact stay. Give it together with check_out. |
 | `check_out` | string (date) | Check-out date for one exact stay. It must be after check_in. |
@@ -193,6 +194,7 @@ Rules:
 - `hotels`: `arrival_from` must be on or before `arrival_through` when both are given.
 - `hotels`: `max_distance` needs `distance_unit`.
 - `hotels`: `distance_unit` needs `max_distance`.
+- `points`: Each item of `accounts` needs `profile`.
 
 ## map
 

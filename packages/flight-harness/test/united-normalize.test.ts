@@ -4,7 +4,7 @@ import {normalizeUnitedCapture,unitedQuery} from '../src/providers/united-normal
 import {applyFilters,timeWindow,productFilter} from '../src/filters.js';
 import {validateSearch} from '../src/validation.js';
 import type {FlightSearch} from '../src/types.js';
-import type {UnitedCapture,UnitedOption} from '../../browser-extension/src/united-search-protocol.js';
+import type {UnitedCapture,UnitedOption} from '../src/providers/united/protocol.js';
 const q:FlightSearch={provider:'united',profile:'fixture',origin:'SEA',destination:'SFO',depart:'2026-11-09',returnDate:'2026-11-11',adults:1,children:0,points:false};
 const row:UnitedOption={key:'observed-overnight',origin:'SEA',destination:'SFO',departureTime:'18:30',arrivalTime:'00:06',arrivalDate:'2026-11-10',durationMinutes:336,stops:1,cabins:['ECO-BASIC'],segments:[
  {origin:'SEA',destination:'LAX',departureTime:'18:30',arrivalTime:'21:28',arrivalDayOffset:0,durationMinutes:178,connectionMinutes:null,flightNumber:'UA5955',operatingAirline:'SkyWest dba United Express'},

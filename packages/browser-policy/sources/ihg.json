@@ -1,0 +1,102 @@
+{
+  "version": 1,
+  "source": "ihg",
+  "documents": ["https://www.ihg.com"],
+  "classes": ["tab", "read", "act", "observe", "request", "credential"],
+  "observe": [],
+  "request": [
+    {
+      "id": "ihg.destinations",
+      "origin": "https://apis.ihg.com",
+      "path": "/locations/v1/destinations",
+      "methods": ["GET"],
+      "headers": [],
+      "credentials": "omit",
+      "redirects": [],
+      "export": "body",
+      "maxBodyBytes": 131072,
+      "bind": [
+        {"from": {"global": ["APIGEE_APIKEY_VALUE"]}, "to": {"header": "x-ihg-api-key"}, "maxLength": 512}
+      ]
+    },
+    {
+      "id": "ihg.catalog",
+      "origin": "https://apis.ihg.com",
+      "path": "/graphql/v1/hotels",
+      "methods": ["POST"],
+      "headers": ["content-type", "ihg-language"],
+      "credentials": "omit",
+      "redirects": [],
+      "export": "body",
+      "maxBodyBytes": 131072,
+      "bind": [
+        {"from": {"global": ["APIGEE_APIKEY_VALUE"]}, "to": {"header": "x-ihg-api-key"}, "maxLength": 512}
+      ]
+    },
+    {
+      "id": "ihg.offers-list",
+      "origin": "https://apis.ihg.com",
+      "path": "/availability/v3/hotels/offers",
+      "methods": ["POST"],
+      "headers": ["content-type", "ihg-language", "x-cdc-api-key"],
+      "credentials": "omit",
+      "redirects": [],
+      "export": "body",
+      "maxBodyBytes": 1048576,
+      "bind": [
+        {"from": {"global": ["APIGEE_APIKEY_VALUE"]}, "to": {"header": "x-ihg-api-key"}, "maxLength": 512},
+        {"from": {"cookie": "X-IHG-SSO-TOKEN"}, "to": {"header": "x-ihg-sso-token"}, "maxLength": 4096}
+      ],
+      "drop": {
+        "keys": ["ratePlanDefinitions", "highestCashOnlyCost", "totalStayLowestCashOnlyCost", "basePlusExcludedFeesAmount", "feeTaxSubTotals", "discounts", "payableAmountAfterTax", "highestPointsOnlyCost", "highestPointsAndCashCost", "originalPoints", "originalCash", "totalStayEstimatedPoints", "totalStayEstimatedCash", "attributeCodes", "warnings", "feeTaxDefinitions"]
+      }
+    },
+    {
+      "id": "ihg.details",
+      "origin": "https://apis.ihg.com",
+      "path": "/hotels/v3/profiles/*",
+      "methods": ["GET"],
+      "headers": ["content-type", "ihg-language"],
+      "credentials": "omit",
+      "redirects": [],
+      "export": "body",
+      "maxBodyBytes": 1048576,
+      "bind": [
+        {"from": {"global": ["APIGEE_APIKEY_VALUE"]}, "to": {"header": "x-ihg-api-key"}, "maxLength": 512}
+      ],
+      "drop": {
+        "keys": ["contact", "reviews", "media", "marketing", "profile", "blackOutDates", "negotiatedRates", "paymentMethods", "acceptedCurrencies", "otherWebsites", "facebookUrl", "consumerFriendlyURL", "urlName", "checkInAddressLatitudeLongitude", "imageUrl", "url"]
+      }
+    },
+    {
+      "id": "ihg.offers-one",
+      "origin": "https://apis.ihg.com",
+      "path": "/availability/v3/hotels/offers",
+      "methods": ["POST"],
+      "headers": ["content-type", "ihg-language", "x-cdc-api-key"],
+      "credentials": "omit",
+      "redirects": [],
+      "export": "body",
+      "maxBodyBytes": 1048576,
+      "bind": [
+        {"from": {"global": ["APIGEE_APIKEY_VALUE"]}, "to": {"header": "x-ihg-api-key"}, "maxLength": 512},
+        {"from": {"cookie": "X-IHG-SSO-TOKEN"}, "to": {"header": "x-ihg-sso-token"}, "maxLength": 4096}
+      ],
+      "drop": {
+        "keys": ["dailyRates", "feeTaxSubTotals", "totalBaseOccRate", "attributeDefinitions", "attributeCodes", "alternatePayments", "guarantee", "earlyDeparture", "packageDetails", "daily", "guestCounts", "checkin", "hold", "longRateDesc", "bookingMessage", "rates"]
+      }
+    }
+  ],
+  "pageValues": {
+    "readable": [
+      ["IHG_Page", "Data", "brand"],
+      ["IHG_Page", "Data", "language"],
+      ["IHG_Page", "Data", "country"],
+      ["IHG_Page", "Data", "locale"]
+    ],
+    "bindable": [
+      ["APIGEE_APIKEY_VALUE"],
+      ["APIGEE_ENDPOINT"]
+    ]
+  }
+}

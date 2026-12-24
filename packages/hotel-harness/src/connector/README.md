@@ -14,10 +14,18 @@ are never replayed. A cancelled admission keeps its listener until N1 returns th
 bounded admission result, then cancels that exact owner; missing responses remain
 uncertain until the connector settles its operation. Always close the operation
 in a `finally` block. An unconfirmed cleanup is a failure, not a released lease.
-A refused call throws `ConnectorError` with the fixed code. An IHG results-read
-`document-changed` refusal may also carry the connector's closed `diagnostic`, which
-`client.ts` revalidates on receipt (see the connector README). It is value-free
-evidence for the IHG step suffix only, never a reason to retry or continue.
+A refused call throws `ConnectorError` with the fixed code. On the incumbent
+Hotels 1.0 installation, an IHG results-read `document-changed` refusal may also
+carry that connector's closed `diagnostic`. `client.ts` revalidates it on receipt
+against the closed schema in `core-contract.ts`. It is value-free evidence for the
+IHG step suffix only, never a reason to retry or continue.
+
+Every hotel run opens its operation on the `primitive` method alone
+(`providers/connector-run.ts`), which requires `browser-primitives.v1`; an
+installation without it is refused as update-required. At admission `open` opens
+one grant on the source's lane for the operation, bounded by the operation
+deadline. Providers reach Chrome only through that grant (`operation.primitive`,
+`operation.primitives()`); the extension holds no provider knowledge.
 
 `LocalHotelState` uses short transactions that lock only their own `(source, profile)`.
 Every provider reserves attempts under its target lock and reads the neutral connection,
@@ -59,8 +67,8 @@ the credential document and signed worker are prepared, then
 `LocalHotelOperation.reserveAttempt` atomically writes the record with the ticket ID
 and flushes it before dispatch. The record is never cleared, refunded or extended:
 not by success, cache hits, `--refresh`, setup or enrollment. Unknown or changed
-context is never credential eligibility; it sets the saved veto and, once completed, enters the
-human layer directly. Every
+context is never credential eligibility; it sets the saved veto (except the ending session
+below) and, once completed, enters the human layer directly. Every
 live command uses the same bounded human fallback after an
 unavailable or failed saved branch. Only a fresh proof permits continuation; Marriott checks
 before requesting human input as well as after the wait. Cancellation, deadline,
@@ -82,7 +90,8 @@ a diagnostic target. Nested helpers reuse the current guard (`inPage`); nothing 
 provider call passes the guard's seam (`PageGuard.call`, or `bind` for a whole operation view): it
 checks cancellation, operation expiry and the end before dispatch and after the reply, sends the end
 as the request deadline, rejects a late result (a delivered capture still gets its release attempt)
-and sets the saved veto when an evidence read is rejected, or when a timely result carries a
+and sets the saved veto when an evidence read is rejected (except the marked read of an ending
+session below), or when a timely result carries a
 restrictive page fact (a challenge or refusal, including Hilton's restrictive `login.shape` and
 Marriott's challenge/denial/lock/rate-limit notice), at that member's own boundary, before any
 sibling is joined or a provider catch runs. Providers still classify such a fact as a stop, never as
@@ -133,7 +142,12 @@ to the failure diagnostic as `paths` and printed as one `hotel-auth-path <provid
 `InvocationAuth.savedVeto` is monotone for the invocation: a challenge, a completed unknown or
 context change, a failed required evidence read, unresolved mixed identity evidence,
 a counted (authenticated) candidate's lost continuity or a credential-ineligible negative sets
-it, and no later proof, handoff or stay clears it. For Marriott, a nonconfirming then positive
+it, and no later proof, handoff or stay clears it. One completed unknown sets none: an ending
+Marriott session. In an initial proof, identity 1 and identity 2 after a positive identity 1 are
+marked reads (`sessionEndProbe`); one refused with a redirect (`PageGuard.sessionEnded`), on the
+same home document, with no other restriction in that step and the saved layer still open, leaves
+the proof unknown and submits nothing. Only a later complete signed-out proof can then use the one
+saved attempt. For Marriott, a nonconfirming then positive
 identity pair can authenticate through one additional positive read across the usual full gap
 and document continuity; this never clears an existing veto. Two signed-out samples that differ, or a
 signed-out page that reloads, redirects or re-renders between samples, set no veto: the pair
@@ -161,7 +175,7 @@ proof after a completed wait is `SESSION_UNKNOWN` too.
 Provider DOM observation and automatic submission mechanics remain the provider
 drivers' and credential channel's responsibility.
 
-`RetainedReference` carries N2's opaque IHG anchor reference, installation and
+On the incumbent installation, `RetainedReference` carries N2's opaque IHG anchor reference, installation and
 epoch. Adoption consults the connector ledger; the transport epoch is not the ledger
 epoch and decides nothing locally. A locally invalid reference or an uncertain
 adoption result blocks creation in this context. A definitive ledger answer, a
@@ -203,5 +217,5 @@ Integration points:
   required methods up front so incompatibility fails before browser admission. A saved
   result (`layers/cache.ts`) answers without any operation.
 
-No test in this package runs the policy, locks, deadlines, page steps or receipts;
-real end-to-end runs exercise the ordinary flows.
+No automated test runs the locks, deadlines, page steps or receipts; live runs
+cover them.

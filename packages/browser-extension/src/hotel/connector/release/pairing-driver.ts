@@ -3,7 +3,7 @@
  * the ordinary 1.0 handshake verifier. Never imported by ordinary recovery.
  */
 import * as s from '../schema.js';
-import {connectorHelloSchema} from '../contract.js';
+import {connectorHelloSchema} from '../core-contract.js';
 import type {ConnectorHello, Discovery} from '../transport/wire.js';
 import {installationCapabilityFile} from '../credentials/installation-constants.js';
 import {canonical} from '../credentials/crypto.js';
@@ -12,6 +12,7 @@ import {ConnectorInstaller, type BrowserTransportConfiguration} from './installe
 import {ReleaseError} from './errors.js';
 import {PairingIngressError} from './pairing-ingress.js';
 import {openSignedWorkerPairingIngress, PairingWorkerError} from './pairing-worker.js';
+import type {InstallationTarget} from '../../../installation-target.js';
 
 export type PairingDriverErrorCode = 'invalid-input' | 'cancelled' | 'timeout' | 'page-failed' | 'build-mismatch' | 'handshake-failed';
 export class PairingDriverError extends Error {
@@ -23,8 +24,7 @@ export interface PairingDriverOptions {
     /** Mandatory on upgrade, from the authorized installer's expected identity.
      * The new publication always uses the actual authenticated connector offer. */
     expectedInstallationId?: string;
-    intent?: 'pair' | 're-pair';
-    worker: {bundle: string; verifyBundle(bundle: string): Promise<void>};
+    worker: {bundle: string; verifyBundle(bundle: string): Promise<void>;target?:InstallationTarget};
     configuration: BrowserTransportConfiguration;
     /** Opens exactly chrome-extension://<id>/install.html, with no parameters.
      * The callback must stop pending interaction when its signal aborts. */
@@ -47,11 +47,11 @@ export async function pairAndPublishInstallation(installer: ConnectorInstaller, 
         options.target.build !== before.target.build || options.target.release !== before.target.release ||
         !options.worker || typeof options.worker.bundle !== 'string' || typeof options.worker.verifyBundle !== 'function' ||
         typeof options.openInstallationPage !== 'function' || typeof options.verifyHandshake !== 'function' ||
-        typeof options.configuration?.files !== 'function' || (options.intent !== undefined && !['pair', 're-pair'].includes(options.intent)) ||
+        typeof options.configuration?.files !== 'function' ||
         (before.mode === 'upgrade' ? !s.installationId.check(options.expectedInstallationId) : options.expectedInstallationId !== undefined)) throw new PairingDriverError('invalid-input');
-    const target = structuredClone(options.target), intent = options.intent ?? 'pair';
+    const target = structuredClone(options.target);
     const {worker, configuration, openInstallationPage, verifyHandshake, expectedInstallationId, signal} = options;
-    const selectedWorker = {...worker};
+    const selectedWorker = {...worker,...worker.target?{target:Object.freeze({...worker.target})}:{}};
     const controller = new AbortController();
     const abort = () => controller.abort();
     signal?.addEventListener('abort', abort, {once: true});
@@ -64,7 +64,7 @@ export async function pairAndPublishInstallation(installer: ConnectorInstaller, 
         await installer.cleanupPairing();
         assertLive();
         const listener = await openSignedWorkerPairingIngress({extensionId: before.extensionId!, expectedBuild: target.build, targetArtifact: target.build,
-            transactionId: installer.transaction, transitionMarker: installer.transitionDigest, phase: 'pairing', installation: before.mode, intent});
+            transactionId: installer.transaction, transitionMarker: installer.transitionDigest, phase: 'pairing', installation: before.mode});
         const deadline = (JSON.parse(listener.files[installationCapabilityFile]!) as {expiresAt: number}).expiresAt;
         let rejectEnd!: (error: PairingDriverError) => void;
         const ended = new Promise<never>((_resolve, reject) => { rejectEnd = reject; });

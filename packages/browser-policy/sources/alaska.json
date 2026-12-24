@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "source": "alaska",
+  "documents": ["https://www.alaskaair.com", "https://auth0.alaskaair.com"],
+  "classes": ["tab", "read", "act", "observe", "request", "credential"],
+  "observe": [
+    {"id": "results-data", "origin": "https://www.alaskaair.com", "path": "/search/results/__data.json", "methods": ["GET"], "export": "body", "maxBodyBytes": 4194304},
+    {"id": "return-results", "origin": "https://www.alaskaair.com", "path": "/search/api/flightresults", "methods": ["POST"], "export": "body", "maxBodyBytes": 4194304}
+  ],
+  "request": [
+    {"id": "results-data-read", "origin": "https://www.alaskaair.com", "path": "/search/results/__data.json", "methods": ["GET"], "headers": [],
+     "credentials": "include", "redirects": [], "export": "body", "maxBodyBytes": 4194304, "bind": []},
+    {"id": "account-data", "origin": "https://www.alaskaair.com", "path": "/search/__data.json", "methods": ["GET"], "headers": [],
+     "credentials": "include", "redirects": [], "export": "sealed", "maxBodyBytes": 2097152, "bind": [],
+     "digests": [{"id": "person", "paths": [["nodes", "*", "data", {"table": 0}, "user", "personId"]], "format": "ndjson"}],
+     "classify": [{"id": "user", "path": ["nodes", "*", "data", {"table": 0}, "user"], "format": "ndjson"}],
+     "drop": {"keys": ["personId"], "tables": [["nodes", "*", "data"]]}}
+  ],
+  "pageValues": {"readable": [], "bindable": []}
+}

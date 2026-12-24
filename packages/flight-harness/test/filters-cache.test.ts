@@ -1,12 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { applyFilters, timeWindow, productFilter, comparison } from '../src/filters.js';
 import { SearchCache, cachedSearch, cacheKey, RETENTION_MS } from '../src/cache.js';
 import { parseArgs as parseRawArgs } from '../src/args.js';
 import type { SearchResult, FlightOption } from '../src/types.js';
+// Scratch stays in the checkout's ignored .dev folder, never the system temp folder.
+const scratchRoot=path.resolve(import.meta.dirname,'../../../.dev/flight-cache-tests');fs.mkdirSync(scratchRoot,{recursive:true});
 const option=(time:string,product:'Saver'|'Main'|'First',cash:number):FlightOption=>({
   segments:[{marketingAirline:'Alaska',operatingCarrier:'AS',flightNumber:'AS '+time,origin:'SEA',destination:'SFO',departure:`2099-09-06T${time}:00-07:00`,arrival:`2099-09-06T23:59:00-07:00`}],duration:'2h',durationMinutes:120,stops:0,
   fares:[{product,tier:product,available:true,cash,currency:'USD',priceBasis:'per-person',priceScope:'one-way'}],
@@ -44,7 +45,7 @@ test('CLI maps filters and rejects malformed comparisons or limits',()=>{
   for(const tail of [['--limit','0'],['--limit','2.5'],['--max-price','NaN'],['--return-arrival','17:00-18:00'],['--cabin','>=Business']])assert.throws(()=>parseArgs([...base,...tail]));
 });
 test('cache reuses broad raw results for narrower and broader local filters; isolates upstream inputs',async()=>{
-  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'flight-cache-'));let now=Date.parse(sample().searchedAt);const cache=new SearchCache(dir,()=>now,()=>'synthetic-account');let calls=0;
+  const dir=fs.mkdtempSync(path.join(scratchRoot,'flight-cache-'));let now=Date.parse(sample().searchedAt);const cache=new SearchCache(dir,()=>now,()=>'synthetic-account');let calls=0;
   const fetch=async()=>{calls++;return sample();};const q=sample().query;
   try{
     const first=await cachedSearch(q,{filters:{maxCash:100}},cache,fetch);assert.equal(first.outbound.length,1);

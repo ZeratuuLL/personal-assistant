@@ -1,19 +1,23 @@
 import { sourceCatalog } from "./sources.js";
+import { pricingHeader } from "./pricing.js";
 import type { Fare, FlightOption, FlightSegment, SearchResult } from "./types.js";
 function clean(text: string): string { return text.replace(/[\x00-\x1f\x7f-\x9f]/g, " ").trim(); }
 function fareText(fare: Fare): string {
-  if (!fare.available) return `${clean(fare.product)}: unavailable`;
+  const name = clean(fare.product) + (fare.standard ? " (Standard main)" : "");
+  if (!fare.available) return `${name}: unavailable`;
   const cash = fare.cash === undefined ? undefined : !fare.currency ? `${fare.cash.toFixed(2)} (currency unverified)` : new Intl.NumberFormat("en-US", { style: "currency", currency: fare.currency! }).format(fare.cash);
   const points = fare.points === undefined ? undefined : `${fare.points.toLocaleString("en-US")} points`;
-  return `${clean(fare.product)}: ${fare.priceKind === "starting-from" ? "from " : ""}${[points, cash].filter(Boolean).join(" + ") || "price not displayed"}${fare.priceBasis ? ` · ${fare.priceBasis === "average-per-person" ? "average per person" : fare.priceBasis === "per-person" ? "per person" : "price basis unknown"}` : ""}${fare.priceScope ? ` · ${fare.priceScope}` : ""}${fare.indicators?.length ? ` (${fare.indicators.map(clean).join(", ")})` : ""}`;
+  return `${name}: ${fare.priceKind === "starting-from" ? "from " : ""}${[points, cash].filter(Boolean).join(" + ") || "price not displayed"}${fare.priceBasis ? ` · ${fare.priceBasis === "average-per-person" ? "average per person" : fare.priceBasis === "per-person" ? "per person" : "price basis unknown"}` : ""}${fare.priceScope ? ` · ${fare.priceScope}` : ""}${fare.indicators?.length ? ` (${fare.indicators.map(clean).join(", ")})` : ""}`;
 }
 export function renderResults(result: SearchResult, limit = result.displayLimit ?? 10): string {
   const q = result.query;
   const expedia = q.provider === "expedia";
   // A complete-itinerary source prices the whole round trip: its return leg is part of the offer, not an example.
   const complete = sourceCatalog[q.provider].flow.roundTrip === "complete-itineraries";
-  const lines = [sourceCatalog[q.provider].name + " — " + q.origin + " to " + q.destination,
-    `${q.depart}${q.returnDate ? `–${q.returnDate}` : ""} · ${q.adults} adult(s), ${q.children} child(ren) · ${q.points ? "Points" : "Cash"} · Profile: ${q.profile}`];
+  // The fixed first line names whose prices these are (pricing.ts), then its one sentence.
+  const pricing = result.pricing_session ? [pricingHeader(result.pricing_session), ...(result.pricing_note ? [clean(result.pricing_note)] : [])] : [];
+  const lines = [...pricing, sourceCatalog[q.provider].name + " — " + q.origin + " to " + q.destination,
+    `${q.depart}${q.returnDate ? `–${q.returnDate}` : ""} · ${q.adults} adult(s), ${q.children} child(ren) · ${q.points ? "Points" : "Cash"} · Profile: ${q.profile || "none"}`];
   const stopsText = (segments: FlightSegment[]) => segments.length - 1 === 0 ? "Nonstop" : `${segments.length - 1} stop(s)`;
   // Expedia's flight number can be bare digits. Its carrier is then added exactly as supplied;
   // a number that already starts with that carrier is left alone, and no name is inferred.
@@ -25,7 +29,10 @@ export function renderResults(result: SearchResult, limit = result.displayLimit 
       const shown = result.query.outboundFlight && f.returnSegments ? f.returnSegments : f.segments;
       const shownDuration = result.query.outboundFlight && f.returnDurationMinutes !== undefined ? Math.floor(f.returnDurationMinutes / 60) + "h " + (f.returnDurationMinutes % 60) + "m" : f.duration;
       lines.push(`${i + 1}. ${shown.map(s => clean(s.flightNumber)).join(" / ")} · ${stopsText(shown)} · ${clean(shownDuration)}`);
-      for (const s of shown) lines.push(segmentLine(s));
+      if (shown === f.returnSegments ? f.returnDetailsNotRead : f.detailsNotRead) {
+        const first = shown[0]!, last = shown.at(-1)!;
+        lines.push(`   ${first.origin} ${clean(first.departure)}–${last.destination} ${clean(last.arrival)} · Details not read: ${shown.length > 1 ? "connection airports, layovers and " : ""}operating airline`);
+      } else for (const s of shown) lines.push(segmentLine(s));
       if (f.returnSegments && !result.query.outboundFlight) {
         if (complete) {
           lines.push(`   Return: ${f.returnSegments.map(s => clean(s.flightNumber)).join(" / ")} · ${stopsText(f.returnSegments)}${f.returnDurationMinutes === undefined ? "" : ` · ${Math.floor(f.returnDurationMinutes / 60)}h ${f.returnDurationMinutes % 60}m`}`);

@@ -3,11 +3,13 @@
  * installer-owned loopback socket and forwards opaque string frames between it
  * and the connector service worker (`runtime.connect`, fixed port name).
  *
- * It imports nothing but page-safe constants: it never reads the capability
- * file, identity, pins or `hotelInstallationIdV1`, and never touches storage, so
- * first installation runs only in the one service-worker module instance. No
- * URL parameters are read; nothing is logged. */
-import {installationFrameBytes, installationListenerFile, installationPortName, installationSocketPath} from './installation-constants.js';
+ * It imports nothing but page-safe constants and the shared Chrome layer's page
+ * part: it never reads the capability file, identity, pins or
+ * `hotelInstallationIdV1`, and never touches storage, so first installation runs
+ * only in the one service-worker module instance. No URL parameters are read;
+ * nothing is logged. */
+import {installationPageChrome} from '../../../chrome/page.js';
+import {installationFrameBytes,installationListenerFile, installationPortName, installationSocketPath} from './installation-constants.js';
 
 export interface PagePort {
     postMessage(message: unknown): void;
@@ -77,14 +79,13 @@ export async function runInstallationPage(env: PageEnvironment): Promise<'relayi
     socket.addEventListener('close', () => end(completed));
     return 'relaying';
 }
-declare const chrome: {runtime?: {id?: string; getURL(path: string): string; connect(info: {name: string}): PagePort};
-    tabs?: {getCurrent(callback: (tab?: {id?: number}) => void): void; remove(tabId: number): Promise<void>}} | undefined;
-if (typeof chrome !== 'undefined' && chrome?.runtime?.id && typeof document !== 'undefined') {
+const page = installationPageChrome();
+if (page && typeof document !== 'undefined') {
     const output = document.getElementById('status');
     void runInstallationPage({
-        runtime: chrome.runtime, topLevel: window.top === window,
+        runtime: page.runtime, topLevel: window.top === window,
         fetch: (url, init) => fetch(url, init), openSocket: url => new WebSocket(url) as unknown as PageSocket,
         status: text => { if (output) output.textContent = text; },
-        close: () => chrome.tabs?.getCurrent(tab => { if (tab?.id !== undefined) chrome.tabs!.remove(tab.id).catch(() => {}); }),
+        close: () => page.closeOwnTab(),
     });
 }

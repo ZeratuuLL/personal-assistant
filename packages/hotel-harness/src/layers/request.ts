@@ -5,13 +5,14 @@ import { hotelCapabilities,type HotelSource } from '../sources.js';
 import type { PaymentKind,StaySelection } from '../types.js';
 
 export type LayerCommand='search'|'open'|'rooms'|'points';
-export type LayerTarget={source:HotelSource;profile:string};
+/** `profile` absent: no account named, so the source is searched signed out (the signed-out fallback). */
+export type LayerTarget={source:HotelSource;profile?:string};
 /** The concrete query `search` prints (defaults and filters filled in) and `open`/`rooms` take back as `--query`. */
 export interface LayerQuery {destination:string;checkIn:string;checkOut:string;adults:number;currency:string;payments:PaymentKind[];maxDistance?:number;distanceUnit?:'mi'|'km';name?:string;brand?:string}
 export interface HotelEntry {source:HotelSource;hotel:string}
 export interface RoomEntry {source:HotelSource;hotel:string;room:string;verify?:string[]}
 /** One provider's part of a command: the complete normalized request, which is also its cache key. */
-export interface LayerRequest {command:Exclude<LayerCommand,'points'>;source:HotelSource;profile:string;query:LayerQuery;payments:PaymentKind[];hotels?:string[];rooms?:{hotel:string;room:string;verify:string[]}[]}
+export interface LayerRequest {command:Exclude<LayerCommand,'points'>;source:HotelSource;profile?:string;query:LayerQuery;payments:PaymentKind[];hotels?:string[];rooms?:{hotel:string;room:string;verify:string[]}[]}
 /** Everything a command names, validated; names are resolved later against saved results. */
 /** `pageTimeout`: the command's page step in seconds (`--page-timeout`, default 20); never part of a cache key. */
 export interface LayerArgs {command:LayerCommand;targets:LayerTarget[];queries:LayerQuery[];hotels?:HotelEntry[];rooms?:RoomEntry[];refresh?:boolean;pageTimeout?:number}
@@ -62,7 +63,7 @@ export const roomEntries=(text:string|undefined,targets:LayerTarget[])=>entries<
 /** The query's payments this provider supports (`cash_points` is IHG/Hilton only). */
 export const providerPayments=(source:HotelSource,query:LayerQuery):PaymentKind[]=>query.payments.filter(kind=>hotelCapabilities[source].payments.includes(kind));
 
-const commonFlags=['source','profile','json','debug','debug-dir','refresh','page-timeout'];
+const commonFlags=['source','profile','json','refresh','page-timeout'];
 const commandFlags:Record<LayerCommand,string[]>={search:['destination','check-in','check-out','arrival-from','arrival-through','nights','weekdays-only','adults','currency','payments','max-distance','distance-unit','name','brand'],open:['query','hotels'],rooms:['query','rooms'],points:[]};
 /** `search|open|rooms|points` flags (parsed, `--source`/`--profile` repeated) → validated arguments. */
 export function layerArgs(command:string,flags:Record<string,any>):LayerArgs {
@@ -74,7 +75,8 @@ export function layerArgs(command:string,flags:Record<string,any>):LayerArgs {
 }
 
 const shell=(text:string)=>`'${text.replaceAll("'",`'\\''`)}'`;
-const targetFlags=(targets:LayerTarget[])=>targets.map(target=>`--source ${target.source} --profile ${target.profile}`).join(' ');
+// A target with no profile prints none; in a list that names one for another source it prints an empty one, so the pairs stay aligned.
+const targetFlags=(targets:LayerTarget[])=>{const named=targets.some(target=>target.profile!==undefined);return targets.map(target=>`--source ${target.source}${target.profile!==undefined?` --profile ${target.profile}`:named?` --profile ''`:''}`).join(' ');};
 /** The exact command line for a level, as `Next:` lines and `*_FIRST` errors print it. */
 export function commandLine(command:LayerCommand,targets:LayerTarget[],rest:{query?:LayerQuery;hotels?:HotelEntry[];rooms?:RoomEntry[];pageTimeout?:number}={}):string {
  const parts=[`npm run hotel -- ${command}`,targetFlags(targets),...rest.pageTimeout?[`--page-timeout ${rest.pageTimeout}`]:[]];

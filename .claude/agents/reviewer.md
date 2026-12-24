@@ -27,6 +27,9 @@ supplements functional and design review; it is not exhaustive.
 - Tests: check the user's outcome, constraints, precise pass/fail conditions and
   unnecessary requirements. Your verdict does not grant human baseline approval.
 - Plans/replans: check coverage, dependencies, ownership and observable node checks.
+
+  When reviewing a plan or replan, check that it starts with the smallest meaningful step and grows toward the final outcome through validated increments. For each step, ask what new capability or fact it establishes, how we’ll verify it, and what that evidence lets us do next. If the plan requires substantial implementation before it can show that anything works, return **Changes required** and identify where an earlier increment could provide useful evidence. When a step fails, review the revised plan before dependent work proceeds.
+
 - Check recommendations in both tests and plans under the shared procedure.
 - Integrated work: examine the actual specified head against approved scope and
   results, including resolution of earlier findings. A verdict covers only the

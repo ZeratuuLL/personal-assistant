@@ -1,6 +1,6 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {deltaProductTiers,deltaCabinProducts,type DeltaDomOption,type DeltaDomProduct,type DeltaCabinFamily} from '../../browser-extension/src/delta-dom-search-protocol.js';
-import {captureScope,matchesCaptureTier} from '../../browser-extension/src/capture-scope.js';
+import {deltaProductTiers,deltaCabinProducts,type DeltaDomOption,type DeltaDomProduct,type DeltaCabinFamily} from '../src/providers/delta/dom-protocol.js';
+import {captureScope,matchesCaptureTier} from '../src/capture-scope.js';
 import {normalizeDeltaDomCapture} from '../src/providers/delta-normalize.js';import {applyFilters,productFilter} from '../src/filters.js';
 import type {SearchResult} from '../src/types.js';
 const query={provider:'delta' as const,profile:'fixture',origin:'SEA',destination:'SFO',depart:'2026-11-09',returnDate:'2026-11-11',adults:1,children:0,points:false};

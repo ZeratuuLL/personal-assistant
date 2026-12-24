@@ -1,17 +1,10 @@
-import type {Handle} from '../../../../browser-extension/src/hotel/connector/contract.js';
-import {ConnectorError} from '../../../../browser-extension/src/hotel/connector/transport/wire.js';
 import {HotelError} from '../../errors.js';
-import {at, factOf, identityOf, rebuildTree, rootKind, truncated, type ConnectorOperation, type Observation} from '../connector-observation.js';
-import {releaseResult} from './connector-pricing.js';
-import {hiltonReadDocuments} from './requests.js';
 
-/** The layered selected-rate reads (plan step 4.3), lifted from `hiltonConnectorPrices`: one room
- * type's rates (`hilton.rooms`), one rate's payment totals (`hilton.payment`), and the payment
- * response's checks (`normalize`) and award preparation (`prepare`). They run on a rooms-route
- * document whose pricing configuration is published; the connector binds guest id, cache id and
- * request metadata. */
+/** The layered selected-rate reads' inputs and checks (plan step 4.3): the variables of one room
+ * type's rates read (`hilton.rooms`) and of one rate's payment totals read (`hilton.payment`), the
+ * room of a rooms response, and the payment response's checks (`hiltonQuote`) and award preparation
+ * (`hiltonPrepare`). primitive-layers.ts sends the reads. */
 export interface HiltonStay {code: string; checkIn: string; checkOut: string; adults: number; currency: string}
-type Document = Handle & {kind: 'document'};
 type Tree = Record<string, any>;
 /** A selected rate's preparation fields, kept on the saved rate beside its codes. `pamIncrementIndex`
  * and `expectedPoints` are never stored: `prepare` derives them from this invocation's payment response. */
@@ -41,44 +34,16 @@ export const refundable = (g: unknown): boolean | null => {
 const exponentOf = (currency: string): number => new Intl.NumberFormat('en', {style: 'currency', currency}).resolvedOptions().maximumFractionDigits!;
 const fail = (code: 'ACCESS_DENIED' | 'SIGNED_OUT' | 'SITE_CHANGED' | 'NETWORK_ERROR', step: string): never => { throw new HotelError(code, step); };
 
-/** The page's own refusal or challenge headings, read once a pricing read failed. */
-async function refused(op: ConnectorOperation, document: Document, salt: string): Promise<void> {
-    let read: Observation;
-    try { read = await op.call('sdk.read', {document, operation: 'hilton.native-metadata', salt}); } catch { return; }
-    const value = (id: string) => read.facts.find(f => f.id === id)?.value;
-    await releaseResult(op, read.result);
-    if (value('page.refusal') === 'true') fail('ACCESS_DENIED', 'hilton-rates-refusal');
-    if (value('page.challenge') === 'true') throw new HotelError('VERIFICATION_REQUIRED');
-}
-/** One pricing read and its envelope checks (`interpret` of the 1.0 engine); returns `data.hotel`. */
-async function read(op: ConnectorOperation, document: Document, salt: string, stay: HiltonStay, kind: 'rooms' | 'payment', input: Tree): Promise<Tree> {
-    let observation: Observation;
-    try { observation = await op.call('fetch.read', {document, endpoint: `hilton.${kind}`, query: hiltonReadDocuments[`hilton.${kind}`], input, salt, maxBodyBytes: 262144} as never); }
-    catch (error) {
-        if (error instanceof ConnectorError && ['cancelled', 'timeout'].includes(error.code)) throw error;
-        await refused(op, document, salt);
-        if (error instanceof ConnectorError && ['access-denied', 'rate-limited'].includes(error.code)) fail('ACCESS_DENIED', `hilton-${kind}-${error.code}`);
-        const code = error instanceof ConnectorError ? error.code : 'internal-error';
-        return fail(code === 'network-error' ? 'NETWORK_ERROR' : 'SITE_CHANGED', `hilton-${kind}-${code}`);
-    }
-    try {
-        const status = factOf(observation, 'http.status');
-        if (status === 401 || factOf(observation, 'graphql.error-status') === 401) fail('SIGNED_OUT', `hilton-${kind}-session`);
-        if ([403, 429].includes(status as number) || [403, 429].includes(factOf(observation, 'graphql.error-status') as number)) fail('ACCESS_DENIED', `hilton-${kind}-http`);
-        if (status !== 200) fail('NETWORK_ERROR', `hilton-${kind}-http`);
-        const meta = identityOf(observation, 'hilton.metadata');
-        if (factOf(observation, 'metadata.before-after-equal') === 'different' || factOf(observation, 'metadata.user-token') === 'false' || factOf(observation, 'metadata.non-corporate') === 'false' || meta?.shape === 'conflict' || meta?.shape === 'invalid') fail('SITE_CHANGED', `hilton-${kind}-account-changed`);
-        if (truncated(observation) || factOf(observation, 'response.complete') === 'false' || factOf(observation, 'response.json') !== 'true' || rootKind(observation) !== 'object' || factOf(observation, 'graphql.errors') === 'true') fail('SITE_CHANGED', `hilton-${kind}-response`);
-        const hotel = obj(at(rebuildTree(observation), ['data', 'hotel']));
-        if (!hotel || hotel.ctyhocn !== stay.code) fail('SITE_CHANGED', `hilton-${kind}-property-echo`);
-        return hotel!;
-    } finally { await releaseResult(op, observation.result); }
-}
 const shop = (stay: HiltonStay, award: boolean) => ({arrivalDate: stay.checkIn, departureDate: stay.checkOut, ctyhocn: stay.code, language: 'en', numAdults: stay.adults, numChildren: 0, numRooms: 1, displayCurrency: stay.currency, specialRates: {hhonors: award}, knownGuest: true, modifyingReservation: false, childAges: null, adjoiningRoomStay: false});
 
-/** One room type's rates: cash rates (`award` false) or its reward rate (`award` true), as read. */
-export async function hiltonRoomRates(op: ConnectorOperation, document: Document, salt: string, stay: HiltonStay, roomTypeCode: string, award: boolean): Promise<Tree | undefined> {
-    const hotel = await read(op, document, salt, stay, 'rooms', {...shop(stay, award), selectedRoomTypeCode: roomTypeCode, ratePlanDescEnhance: true});
+/** The rooms read's variables (the harness's public input; guest and cache ids are bound separately). */
+export const hiltonRoomsInput = (stay: HiltonStay, roomTypeCode: string, award: boolean): Tree => ({...shop(stay, award), selectedRoomTypeCode: roomTypeCode, ratePlanDescEnhance: true});
+/** The payment read's variables. */
+export const hiltonPaymentInput = (stay: HiltonStay, selection: HiltonSelection & Partial<Prepared>, award: boolean): Tree => ({arrivalDate: stay.checkIn, departureDate: stay.checkOut, ctyhocn: stay.code, language: 'en', specialRates: {hhonors: award},
+    selectedRoomRateCodes: [{numAdults: stay.adults, numChildren: 0, ratePlanCode: selection.ratePlanCode, roomTypeCode: selection.roomTypeCode, adjoiningRoom: false, addOns: null, pamIncrementIndex: selection.pamIncrementIndex ?? null, childAges: null}],
+    numAdults: stay.adults, numRooms: 1, isAddOnsQtySelectorEnabled: false, displayInCurrencyCode: stay.currency});
+/** The one room type of a rooms read's `data.hotel`, its rates list checked; none when not offered. */
+export function hiltonRoomOf(hotel: Tree, stay: HiltonStay, roomTypeCode: string, award: boolean): Tree | undefined {
     const avail = obj(hotel.shopAvail);
     if (!avail || avail.currencyCode !== undefined && avail.currencyCode !== null && avail.currencyCode !== stay.currency || !Array.isArray(avail.roomTypes)) return fail('SITE_CHANGED', 'hilton-rooms-shape');
     if (!avail.roomTypes.length) return undefined;
@@ -86,13 +51,7 @@ export async function hiltonRoomRates(op: ConnectorOperation, document: Document
     if (avail.roomTypes.length !== 1 || room?.roomTypeCode !== roomTypeCode || !Array.isArray(award ? room.redemptionRoomRates : room.roomOnlyRates)) return fail('SITE_CHANGED', 'hilton-rooms-shape');
     return room!;
 }
-/** One selected rate's payment-totals read. */
-export const hiltonPayment = (op: ConnectorOperation, document: Document, salt: string, stay: HiltonStay, selection: HiltonSelection & Partial<Prepared>, award: boolean): Promise<Tree> =>
-    read(op, document, salt, stay, 'payment', {arrivalDate: stay.checkIn, departureDate: stay.checkOut, ctyhocn: stay.code, language: 'en', specialRates: {hhonors: award},
-        selectedRoomRateCodes: [{numAdults: stay.adults, numChildren: 0, ratePlanCode: selection.ratePlanCode, roomTypeCode: selection.roomTypeCode, adjoiningRoom: false, addOns: null, pamIncrementIndex: selection.pamIncrementIndex ?? null, childAges: null}],
-        numAdults: stay.adults, numRooms: 1, isAddOnsQtySelectorEnabled: false, displayInCurrencyCode: stay.currency});
-
-/** The payment response's totals checks shared by `normalize` and `prepare`: a reason, or none. */
+/** One room type's rates: cash rates (`award` false) or its reward rate (`award` true), as read. */
 function totalsProblem(hotel: Tree, stay: HiltonStay): string | undefined {
     const options = obj(hotel.shopPaymentOptions), totals = obj(options?.totals), rows = totals?.roomRates;
     if (!options || !totals || !Array.isArray(rows)) return 'totals-shape';

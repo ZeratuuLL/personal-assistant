@@ -5,7 +5,7 @@
 // Nothing here writes the binding, and the managed session folder it names is
 // only checked for presence, as the binding's reader has always required.
 import {readAccountBinding,bindingProvenance,type AccountBinding} from './account-binding.js';
-import type {AccountProof} from '../../browser-extension/src/account-protocol.js';
+import type {AccountProof} from '../../flight-transport/src/account-protocol.js';
 
 export const managedStampLabel='managed';
 export interface ManagedIdentity {binding:AccountBinding;proof:AccountProof;provenance:string}

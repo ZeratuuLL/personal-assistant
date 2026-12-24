@@ -47,6 +47,7 @@ class TurnContext:
     sink_token: str
     # Trusted app clock for this launch, separate from the user input.
     context_update: str = ""
+    browser_installation: object = None
 
 
 @dataclass(frozen=True)
@@ -248,6 +249,7 @@ class ManagedRequest:
     history: list[dict]
     continuation: object = None
     context_updates: list[dict] = field(default_factory=list)
+    browser_installation: object = None
 
 
 @dataclass(frozen=True)

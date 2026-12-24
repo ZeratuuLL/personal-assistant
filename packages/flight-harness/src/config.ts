@@ -16,5 +16,6 @@ function findRoot(): string {
 }
 export const projectRoot = findRoot();
 export const profilesDir = path.join(os.homedir(), "Library", "Application Support", "Personal Assistant", "browser-profiles");
-export const legacyProfilesDir = path.join(projectRoot, ".data", "browser-profiles");
-export const chromeExecutable = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+/** Signed-out captures, per source, outside every saved-profile directory (signed-out spec). */
+export const signedOutDir = path.join(os.homedir(), "Library", "Application Support", "Personal Assistant", "flight-signed-out");
+export const legacyProfilesDir =path.join(projectRoot, ".data", "browser-profiles");

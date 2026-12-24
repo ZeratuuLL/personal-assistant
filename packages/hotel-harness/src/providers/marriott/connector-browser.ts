@@ -1,10 +1,12 @@
-import {methods, type Handle, type Method, type Params, type Results} from '../../../../browser-extension/src/hotel/connector/contract.js';
+import {methods, type Handle, type Method, type Params, type Results} from '../../connector/compat/legacy-contract.js';
 import {randomHex} from '../../../../browser-extension/src/hotel/connector/transport/wire.js';
 import {ConnectorError} from '../../connector/client.js';
-import type {LocalHotelOperation} from '../../connector/operation.js';
-import {currentPage} from '../../connector/page-budget.js';
+import {currentPage, delay} from '../../connector/page-budget.js';
 import {HotelError} from '../../errors.js';
+import {marriottOperation, type MarriottOperationLike, type MarriottPrimitiveOperation} from './primitive-operation.js';
+import type {VisibilityState} from '../../../../browser-extension/src/primitives/wire.js';
 import {errorClass, slowCallMs, traceMarriott} from './search-trace.js';
+import {traceReplacement} from './sign-in-trace.js';
 
 export type TabHandle = Handle & {kind: 'tab'};
 export type DocumentHandle = Handle & {kind: 'document'};
@@ -41,22 +43,15 @@ export class MarriottPacer {
     stamp(): void { this.last = Date.now(); }
 }
 
-/** The connector methods a Marriott engine run needs; callers pass these as
- * `requiredMethods` when they open the operation. */
-export const marriottSearchMethods = ['dom.read', 'dom.scroll', 'dom.click', 'tab.create', 'tab.navigate', 'tab.state', 'tab.wait', 'tab.close', 'document.probe', 'document.extract', 'document.scroll',
-    'public.click', 'public.fill', 'destination.observe', 'url.observe', 'url.transform', 'url.compare', 'url.navigate', 'fetch.read', 'private.release'] as const satisfies readonly Method[];
-export const marriottAccountMethods = ['tab.create', 'tab.state', 'tab.wait', 'tab.close', 'fetch.read', 'document.probe', 'network.observe', 'network.read', 'network.stop', 'human.wait', 'private.release'] as const satisfies readonly Method[];
-
 /** `complete` (Chrome's tab complete), or a read-only wait on the expected route. With
  * `other: 'complete'` a Chrome-complete document on any other route is also returned, as the
  * default returns it, so a caller that classifies where a navigation landed still can. */
 export type ReadyRequirement = 'complete' | {read: NonNullable<TabState['route']>; verified?: DocumentHandle; other?: 'complete'};
 
 export interface CallObserver { call?: (method: Method) => void; fail?: (error: unknown) => void }
-type Operation = Pick<LocalHotelOperation, 'call' | 'check'> & Partial<Pick<LocalHotelOperation, 'commands'>>;
 
-/** Thin typed access to one local operation. Each tab is the active tab of its own unfocused
- * window (the connector lifecycle creates it), so lazy content renders; nothing here is presentation. */
+/** Thin typed access to one local operation. Each tab opens at the default placement
+ * (tab-placement.ts), as Hilton's does; nothing here is presentation. */
 export class MarriottBrowser {
     /** A search collection browser records its failed and slow calls (value-free, search-trace.ts). */
     traced = false;
@@ -65,13 +60,15 @@ export class MarriottBrowser {
     stepEnd: number | undefined;
     /** The search's page-load pacing (`load`); none for account proofs. */
     pacer: MarriottPacer | undefined;
-    constructor(public op: Operation, readonly timing: MarriottTiming = marriottTiming, private readonly observer?: CallObserver) {}
+    /** The operation the calls go to, in its primitive-backed form (primitive-operation.ts). */
+    op: MarriottPrimitiveOperation;
+    constructor(op: MarriottOperationLike, readonly timing: MarriottTiming = marriottTiming, private readonly observer?: CallObserver) { this.op = marriottOperation(op); }
     /** Time until the next paced page load may start (0 unpaced). */
     paceLeft(): number { return this.pacer?.left() ?? 0; }
     /** Waits until a page load may start, without claiming it: a step's window then starts after the wait. */
     async paceReady(): Promise<void> {
         const left = this.paceLeft();
-        if (left > 0) { this.op.check(); await sleep(left); this.op.check(); }
+        if (left > 0) { this.op.check(); await delay(left); this.op.check(); }
     }
     /** Before a page load (navigation or a server-requesting click): waits out the gap, then claims it. */
     async load(): Promise<void> { await this.paceReady(); this.pacer?.stamp(); }
@@ -79,12 +76,14 @@ export class MarriottBrowser {
     stamp(): void { this.pacer?.stamp(); }
     /** The observer only labels: it can neither suppress nor replace the call, its result or its error.
      * Inside a page step (contract 4b) every call passes that step's shared guard. */
-    call<M extends Method>(method: M, params: Params<M>, pageOptions: {navigationProbe?: boolean} = {}): Promise<Results<M>> {
+    call<M extends Method>(method: M, params: Params<M>, pageOptions: {navigationProbe?: boolean; sessionEndProbe?: boolean} = {}): Promise<Results<M>> {
         try { this.observer?.call?.(method); } catch { /* observation never interferes */ }
         const page = currentPage();
         const left = !page && this.stepEnd !== undefined && method !== 'tab.close' ? this.stepEnd - Date.now() : undefined;
         if (left !== undefined && left < 1) return Promise.reject(new ConnectorError('timeout'));
         const result = page ? page.call(this.op, method, params, pageOptions) : left !== undefined ? this.op.call(method, params, {timeoutMs: Math.floor(Math.min(left, methods[method].maxTimeoutMs))}) : this.op.call(method, params);
+        // traceReplacement swallows its own errors, so this detached branch never rejects.
+        if (page?.kind === 'post-submit') result.then(value => traceReplacement(page, value), () => undefined);
         const fail = this.observer?.fail;
         if (fail) result.then(undefined, error => { try { fail(error); } catch { /* observation never interferes */ } });
         if (this.traced) {
@@ -95,20 +94,27 @@ export class MarriottBrowser {
         }
         return result;
     }
+    /** The tab's page visibility (`unknown` when unreadable). Live 2026-10-21: Marriott rendered its lazy result and room cards
+     * only in a visible page; a background page kept the first ones only, whatever was scrolled. */
+    visibility(tab: TabHandle, ms: number): Promise<VisibilityState> {
+        return this.op.visibility(tab.id, ms);
+    }
+    /** Shows the tab to the user, within `timeoutMs`. */
+    async present(tab: TabHandle, timeoutMs: number): Promise<void> { await this.op.present(tab.id, timeoutMs); }
     /** A sparse pause; inside a page step it is clamped to that step's end. */
     async pause(ms: number): Promise<void> {
         this.op.check();
         const page = currentPage();
-        if (page) await page.pause(ms, sleep, never);
-        else await sleep(ms);
+        if (page) await page.pause(ms);
+        else await delay(ms);
         this.op.check();
     }
     /** A full stability gap: inside a page step it fits before the end or the step stops now. */
     async hold(ms: number): Promise<void> {
         this.op.check();
         const page = currentPage();
-        if (page) await page.hold(ms, sleep, never);
-        else await sleep(ms);
+        if (page) await page.hold(ms);
+        else await delay(ms);
         this.op.check();
     }
     /** `owned` learns the new tab before any wait, so a failed wait still leaves it to cleanup. A
@@ -179,8 +185,6 @@ export class MarriottBrowser {
         return result.facts.find(fact => fact.id === id)?.value;
     }
 }
-const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, Math.max(0, ms)));
-const never = new AbortController().signal;
 /** Never read on any Marriott page: the header's member panel (live 2026-10-21 #member-panel-dialog, a
  * hidden dialog with the member's name and balance, and its div.mp__member-points-section /
  * span.mp__member-points), the element itself and everything inside it. Appended to every selector

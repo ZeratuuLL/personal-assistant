@@ -50,14 +50,14 @@ func testRecoveryRoute() {
         do { TestRun.check(try RecoveryRoute.parse(source: source, arguments: []) == nil, "legacy route \(source)") }
         catch { TestRun.check(false, "legacy route rejected") }
     }
-    for (source, browser) in [("delta", "firefox"), ("delta", "chrome"), ("united", "chrome")] {
+    for source in ["delta", "united"] {
         for policy in ["allow", "after-password"] {
-            let args = ["--browser", browser, "--human-policy", policy]
+            let args = ["--browser", "chrome", "--human-policy", policy]
             do {
                 let route = try RecoveryRoute.parse(source: source, arguments: args)
                 TestRun.check(route?.arguments == args, "explicit route roundtrip")
                 TestRun.check(try CommandParser.parse(["recover", source, "fixture"] + args) == .recover(source: source, profile: "fixture", route: route), "command carries complete route")
-                TestRun.check(try RecoveryRoute.parse(source: source, arguments: ["--human-policy", policy, "--browser", browser]) == route, "route flag order")
+                TestRun.check(try RecoveryRoute.parse(source: source, arguments: ["--human-policy", policy, "--browser", "chrome"]) == route, "route flag order")
             } catch { TestRun.check(false, "valid route rejected") }
         }
     }
@@ -66,17 +66,19 @@ func testRecoveryRoute() {
             _ = try RecoveryRoute.parse(source: source, arguments: ["--browser", "chrome", "--human-policy", "allow"])
         }
     }
-    for args in [["--browser", "firefox", "--human-policy", "allow"], ["--browser", "chrome"],
-                 ["--human-policy", "allow"], ["--browser", "chrome", "--browser", "chrome"],
+    for args in [["--browser", "chrome"], ["--human-policy", "allow"],
+                 ["--browser", "chrome", "--browser", "chrome"],
                  ["--browser", "chrome", "--human-policy", "allow", "extra"],
                  ["--browser", "webkit", "--human-policy", "allow"],
                  ["--browser", "chrome", "--human-policy", "never"],
                  ["--browser", "chrome", "--profile", "other"]] {
-        TestRun.expectFailure(.invalidInput, "invalid route shape or United browser") {
-            _ = try RecoveryRoute.parse(source: "united", arguments: args)
-        }
-        TestRun.expectFailure(.invalidInput, "invalid command route rejected before operations") {
-            _ = try CommandParser.parse(["recover", "united", "fixture"] + args)
+        for source in ["delta", "united"] {
+            TestRun.expectFailure(.invalidInput, "invalid route shape or browser") {
+                _ = try RecoveryRoute.parse(source: source, arguments: args)
+            }
+            TestRun.expectFailure(.invalidInput, "invalid command route rejected before operations") {
+                _ = try CommandParser.parse(["recover", source, "fixture"] + args)
+            }
         }
     }
 }
@@ -184,9 +186,50 @@ func testWorkerProtocol() {
     TestRun.check(WorkerOutcome.cancelled.accessorStatus == .cancelled, "cancelled maps to cancelled")
 }
 
+func testJointRecoveryInstallation() {
+    let id = String(repeating: "b", count: 32), target = RecoveryInstallation(extensionID: String(repeating: "b", count: 32))
+    for source in ["alaska", "delta", "united", "ihg", "hilton", "marriott"] {
+        do {
+            let parsed = try RecoveryInstallation.split(source: source, arguments: target.arguments)
+            TestRun.check(parsed.0 == target && parsed.1.isEmpty, "joint exact selector \(source)")
+            TestRun.check(try CommandParser.parse(["recover", source, "fixture"] + target.arguments) == .recover(source: source, profile: "fixture", installation: target), "joint command keeps source/profile")
+        } catch { TestRun.check(false, "joint parsing \(source)") }
+    }
+    for args in [["--installation", "joint"], ["--extension-id", id], target.arguments + target.arguments,
+                 ["--installation", "legacy", "--extension-id", id], ["--installation", "joint", "--extension-id", id + "\n"]] {
+        TestRun.expectFailure(.invalidInput, "invalid joint pair") { _ = try RecoveryInstallation.split(source: "hilton", arguments: args) }
+    }
+    for source in ["hyatt", "expedia", "Hilton"] {
+        TestRun.expectFailure(.invalidInput, "unsupported joint source") { _ = try RecoveryInstallation.split(source: source, arguments: target.arguments) }
+    }
+    // The pinned prepared route rides on the joint selector only.
+    let prepared = RecoveryInstallation(extensionID: id, prepared: true)
+    do {
+        let parsed = try RecoveryInstallation.split(source: "ihg", arguments: prepared.arguments)
+        TestRun.check(parsed.0 == prepared && parsed.0?.prepared == true && parsed.1.isEmpty, "prepared selector round-trips")
+        TestRun.check(try CommandParser.parse(["recover", "delta", "fixture"] + prepared.arguments) == .recover(source: "delta", profile: "fixture", installation: prepared), "prepared command parses")
+    } catch { TestRun.check(false, "prepared selector parsing") }
+    for args in [["--credential", "prepared"], target.arguments + ["--credential", "legacy"], prepared.arguments + ["--credential", "prepared"], target.arguments + ["--credential"]] {
+        TestRun.expectFailure(.invalidInput, "invalid prepared selector") { _ = try RecoveryInstallation.split(source: "hilton", arguments: args) }
+    }
+    for command in ["enroll", "status", "migrate"] {
+        TestRun.expectFailure(.invalidInput, "joint never changes enrollment") { _ = try CommandParser.parse([command, "hilton", "fixture"] + target.arguments) }
+    }
+    // New joint cases are in-memory only: no HOME-derived fixture or cleanup.
+    let connection = "{\"version\":2,\"token\":\"\(String(repeating: "a", count: 64))\",\"port\":12345,\"publicKey\":\"synthetic\",\"extensionId\":\"\(id)\",\"extensionDirectory\":\"extension\"}"
+    do {
+        try target.validateConnectionData(Data(connection.utf8))
+        TestRun.check(true, "valid synthetic joint record")
+    } catch { TestRun.check(false, "valid synthetic joint record") }
+    for invalid in ["{}", connection.replacingOccurrences(of: "12345", with: "true"), connection.replacingOccurrences(of: "12345", with: "12345.5"), connection.replacingOccurrences(of: id, with: String(repeating: "c", count: 32)), connection.replacingOccurrences(of: "\"version\":2", with: "\"version\":true"), connection.replacingOccurrences(of: "\"extension\"", with: "\"../extension\"")] {
+        TestRun.expectFailure(.invalidInput, "invalid joint record refused") { try target.validateConnectionData(Data(invalid.utf8)) }
+    }
+}
+
 testNaming()
 testParser()
 testRecoveryRoute()
+testJointRecoveryInstallation()
 testKeychainClassification()
 testCredential()
 testWorkerProtocol()

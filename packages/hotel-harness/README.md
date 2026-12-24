@@ -10,6 +10,80 @@ For lifecycle and provider integration work, read the
 [operation framework](src/connector/README.md). For Expedia access and recovery,
 read the [shared Expedia component](../expedia/README.md).
 
+## Explicit joint installation selection
+
+The registered hotel command and commands without installation flags retain their
+existing installation. An operator-selected app instance may pass the internal
+pair `--installation joint --extension-id ID` to browser-dependent hotel calls.
+Both flags are required, the ID must exactly match the independent joint device,
+and neither flag is part of the public task schema. Metadata and Expedia-only
+calls do not read joint state. In a mixed request, a joint-state refusal remains
+in the affected chain section; Expedia keeps its normal service path.
+
+Before a joint chain call uses a cache or browser, the adapter checks the completed
+device and hotel transactions, exact connection, signed discovery and the matching
+public worker pin. It reads no worker private key. The immutable selection is
+rechecked through the operation and cannot fall back, pair, enroll or repair state.
+Provider session proof is still required for a live read. Joint caches live under
+`.hotel-cache/joint/<extension-id>/requests.json`; aliases, profile storage keys
+and attempt records retain their existing meaning.
+
+The deliberate first install is `hotel-connector install`, with the build, worker,
+root and profile arguments (`--installation joint` is accepted but not needed).
+Run `npm run setup:credentials` before it: the install checks the signed worker
+that credentials setup installs. The
+[first-install steps](../../docs/setup.md#install-the-personal-assistant-extension)
+give the full order and where each argument comes from. It
+requires the fixed device profiles root and writes the joint device and hotel
+staging directory. It has no device-root override, attach, backup or restore
+mode. First loading the distinct extension remains an operator
+step. Completion requires pairing, authenticated loaded-build verification and
+protected durable state; a matching completed retry does not pair, mirror or
+reload. Installation and signed-helper deployment remain separate from ordinary
+task calls. Existing extensions and their stored data are retained.
+
+Joint setup requires an explicit `--release-dir` pointing to the separately built
+`dist/joint-browser-extension` artifact whose manifest name is `Personal Assistant
+Joint`. Any other artifact is refused. Joint recovery additionally
+requires the additive signed helper/worker contract: the invoking adapter and
+signed worker independently validate the completed exact installation and public
+pin before delivery, and retain those snapshots across asynchronous boundaries.
+The selector does not authorize pairing, credential enrollment or pin repair.
+These source changes alone do not upgrade an installed helper or extension.
+
+### Update the joint installation
+
+Use the existing profile and a complete, reviewed **Personal Assistant Joint**
+release. `PROFILES_ROOT` must be the fixed device profiles root, `PROFILE` its
+existing profile name, `RELEASE_DIR` the absolute built-release directory, and
+`BUILD` that release's lowercase SHA-256 digest. Run from the repository root
+after browser operations have settled:
+
+```sh
+npm run hotel-connector -- upgrade --installation joint \
+  --root "$PROFILES_ROOT" --profile "$PROFILE" \
+  --build "$BUILD" --release-dir "$RELEASE_DIR"
+```
+
+The command preserves the extension ID, connection records, ports and pairing
+pins. It publishes the new configuration, opens the extension's reload page
+automatically, authenticates the exact target release/build, then protects and
+completes both installation records. An opened reload page alone is not success.
+No manual reload or pairing step is required; an opener failure or mismatched
+hello stops the update without a manual fallback. Joint upgrade rejects
+`--worker` and `--worker-sha256`.
+
+An interrupted update retains its transaction and blocks ordinary joint calls.
+Preserve that state and resolve the reported failure before rerunning the same
+command with the same target artifact. Do not reset the installation or select a
+different target to bypass an unfinished transaction. A completed same-target
+retry verifies the loaded build without rewriting, pairing or reloading.
+
+This updates only the joint extension and its hotel staging files. It does not
+copy or replace either incumbent installation, deploy the shared signed helper,
+or establish credential access. Signed recovery remains a separate deployment
+and authorization step; see the [credential helper guide](../credential-accessor/README.md#deliberate-native-upgrade).
+
 ## Scope
 
 IHG, Hilton, Marriott and Expedia; one room and one to three adults. For chain
@@ -24,9 +98,15 @@ scope.
 
 ## Execution
 
-The CLI validates the request and selected profile. Chain sources run the
-provider-specific logic locally and drive ordinary Chrome through the extension,
-a pass-through. A fresh session proof
+The CLI validates the request and selected profile. Chain sources run all
+provider-specific logic locally: selectors, page rules, parsers, session proof and
+sign-in decisions. The extension is only a channel to ordinary Chrome. On an
+installation that advertises `browser-primitives.v1`, each provider works through
+the generic [browser primitives](../browser-extension/src/primitives/) under its
+source lane's grant. An installation without that capability is the incumbent
+Hotels 1.0 build. Its providers keep that build's hotel methods, which the harness
+reaches through its own copy of the 1.0 contract (`src/connector/compat/`). One
+installation never uses both. A fresh session proof
 surrounds retrieval: any session signed in to the profile's Chrome state is usable, and no provider member
 is named, remembered or compared. Every live chain-source call uses the same
 policy: the current session first, then at
@@ -36,15 +116,30 @@ sign-in, and the human fallback reaches them only as the command's request that 
 tab it opened.
 
 The original request allows ten minutes for human sign-in. Keep the active
-sign-in page in place during verification. A tab disappearing does not establish
-that the user cancelled. Checking again or presenting another sign-in tab uses
-the time left in the same window. Once the tool verifies access, it resumes
+sign-in page in place during verification. If the user closes the sign-in tab
+they were shown, that site's sign-in ends at once as a failure: no new sign-in
+tab opens, no other login is attempted, and the window is not waited out. The
+outcome is `closed-by-person` (`LOGIN_CANCELLED` for now). Tabs the tool closes
+itself, and popups or other tabs the site opens and closes, do not count. A
+sign-in tab removed before it was ever shown is replaced within the same window.
+Once the tool verifies access, it resumes
 only the requested operation. Report `LOGIN_TIMEOUT` only when the window expires.
 Keep caller aborts, lost connections, access denials, identity mismatches and
 cleanup failures distinct. Never retry the whole command automatically.
 
-The Hotels extension runs in the user's existing Chrome profile. It creates and
-cleans up only tabs owned by the current operation. It does not launch a dedicated
+The shared Personal Assistant extension runs in the user's existing Chrome profile.
+On a browser-primitives installation the harness chooses each source's tab
+placement (`packages/domain_api/tab-placement.ts`). IHG, Hilton and Marriott
+open an inactive tab in an existing normal window. When no normal window
+exists, an inactive-tab request also opens in the lane's own window. Opening a
+tab never focuses a window or selects a user tab. Human sign-in presents the owned
+tab once per tab with `tab.present`, which selects that tab and focuses its
+window. The wait then follows the tab without taking selection back. An operation keeps a tab
+only while proof or pending work needs it. Closing the grant closes the tabs it
+owns and reports whether cleanup was confirmed, including on failure or
+cancellation. The incumbent installation keeps its own window, selection and IHG
+anchor behaviour. The extension cleans up only tabs owned by the current
+operation. It does not launch a dedicated
 browser profile or silently fall back to public prices. Session proof, login
 completion and successful price retrieval are separate claims.
 
@@ -60,13 +155,24 @@ identifiers or page captures in ordinary results.
 through `runWork` (`src/providers/connector-run.ts`);
 `providers/index.ts` resolves IHG, Hilton and Marriott. Each provider owns its
 session proof, page reads and what each level shows (`providers/<source>/layers.ts`).
+There is one path. `providers/index.ts` wires each chain's primitive readers, and
+every run opens its operation on the `primitive` method alone
+(`providers/connector-run.ts`), so the operation carries its lane's grant
+(`operation.primitive`, `operation.primitives()`); an installation without
+`browser-primitives.v1` is refused as update-required. Hilton runs
+`providers/hilton/primitive-*.ts` and IHG runs `providers/ihg/primitive/`.
+Marriott's readers keep their call shapes, and `providers/marriott/primitive-operation.ts`
+answers those calls from primitive commands, applying the Marriott page knowledge
+locally. The human sign-in wait is
+`src/connector/primitive-human.ts`. Each chain's account adapter decides from its own
+`dom.read` evidence, and missing or ambiguous evidence keeps the wait pending.
 Connection installation lives in `connector-install.ts` and explicit browser
 opening in `connector/wake.ts`; they do not prove a session.
 `packages/hotel-state/src/` owns the codecs and atomic writes shared with the
 credential worker: `bridge.ts` for the provider-neutral connection and
 `auth-attempt.ts` for the common sign-in attempt record. `session.ts` supplies
 provider and shared `hotels` profile paths and locks; `browser-connection.ts`
-supplies `browser setup`, the unlocked connection read and harness error mapping.
+supplies the harness error mapping.
 See [saved state](../../docs/device-local-state.md#hotel-state-contract).
 
 The common seam lives in `src/layers/`:
@@ -103,68 +209,38 @@ they print: only complete steps of their closed grammars.
 ## Marriott and the extension
 
 Marriott runs locally like the other providers: its results, room and account reads
-live in `src/providers/marriott/`, and the extension is a pass-through that creates,
-pins and closes only operation-owned tabs. The direct-results page is loaded once
+live in `src/providers/marriott/`, and the extension creates, reads and closes only
+the tabs its operation owns. The direct-results page is loaded once
 more only for the recognized static-shell condition, and Marriott keeps its 4 s/8 s
 gaps between page loads.
 
 Ordinary commands do not collect exploratory DOM snapshots or write rate-page captures. Wire-version
 negotiation rejects an outdated extension before the incompatible operation runs.
-The flight manifest and protocol are independent. Building produces checkout-local
-artifacts. `hotel browser setup --profile NAME` is a read-only installation
-diagnostic that also records the neutral settings. Installing and
-updating is the deliberate `npm run hotel-connector -- install|upgrade` command (flags,
-including the signed credential worker, belong to the operator
-[browser integration guide](../browser-extension/README.md));
-`restore-backup` rolls back. There is one installation per device, and tool runs never pair.
-Hilton, IHG and Marriott share the connection for their
+Flights and hotels share a manifest and background worker. Each uses its own connection and protocol. Building produces checkout-local
+artifacts. Follow the
+[shared installation guide](../browser-extension/README.md#set-up-on-a-device)
+for installation and updates. Use `npm run hotel-connector -- install|upgrade`
+to apply the joint package; the
+[joint upgrade command](#update-the-joint-installation) keeps the installation's
+identity. Hotel commands use the recorded joint installation. Tool runs
+never pair the extension. Hilton, IHG and Marriott share the connection for their
 [stored profile](../../docs/device-local-state.md#hotel-state-contract).
-Changing its public name leaves the unpacked extension at the same absolute path.
+Renaming the profile leaves the extension in the same directory.
 
-On macOS the installer opens its reload and installation pages in Chrome when
-possible; otherwise it prints the step to do by hand. Restoring a 1.0 backup
-opens its reload page when possible, falls back to asking for a manual reload,
-and then verifies the handshake.
+On macOS the first install opens its installation page in Chrome when possible;
+otherwise it prints the page to open by hand. Joint upgrade requires automatic
+reload and exact loaded-build verification.
 
 Failures retain their stage as a value-free step of a closed grammar. No read retry
 repeats a click or password submission.
 
-## Debug logs
+## Diagnostic files
 
-`--debug` writes JSONL call and page/path timing records, and a compact view on
-stderr. Public search, results, room and rate calls retain params and results:
-hotel names, prices, points rates, page text, DOM rows and attributes, public URL
-query values, response bodies and HTTP status. Each JSONL record is at most 8 KB
-including its newline; oversized records retain metadata and a sanitized JSON
-`preview` marked `"truncated":"[truncated]"`.
-
-Credentials, human waits, private/operation/network calls, and routes, endpoints
-or SDK operations concerning guests, login, membership, sessions, identity,
-accounts, consumers, payments or profiles retain only value-free shapes. Sensitive
-DOM authorities/selectors and documents on private routes use the same treatment.
-Every record also redacts secret and personal field names, path/value cells,
-header and attribute name/value pairs, encoded JSON bodies, card-like numbers,
-emails, bearer tokens, JWTs and long hex/base64 values. URLs lose userinfo and
-sensitive query/fragment values; private handles use per-run anonymous labels.
-Passwords, credential delivery, payment details, cookies, authorization/session
-headers and personal account fields are excluded. Points rates remain public;
-account points balances are redacted.
-
-`--debug --debug-dir PATH` selects the output directory for `search`, `open`,
-`rooms` or `points`. The
-default is the existing sibling `pa-worktrees/run/debug` or `run/debug` directory
-when available under the user's home, otherwise `runs/debug` beside the profile
-root. Logs use 0600 files in a directory created with 0700 permissions; the default
-never uses the OS temporary directory. Failures write timestamp-prefixed `*-diagnostic.json` files there and
-print its location before the debug-log location. Without `--debug`, the JSONL
-log stays off.
-
-If a Hilton request fails and the page supplied an unsupported configuration,
-the harness can save one private `hilton-*-configuration.json` file in the
-default diagnostic directory even without `--debug`. It records validated
-configuration facts and, when available, the failure code and step. It excludes
-account data and page contents. This diagnostic does not change sign-in
-decisions or the result returned to the assistant.
+A failed `search`, `open`, `rooms` or `points` writes a timestamp-prefixed
+`*-diagnostic.json` file and prints its location. The directory is the existing
+sibling `pa-worktrees/run/debug` or `run/debug` directory when available under the
+user's home, otherwise `runs/debug` beside the profile root, created with 0700
+permissions; it never uses the OS temporary directory.
 
 ## Device state and setup
 
@@ -240,17 +316,19 @@ first. None of these signs in; the next command does that by itself.
 
 ## Validation
 
-Run `npm run check`, `npm run build:hotel-browser-extension`, and
+Run `npm run check`, `npm run build:browser-extension`, and
 `npm run build:credential-worker`. Run the retained hotel, browser-extension,
 credential-worker and shared flight regression suites. The unchanged native
 accessor has its own component test script. Fixtures must not depend on a previously
 built local extension or access real saved credentials.
 
+### Test coverage
+
 The tests in `test/` call one component each with a known input and its expected
 output: request and profile-name validation, URL and request building, result, room
 and rate parsing on rows captured from or shaped like the live sites, error-step
-display, and the sign-in attempt record. Dispatch, cache, sign-in and page flows have
-no test here; real end-to-end runs exercise them.
+display, and the sign-in attempt record. Real end-to-end runs exercise the
+dispatch, cache, sign-in and page flows.
 
 Real acceptance requires a fresh task agent to search, open hotels and read rooms
 and rates through the ordinary interface for supported chain sources, and search

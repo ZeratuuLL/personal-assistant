@@ -5,9 +5,46 @@ the maintenance commands below are not task tools.
 For a new device, start with [initial setup](setup.md).
 
 Redacted call traces live under the application directory's `traces/`, in
-`<call-id>.json` files keyed by a trusted internal call ID and retained for 24 hours. Browser
-and flight run logs use `runs/browser-extension/` and `runs/flight/`. These are
-private maintainer evidence, never assistant diagnostic/file-reader endpoints.
+`<call-id>.json` files keyed by a trusted internal call ID and retained for 24 hours.
+The value-free request trace uses `runs/trace/<call-id>.jsonl`, with one file per tool
+call under the same call ID. Its records name only where the call was
+(admission, sign-in, search, read, cleanup, result) in closed fields, slugs and
+counts. Records the extension reports, such as lane grants, waits and tab
+placements, appear as its own tier. Each record is at most 512 bytes and each call
+at most 2,000 records. The folder is 0700 and its files 0600. The dispatcher
+removes call files older than seven days whenever it starts a tool call. Maintainers read
+the files directly: one JSON record per line, in the order written
+(`packages/domain_api/request-trace.ts`, `request_trace.py`).
+
+The trace also records child-tab ancestry. A child tab is one that an open owned tab
+of a live grant opened directly. The browser primitives report it without closing
+it or deciding anything about it. Each report becomes one `admission/child-tab`
+point of the extension tier. The point holds the lane, a random 32-hex per-run
+`child` token and a `cause`: `child-created`, `child-removed`, `open-at-grant-end`,
+or `open-at-grant-end.handoff` when the opener had been presented to the person.
+No Chrome tab ID, URL, opener handle or page content is recorded. Hotel operations
+record these reports for the whole grant (`packages/hotel-harness/src/connector/operation.ts`),
+and so does every grant a flight lane client opens, under the lane's source
+(`packages/credential-worker/src/extension-host.ts`).
+A created child is resolved by a record with the same source and token for its
+removal or a handoff.
+
+Browser and flight run logs use `runs/browser-extension/` and `runs/flight/`. Hotel
+diagnostic files choose their directory as the [hotel guide](../packages/hotel-harness/README.md#diagnostic-files)
+describes. While a flight operation waits for a person,
+the process that holds its browser port writes `runs/flight-lease/<port>.json`.
+The note holds the source, the `human-wait` phase, its start time and the holder's
+process ID; the folder is 0700 and the file 0600. Binding the port is the lease
+itself: on a lane installation each airline has its own port. Another caller for
+the same port retries every second for up to 90 seconds, then fails with
+`PROFILE_BUSY`. It fails at once while a live holder's note is present. A note is ignored when its
+process has exited or it is older than the three-minute sign-in handoff cap plus two
+minutes. The holder removes its own note when the wait ends or the host closes
+(`packages/credential-worker/src/extension-host.ts`). The installed signed worker
+keeps its earlier build until it is rebuilt: it refuses a held port at once and
+writes no note.
+
+These are private maintainer evidence, never assistant diagnostic/file-reader endpoints.
 Runtime state and logs stay outside checkouts and system temporary directories.
 Expedia's protected `runs/expedia/` records contain request metadata, closed
 authentication stages and source-to-normalized fidelity counts. Its source data
@@ -46,8 +83,9 @@ under `personal-assistant.expedia`, shared by flight and hotel searches. There i
 no plaintext credential fallback; see the
 [Expedia component](../packages/expedia/README.md). Its alias marker is
 `browser-profiles/expedia/<alias>/.harness-profile.json`, with transaction locks
-under `browser-profiles/.locks/expedia/`. These are shared profile metadata and
-locks; Expedia does not use a Chrome session. Google source/profile
+and each profile's last verification-attempt record (`<alias>.attempt`: times
+and an outcome only; an attempt's window is four minutes) under `browser-profiles/.locks/expedia/`. These are shared
+profile metadata and locks; Expedia does not use a Chrome session. Google source/profile
 metadata and private Desktop client configuration use `google-workspace/`;
 Google refresh credentials use the OS Keychain under separate profile/generation
 entries. The official Google libraries keep access tokens in memory. Earlier
@@ -136,11 +174,59 @@ Use updated code after promotion. Old code will no longer find its checkout-loca
 Slack settings. Do not create a second login there. Archives preserve original
 bytes but cannot make an old refresh token valid after provider rotation.
 
-Hilton, IHG and Marriott profiles with the same storage key share one Hotels
-extension connection at `browser-profiles/hotels/<profile>/.hotel-browser-bridge`.
-Renaming a profile leaves that connection in place. Searches verify
+The Personal Assistant extension (the joint installation) records this Mac's
+installation in `browser-bridge-joint/`. Hilton, IHG and Marriott profiles with
+the same storage key share one hotel connection at
+`browser-profiles/hotels/<storage-key>/.hotel-browser-bridge-joint/`. Renaming the
+profile leaves the connection in place. Searches verify
 the selected provider's own session before and after retrieval. Do not copy browser
 or account data between profiles. See the [hotel guide](../packages/hotel-harness/README.md).
+
+The public pairing pin is namespaced under
+`hotel-credential-worker/joint/<installation-id>/`. The hosts (`bin/pa-tools`,
+`bin/agent serve`) read `browser-bridge-joint/connection.json` when they start,
+keeping only its public extension ID (`packages/domain_api/browser_installation.py`),
+and pass it privately to the tools they run. It is never an environment override
+or a task-supplied field. With no record, a host starts and refuses only its
+browser calls, pointing to [device setup](setup.md). An unreadable record, one
+without a valid ID, or a `joint-bootstrap.json` without a connection also lets the
+host start but refuses its browser calls; changed joint state refuses the call
+too. Hotel account aliases, credential keys and sign-in attempt records keep
+their original source/profile keys. Result caches live under an extension-ID
+namespace (`.flight-cache/joint/<id>/`, `.hotel-cache/joint/<id>/`). No browser
+sessions or credentials are copied.
+
+The older flight and hotel extensions have been removed from the repository.
+Their saved state stays on disk, unused, and nothing deletes, moves or migrates
+it: old extension directories, device journals, backups, attachment snapshots and
+restoration records; `browser-bridge/` contents other than `connection.json`; old
+`.hotel-browser-bridge/` folders; old flight and hotel cache namespaces; old
+worker pairing and hotel connector settings; `.data/browser-profiles`. Their
+Chrome entries stay installed until the person removes them. The joint
+installation still reads a few of these, read-only: `browser-bridge/connection.json`
+and a profile's `.extension-account-binding.json` to seed an account
+association, old hotel connection folders so that their ports are not reused,
+the `hotel-credential-worker/` parent folder, and Alaska's managed-browser
+identity.
+
+## Front-tab turns
+
+Chrome draws only the selected tab of a window, and all sources share one window.
+A source that must show its tab takes a turn: the IHG hotel list and points, the
+Marriott pages it reads visibly, and any sign-in that needs the person. All other
+work stays parallel. The rules and timings live in `packages/domain_api/front-turn.ts`:
+
+- An ordinary turn waits up to 18 seconds and holds the front for up to 20 seconds.
+  Without a turn, the source reads its hidden tab and reports partial coverage.
+- A sign-in gets the next turn and keeps the front for up to 60 seconds. After
+  that, other sources may briefly cover it while the person finishes. The person
+  has two minutes from when the tab is shown, and at most three minutes from the
+  handoff. Closing the tab ends the wait, and the search continues signed out.
+- A source already waiting gets the front before one that asks later, including
+  a source that gives the front back and asks again at once. A sign-in still goes
+  first. With three or more sources, only the first waiter keeps its place.
+- The locks are four permanent files in `runs/.locks/chrome/`. They hold no account
+  or page data and are released when their process exits.
 
 ## Hotel state contract
 
@@ -153,8 +239,8 @@ credential worker, not a separately installed service. It reuses the browser
 install private-file reader and protocol validators; it imports neither harness nor
 credential worker.
 
-The harness `src/session.ts` and `src/browser-connection.ts` supply paths, the
-neutral setup and public error mappings; credential recovery uses the same codec
+The harness `src/session.ts` and `src/browser-connection.ts` supply paths and
+public error mappings; credential recovery uses the same codec
 with worker errors. Callers own locks; the codecs acquire none.
 
 The `profile` field in each chain and shared Hotels marker is the stable storage
@@ -167,10 +253,9 @@ never resolve the same name to different profiles.
 
 `browser-profiles/hotels/<profile>/` holds `.harness-profile.json`
 (`{version: 1, source: "hotels", profile}` with an optional `canonicalAlias`)
-and `.hotel-browser-bridge/` with
+and `.hotel-browser-bridge-joint/` with
 `connection.json` and `hotel.json` (`{version: 2, source: "hotels", profile}`). The
-installer creates the connection; `hotel browser setup --profile <profile>` writes
-`hotel.json` and the profile marker. Every read checks, without creating or
+joint installer creates the connection and writes `hotel.json`. Every read checks, without creating or
 repairing anything, that the profiles root, `hotels` and `hotels/<profile>` are real
 owned directories, the marker names `hotels/<profile>`, and the bridge directory and
 its files are private, owned and not symlinks. Provider accounts, sessions, attempt
@@ -179,25 +264,14 @@ selects saved credentials and a Chrome state, not a provider account: no account
 binding is read or written.
 
 Locks: a hotel transaction takes only its own `.locks/<source>/<profile>.lock`. The
-installer and setup take `.locks/hotels/<profile>.lock`; native recovery takes the
+installer takes `.locks/hotels/<profile>.lock`; native recovery takes the
 target lock, then that shared lock, for the worker's lifetime.
 
-Nothing detects, reads, migrates or moves the earlier Hilton-owned connection
-location. Relocating an existing installation is a manual, one-time move of its
-`.hotel-browser-bridge` directory into `browser-profiles/hotels/<profile>/`,
-followed by one ordinary `browser setup --profile <profile>`, which rewrites the
-moved `hotel.json` and creates the neutral profile marker. The connection and its
-installation identity are unchanged. Until that setup, the moved metadata is
-refused; run it before any connector upgrade, which also validates `hotel.json`.
-Chrome records the absolute folder of an unpacked extension. In the same Chrome
-profile, keep the existing "Personal Assistant — Hotels" entry installed and use
-"Load unpacked" in chrome://extensions on the moved
-`.hotel-browser-bridge/extension` folder. Its fixed manifest key must yield the
-same extension ID; Chrome updates that existing entry. Removing the extension
-clears its local storage. Verify the extension ID, `hotelInstallationIdV1`, pins,
-existing connection and settings against their values before the move before
-treating relocation as complete. A fresh connector installation is a separate
-setup workflow.
+The extension loads from the device browser installation folder.
+The hotel bridge retains its private connection record and staging files.
+Never load its staging directory as a second Chrome extension. Each transport
+keeps its own port and token. Chrome stores pairing data by extension ID, so
+switching IDs requires a new pairing.
 
 Each provider profile directory holds at most one `.hotel-auth-attempt.json`
 (`{version: 1, source, profile, attemptId, attemptedAt}`): the time of the last

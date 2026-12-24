@@ -25,7 +25,7 @@ import type { FlightResult, FlightSegment as RawSegment, SearchFlightsResponse, 
 /** A hotel search card as the hotel tool shows it. */
 export interface ShownHotel {
   name: string;
-  price: { amount: string; unit: string } | "no price shown" | "not read";
+  price: { amount: string; unit: string } | "no price shown" | "sold out" | "not read";
   link?: string;
 }
 
@@ -92,7 +92,6 @@ const STAGES: Record<AccessStage, true> = {
   "verification-requested": true,
   "mail-code-found": true,
   "code-submitted": true,
-  "code-rejected": true,
   "new-access-verified": true,
   "access-saved": true,
   "content-dispatched": true,

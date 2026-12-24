@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { privateRead, readDeviceConnection, type Connection } from '../../browser-extension/src/install.js';
 import { exactKeys } from '../../browser-extension/src/protocol.js';
+import {assertInstallationTarget, readInstallationConnection, type InstallationTarget} from '../../browser-extension/src/installation-target.js';
 import { writePrivate, stateError, type StateErrorFactory } from './private-file.js';
 // Device-only state readers are shared with the installed credential worker.
 // Keep this module independent of Sessions and repository/configuration discovery.
@@ -17,7 +18,10 @@ const settingsName = 'hotel.json';
 const profilePattern = /^(?=.{1,32}$)[a-z0-9_-]+(?:\.[a-z0-9_-]+)*$/;
 export type HotelBridgeSettings = { version: 2; source: typeof hotelBridgeNamespace; profile: string };
 export const hotelBridgeDirectory = (profilesRoot: string, profile: string) => path.join(profilesRoot, hotelBridgeNamespace, profile);
-export const hotelBridgeRoot = (profilesRoot: string, profile: string) => path.join(hotelBridgeDirectory(profilesRoot, profile), bridgeName);
+export const hotelBridgeRoot = (profilesRoot: string, profile: string, target: InstallationTarget = {kind:'legacy'}) => {
+    assertInstallationTarget(target);
+    return path.join(hotelBridgeDirectory(profilesRoot, profile), target.kind === 'joint' ? '.hotel-browser-bridge-joint' : bridgeName);
+};
 /** The profiles root above a provider profile directory `<profiles-root>/<source>/<profile>`. */
 export const profilesRootOf = (providerDirectory: string) => path.dirname(path.dirname(providerDirectory));
 // Configure error translation once at the caller boundary; codecs hold no state,
@@ -59,10 +63,10 @@ export function createHotelBridgeState(error: StateErrorFactory = stateError) {
     }
     /** Settings and the device connection only; never an account binding. Callers choose
      * their locks: setup and the installer hold the shared hotels profile lock. */
-    function readHotelBridge(profilesRoot: string, profile: string): Connection {
+    function readHotelBridge(profilesRoot: string, profile: string, target: InstallationTarget = {kind:'legacy'}): Connection {
         checkProfile(profile);
         sharedProfile(profilesRoot, profile);
-        const root = hotelBridgeRoot(profilesRoot, profile);
+        const root = hotelBridgeRoot(profilesRoot, profile, target);
         privateDirectory(root);
         let value: unknown;
         try {
@@ -73,12 +77,17 @@ export function createHotelBridgeState(error: StateErrorFactory = stateError) {
         }
         if (!exactKeys(value, ['version', 'source', 'profile']) || value.version !== 2 || value.source !== hotelBridgeNamespace || value.profile !== profile)
             invalid();
-        return readDeviceConnection(root);
+        const connection = readDeviceConnection(root);
+        if (target.kind === 'joint') {
+            const device = readInstallationConnection(target);
+            if (connection.extensionId !== target.extensionId || connection.publicKey !== device.publicKey) invalid();
+        }
+        return connection;
     }
-    function writeHotelBridgeSettings(profilesRoot: string, profile: string): void {
+    function writeHotelBridgeSettings(profilesRoot: string, profile: string, target: InstallationTarget = {kind:'legacy'}): void {
         checkProfile(profile);
         const settings: HotelBridgeSettings = { version: 2, source: hotelBridgeNamespace, profile };
-        writePrivate(path.join(hotelBridgeRoot(profilesRoot, profile), settingsName), settings, invalid, false, invalid);
+        writePrivate(path.join(hotelBridgeRoot(profilesRoot, profile, target), settingsName), settings, invalid, false, invalid);
     }
     return { readHotelBridge, writeHotelBridgeSettings };
 }

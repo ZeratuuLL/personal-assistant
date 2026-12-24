@@ -1,6 +1,6 @@
 import { HotelError } from './errors.js';
 import type { HotelSource } from './sources.js';
-import { validateHotelProfile as validate } from './sources.js';
+import { isHotelSource,validateHotelProfile as validate } from './sources.js';
 import type { PaymentKind,StaySelection } from './types.js';
 
 const paymentKinds:PaymentKind[]=['cash','points','cash_points'];
@@ -39,10 +39,16 @@ export function expandStays(selection:StaySelection):{checkIn:string;checkOut:st
  if(!stays.length)throw new HotelError('INVALID_SEARCH','no-weekday-stays');
  return stays;
 }
-/** `--source`/`--profile` pairs: up to three distinct sources, one profile for all or one per source. */
-export function comparisonTargets(sources:string[],profiles:string[]):{source:HotelSource;profile:string}[]{
- if(!sources.length||sources.length>3||(profiles.length!==1&&profiles.length!==sources.length)||new Set(sources).size!==sources.length)throw new HotelError('INVALID_COMPARISON');
- return sources.map((source,i)=>{const profile=profiles.length===1?profiles[0]!:profiles[i]!;validate(source,profile);return {source:source as HotelSource,profile};});
+/** `--source`/`--profile` pairs: up to three distinct sources, one profile for all or one per source.
+ * No `--profile` at all, or an empty one in a source's place, names no account for that source: it
+ * searches signed out (the signed-out fallback); its target then has no `profile`. */
+export function comparisonTargets(sources:string[],profiles:string[]):{source:HotelSource;profile?:string}[]{
+ if(!sources.length||sources.length>3||(profiles.length>1&&profiles.length!==sources.length)||new Set(sources).size!==sources.length)throw new HotelError('INVALID_COMPARISON');
+ return sources.map((source,i)=>{
+  const profile=profiles.length===1?profiles[0]!:profiles[i];
+  if(profile===undefined||profile===''){if(!isHotelSource(source))throw new HotelError('INVALID_INPUT');return {source};}
+  validate(source,profile);return {source:source as HotelSource,profile};
+ });
 }
 
 function validateDate(iso:string):void {

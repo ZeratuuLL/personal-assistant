@@ -1,7 +1,7 @@
 export const messages = {
   INVALID_INPUT: 'Select a supported source and profile. Use browser --help for usage.',
   BRIDGE_SETUP_REQUIRED: 'Run browser setup on this device first. Existing state was preserved.',
-  BRIDGE_MIGRATION_REQUIRED: 'Multiple legacy extensions exist. Select the existing installation with browser setup --source delta --profile NAME. Existing state was preserved.',
+  BRIDGE_MIGRATION_REQUIRED: 'Multiple legacy extensions exist. Select the existing installation with browser setup --source SOURCE --profile NAME, using the names in its saved directory. Existing state was preserved.',
   BRIDGE_STATE_INVALID: 'The saved connection state is invalid or unsafe. Existing state was preserved.',
   BRIDGE_BUILD_REQUIRED: 'Build the repository extension with build:browser-extension before setup.',
   BRIDGE_STATE_IN_REPOSITORY: 'Connection secrets must be outside Git. Select a private location with --state-dir.',

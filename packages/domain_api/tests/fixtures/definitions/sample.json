@@ -17,7 +17,7 @@
           "source": {"type": "string", "enum": ["alpha", "beta", "gamma"]},
           "profile": {"type": "string", "minLength": 1}
         },
-        "required": ["source", "profile"]
+        "required": ["source"]
       },
       "part": {"each": "accounts", "args": [
         {"option": "--source", "field": "source"}, {"option": "--profile", "field": "profile"}
@@ -84,7 +84,7 @@
     "points": {
       "description": "Read the points balance of saved accounts.", "effect": "read",
       "fields": ["accounts"], "required": ["accounts"],
-      "rules": [{"unique_by": ["accounts", "source"]}],
+      "rules": [{"unique_by": ["accounts", "source"]}, {"each_requires": ["accounts", "profile"]}],
       "command": ["$words", "$fields"],
       "examples": [{"operation": "points", "accounts": [{"source": "beta", "profile": "work"}]}]
     },

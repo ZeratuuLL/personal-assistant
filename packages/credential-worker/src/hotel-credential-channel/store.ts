@@ -3,13 +3,33 @@ import path from 'node:path';
 import os from 'node:os';
 import {randomBytes} from 'node:crypto';
 import {privateRead} from '../../../browser-extension/src/install.js';
+import {assertInstallationTarget,type InstallationTarget} from '../../../browser-extension/src/installation-target.js';
 import {ConnectorError} from '../../../browser-extension/src/hotel/connector/transport/wire.js';
-import {canonical, documentSchema, pinSchema, receiptSchema, ticketSchema, validIdentity, type IdentityStore} from '../../../browser-extension/src/hotel/connector/credentials/crypto.js';
+import {canonical, documentSchema, pinSchema, ticketSchema, validIdentity, type IdentityStore} from '../../../browser-extension/src/hotel/connector/credentials/crypto.js';
+import {receiptSchema} from './legacy-wire.js';
 import * as s from '../../../browser-extension/src/hotel/connector/schema.js';
 import type {CredentialTicket, EndpointPin, SubmissionReceipt} from '../../../browser-extension/src/hotel/connector/pairing.js';
 import type {ReceiptAccess} from '../../../hotel-harness/src/connector/receipts.js';
 
-export const workerIdentityDirectory = () => path.join(os.homedir(), 'Library', 'Application Support', 'Personal Assistant', 'hotel-credential-worker');
+export function workerIdentityDirectory(target:InstallationTarget={kind:'legacy'},installationId?:string):string {
+    assertInstallationTarget(target);
+    const root=path.join(os.homedir(), 'Library', 'Application Support', 'Personal Assistant', 'hotel-credential-worker');
+    if(target.kind==='legacy')return root;
+    if(!s.installationId.check(installationId))throw new ConnectorError('invalid-input');
+    return path.join(root,'joint',installationId);
+}
+/** Deliberate joint pairing only. Existing singleton files are never read or removed. */
+export function prepareJointWorkerDirectory(target:InstallationTarget,installationId:string):string {
+    if(target.kind!=='joint')throw new ConnectorError('invalid-input');
+    const directory=workerIdentityDirectory(target,installationId),base=workerIdentityDirectory();
+    privateDirectory(path.dirname(base));
+    for(const item of [base,path.dirname(directory),directory]){
+        try{fs.mkdirSync(item,{mode:0o700});syncDirectory(path.dirname(item));}
+        catch(error){if((error as NodeJS.ErrnoException).code!=='EEXIST')throw error;}
+        privateDirectory(item);
+    }
+    return directory;
+}
 const dispatchSchema = s.object({version: s.literal(1), ticket: ticketSchema, document: documentSchema});
 export type CredentialDispatch = s.Infer<typeof dispatchSchema>;
 const dispatchName = '.hotel-credential-dispatch.json';
@@ -24,13 +44,13 @@ function privateDirectory(directory: string): void {
     // Never store private state in any checkout (including linked worktrees).
     for (let p = directory; p !== path.dirname(p); p = path.dirname(p)) if (fs.existsSync(path.join(p, '.git'))) throw new ConnectorError('access-denied');
 }
-function syncDirectory(directory: string): void { const fd = fs.openSync(directory, 'r'); try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); } }
-function readJson(directory: string, name: string): unknown {
+export function syncDirectory(directory: string): void { const fd = fs.openSync(directory, 'r'); try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); } }
+export function readJson(directory: string, name: string): unknown {
     privateDirectory(directory);
     try { return JSON.parse(privateRead(path.join(directory, name), 65536)); }
     catch (error) { if (!fs.existsSync(path.join(directory, name)) && !fs.lstatSync(path.join(directory, name), {throwIfNoEntry: false})) return undefined; throw new ConnectorError('access-denied'); }
 }
-function atomicJson(directory: string, name: string, value: unknown, once = false): void {
+export function atomicJson(directory: string, name: string, value: unknown, once = false): void {
     privateDirectory(directory);
     const destination = path.join(directory, name), temporary = destination + '.' + randomBytes(16).toString('hex');
     if (fs.lstatSync(destination, {throwIfNoEntry: false})?.isSymbolicLink()) throw new ConnectorError('access-denied');

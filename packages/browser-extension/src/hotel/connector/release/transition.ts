@@ -31,6 +31,9 @@ import {createHash, randomBytes} from 'node:crypto';
 import * as s from '../schema.js';
 import {ReleaseError} from './errors.js';
 import {installationCapabilityFile, installationListenerFile} from '../credentials/installation-constants.js';
+// Kept with its unused reader so the signed worker's module order stays byte-identical until its next release.
+import {readPrivate} from '../../../device/state.js';
+const privateRead = (file: string, limit = 32768) => readPrivate(file, limit).toString('utf8');
 
 export const transitionMarkerName = 'hotels-connector-transition.json';
 export const transitionMarkerLimit = 16384;
@@ -42,7 +45,6 @@ export const installPhases = ['identity-pending', 'prepared', 'release-writing',
 /** Reserved for the reviewed rollback (N9a-7); no writer exists in N9a-3. */
 export const rollbackPhases = ['rollback-prepared', 'rollback-restoring', 'rollback-restored'] as const;
 export type InstallPhase = typeof installPhases[number];
-export type RollbackPhase = typeof rollbackPhases[number];
 export type InstallMode = 'upgrade' | 'first-install';
 
 const release = s.text(32, 1, /^\d+(?:\.\d+){0,3}$/);
@@ -51,7 +53,7 @@ const port = s.integer(1024, 65535);
 /** Exact installed file inventory: sorted unique names with sha256 of their bytes. */
 const inventory = s.array(s.object({name: s.text(64, 1, /^[a-z0-9][a-z0-9._-]{0,63}$/), sha256: s.digest}), 128);
 /** The publication identity a retry must reproduce exactly. */
-const publication = s.object({installationId: s.installationId, generation: s.id, ordinaryPorts: s.array(port, 8, 8), connectorDigest: s.digest});
+const publication = s.object({installationId: s.installationId, generation: s.id, ordinaryPorts: s.array(port, 11, 8), connectorDigest: s.digest});
 const common = {version: s.literal(1), transaction: s.id, sequence: s.integer(1, 2 ** 31 - 1), target,
     extensionId: s.nullable(s.text(32, 32, /^[a-p]{32}$/)), connectionDigest: s.nullable(s.digest),
     releaseInventory: s.nullable(inventory), configurationInventory: s.nullable(inventory), publication: s.nullable(publication)};
@@ -62,7 +64,8 @@ const common = {version: s.literal(1), transaction: s.id, sequence: s.integer(1,
 // publishes its own configuration, so a same-build or failed upgrade never strands the
 // installed worker without its transport configuration. No secrets (names and digests).
 const installSchema = s.object({...common, kind: s.literal('install'), mode: s.enumeration(['upgrade', 'first-install']), phase: s.enumeration([...installPhases]), pairingInventory: s.optional(inventory),
-    retainedConfiguration: s.optional(inventory)});
+    retainedConfiguration: s.optional(inventory), device: s.optional(s.object({root: s.text(4096, 1), owner: s.id})),
+    jointUpdate: s.optional(s.object({completion: s.digest, publication}))});
 const rollbackSchema = s.object({...common, kind: s.literal('rollback'), mode: s.literal('rollback'), phase: s.enumeration([...rollbackPhases])});
 export type InstallTransition = s.Infer<typeof installSchema>;
 export type RollbackTransition = s.Infer<typeof rollbackSchema>;
@@ -87,13 +90,21 @@ export function validTransition(value: unknown): value is Transition {
             pairing[0]!.name === installationCapabilityFile && pairing[1]!.name === installationListenerFile &&
             pairing.every(entry => !(value.releaseInventory ?? []).some(other => other.name === entry.name)));
         const retained = value.retainedConfiguration === undefined || (value.mode === 'upgrade' && sortedUnique(value.retainedConfiguration));
-        return identity && released && published && transient && retained && sortedUnique(value.releaseInventory) && sortedUnique(value.configurationInventory) &&
+        const joint = value.jointUpdate === undefined || (value.mode === 'upgrade' && value.device !== undefined &&
+            value.retainedConfiguration !== undefined && pairing === undefined &&
+            new Set(value.jointUpdate.publication.ordinaryPorts).size === value.jointUpdate.publication.ordinaryPorts.length &&
+            (value.publication === null || (value.publication.installationId === value.jointUpdate.publication.installationId &&
+                value.publication.generation === value.jointUpdate.publication.generation &&
+                (JSON.stringify(value.publication.ordinaryPorts) === JSON.stringify(value.jointUpdate.publication.ordinaryPorts) ||
+                    // The joint migration: the eight earlier ports exactly, then one new listener per source.
+                    value.jointUpdate.publication.ordinaryPorts.length === 8 && value.publication.ordinaryPorts.length === 11 &&
+                    JSON.stringify(value.publication.ordinaryPorts.slice(0, 8)) === JSON.stringify(value.jointUpdate.publication.ordinaryPorts)))));
+        return identity && released && published && transient && retained && joint && sortedUnique(value.releaseInventory) && sortedUnique(value.configurationInventory) &&
             (value.releaseInventory ?? []).every(entry => !(value.configurationInventory ?? []).some(other => other.name === entry.name));
     }
     return rollbackSchema.check(value) && value.extensionId !== null && value.connectionDigest !== null &&
         sortedUnique(value.releaseInventory) && sortedUnique(value.configurationInventory);
 }
-export function phaseIndex(phase: InstallPhase): number { return installPhases.indexOf(phase); }
 
 const tempPattern = /^\.hotels-connector-transition\.json\.[a-f0-9]{16}$/;
 function markerFile(root: string): string { return path.join(root, transitionMarkerName); }
@@ -161,3 +172,16 @@ export function removeTransitionTemps(root: string): void {
 }
 export function newTransaction(): string { return randomBytes(16).toString('hex'); }
 export function fileDigest(file: string): string { return createHash('sha256').update(fs.readFileSync(file)).digest('hex'); }
+
+/** The removed device-attachment journals' schemas. They are compiled into the signed worker,
+ * so they stay byte-identical until its next release; nothing reads or writes these files. */
+const attachmentSchema = s.object({version: s.literal(1), deviceRoot: s.text(4096, 1), workerRoot: s.text(4096, 1),
+    deviceBackup: s.nullable(s.id),
+    phase: s.enumeration(['prepared', 'rekeyed', 'complete']), target,
+    connection: s.text(16384, 1), marker: installSchema, ordinaryPorts: s.array(port, 11, 8),
+    files: s.array(s.object({name: s.text(128, 1, /^(?:extension\/)?[a-z0-9][a-z0-9._-]{0,63}$/), sha256: s.digest}), 128)});
+const preparationSchema = s.object({version: s.literal(1), deviceRoot: s.text(4096, 1), owner: s.id, target, connectionDigest: s.digest, backup: s.nullable(s.id), snapshot: s.optional(attachmentSchema), previous: s.optional(s.digest)});
+const restoreSchema = s.object({version: s.literal(1), attachment: s.digest,
+    phase: s.enumeration(['prepared', 'hotel-restored', 'worker-restored', 'device-restored', 'complete']),
+    deviceBefore: s.digest, deviceAfter: s.digest, next: s.optional(s.object({owner: s.id, target})),
+    before: s.array(s.object({name: s.text(160, 1, /^(?:hotel\/(?:extension\/)?[a-z0-9][a-z0-9._-]{0,63}|worker\/(?:identity|pin)\.json)$/), sha256: s.digest}), 128)});

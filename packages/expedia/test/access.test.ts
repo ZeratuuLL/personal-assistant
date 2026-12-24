@@ -3,18 +3,20 @@ import { test } from "node:test";
 
 import { StoreError, type StoreErrorKind } from "../src/credential-store.js";
 import { type ExpediaErrorKind } from "../src/errors.js";
-import { ExpediaError, failureKind, verificationReadyLine, type AccessFailureKind } from "../src/index.js";
+import { ExpediaError, failureKind, mailboxSignInLine, type AccessFailureKind } from "../src/index.js";
 import { ExpediaPromptError, type PromptFailureKind } from "../src/prompt.js";
 
-test("the readiness line names the profile, and an invalid profile name is refused", () => {
+// The Google sign-in readiness line replaced the code-dialog line in this PR (5a7b26f3).
+test("the readiness line is fixed text and the validated profile name, and an invalid profile name is refused", () => {
+  const start = "Sign in to Google in the page that opens, so the tool can read the Expedia verification code for profile ";
   assert.equal(
-    verificationReadyLine("main"),
-    "Enter the Expedia verification code for profile 'main' in the dialog on this Mac. This request will resume automatically; press Cancel in the dialog to cancel.",
+    mailboxSignInLine("main"),
+    `${start}'main' from your email. This request will resume automatically.`,
   );
-  assert.equal(verificationReadyLine("work_2-b").startsWith("Enter the Expedia verification code for profile 'work_2-b' "), true);
-  assert.equal(verificationReadyLine("lifeng.wei").startsWith("Enter the Expedia verification code for profile 'lifeng.wei' "), true);
-  for (const profile of ["", "Main", "a b", "a".repeat(33), ".main", "a..b"]) {
-    assert.throws(() => verificationReadyLine(profile), (error) => failureKind(error) === "invalid-request");
+  assert.equal(mailboxSignInLine("work_2-b").startsWith(`${start}'work_2-b' `), true);
+  assert.equal(mailboxSignInLine("lifeng.wei").startsWith(`${start}'lifeng.wei' `), true);
+  for (const profile of ["", "Main", "a b", "x'; rm", "a".repeat(33), "main\n", ".", "..", ".main", "main.", "a..b", "lifeng.wei\n", "a".repeat(16) + "." + "b".repeat(16), undefined as unknown as string]) {
+    assert.throws(() => mailboxSignInLine(profile), (error) => failureKind(error) === "invalid-request");
   }
 });
 

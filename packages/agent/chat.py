@@ -27,9 +27,13 @@ import readline  # noqa: F401  line editing for input(); a plain terminal line s
 import shlex
 import sys
 import unicodedata
+from functools import cache
 from pathlib import Path
 
 import httpx
+
+from packages.domain_api.definition import load_all
+from packages.domain_api.events import is_call_id
 
 from .server import DEFAULT_PORT, HOST
 
@@ -40,6 +44,14 @@ WORKING = "Agent is working..."
 WORKING_CLEAR = "\x1b[0K"
 FINALS = {"turn_completed": "completed", "turn_failed": "failed", "turn_cancelled": "cancelled"}
 CONNECT_SECONDS = 5.0
+
+
+@cache
+def _readiness_messages() -> frozenset[str]:
+    """Only authored tool notices, never arbitrary stream text, reach this display."""
+    return frozenset(item["message"] for definition in load_all().values()
+                     for item in definition.readiness
+                     if item["message"].isprintable())
 
 
 class _Refused(Exception):
@@ -195,9 +207,36 @@ def _turn(client: httpx.Client, conversation_id: str, text: str) -> bool:
                 print(f"[not sent: {_refusal(response)}]")
                 return True
             reply = _Reply()
+            turn = None
+            settled: set[str] = set()
             try:
                 for name, data in _events(response):
-                    if name == "text" and data["text"]:
+                    if name == "turn_started":
+                        if turn is None and isinstance(data, dict) and type(data.get("turn")) is int and data["turn"] > 0:
+                            turn = data["turn"]
+                    elif name in ("tool_readiness", "tool_result"):
+                        if not isinstance(data, dict) or type(data.get("turn")) is not int or data["turn"] != turn:
+                            continue
+                        call = data.get("call_id")
+                        if not is_call_id(call) or not call.isprintable():
+                            continue
+                        if name == "tool_result":
+                            if data.get("status") in ("completed", "cancelled", "failed", "lost"):
+                                settled.add(call)
+                            continue
+                        message = data.get("message")
+                        # Each readiness event prints, a repeat included: a command repeats its
+                        # notice only when the person must act again (e.g. a covered sign-in tab).
+                        if (call in settled or not isinstance(message, str) or
+                                message not in _readiness_messages()):
+                            continue
+                        activity.clear()
+                        reply.end()
+                        reply.mid_line = False
+                        print(message, flush=True)
+                        activity.column = 0
+                        activity.show()
+                    elif name == "text" and data["text"]:
                         activity.clear()
                         reply.text(data["text"])
                         activity.advance(data["text"])

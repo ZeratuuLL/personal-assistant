@@ -33,6 +33,50 @@ repository.
 
 ## Stable contract
 
+The additive joint-recovery source supports only an explicit recovery selector
+`--installation joint --extension-id ID` for Alaska, Delta, United, IHG, Hilton
+and Marriott. No-flag calls and the credential record key remain unchanged.
+The pair cannot select paths or endpoints and is not accepted by enrollment,
+migration, status or Hyatt recovery. Native validation checks the fixed joint
+connection before any Keychain read, requires the verified sibling worker's
+`jointRecovery: 1` capability, and checks the same connection again before
+private-pipe delivery. Hotel recovery also checks the separate same-profile
+joint hotel connection the same way, under the route's profile locks (below).
+
+The joint selector may add `--credential prepared` to pin the
+browser-primitives credential route for that invocation. After the earlier
+bundle validation and the `jointRecovery: 1` check (a worker without that
+capability is refused there as `accessor-invalid`), the accessor requires the
+worker's `preparedRecovery: 1` capability before any lock or Keychain read. A
+worker that lacks only that capability gets `accessor-update-required`, which
+this route first uses, and never a legacy delivery
+(`A/Sources/Core/Operations.swift:195–198`;
+`A/Sources/Core/BundleCheck.swift:195–217`). It takes the prepared lock scope
+(below) and passes the pair to the worker in its arguments. Neither side infers
+the route from files. As on every route, the accessor reads the Keychain before
+it launches the worker and writes the credential to the worker's private stdin
+only after the process has started (`A/Sources/Core/Worker.swift:257–293`). On
+this route the worker reads stdin only after it has claimed the harness's
+non-secret dispatch, checked its pairing pin and the dispatch policy, and
+verified the pinned extension's live signed key offer for that exact ticket; a
+missing dispatch fails closed before stdin is read
+(`packages/credential-worker/src/prepared-recovery/recovery.ts:40–55`). The
+worker delivers through the hotel connector's source-reserved credential
+listener, or for airlines through the harness's one-entry loopback TCP relay
+(one-use token, bounded lifetime), which carries only signed and sealed frames.
+The route requires the joint worker/connector pairing. The production harness
+preflight checks it before it publishes a dispatch or invokes the accessor, and
+refuses an installation without it (flight-only) with `pairing-required`; it
+enrolls nothing, and a dispatch's installation ID can only select an existing
+pairing (`packages/credential-worker/src/prepared-recovery/channel.ts:48–76,87–92`).
+
+Connection validation is not account or completion proof. The invoking adapter
+and signed worker separately require the completed protected installation and
+matching independent airline association or hotel public pin before browser
+credential delivery; missing or replaced state refuses without legacy fallback,
+enrollment or repair. Building or deploying this additive contract is a separate
+operator action; its source presence does not establish installed support.
+
 This section is the authoritative contract of the frozen protocol-4 accessor.
 Here `A` is `packages/credential-accessor`.
 
@@ -51,16 +95,27 @@ The accessor keeps, natively:
   then of the fixed sibling worker's signature, identifier, matching leaf
   certificate, sealed resources, owned non-symlink executable paths, declared
   sources and protocol range (`A/Sources/Core/BundleCheck.swift:118–126,200–227`;
-  `A/Sources/Core/Operations.swift:85–92`);
+  `A/Sources/Core/Operations.swift:89–96`);
 - canonical paths from the passwd home, name and profile validation, payload
   bounds, private-stdin-only delivery, a sanitized worker environment,
   allowlisted value-free output, progress/status/exit semantics, cancellation
   and deadlines;
-- the target profile lock for the worker's whole lifetime and, for every hotel
-  source (Hilton, IHG, Marriott and Hyatt), the shared same-name
-  `hotels/PROFILE` lock taken after it, with the shared profile and private
-  connection validated under both locks before the Keychain read
-  (`A/Sources/Core/Operations.swift:190–211`; `A/Sources/Core/HotelBridge.swift`).
+- on both routes, the target profile lock for the worker's whole lifetime, so
+  one source and profile never recovers twice at once, with the shared hotel
+  profile and private connection validated before the Keychain read for every
+  hotel source (Hilton, IHG, Marriott and Hyatt). Only legacy hotel recovery
+  also takes the shared same-name `hotels/PROFILE` lock:
+  - legacy route: the shared hotels lock is taken after the target lock, the
+    connection is validated under both, and both are held for the worker's
+    whole lifetime, because every legacy hotel delivery uses the connection's
+    one shared credential slot;
+  - prepared route (`--credential prepared`): no shared hotels lock is taken,
+    so a holder of it for another source never refuses this one. The worker
+    delivers through its own source's lane. The accessor validates the joint
+    connection bytes (and, for hotels, the joint hotel connection bytes) before
+    the Keychain read and compares them again after it, before the worker
+    launches; any change refuses with `invalid-input` and no worker
+  (`A/Sources/Core/Operations.swift:199–232,249–255`; `A/Sources/Core/HotelBridge.swift`).
 
 The signature checks cover the accessor itself and the credential recipient.
 The invoking CLI is not identity-checked and never receives a secret. Do not add
@@ -84,8 +139,8 @@ the worker's exact-ticket gate
 sealed delivery, one submission and receipt/fresh-proof semantics. The accessor
 never reads `.hotel-auth-attempt.json`.
 
-The accessor is not provider-policy-free. These retained surfaces are unchanged
-and are not used by the three supported hotel paths:
+The accessor also enforces provider policies outside the three supported hotel
+paths.
 
 - Hyatt: the same shared connection as the other hotel sources, bound recovery
   requiring `.hyatt-account-binding.json` that names that connection
@@ -95,11 +150,11 @@ and are not used by the three supported hotel paths:
   `ordinary-extension-v3`, `PAHyattBootstrapRecoveryVersion` 1, and the
   `lastName` credential field and enrollment field
   (`A/Sources/Core/HyattAccount.swift`; `BundleCheck.swift:177–190`;
-  `Operations.swift:204–210`). Hyatt is absent from the worker's declared
+  `Operations.swift:225–231`). Hyatt is absent from the worker's declared
   sources (`packages/credential-worker/build.mjs:13`), so its recovery is
   `unsupported` with the current worker.
-- Delta and United: the `--browser chrome|firefox --human-policy
-  allow|after-password` route pair, Firefox only for Delta
+- Delta and United use the `--browser chrome --human-policy
+  allow|after-password` route pair
   (`A/Sources/Core/RecoveryRoute.swift`).
 
 ### Commands
@@ -109,7 +164,7 @@ PersonalAssistantKeychainAccessor enroll SOURCE PROFILE
 PersonalAssistantKeychainAccessor status SOURCE PROFILE [--verify-access]
 PersonalAssistantKeychainAccessor migrate SOURCE PROFILE
 PersonalAssistantKeychainAccessor recover SOURCE PROFILE
-PersonalAssistantKeychainAccessor recover delta|united PROFILE --browser BROWSER --human-policy POLICY
+PersonalAssistantKeychainAccessor recover delta|united PROFILE --browser chrome --human-policy POLICY
 PersonalAssistantKeychainAccessor recover hyatt PROFILE [--hyatt-account bootstrap]
 ```
 
@@ -170,9 +225,11 @@ appears in arguments, environment, stdout, stderr or files.
 The accessor runs `Contents/MacOS/node` from the sibling
 `PersonalAssistantWorker.app` with `Contents/Resources/worker/entry.js`, then
 `SOURCE PROFILE`, then the Delta/United route pair or the Hyatt bootstrap pair
-when given. The working directory is the worker directory, and the worker's
-stderr is discarded (`A/Sources/Core/Worker.swift:256–267`;
-`Operations.swift:244–250`).
+when given, then the joint selector (`--installation joint --extension-id ID`)
+and, on the prepared route, the `--credential prepared` pair when given. The
+working directory is the worker directory, and the worker's stderr is discarded
+(`A/Sources/Core/Worker.swift:256–267`; `Operations.swift:256–262`;
+`A/Sources/Core/RecoveryRoute.swift`).
 
 The environment is exactly `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, the
 canonical `HOME`, `LANG` (`en_US.UTF-8`, or the caller's value when it is at
@@ -254,11 +311,16 @@ format as `packages/flight-harness/scripts/profile_lock.py:14–29`, not the loc
 authority, and the accessor never parses it (`A/Sources/Core/Lock.swift`).
 
 - `status --verify-access` holds the target lock around its read.
-- `recover` takes the target lock after bundle validation, then for every hotel
-  source the shared `.locks/hotels/PROFILE.lock`, validates the shared profile
-  and connection under both locks and fails closed on any invalid state. It
-  holds both locks until the worker exits. The hotel harness installer and
-  setup take the same shared lock; provider transactions take only their own.
+- `recover` takes the target lock after bundle validation on both routes and
+  holds it until the worker exits. On the legacy route it then takes, for every
+  hotel source, the shared `.locks/hotels/PROFILE.lock`, validates the shared
+  profile and connection under both locks, fails closed on any invalid state
+  and holds both locks until the worker exits. On the prepared route
+  (`--credential prepared`) it takes no shared hotels lock: it validates the
+  shared profile and the joint connection bytes under the target lock before
+  the Keychain read and compares the bytes again before the worker launches.
+  The hotel harness installer and setup take the same shared lock; provider
+  transactions take only their own.
 - `enroll` and `migrate` hold the target lock. They release it only while a
   fresh accessor process verifies the record, then reacquire it and revalidate
   the profile.
@@ -307,7 +369,7 @@ Both bundles are signed by the same device-local certificate created by
   (`A/scripts/build-install.sh:132–150,200–227`); the template and
   `packages/credential-worker/build.mjs:13` both declare 4..4, and the hotel
   harness requires that range before invoking the accessor
-  (`packages/hotel-harness/src/credentials.ts:52`).
+  (`packages/hotel-harness/src/connector-install.ts:293`).
 - `AccessorProtocol.version` 4 (`A/Sources/Core/BundleCheck.swift:5–7`),
   `ACCESSOR_PROTOCOL=4` (`A/scripts/build-install.sh:50`) and the client's
   plist check (`packages/credential-client/src/client.ts:49–51`) agree. The
@@ -350,27 +412,27 @@ scripts, and the worker are outside the freeze.
 <!-- accessor-source-freeze:begin -->
 ```json
 {
-  "sourceRevision": "da140d839a2e72357cd20de03e12a5c3705eab3a",
+  "sourceRevision": "b315f999eec43964afb44729a98813adbcac31e4",
   "protocol": 4,
-  "justification": "The user requested the canonical profile alias lifeng.wei on 2026-12-09. This reviewed profile-only syntax extension adds a separate isValidProfile predicate in Naming.swift and uses it for the profile component in CredentialNamespace.swift. It permits single internal dots within the existing 1-32-byte ASCII limit and rejects leading, trailing or consecutive dots and controls. Source-name syntax, command shapes, credential payloads, Keychain service and SOURCE/PROFILE account structure, recipient-signature checks, locks and sealed delivery remain unchanged. The compatibility change does not create or rename profiles, change account identities or rewrite saved credentials. A separately reviewed installer preflight probes the exact staged worker Node runtime with an empty environment and a bounded timeout before either signing path. It rejects copied runtimes that cannot start before accessor compilation or signing, preserving existing installed bundles and trust. The existing --node option can select the device's verified self-contained ARM runtime without changing the host environment or signing identity. This installer-only change leaves native commands, credential handling, recipient validation and runtime protocol unchanged.",
-  "compatibility": "Backward-compatible profile syntax extension: existing aliases remain valid, runtime protocol 4 and worker range 4..4 are unchanged. An installed accessor that rejects dots requires a deliberate build-install.sh --install --upgrade-accessor upgrade before using dotted profiles; routine setup must not rebuild or re-sign it. Preserve the existing device signing identity. macOS may require normal reauthorization after an upgrade; use migrate and fresh-process status --verify-access for the affected source/profile. Profile renaming is a separate authorized maintenance action and must preserve the existing connection, credentials and bindings. Installer preflight rejects a staged Node executable that cannot start in a clean environment. Use the existing --node PATH option to select a self-contained runtime, including the verified runtime in the current worker installation. A rejected runtime leaves installed bundles and Keychain authorization unchanged; no host runtime replacement or protocol migration is required.",
+  "justification": "Support saved-credential recovery for the separate joint Chrome extension. An explicit joint selector chooses its connection, which the accessor validates again before sealed delivery. The accessor also verifies that the worker manifest declares jointRecovery version 1. RecoveryRoute.swift, BundleCheck.swift and Operations.swift: the joint selector's optional --credential prepared pair pins the browser-primitives credential route; the accessor requires the worker's preparedRecovery version 1 capability before any lock or Keychain read, passes the pair to the worker, and on that route takes no shared hotels lock (the joint hotel connection is a validated byte snapshot, compared again before delivery), so hotel and airline recovery for different sources run concurrently while the target profile lock still serializes one source and profile; a test-only Context hook, never set by the production entry point, runs between the Keychain read and the second connection check. Required by plan .dev/unified-chrome/mentors/plan-6-final.md section 4 DAG row K, approved by the user, and the K4 and K5 changes of .dev/unified-chrome/k-r6-review-merged.md, signed off by both mentors. Calls without the pair keep the legacy locks.",
+  "compatibility": "Protocol 4 and worker range 4..4 are retained because calls without the optional selector keep their existing routing and sealed delivery format. Older accessors reject the joint selector, so protocol 4 alone cannot establish support for it. Credential storage, migration and signing inputs are unchanged. Routine setup preserves the installed accessor. A separately authorized native replacement can require macOS reauthorization, migration and access verification. The prepared route keeps protocol 4: an older accessor rejects the --credential pair as invalid input and never makes a legacy delivery for it, an older worker without preparedRecovery is refused with accessor-update-required before the Keychain read, and calls without the pair are unchanged. This changes source only; the installed accessor stays frozen until the confirmed cutover.",
   "files": [
     {"path": "ImportSigningIdentity.swift", "sha256": "f763b6a612b449460ab32bc360d2a3a4a295500c77bcb02c51504d77849fcd91"},
     {"path": "Info.plist.template", "sha256": "d65a6ff10db95f23b4fe7cbde02f8ed42b1a1998d0ceb8cf2277d0aad101614f"},
     {"path": "Sources/App/EnrollUI.swift", "sha256": "c3ce3e17772bbb64ae763dc68ad285387d93319e0f4b14237b340e91af6e8feb"},
-    {"path": "Sources/App/main.swift", "sha256": "6494a182f557d57bf7aa9b8d04f70799e351942a4a0acb77d319001edb2255c7"},
-    {"path": "Sources/Core/BundleCheck.swift", "sha256": "8fdbddbe6958d3dd27e4bd486a319799b2d6d7c752be08bdb49cd7f067553e91"},
-    {"path": "Sources/Core/CommandParser.swift", "sha256": "abbf8dec3b9064c4aab6e6f141e9ffc60a08fc4d311a54f74fadc642cedb0372"},
+    {"path": "Sources/App/main.swift", "sha256": "642b1f0782266935aadc734c28357e447261e81d5cbf0e01b0b40f125faaba08"},
+    {"path": "Sources/Core/BundleCheck.swift", "sha256": "df80a0d8726c24ec52ab6750caa1d1ea801a31ed13a08610dd20bf36b91652ae"},
+    {"path": "Sources/Core/CommandParser.swift", "sha256": "9c4b8f3a2e832542761d15e9aed8c3aae8fd30426e230558d10c49c93d6e7903"},
     {"path": "Sources/Core/Credential.swift", "sha256": "e6f97ed76a7f6b727cb4715d6a4415d7bdf54a0d3e6dda061b0ae376db4f4436"},
     {"path": "Sources/Core/CredentialNamespace.swift", "sha256": "913bc53901a844761f36540b26ecf5aeb7fa57c908a1627fe13e29424b169121"},
-    {"path": "Sources/Core/HotelBridge.swift", "sha256": "8f9c4c0d45beeba281c1e1b151b1f365d275c01d02343b23d3c5da7a49eb453d"},
+    {"path": "Sources/Core/HotelBridge.swift", "sha256": "6a0ba0c38c8e6f29c8af3f799c3d34ab507cc187bc2dd5ae286a5aefced737a8"},
     {"path": "Sources/Core/HyattAccount.swift", "sha256": "3367da07d5d922201208ab8683557c47d00679c23de5db71fc3ab7660cece1b6"},
     {"path": "Sources/Core/Keychain.swift", "sha256": "ca104c4ec4b6e58e883dc3c364cb44b674427a08405db54b4e2d17e0615ee92b"},
     {"path": "Sources/Core/Lock.swift", "sha256": "a1c5deb5ad4ba1454f34c6d1c3e44d826423af43d895de440797fbbb2fa949e7"},
     {"path": "Sources/Core/Migration.swift", "sha256": "3b08aba44e72e890a27cc150a8fda82dad62ed266a7a7a2d73d08d1ee5e73d14"},
     {"path": "Sources/Core/Naming.swift", "sha256": "bb3319a865f37266ed819876c6d7c9acc8a8604268d93be742f292699b5b964a"},
-    {"path": "Sources/Core/Operations.swift", "sha256": "b85c385fc0079ec3b3b2ce4691e0b09daa6cfaab36ef7c0f2fa59f7527cf115a"},
-    {"path": "Sources/Core/RecoveryRoute.swift", "sha256": "5b75e428d8f9619320450dd07efd456544904bb9cac48c0ef443e174fab0709d"},
+    {"path": "Sources/Core/Operations.swift", "sha256": "779b8abcd1cd8849e77a270751c3e05fbec2d6c6fec28af70825404117ed9e32"},
+    {"path": "Sources/Core/RecoveryRoute.swift", "sha256": "b715bf2179648a85c0a93824b1c61121455da31c192931130e079a47ad4483ec"},
     {"path": "Sources/Core/Status.swift", "sha256": "62c813f45d3a65cd760029641391afbad9924638d6f589ec9aa2f4e0cd0633ca"},
     {"path": "Sources/Core/Worker.swift", "sha256": "035a3815c05900d4dc75284fd03bb0e2381888bdc22b82801344a923f8930e43"},
     {"path": "Worker-Info.plist.template", "sha256": "10b2ddc0ea921a4044b0f8bfbda70f6b382bca3b0264fa66eb73002319ca3146"},
@@ -482,6 +544,8 @@ any worker starts.
 - `A/scripts/run-native-tests.sh` compiles the unchanged sources into scratch
   binaries and runs the pure parser and decision checks. It does not access the
   Keychain, show UI or open browsers.
+- No test passes a credential through the real packaged hotel worker end to
+  end; the earlier one used the removed Hotels 1.0 channel.
 - `A/scripts/keychain-acceptance.sh`, run by `npm run setup:credentials`, is the
   real-Keychain acceptance check. A packaged acceptance helper and disposable
   `personal-assistant.acceptance.TOKEN` records show that the same native

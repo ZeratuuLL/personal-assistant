@@ -43,7 +43,7 @@ test("renderer distinguishes points, cash, unavailable and missing prices", () =
 });
 
 test('recognized subcommands support help without requiring a source or profile',()=>{
-  for(const args of [['search','--help'],['auth','login','--help'],['profile','delete','-h']])
+  for(const args of [['search','--help'],['auth','associate','--help'],['profile','delete','-h']])
     assert.deepEqual(parseRawArgs(args),{kind:'help'});
 });
 

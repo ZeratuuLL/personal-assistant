@@ -1,4 +1,4 @@
-import type {Results} from '../../../../browser-extension/src/hotel/connector/contract.js';
+import type {Results} from '../../connector/compat/legacy-contract.js';
 import {safeMarriottPropertyName} from './protocol.js';
 import type {DocumentHandle, MarriottBrowser} from './connector-browser.js';
 
@@ -9,11 +9,17 @@ import type {DocumentHandle, MarriottBrowser} from './connector-browser.js';
  * a 40-card page at first); each holds a name button (class `title-container`, aria-label = name),
  * a cash link `a[data-testid="propertycard-testid-cash"]` ("289USD / Night") and a View Rates link,
  * both to `/search/availabilityCalendar.mi?propertyCode=…`; the card text carries
- * "| 0 mi from destination". The results summary reads "1 - 40 of 96 Results". */
+ * "| 0 mi from destination". The results summary reads "1 - 40 of 96 Results".
+ * Live 2026-12-22 (Miami, MIARZ and MIASB): a Ritz-Carlton card names its hotel in a `title-container`
+ * link instead of the button (aria-label and text = name), and its title and reviews links go to
+ * www.ritzcarlton.com; its rates links stay on www.marriott.com. */
 type Row = Results<'dom.read'>['rows'][number];
 export const cardSelector = '[data-testid="cardContainer-testid"]';
 const cashTestId = 'propertycard-testid-cash';
-const cardRowsSelector = `${cardSelector}, ${cardSelector} button[class*="title-container"], ${cardSelector} a[href*="propertyCode="], ${cardSelector} a[data-testid="reviews"]`;
+const reviewsSelector = `${cardSelector} a[data-testid="reviews"]`;
+/** A card's name: its title button, else (a card without one) its title link. */
+export const nameSelector = `${cardSelector} button[class*="title-container"], ${cardSelector}:not(:has(button[class*="title-container"])) a[class*="title-container"]`;
+const cardRowsSelector = `${cardSelector}, ${nameSelector}, ${cardSelector} a[href*="propertyCode="], ${reviewsSelector}`;
 const summarySelector = '[class*="result" i]:not(:has(header)), [data-testid*="result" i]:not(:has(header))';
 const range = /^(\d+)\s*[-–]\s*(\d+)\s+of\s+(\d+)\s+Results\b/i;
 
@@ -21,13 +27,33 @@ export interface ResultsRange {from: number; to: number; total: number}
 /** `link`: the card's own rates link (View Rates, else the cash link), absolute on www.marriott.com.
  * `hotel`: the hotel's own page (live 2026-10-21: the card's reviews link
  * `/en-US/hotels/<slug>/reviews/` names the slug; the rates page links `/hotels/travel/<slug>`, which
- * redirects to the hotel's overview page). */
-export interface DomCard {name: string | null; nameAmbiguous: boolean; code: string | null; codeAmbiguous: boolean; cash: string[]; text: string; link: string | null; hotel?: string | null}
-/** The hotel page of a reviews link, else null. */
-export const hotelPageLink = (href: string): string | null => {
-    const slug = /^\/[a-z]{2}-[a-z]{2}\/hotels\/([a-z0-9-]{3,120})\/reviews\/?$/i.exec(href)?.[1];
-    return slug ? `https://www.marriott.com/hotels/travel/${slug.toLowerCase()}` : null;
+ * redirects to the hotel's overview page). `reviews`: the card showed a reviews link (live 2026-12:
+ * a returned card without one had no hotel page link). `elsewhere`: its hotel page is on another website
+ * (`otherSite`), which is outside the Marriott origin and is never opened. */
+export interface DomCard {name: string | null; nameAmbiguous: boolean; code: string | null; codeAmbiguous: boolean; cash: string[]; text: string; link: string | null; hotel?: string | null; reviews?: boolean; elsewhere?: true}
+/** The path of a www.marriott.com link (relative or absolute), else null. */
+const marriottPath = (href: string): string | null => {
+    try { const u = new URL(href, 'https://www.marriott.com'); return u.origin === 'https://www.marriott.com' && !u.username && !u.password ? u.pathname : null; } catch { return null; }
 };
+const slug = '([a-z0-9-]{3,120})';
+const reviewsPath = new RegExp(`^(?:/[a-z]{2}-[a-z]{2})?/hotels/${slug}/reviews/?$`, 'i'), travelPath = new RegExp(`^(?:/[a-z]{2}-[a-z]{2})?/hotels/travel/${slug}/?$`, 'i');
+/** The hotel's travel link, which redirects to its overview page. */
+export const travelLink = (slug: string) => `https://www.marriott.com/hotels/travel/${slug.toLowerCase()}`;
+/** The hotel page of a reviews link (relative or absolute, with or without a locale, query or fragment), else null. */
+export const hotelPageLink = (href: string): string | null => {
+    const found = reviewsPath.exec(marriottPath(href) ?? '')?.[1];
+    return found ? travelLink(found) : null;
+};
+/** A card's hotel link that names a website other than www.marriott.com (live 2026-12-22: www.ritzcarlton.com;
+ * live real-par7: the same links written `http://www.ritzcarlton.com/...`). Either web protocol counts; a
+ * www.marriott.com link is Marriott's own site in either protocol, never another website. */
+export const otherSite = (href: string): boolean => {
+    try { const u = new URL(href, 'https://www.marriott.com'); return (u.protocol === 'https:' || u.protocol === 'http:') && u.hostname !== 'www.marriott.com'; } catch { return false; }
+};
+/** The slug of a `/hotels/travel/<slug>` link (relative or absolute, optional locale), else null. */
+export const travelSlug = (href: string): string | null => travelPath.exec(marriottPath(href) ?? '')?.[1]?.toLowerCase() ?? null;
+/** Value-free link counts of read cards: with a reviews link, with a hotel page, with it on another website, and reviews links that gave neither. */
+export const linkCounts = (cards: readonly DomCard[]) => ({cards: cards.length, reviews: cards.filter(card => card.reviews).length, linked: cards.filter(card => card.hotel).length, elsewhere: cards.filter(card => card.elsewhere).length, unmatched: cards.filter(card => card.reviews && !card.hotel && !card.elsewhere).length});
 
 const attribute = (row: Row, name: string) => row.attributes?.find(a => a.name === name)?.value;
 /** The nightly USD amount of one cash label ("289USD / Night"), else null. */
@@ -56,20 +82,24 @@ export function rangeFrom(rows: Row[]): ResultsRange | null | 'ambiguous' {
     const [from, to, total] = [...found][0]!.split('-').map(Number) as [number, number, number];
     return {from, to, total};
 }
-/** dom.read rows arrive in document order: a card row, then its name button and rate links. */
+const titled = (row: Row) => /(?:^|\s)title-container(?:\s|$)/.test(attribute(row, 'class') ?? '');
+/** dom.read rows arrive in document order: a card row, then its name button (or title link) and rate links. */
 export function cardsFrom(rows: Row[]): DomCard[] {
     const cards: DomCard[] = [];
     for (const row of rows) {
         if (attribute(row, 'data-testid') === 'cardContainer-testid') { cards.push({name: null, nameAmbiguous: false, code: null, codeAmbiguous: false, cash: [], text: row.text ?? '', link: null, hotel: null}); continue; }
         const card = cards.at(-1);
         if (!card) continue;
-        if (row.tag === 'button') {
+        if (row.tag === 'button' || row.tag === 'a' && titled(row)) {
             const name = (attribute(row, 'aria-label')?.trim() || row.text?.trim()) ?? '';
             if (!name) continue;
             if (card.name !== null && card.name !== name) card.nameAmbiguous = true;
             card.name ??= name;
         } else if (row.tag === 'a' && attribute(row, 'data-testid') === 'reviews') {
-            card.hotel ??= hotelPageLink(attribute(row, 'href') ?? '');
+            card.reviews = true;
+            const link = attribute(row, 'href') ?? '';
+            card.hotel ??= hotelPageLink(link);
+            if (otherSite(link)) card.elsewhere = true;
         } else if (row.tag === 'a') {
             const code = codeOf(attribute(row, 'href') ?? '');
             if (code) { if (card.code !== null && card.code !== code) card.codeAmbiguous = true; card.code ??= code; }
@@ -89,6 +119,11 @@ export async function readResultsView(b: MarriottBrowser, document: DocumentHand
     const rows = await b.call('dom.read', {document, selector: cardRowsSelector, fields: ['text', 'attributes', 'tag'], attributeNames: ['data-testid', 'class', 'href', 'aria-label'], limit: 200, maxTextPerRow: 400});
     const cards = cardsFrom(rows.rows);
     return {range: rangeFrom(summary.rows), cards};
+}
+/** The rendered cards' reviews links only, as value-free counts for the trace. */
+export async function readLinkCounts(b: MarriottBrowser, document: DocumentHandle): Promise<ReturnType<typeof linkCounts>> {
+    const rows = await b.call('dom.read', {document, selector: `${cardSelector}, ${reviewsSelector}`, fields: ['tag', 'attributes'], attributeNames: ['data-testid', 'href'], limit: 200});
+    return linkCounts(cardsFrom(rows.rows));
 }
 /** Readiness: one results range and at least one rendered card with a cash link (no fixed hint probes). */
 export interface Readiness {range: boolean; cash: number; cards: number; ready: boolean; expected: number | null; from: number | null}

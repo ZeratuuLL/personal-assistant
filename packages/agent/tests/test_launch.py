@@ -11,6 +11,8 @@ from packages.agent.runtimes.claude_code_local import ClaudeCodeLocal
 from packages.agent.runtimes.codex_local import CodexLocal
 
 REPO = Path(__file__).resolve().parents[3]
+# Synthetic folders live in the checkout's ignored .dev/, never in the system temp folder.
+SCRATCH = REPO / ".dev" / "test-work"
 
 
 class LaunchTests(unittest.TestCase):
@@ -20,7 +22,8 @@ class LaunchTests(unittest.TestCase):
 
     def test_fresh_and_resumed_launches_use_the_supplied_clock(self):
         clock = "Current date and time (UTC): 2026-12-12T23:30:00Z\n"
-        with tempfile.TemporaryDirectory() as private:
+        SCRATCH.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as private:
             context = TurnContext("c", 1, REPO, Path(private) / "turns", "sink", "token", context_update=clock)
             policy = assistant_mode.text_for_turn(clock)
             for native in ({}, {"session_id": "saved"}):

@@ -1,155 +1,135 @@
-# Background browser extension
+# Personal Assistant Chrome extension
 
 The commands in this guide are operator commands. Personal-assistant tasks use
 the registered domain tools, which own browser access and recovery; they expose no browser
 installation, probe or login operation.
 
-This package connects the assistant to ordinary Chrome. Alaska, Delta and United account
-operations use inactive owned tabs, private Keychain recovery and verified profile
-bindings. Airline account and search support remain experimental; the flight
-CLI's source registry describes each provider's current scope. A working bridge
+One extension connects airline and hotel tools to ordinary Chrome. A shared
+layer handles Chrome API calls and dispatches browser events. Each service
+keeps its own protocol, local connection and account checks. Expedia uses its
+own service directly.
+
+### The joint installation
+
+The joint release, named **Personal Assistant Joint**, is the only Personal
+Assistant extension. It has its own device identity under `browser-bridge-joint`.
+The older flight and hotel extensions and their setup, attach and restore
+commands have been removed; nothing uninstalls their Chrome entries or deletes
+their saved data. The bootstrap never adopts, migrates or backs up an older tree.
+A retained completion record, exact protected inventory and the selected
+extension ID are required before ordinary calls can use it.
+
+The build (`build.mjs` or `build-hotel.mjs`, with or without `--installation
+joint`) produces `dist/joint-browser-extension` and includes the distinct name in
+its authenticated digest. Building does not install anything. Installation and
+signed recovery remain separately reviewed rollout steps.
+
+The tool server (`bin/pa-tools`) and `bin/agent serve` select it without flags
+when this Mac has one recorded, reading only the public extension ID from
+`browser-bridge-joint/connection.json`;
+`--browser-installation joint --browser-extension-id ID` selects one explicitly.
+A record that cannot be used lets the server start and refuses only its browser
+calls. The direct hotel and flight utilities take `--installation joint
+--extension-id ID` instead.
+The target travels privately through that server's native MCP or API path after
+task validation. Tool schemas, metadata and Expedia-only calls are unchanged.
+Flight preflight additionally requires an association for that exact extension
+ID. A search whose association is missing may create it once, as described in
+[flight accounts](../../docs/flight-accounts.md). Preflight never enrolls or repairs
+other state, and a failed joint check never routes to another extension.
+
+Alaska, Delta and United open inactive owned tabs in an existing normal,
+non-incognito Chrome window: the focused one, else the first Chrome lists. A
+window another source lane owns is never chosen. When no such window exists, the
+tab opens in the lane's own unfocused window (`src/chrome/browsing-window.ts`,
+`src/chrome/tab-scope.ts`). Opening a tab never focuses a window. Only when a
+person must act, for sign-in or verification, does `tab.present` select the owned
+tab and focus its window (`src/primitives/executor.ts`). An installation without
+flight lanes runs the incumbent build, which selects that tab without focusing its
+window (`src/chrome/temporary-tab.ts` at the pinned incumbent revision). Private Keychain recovery
+and verified profile bindings remain required. Airline account and search
+support remain experimental; the flight CLI's source registry describes each
+provider's current scope. A working bridge
 connection does not establish successful provider login or flight retrieval.
+
+## How a flight request runs
+
+The assistant makes a single flight request. The local flight harness
+([airline providers](../flight-harness/src/providers/)) chooses the airline
+workflow, reads pages, interprets observations, verifies the selected account and
+decides when to continue or stop. The signed credential worker handles saved
+credentials.
+
+The extension passes information, actions and events only. It connects one lane
+per airline (`flight-lanes.json`, [lane protocol](../flight-transport/src/lane-wire.ts))
+and runs the generic [browser primitives](src/primitives/) under each lane's
+verified policy: tabs it creates, bounded reads, guarded actions, network
+observation and credential fill. Selectors, page rules and parsers live in the
+harness, so a provider page change needs no extension change. If a page changes
+while a submission or fare selection is in progress, the outcome can be uncertain.
+Do not repeat the action to resolve that uncertainty.
+
+An installation without flight lanes is a legacy installation. The harness keeps
+its [version 4 transport](../flight-transport/src/wire.ts) for that installed
+extension only; this source tree no longer builds its page operations.
+
+See [flight accounts](../../docs/flight-accounts.md) for recovery and verification.
 
 ## Set up on a device
 
-Run repository setup (`npm run setup`), which installs the locked
-Node/uv dependencies and builds this extension from its source. Existing developer
+Run repository setup (`npm run setup`), which installs the locked Node/uv
+dependencies and builds this extension from its source. Existing developer
 checkouts can run `npm run build:browser-extension` directly. Chrome 120+ and
-Node 22+ are required. Then run:
+Node 22+ are required.
 
-```bash
-npm run browser -- setup
-```
-
-Setup prints a stable extension folder and installation instructions. The user
-opens `chrome://extensions` in the intended ordinary Chrome profile, enables
-Developer mode, chooses Load unpacked and selects that folder. On macOS, use
-Command+Shift+G in the picker to paste the printed path. Remove the earlier
-**Delta Background Diagnostic** extension after installing this package.
-The user does not need to enter terminal commands.
-
-Setup does not open Chrome or collect credentials. One device installation serves
-all requested account aliases; source/profile are selected by each operation.
-A routed alias does not verify which airline account Chrome holds.
-Chrome must remain running for background commands. No airline tab is required.
-
-Setup automatically migrates a single legacy installation, preserving its folder,
-connection identity and extension ID. If several old installations exist, select
-the one to retain with `browser setup --source delta --profile NAME`. That is a
-migration selector, not a new account-specific installation. Existing legacy files
-are preserved. New installations require no source/profile flags.
+Install the joint extension with `npm run hotel-connector -- install`, after
+`npm run setup:credentials` has installed the signed worker it checks. The
+[first-install steps](../../docs/setup.md#install-the-personal-assistant-extension)
+give the order and where each argument comes from. It prepares the device
+extension folder and prints the Chrome installation steps. Setup does not open
+Chrome or collect credentials. One installation serves all requested account
+aliases; source and profile are selected by each operation. A routed alias does
+not verify which account Chrome holds. Chrome must remain running for background
+commands.
 
 The stable native Keychain helper passes credentials privately to its signed
-worker. The worker connects directly to this extension for all three airlines.
-Install the matching worker and extension
-before using the new account commands. Stored credentials alone do not establish
-successful airline login. Routine work does not rebuild the native helper.
+worker. The worker connects directly to this extension. Install the matching
+worker and extension before using the account commands. Stored credentials alone
+do not establish a successful provider sign-in. Routine work does not rebuild the
+native helper.
 
 ## Use and update
 
-```bash
-npm run browser -- check --source delta --profile NAME
-```
+Update a completed installation with `npm run hotel-connector -- upgrade`. Its
+folder, connection token, port and extension ID remain stable. The command reloads
+the same extension and verifies the authenticated target build before completing;
+if Chrome did not load the update, reload the matching extension in
+`chrome://extensions`. Ordinary repeated commands need no Reload. The next
+connection verifies its capability handshake. Do not delete connection state to
+repair an error or create a different profile silently.
 
-Each command starts its local listener, waits for Chrome to connect, executes the
-fixed requests, and closes. The extension reconnects across separate commands
-without Reload. Connection can take up to 45 seconds; Chrome may delay its wake
-alarm. A closed browser, disabled extension, port conflict or old protocol gets
-an actionable error and a private diagnostic path under
-`~/Library/Application Support/Personal Assistant/runs/browser-extension/`.
-With `--state-dir`, logs use `runs/browser-extension` beside that state directory.
-They are not written to the system temporary directory. A permanently occupied local
-port currently requires its owner to release it; explicit port-rotation maintenance
-is not implemented, and normal setup will not silently change the port. These
-private logs are for maintainer investigation. Ordinary flight task tools own
-any final human login or verification and return their result directly.
-
-If the development environment denies local IPC/listener access before the
-utility starts (for example, EPERM), use the normal tool approval mechanism for the
-same command. This is an environment failure, not an airline result or a repeated
-provider request. Record both attempts; do not change security settings or ask the
-user to run a terminal command or sign in to resolve it.
-
-Output reports the two HTTP statuses and content shapes. “Static form markers”
-means strings were found in returned HTML, not a rendered or usable login form.
-A JSON object and its key count do not establish a valid provider contract. Every
-result says **Authentication unverified**; never treat it as an account or search
-pass. Request/response bodies, header values and account data are not returned.
-
-To test whether Delta's current authorization flow can proceed in the background:
-
-```bash
-npm run browser -- probe-session --source delta --profile NAME
-```
-
-This is an **active authorization probe**. It checks the known application
-configuration, then sends at most one real authorization request using the current
-RBA learning branch. It may create server flow or device-risk records. Avoid
-repeated probes without a diagnostic need; run once first. It does not submit
-credentials/device data or exchange authorization codes, and needs no airline tab.
-The Keychain helper is not called by this command.
-
-The result gives the HTTP status, allowlisted provider state, elapsed time and a
-short explanation. `COMPLETED` means an authorization code was issued in that
-invocation and immediately discarded. It establishes neither account identity,
-cookie transmission nor future search access. Credentials/device/verification
-states stop at that step; they do not prove that Chrome is signed out or that a
-manual login is needed. Failure can also reflect a provider parameter mismatch.
-Every result remains **Authentication unverified**.
-
-Exit 0 means the probe received a recognized provider state, including a request
-for further steps; it does not mean login succeeded. Configuration drift, unknown
-responses, redirects and transport failures exit nonzero and give a private log
-path. The log contains only reduced statuses, never response contents. Request/body
-deadlines are 20 seconds each, with a 65-second operation cap and no automatic
-retry. The local host permits 75 seconds after connection for this operation.
-
-After updating the repository, rebuild and repeat device setup. Its folder,
-connection token, port and extension ID remain stable. Setup
-reports whether extension code changed and updates the Chrome extension only.
-Activate changed Chrome code using the Flights update page below or Reload in
-`chrome://extensions`. Ordinary repeated commands need no Reload. Existing Firefox
-applications, profiles and former managed-browser data are preserved; no Firefox
-installation or update is run.
-
-The Flights package includes its own update page:
+The package includes its own update page:
 `chrome-extension://EXTENSION_ID/reload.html?version=TARGET_VERSION`, using that
 installation's public extension ID and the version in its updated disk manifest.
 The page reloads only when the requested disk version matches and Chrome tears down
-only its own tab. Each explicit activation restarts the worker because setup can
-replace code without changing the semantic version.
-Hotel installation and updates use `npm run hotel-connector -- install`
-or `npm run hotel-connector -- upgrade`; if
-Chrome did not load the update, reload the matching extension in `chrome://extensions`. The next connection verifies its
-capability handshake. Do not delete connection state to repair an error or create
-a different profile silently.
+only its own tab. Each explicit activation restarts the worker because an update
+can replace code without changing the semantic version.
 
 ## Another device and private storage
 
-Clone the repository, run repository setup, and repeat device setup and Chrome
-installation there. The source, manifest and build/setup code are
-in this package. Each device creates a fresh private connection identity; browser
-sessions and Keychain credentials are never copied by setup.
+Clone the repository, run repository setup, and repeat the installation there.
+The source, manifest and build code are in this package. Each device creates a
+fresh private connection identity; browser sessions and Keychain credentials are
+never copied.
 
-Default connection state is Personal Assistant/browser-bridge/connection.json
-under macOS Application Support, Windows Local AppData, or Linux XDG data storage.
-New extension files are in its extension subdirectory. A migrated installation
-retains its old directory so Chrome keeps the same loaded extension. State is
-outside the checkout. Directories/files use private permissions on POSIX. Never
-print, share or commit `connection.json` or the generated `config.js` token.
-The manifest public key identifies the extension but is not an account credential.
+Connection state is Personal Assistant/browser-bridge-joint/connection.json under
+macOS Application Support, with the extension files in its extension
+subdirectory. State is outside the checkout. Directories and files use private
+permissions. Never print, share or commit `connection.json` or the generated
+`config.js` token. The manifest public key identifies the extension but is not an
+account credential. There is no default source or profile for operations.
 
-For isolated tests or a custom private location, all commands accept
-`--state-dir /absolute/private/directory`. The directory must be outside Git.
-This setting never changes Chrome session storage. There is no default source or
-profile for operations; resource checks and authorization probes currently
-support Delta only. Device setup is source-independent.
-
-A profile previously bound through Firefox still needs its saved identity proof.
-Flight account checks read that binding and the connection identity in the former
-`firefox-browser` folder to detect conflicting accounts. These checks do not
-launch Firefox or write the legacy data. Keep that folder when a profile still
-references it; removing it causes the identity check to refuse the operation.
+Delta and United use the saved Chrome binding for the selected profile.
 
 Alaska profiles keep their former managed-browser account proof and session
 folder as read-only identity evidence. The new Chrome binding must match that
@@ -158,173 +138,95 @@ migrate its cached results.
 
 ## Development and verification
 
-The extension requests alarms, scripting and narrowly scoped Alaska/Delta/United/loopback
-host permissions. It has no tabs, cookie, debugger, storage or native-messaging
-permission. The account operation uses an existing normal window and creates an
-inactive owned tab, then closes it. A final human login step activates
-that same tab and focuses its existing window for human completion. These tabs can
-appear in the tab strip. Resource/probe operations still create no tabs. Worker code
+The extension requests alarms, scripting, storage and offscreen access.
+Host permissions cover the supported airline and hotel sites and loopback.
+It does not request cookie, debugger or native-messaging permissions. Tab
+placement and presentation follow the rules at the top of this guide. A human
+sign-in or verification step presents its owned tab once, selecting it and
+focusing its window. Later human waits leave selection to the user
+(`flight-harness/src/account/flow.ts`, `account/primitive-tab.ts`). On the
+incumbent build without flight lanes, the human step selects the tab once without
+focusing its window. That build also lets Alaska temporarily select its search
+tab while entering the form and submitting the search. It restores the previous tab
+only while the selection lease remains valid and the user has not switched tabs.
+Owned tabs close when their proof or result is captured and no pending operation
+needs them, including on failure or cancellation.
+
+Alaska preserves an already committed requested airport only when its exact
+selection and closed popup are verified before entry; it then rechecks that proof
+without typing or selecting again. Other prior states use the ordinary entry path.
+The recognized one-way Date control receives one claimed value entry and input/change
+events. A later poll checks the same unique control, exact date, valid state and
+actual field focus departure; collapsed geometry alone is not a failure. The
+helper never synthesizes blur/focusout or Tab, and never repeats uncertain entry.
+The existing ten-second date budget covers entry and settlement. A terminal
+one-way value mismatch may report one closed category identifying the Auro or
+legacy branch and whether the already-read text is empty, an explicitly equivalent
+full date, another valid full date, incomplete numeric text or unsupported/invalid.
+It carries no date text and never changes acceptance; only the exact requested
+value succeeds. The category is emitted after cleanup, never on pending or late results.
+Alaska airport refusals may include one closed guard label naming the first
+predicate that refused that page step, including whether it occurred before
+selection, during dispatch, or while observing its result. The local terminal
+report emits it only after cleanup; pending observations and timeouts do not
+claim a refusal cause. It contains no airport values or page content and grants
+no action authority. Worker code
 is bundled locally; there is no remote code or arbitrary URL/command execution.
-The local host is shared with the frozen United selected-tab compatibility wrapper.
-The two modes retain distinct identities and result contracts.
 
 Run `npm run check`, `npm run build`, and `npm test`. Package tests also run with
-`node --import tsx --test packages/browser-extension/test/*.test.ts`. They call one
-parser, validator or URL builder each with a known input and its expected output.
-The extension in Chrome, connector sessions, installation, sign-in and page flows
-have no automated test; real end-to-end runs cover them, using the user's
-installation and a fresh consumer agent.
+`node --import tsx --test packages/browser-extension/test/*.test.ts`. Most call one
+parser, validator or URL builder each with a known input and its expected output;
+the policy cases check source-policy acceptance with the packaged policies. The
+extension in Chrome, sign-in and page flows have no end-to-end automated test;
+real end-to-end runs cover them, using the user's installation and a fresh
+consumer agent.
 
-The revision labels below identify historical implementation changes.
+### Account checks and troubleshooting
 
-D4-R1 account operations are packaged in extension version 0.6.0. They use usable
-committed documents rather than waiting for every page resource, and pin each
-form action to its inspected document. A new capability rejects older account
-code before commands. The signed worker can be replaced independently of the
-native Keychain helper; Chrome Reload is needed to activate changed extension code.
-The previous 0.5.0 connection worked live. Login itself remains unverified.
+The operator command `npm run flight -- auth check --source SOURCE --profile NAME`
+is read-only. It never submits a password, reads Keychain or prompts the person.
+For login and enrollment use the [account guide](../../docs/flight-accounts.md).
+A form click confirms an action only. Establish a binding only after the
+provider confirms the account identity.
 
-The internal credential-free account diagnosis returns only fixed page/readiness/
-failure categories. It never fills credentials and is not an authentication check.
-Password-form-action evidence means a validated click, not network transmission.
-A new account binding still needs that action followed by positive server identity.
+Diagnose the earliest incomplete step. A local listener can start without a
+peer connecting. An incoming connection still needs a compatible handshake
+before any airline operation. If no peer connects, the request has not
+reached account validation. Do not infer sign-out or submit credentials.
+Keep troubleshooting details private. Record stage, elapsed time and failure
+category without credentials, raw account identifiers or page contents.
 
-The public account interface is two separate commands.
-`npm run flight -- auth check --source SOURCE --profile NAME` is
-read-only: it reads the selected account in a background tab and reports the
-result. It never signs in, reads Keychain, submits a password or shows a prompt.
-`npm run flight -- auth login --source SOURCE --profile NAME` verifies
-the selected account, performs at most one Keychain password login if needed, and
-checks again. Account checks return only a verification result; account
-identifiers stay in the extension/signed worker and
-only salted bindings reach disk. Unrecognized account pages remain terminal. Delta’s recognized homepage login entry permits one recovery attempt without claiming sign-out. Recognized verification, login errors and stalled forms can continue on that same
-page. An explicitly requested manual login uses `--interactive` with existing
-account proof; see the [flight workflow](../../skills/flight-search/SKILL.md#profiles-and-session-checks).
-It does not read Keychain. A locked Keychain otherwise ends automatic recovery.
-Only source/profile and its
-private proof enter that request; no credential or caller-supplied URL is accepted.
-One readiness message follows tab activation and focus; the tool permits
-error/account correction and verifies the selected account within the 10-minute
-window from the first human prompt, then resumes.
-Close cancels. Other-origin human navigation receives no injection. Missing setup,
-unknown pages, permission and connection failures remain explicit errors. A manual
-website login preserves its session but never stores the typed password. Live
-provider completion remains unverified. United and Delta ordinary searches are
-experimental; live authenticated search acceptance remains unfinished.
+### Verification
 
-Running device setup is the actual migration/cutover: it updates the stable loaded
-folder and publishes the new connection format. Existing Chrome needs Reload after
-that command. Until cutover, ordinary checks use their exact legacy installation.
-
-Delta homepage recovery (D11-R2a) uses the observed same-page login dialog when the
-account session cannot be verified, tries saved credentials once, and independently
-checks the result. It distinguishes an unconfirmed session from sign-out. Unknown
-forms and transport errors remain terminal.
-
-D12-R1 introduced an internal Delta response-capture prototype. Its live price and
-return joins were never verified, so it remains dormant; D16's observed DOM adapter
-now handles public searches.
-
-Connection correction in D12: earlier account capability declarations were not
-used by the actual handshake, which still advertised an obsolete list. D12 uses
-the shared declared capabilities and refuses the older handshake before commands.
-Earlier live login results stand; those earlier results did not prove capability
-version enforcement.
-
-D12-R1a verifies Delta identity on its homepage before search and after capture,
-using the same inactive owned tab. Search and session utilities now share the same source-specific recovery allowlist.
-
-United search (D15-R1a, extension 0.6.10) uses the same account connection and
-background owned tab. It supports one-adult cash round trips, precise native fare
-products, named-outbound returns, local filters and account-bound cache reuse. See
-[the flight skill](../../skills/flight-search/SKILL.md) for the ordinary interface and
-[development practices](../../docs/development/acceptance-and-review.md#fresh-e2e-task) for E2E acceptance requirements.
-Packaged tests and anonymous DOM contracts passed; live authenticated acceptance
-is pending. No new login or extension installation is required per account alias.
-
-Delta search (D16-R1a, extension 0.6.11) shares that account connection, owned tab,
-recovery and cache. It supports one-adult cash round trips, nine exact Main/Comfort/
-First experience products and named-outbound returns. Initial prices are starting
-round-trip USD totals per person; return prices are full trip totals. Delta's
-trip-wide experience warning is mandatory. Public scope rejects unsupported queries
-before authentication. See the flight skill for inputs and
-[development practices](../../docs/development/acceptance-and-review.md#fresh-e2e-task)
-for E2E acceptance requirements. Packaged tests, anonymous DOM reads and fresh
-consumer acceptance passed; live bound-account acceptance is still pending.
-
+Use the [fresh task procedure](../../docs/development/acceptance-and-review.md#fresh-e2e-task)
+to check a live flight search. Confirm that the running extension supports
+the expected operations. A manifest on disk cannot identify the active worker.
+Verify the returned fares against the live result for the requested route,
+dates, passengers and payment type.
 
 ## Hotels
 
 For connector changes, read the affected guides:
-[primitives](src/hotel/connector/README.md),
 [credential channel](src/hotel/connector/credentials/README.md) and
 [transport](src/hotel/connector/transport/README.md).
 
-The separately named Hotels extension serves authenticated IHG, Hilton and Marriott
+The shared extension serves authenticated IHG, Hilton and Marriott
 searches in ordinary Chrome. See the [hotel component guide](../hotel-harness/README.md)
 for supported requests, setup, account recovery and maintenance boundaries.
 
-### Hotels 1.0 tab lifecycle (connector integration)
+For hotels, as for flights, the extension is a channel only. The hotel connector
+authenticates the harness's loopback listeners, keeps each operation's
+`operation.*` lifecycle and site lease, and serves the `primitive` method. Each
+ordinary listener is one source lane with its own verified policy and its own
+[primitive executor](src/primitives/executor.ts), which holds no hotel knowledge
+(`src/hotel/connector/runtime/primitive-service.ts`). Provider selectors, page
+rules, parsers, session proof and sign-in decisions live in the hotel harness.
+Prepared credential fills reach only the lane that holds the grant, through the
+[credential channel](src/hotel/connector/credentials/README.md). This source tree
+no longer builds the Hotels 1.0 page methods. The harness keeps its own copy of
+that contract for installations that still run the incumbent build.
 
-`src/hotel/tab-lifecycle.ts` and `src/hotel/owned-tab-ledger.ts` implement
-the N0 tab ownership contracts. The transport constructs one lifecycle per worker,
-passes its persistent installation ID, awaits `ledger.ready`, and registers each
-admitted owner using `ledger.epoch`. Bind `runtime.onStartup` to `ledger.startup()`;
-`onInstalled` never establishes continuity. End logical operations through `end`,
-after their leases end, rather than on socket disconnect. The admission layer must
-reject reuse of ended operation IDs: fully settled ledger records are compacted.
-N3 resolves opaque tab handles through this lifecycle and owns document/node
-identity, navigation actions and permitted reacquisition. N5 uses the persisted
-end returned by `presentSignIn` for the entire human wait. These modules are the
-1.0 integration surface; the existing 0.3 worker is not rewired here.
-
-Each creation persists its intent before opening an extension staging page, then
-records its handle and numeric ID before provider navigation. Hilton pages open
-inactive in an existing window; each Marriott and IHG page (the retained IHG anchor
-included) is the initial, active tab of its own unfocused window, which closes with
-the tab, because their lazy content renders only in an active tab. An IHG anchor
-created before this rule stays where it is until it is closed. No page
-marker is required. Only a matching `storage.session` epoch proves continuity
-across worker suspension. Missing session evidence quarantines old records without
-probing or deleting their tabs, regardless of startup-event timing. Recovery of an
-unfinished operation preserves read/cleanup authority but stops further creation:
-a worker may have died before an admitted close could be checkpointed. Quarantine
-reclamation and migration of old ownership records require separate designs.
-
-Cleanup passes one absolute deadline through queues, storage, tab reads/removals,
-popup settlement and polling. A failed close stops further operation creation,
-including subsequent Marriott property enrichment. Chrome calls already dispatched
-cannot be cancelled; a late mutation cannot trigger additional calls, and an
-uncertain storage write disables that worker's lifecycle. IHG has one retained
-anchor slot per installation. Within a proven epoch, adoption requires a fully
-ended prior lease and issues a new operation-owned handle; unresolved, quarantined
-or legacy anchors in the current epoch prohibit a replacement, except that the next
-IHG creation forgets an ended anchor whose root Chrome reports closed.
-
-Across a ledger epoch change (every extension self-reload or upgrade, and a browser
-restart) the IHG anchor follows one agreed rule. At retention the lifecycle records
-the owned tab's top-level document ID with the packaged ISOLATED pin probe (Ruling 7:
-the same frozen injections object the executor uses, frame 0, pinned to the validated
-URL), between two ownership/URL reads that see the same URL. The epoch invalidation marks
-the anchor recoverable only if it was cleanly retained (lease and operation ended,
-root open, every other intent closed). The next adoption of that reference then
-runs the same pin probe at only that exact document (`documentIds`, never the tab ID
-alone, args `['']`); Chrome runs it nowhere else, so the proof is exactly one result
-from the recorded document. On proof and live-tab validation the root moves to the current
-operation with a fresh handle and the same resource, and the expired owner is
-retired (its old handles and other intents are never revived). Otherwise the next
-IHG `tab.create` durably retires every expired IHG operation, intent and the anchor,
-without reading, injecting, navigating or closing the old tab, and creates one fresh
-anchor. Three outcomes stay distinct: provenance recovery reuses the tab; abandonment
-only forgets metadata (an unproven old tab may remain beside the new anchor, and
-nothing cleans it up); confirmed closure is the only path that marks a tab closed.
-Records without document evidence, including those stranded by the earlier rule,
-are abandoned, never recovered. Price pages cannot be presented through
-the sign-in path; its persisted 10-minute maximum is never renewed by reconnect.
 Rebuild and repeat setup for account-flow changes to reach the installed Chrome
 flight extension. Activate changed code as described under
 [Use and update](#use-and-update). Installed code keeps its previous behavior until
 activation.
-
-Packaged MV3 and
-live upgrade validation belong to the integrated connector acceptance gates.

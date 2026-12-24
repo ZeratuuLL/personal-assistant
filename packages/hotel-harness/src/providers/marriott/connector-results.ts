@@ -1,11 +1,14 @@
 import {validMarriottPublicPricePage, type MarriottDestinationProof, type MarriottPriceReadiness, type MarriottPublicPricePage, type MarriottPublicProperty} from './protocol.js';
-import {marriottManagedValues, normalizeMarriottPlace, type MarriottPublicQuery} from '../../../../browser-extension/src/hotel/providers/marriott/query.js';
+import {marriottManagedValues, normalizeMarriottPlace, type MarriottPublicQuery} from './site.js';
 import {ConnectorError} from '../../connector/client.js';
 import {actionId, normalizeText, type DocumentHandle, type MarriottBrowser, type NodeHandle, type TabHandle} from './connector-browser.js';
-import {cardSelector, parseCard, readReadiness, readResultsView, type DomCard} from './results-dom.js';
+import type {VisibilityState} from '../../../../browser-extension/src/primitives/wire.js';
+import {sampleVisibility} from './read-visibility.js';
+import {cardMiles, cardSelector, linkCounts, parseCard, readLinkCounts, readReadiness, readResultsView, type DomCard} from './results-dom.js';
+import {trace} from '../../../../domain_api/request-trace.js';
 import {errorClass, traceMarriott} from './search-trace.js';
 import {inPlaceRefusal, refusalChannelText, reloadResultsOnce} from '../../connector/reload.js';
-import {refusalDiagnostic} from '../../../../browser-extension/src/hotel/connector/contract.js';
+import {refusalDiagnostic} from '../../connector/compat/legacy-contract.js';
 import {pageSeams} from '../../connector/page-budget.js';
 import {tracePageShape} from './page-shape.js';
 import {pageViewWindowMs, tracePageView} from './page-view.js';
@@ -15,10 +18,19 @@ import {pageViewWindowMs, tracePageView} from './page-view.js';
  * authorities or its hint probes. Parsing (nightly USD, mi→km, filters, coverage, pagination merge)
  * is local; effects (lazy-card scroll, Next click) are the generic `dom.scroll`/`dom.click` on dom.read nodes. */
 const reference = 'https://www.marriott.com/search/availabilityCalendar.mi';
+/** The longest the page-visibility read of page 1 may take (within the page step's end). */
+const visibilityReadMs = 2000;
 /** Time kept at the end of a page step for its snapshot after the readiness wait and rendering. */
 const snapshotReserveMs = 2000;
 /** `proof`: the requested stay already verified on this document (no second url.observe). */
 export interface ResultsReadOptions {label: string; maxDistanceKm: number; name: string | null; brand: string | null; responseStatus: boolean; page: number; proof?: MarriottDestinationProof; cards?: Map<string, DomCard>}
+/** Page 1's readiness wait ran out (live r9, r9b: no range or card in 17 s, where r7 and r8 were ready
+ * in 6 s): one value-free record of what the wait saw. `replacements`, the documents adopted at a URL
+ * change, the first after `first-replacement-ms`. Diagnostics only: sends nothing. */
+function traceWait(polls: number, seen: {range: boolean; cash: number}, replacements: number, firstReplacementMs: number | undefined, waitMs: number): void {
+    trace({source: 'marriott', operation: 'search', stage: 'read', step: 'results-wait', phase: 'point', cause: 'expired', counts: {polls, 'wait-ms': waitMs, range: seen.range ? 1 : 0, cash: seen.cash, replacements,
+        ...firstReplacementMs === undefined ? {} : {'first-replacement-ms': firstReplacementMs}}});
+}
 type Readiness = MarriottPriceReadiness;
 const readiness = (): Readiness => ({destination: 'not-evaluated', destinationHint: null, rateHint: null, wait: 'not-needed', waitMs: 0, passes: 1});
 
@@ -30,12 +42,14 @@ function empty(status: MarriottPublicPricePage['status'], maxDistanceKm: number,
 }
 const stay = (q: MarriottPublicQuery, label: string) => ({destination: label, checkIn: q.checkIn, checkOut: q.checkOut, adults: q.adults});
 /** Lazy cards: the last rendered card scrolled into view while the count grows (about 1 s apart),
- * until every card of the range rendered, two scrolls added none, or `until`. The work tab is the
- * visible tab of its own window (extension build of 2026-10-21); before it, no scroll rendered a card. */
-async function renderCards(b: MarriottBrowser, document: DocumentHandle, until: number): Promise<void> {
+ * until every card of the range rendered, two scrolls added none, or `until`. The work tab opens at the
+ * default placement (tab-placement.ts); live 2026-10-21 the cards rendered as the visible tab of its own
+ * window, and in a hidden tab before that build no scroll rendered a card. */
+async function renderCards(b: MarriottBrowser, tab: TabHandle, document: DocumentHandle, until: number): Promise<number> {
     const began = Date.now();
-    let stalls = 0, last = -1, scrolls = 0, view = await readReadiness(b, document);
+    let stalls = 0, last = -1, scrolls = 0, rounds = 0, view = await readReadiness(b, document);
     while (view.expected !== null && view.cards < view.expected && stalls < 2 && Date.now() + b.timing.hintPollMs < until) {
+        await sampleVisibility(b, tab, {operation: 'search', round: rounds++, cards: view.cards}, until);
         stalls = view.cards > last ? 0 : stalls + 1;
         last = view.cards;
         const node = (await b.call('dom.read', {document, selector: cardSelector, fields: ['node'], limit: 200})).rows.at(-1)?.node;
@@ -46,6 +60,10 @@ async function renderCards(b: MarriottBrowser, document: DocumentHandle, until: 
         view = await readReadiness(b, document);
     }
     traceMarriott({step: 'prepare', cards: view.cards, expected: view.expected ?? 0, scrolls, ms: Date.now() - began});
+    // Diagnostics only: which rendered cards carry a hotel page link (a refused read records nothing).
+    try { trace({source: 'marriott', operation: 'search', stage: 'read', step: 'prepare-links', phase: 'point', counts: await readLinkCounts(b, document)}); }
+    catch (error) { if (!(error instanceof ConnectorError)) throw error; }
+    return rounds;
 }
 /** One strict snapshot of the current results document. */
 export async function snapshotMarriottResults(b: MarriottBrowser, document: DocumentHandle, q: MarriottPublicQuery, o: ResultsReadOptions): Promise<MarriottPublicPricePage> {
@@ -75,6 +93,7 @@ async function snapshot(b: MarriottBrowser, document: DocumentHandle, q: Marriot
     // still the shell (no verified destination or rate structure yet).
     why.unmet = 'results-range';
     const view = await readResultsView(b, document);
+    trace({source: 'marriott', operation: 'search', stage: 'read', step: 'snapshot-links', phase: 'point', counts: {...linkCounts(view.cards), page: o.page}});
     if (view.range === 'ambiguous') return fail('site-changed');
     if (view.range === null || !view.cards.some(card => card.cash.length > 0)) { ready.destination = 'absent'; return fail('query-unverified', 'missing'); }
     why.unmet = 'requested-stay';
@@ -88,21 +107,25 @@ async function snapshot(b: MarriottBrowser, document: DocumentHandle, q: Marriot
     const properties: MarriottPublicProperty[] = [], codes = new Set<string>(), names = new Set<string>(), failures = new Map<string, number>();
     const failed = (reason: string) => failures.set(reason, (failures.get(reason) ?? 0) + 1);
     let distanceUnknown = 0, matching = 0, boundaryCrossed = false, previousDistance = -1, firstDistanceKm: number | null = null, lastDistanceKm: number | null = null;
-    for (const card of cards) {
+    // Diagnostics (live 2026-12-22: 40 cards drawn, 38 returned, the cause not traced): one value-free record
+    // per card left out, with its reason, page position and public hotel code, and which fields it showed.
+    const dropped = (card: DomCard, index: number, reason: string) => trace({source: 'marriott', operation: 'search', stage: 'read', step: 'card-dropped', phase: 'point',
+        cause: `${reason}.${card.code?.toLowerCase() ?? 'no-code'}`, counts: {page: pageNumber, position: index + 1, name: card.name ? 1 : 0, cash: card.cash.length, distance: cardMiles(card.text) === null ? 0 : 1, reviews: card.reviews ? 1 : 0}});
+    for (const [index, card] of cards.entries()) {
         const parsed = parseCard(card);
-        if (typeof parsed === 'string') { failed(parsed); continue; }
-        if (codes.has(parsed.propertyCode) || names.has(normalizeText(parsed.name))) { failed('name-ambiguous'); continue; }
+        if (typeof parsed === 'string') { failed(parsed); dropped(card, index, parsed); continue; }
+        if (codes.has(parsed.propertyCode) || names.has(normalizeText(parsed.name))) { failed('name-ambiguous'); dropped(card, index, 'duplicate'); continue; }
         codes.add(parsed.propertyCode); names.add(normalizeText(parsed.name));
         if (parsed.invalidRate) failed('invalid-rate');
         // No brand field on the live card: the brand filter matches the property name ("Courtyard by Marriott …").
         const matches = (o.name === null || normalizeText(parsed.name).includes(normalizeText(o.name))) && (o.brand === null || normalizeText(parsed.name).includes(normalizeText(o.brand)));
-        if (parsed.miles === null) { if (matches) { matching++; distanceUnknown++; } continue; }
+        if (parsed.miles === null) { if (matches) { matching++; distanceUnknown++; } dropped(card, index, 'distance-unknown'); continue; }
         const distanceKm = parsed.miles * 1.609344;
         if (!Number.isFinite(distanceKm) || distanceKm < previousDistance) return fail('site-changed', proof);
         previousDistance = distanceKm; firstDistanceKm ??= distanceKm; lastDistanceKm = distanceKm;
         if (matches) matching++;
-        if (distanceKm > o.maxDistanceKm) { boundaryCrossed = true; continue; }
-        if (!matches) continue;
+        if (distanceKm > o.maxDistanceKm) { boundaryCrossed = true; dropped(card, index, 'beyond-distance'); continue; }
+        if (!matches) { dropped(card, index, 'not-matching'); continue; }
         properties.push({name: parsed.name, amount: parsed.amount, reference: parsed.amount === null ? null : reference, propertyCode: parsed.propertyCode, distanceKm, sourcePage: pageNumber});
         // The card as shown (layered search: its price, fee and distance wording and hotel link).
         o.cards?.set(parsed.propertyCode, card);
@@ -120,8 +143,9 @@ async function snapshot(b: MarriottBrowser, document: DocumentHandle, q: Marriot
     return page;
 }
 const shellCandidate = (page: MarriottPublicPricePage) => page.status === 'query-unverified' && page.destinationProof === 'missing' && page.readiness.destination === 'absent' && typeof page.initialResponseStatus === 'number' && page.initialResponseStatus >= 200 && page.initialResponseStatus < 300;
-/** `expired`: the readiness wait ran out before the results were ready. */
-export interface ResultsRead {page: MarriottPublicPricePage; document: DocumentHandle; staticShell: boolean; expired?: boolean}
+/** `expired`: the readiness wait ran out before the results were ready. `visibility`: the page's own
+ * visibilityState, read only when page 1 ended not ready or with fewer cards than its range. */
+export interface ResultsRead {page: MarriottPublicPricePage; document: DocumentHandle; staticShell: boolean; expired?: boolean; visibility?: VisibilityState}
 /** Page 1: wait (within its 20 s page step) for a results range and a priced card, render the lazy
  * cards, snapshot, then click-only pagination. `#/N/` changes are observation only; every page is
  * reread from the tab's current document. */
@@ -164,7 +188,7 @@ async function readPageOne(b: MarriottBrowser, tab: TabHandle, document: Documen
         if (page.status === 'query-unverified' || page.status === 'pricing-unavailable') await tracePageShape(b, tab, end, deadline);
     };
     // Readiness wait: the live page renders its range and priced cards about 15–20 s after navigation.
-    let polls = 0, seen = {range: false, cash: 0}, replaced = false, ready = false;
+    let polls = 0, seen = {range: false, cash: 0}, replaced = false, ready = false, replacements = 0, firstReplacementMs: number | undefined;
     const waited = (outcome: string, refusal?: unknown) => traceMarriott({step: 'shell-wait', outcome, name: o.short ? 'short' : 'ordinary', unmet: seen.range ? (seen.cash ? 'none' : 'cash-card') : seen.cash ? 'results-range' : 'range-and-cash', polls, ms: Date.now() - began, ...refusal ? {channel: refusalChannelText(refusal)} : {}});
     for (;;) {
         polls++;
@@ -194,18 +218,29 @@ async function readPageOne(b: MarriottBrowser, tab: TabHandle, document: Documen
                 progress.paging = true;
                 return readResults(b, tab, reloaded, q, {...o, reload: undefined}, deadline);
             }
-            document = replacement; replaced = true;
+            document = replacement; replaced = true; replacements++; firstReplacementMs ??= Date.now() - began;
             continue;
         }
         if (Date.now() + b.timing.hintPollMs >= waitEnd) break;
         await b.pause(b.timing.hintPollMs);
     }
     waited(ready ? 'ready' : 'expired');
+    if (!ready) traceWait(polls, seen, replacements, firstReplacementMs, Date.now() - began);
     // The URL is final once the results are ready: the stay is verified first, so a slow lazy-card
     // render can never starve its proof (live 2026-10-19: url.observe timed out after prepare).
     const proof = ready ? await requestedStay(b, document, q, o.label) ? 'verified' as const : 'mismatch' as const : undefined;
-    if (proof === 'verified') await renderCards(b, document, pageEnd - snapshotReserveMs - 1000);
+    const rounds = proof === 'verified' ? await renderCards(b, tab, document, pageEnd - snapshotReserveMs - 1000) : 0;
     let page = await snapshotMarriottResults(b, document, q, {...o, responseStatus: true, page: 1, proof});
+    // Marriott renders its lazy cards only in a visible page (live 2026-10-21; r1 2026-12-20 IHG and
+    // Hilton in hidden tabs): a page 1 not ready, or ready with fewer cards than its range, records the
+    // page's visibility once (value-free), and the caller reports a hidden unrendered page as such.
+    // The read is part of page 1's step: at most 2 s and never past its end. With no time left it is
+    // skipped, and the page keeps the outcome it has without it (an unrendered page then times out).
+    const size = page.pagination.to - page.pagination.from + 1, visibilityMs = Math.min(visibilityReadMs, pageEnd - Date.now());
+    // The same read is the cards' end sample (read-visibility.ts), taken on every page 1.
+    const ended = await sampleVisibility(b, tab, {operation: 'search', round: rounds, cards: page.candidateCount, end: true}, Date.now() + visibilityMs) as VisibilityState;
+    const visibility = (!ready || page.status === 'ready' && page.candidateCount < size) && visibilityMs >= 1 ? ended : undefined;
+    if (visibility) trace({source: 'marriott', operation: 'search', stage: 'read', step: 'results-visibility', phase: 'point', cause: visibility, counts: {cards: page.candidateCount, expected: ready ? size : 0}});
     const waitMs = Math.min(120000, Date.now() - began);
     page = replaced ? {...page, documentRead: 'replacement'}
         : polls > 1 ? {...page, readiness: {...page.readiness, destinationHint: seen.range, rateHint: seen.cash > 0, wait: ready ? 'hints-ready' : 'expired', waitMs, passes: 2, window: o.short && !seen.range && !seen.cash ? 'short' : 'ordinary'}} : page;
@@ -213,7 +248,7 @@ async function readPageOne(b: MarriottBrowser, tab: TabHandle, document: Documen
     const staticShell = o.short && !ready && !seen.range && !seen.cash && shellCandidate(page);
     first(staticShell ? 'static-shell' : page.status);
     await shape(document, page);
-    return {page, document, staticShell, expired: !ready};
+    return {page, document, staticShell, expired: !ready, ...visibility ? {visibility} : {}};
 }
 /** The tab's current document when it is a different, ready results document
  * for the original requested stay: destination, dates, rooms and occupancy in

@@ -1,13 +1,22 @@
-import type {Handle, Params, Results} from '../../../../browser-extension/src/hotel/connector/contract.js';
+import type {Handle, Params, Results} from '../../connector/compat/legacy-contract.js';
 import {randomHex} from '../../../../browser-extension/src/hotel/connector/transport/wire.js';
 import {ConnectorError} from '../../connector/client.js';
+import type {PreparedCredential} from '../../connector/credential-entry.js';
 import type {LocalHotelOperation} from '../../connector/operation.js';
 import type {ConsumedReceipt} from '../../connector/receipts.js';
 import {HotelRecoveryPolicy, HumanTabUnavailable, type AccountDriver, type AccountObservation, type CredentialRecovery, type InvocationAuth} from '../../connector/recovery.js';
-import {currentPage, inPage, type PageGuard, type PageKind} from '../../connector/page-budget.js';
+import {currentPage, delay, inPage, type PageGuard, type PageKind} from '../../connector/page-budget.js';
 import {HotelError} from '../../errors.js';
 import {MarriottAccountTrace} from './errors.js';
-import {MarriottBrowser, marriottTiming, type DocumentHandle, type MarriottTiming, type TabHandle} from './connector-browser.js';
+import {MarriottBrowser, actionId, marriottTiming, type DocumentHandle, type MarriottTiming, type TabHandle} from './connector-browser.js';
+import {marriottOperation} from './primitive-operation.js';
+import {PrimitiveError, type PrimitiveGrant} from '../../../../browser-extension/src/primitives/client.js';
+import type {HumanProofTrigger, HumanTabEvidence} from '../../connector/primitive-human.js';
+import {marriottAccountRead, type AccountCalls} from './account-reads.js';
+import {marriottCredentialTargets, readCoveredLoginShape, refusalNotices} from './page-facts.js';
+import {marriottRouteOf, type MarriottRoute} from './site.js';
+import {hotelTrace} from '../../connector/trace.js';
+import {traceIdentity, traceSettlement} from './sign-in-trace.js';
 
 type Observation = Results<'fetch.read'>;
 type PrivateResult = Params<'private.release'>['result'];
@@ -20,7 +29,9 @@ type Identity = {kind: 'positive'; observation: Observation} | {kind: 'nonconfir
 type Session = {kind: 'ok'; observation: Observation} | {kind: 'signed-out' | 'unavailable' | 'context-changed' | 'server-error'};
 /** One D1 sample of the owned sign-in tab: its document when settled on `marriott.login`
  * with forms=one, passwords=one and notice-class=none; otherwise null. */
-type LoginSample = DocumentHandle | null | 'context-changed' | 'failed';
+/** A D1 form sample: the sign-in document and its full address when sampled (D1 evidence only). */
+type FormSample = {document: DocumentHandle; href: string | undefined};
+type LoginSample = FormSample | null | 'context-changed' | 'failed';
 export type MarriottSignedOutReason = 'page-login' | 'identity-401' | 'remembered-member' | 'session';
 const fact = (observation: Observation, id: string) => observation.facts.find(value => value.id === id)?.value;
 /** A changed context of the owned tab. An origin refusal (`unauthorized-origin`) is not one: it is the
@@ -47,7 +58,46 @@ export interface MarriottSubmissionTrace {
     receipt: ConsumedReceipt | 'missing';
     settlement?: {outcome: 'departed' | 'notice' | 'response' | 'quiet' | 'not-submitted'; seconds: number; route: string; facts: Record<string, string>; observer: Record<string, string>};
     proof?: AccountObservation['status'] | 'error';
+    /** Recorded once, by the human phase's preparation (`humanTab`), never before or during a proof. */
+    landing?: MarriottLanding;
 }
+/** Where the submitted sign-in tab stood when the human phase began, in fixed labels only (no address,
+ * page text or account value). It comes from the readiness read `humanTab` already makes before any
+ * navigation, so it costs nothing and exists only after a proof that did not sign in (review, brief
+ * 134). `route`: the registered page, or `unregistered` (a positively observed unregistered landing).
+ * The notice class comes from the settlement's own read of the submitted document, and only while the
+ * tab still shows that document on the sign-in route; otherwise it is `not-read`. No new read is made.
+ * Live 2026-12-22 (toolu_01Cng9Y8): a submission departed like the successful ones, but no read after it
+ * was ever signed in, and nothing recorded where the tab had gone. */
+export interface MarriottLanding {
+    route: MarriottRoute | 'unregistered';
+    notice: typeof landingNotices[number] | 'not-read';
+    challenge: 'yes' | 'no' | 'unknown' | 'not-read';
+}
+/** The sign-in page's notice classes (page-facts.ts `noticeClass`), `unknown` for a partial read; any
+ * other value is recorded as `unknown`. */
+const landingNotices = ['none', 'access-denied', 'challenge', 'locked', 'rate-limited', 'credential-rejected', 'cannot-sign-in', 'validation', 'other-alert', 'unknown'] as const;
+/** The landing record from the route and, on the sign-in route only, the settlement's notice class of
+ * the same document (`undefined`: not read). */
+export function marriottLanding(route: MarriottLanding['route'], noticeClass?: string): MarriottLanding {
+    if (route !== 'marriott.login' || noticeClass === undefined) return {route, notice: 'not-read', challenge: 'not-read'};
+    const notice = (landingNotices as readonly string[]).includes(noticeClass) ? noticeClass as MarriottLanding['notice'] : 'unknown';
+    return {route, notice, challenge: notice === 'challenge' ? 'yes' : notice === 'unknown' ? 'unknown' : 'no'};
+}
+const marriottSignInHref = 'https://www.marriott.com/sign-in.mi';
+/** Whether `humanTab` first navigates the owned sign-in tab to the sign-in page: only in the human
+ * phase's preparation step (not in credential preparation, which reuses `humanTab`), and only when the
+ * tab stands ready on another registered route. Live 2026-12-22 (toolu_01Cng9Y8): after a saved
+ * submission that did not sign in, the tab stood on another registered Marriott page and was shown to
+ * the person as it stood, with no sign-in form. */
+export function signInNavigation(kind: PageKind, state: Results<'tab.state'> | 'unregistered'): boolean {
+    return kind === 'human-preparation' && state !== 'unregistered' && state.route !== null && state.route !== 'marriott.login';
+}
+/** The landing record as one trace cause, `<route>.<notice>` (fixed labels, a trace slug of at most 64). */
+export const landingCause = (landing: MarriottLanding): string => `${landing.route}.${landing.notice}`;
+/** The landing line, reported after the human phase's preparation proof (value-free). */
+export const landingLine = (landing: MarriottLanding): string =>
+    `Marriott saved sign-in: when the human phase began, the sign-in tab stood on ${landing.route} (notice ${landing.notice}, challenge ${landing.challenge}).`;
 
 /** Port of 0.3 `marriottAccountPage`/`performMarriottAccountProof` over fixed
  * `fetch.read` observations: userDetails, a fixed 3 s gap, then userDetails again.
@@ -68,10 +118,10 @@ export class MarriottAccountDriver implements AccountDriver {
     /** The owned document a saved credential is submitted into, and its account-auth observer. */
     private credential?: {tab: TabHandle; document: DocumentHandle; observer?: ObserverHandle};
     private awaiting = false;
+    /** When a saved credential was submitted (trace only), until the account tabs are settled. */
+    private submittedAt?: number;
     /** The private results the current proof received; released when it is classified. */
     private delivered: PrivateResult[] = [];
-    /** The current proof is the human phase's in-place progress proof (`manualProof`). */
-    private inPlace = false;
     /** The latest submission's trace (diagnostics/tests only). */
     submission?: MarriottSubmissionTrace;
     private summary?: string;
@@ -92,23 +142,6 @@ export class MarriottAccountDriver implements AccountDriver {
             try { const result = await this.classified(op, page, salt); status = result.status; return result; }
             finally { if (trace) { trace.proof = status; this.summary = summarize(trace); } }
         });
-    }
-    /** The human phase's progress proof: the ordinary proof, which only reads the owned home and
-     * sign-in tabs as they stand, without creating either: a missing home tab completes as unknown and
-     * a missing sign-in tab gives no page evidence. Nothing is navigated or submitted. */
-    async manualProof(op: LocalHotelOperation, salt: string): Promise<AccountObservation> {
-        this.inPlace = true;
-        try { return await this.prove(op, salt); }
-        finally { this.inPlace = false; }
-    }
-    /** Whether the owned sign-in tab, observed as it stands, is still on the sign-in route `human.wait`
-     * presents. A positively observed unregistered landing is not presentable (4c). */
-    async humanPresentable(op: LocalHotelOperation): Promise<boolean> {
-        return this.step(op, 'human-preparation', async () => {
-            if (!this.human) return false;
-            const state = await new MarriottBrowser(op, this.timing).call('tab.state', {tab: this.human, observeUnregistered: true});
-            return state.pageDisposition !== 'unregistered' && state.route === 'marriott.login' && !!state.document && (state.ready === 'interactive' || state.ready === 'complete');
-        }, true);
     }
     /** `human.wait` confirmed this sign-in tab's disappearance: forget only that handle. */
     humanClosed(tab: Params<'human.wait'>['tab']): void {
@@ -138,7 +171,7 @@ export class MarriottAccountDriver implements AccountDriver {
     private async release(op: LocalHotelOperation, page: PageGuard, results: PrivateResult[]): Promise<void> {
         let failure: {error: unknown} | undefined;
         for (const result of results.splice(0)) {
-            try { await page.call(op, 'private.release', {result}); }
+            try { await page.call(marriottOperation(op), 'private.release', {result}); }
             catch (error) { this.trace.call('private.release'); this.trace.failed(error); failure ??= {error}; }
         }
         if (failure) throw failure.error;
@@ -188,12 +221,22 @@ export class MarriottAccountDriver implements AccountDriver {
             }
         }, true);
     }
+    /** The saved credential's targets, named on the document `credentialDocument` proved. */
+    async prepareCredential(op: LocalHotelOperation, openTab: () => Promise<Params<'human.wait'>['tab']>): Promise<PreparedCredential> {
+        const {id} = await this.credentialDocument(op, openTab), grant = op.primitive!;
+        const params = await marriottCredentialTargets(read => grant.call('dom.read', read), id);
+        if (!params) throw new HotelError('CREDENTIAL_RECOVERY_UNAVAILABLE', 'marriott-account-form');
+        return {document: id, ...await grant.call('credential.prepare', params)};
+    }
     /** The signed receipt of the submission into `credentialDocument`. */
     receipt(value: ConsumedReceipt | undefined): void { this.submission = {receipt: value ?? 'missing'}; }
     /** After a submission the site may navigate or replace documents (observed live: a successful
      * sign-in): the post-submit proof reads the account tab's current document fresh from `tab.state`,
      * never a document pinned before the submission. */
-    submitted(): void { this.trace.enter('credential-submitted'); this.awaiting = true; this.accountDocument = undefined; }
+    submitted(): void { this.trace.enter('credential-submitted'); this.awaiting = true; this.accountDocument = undefined;
+        const receipt = this.submission?.receipt;
+        this.submittedAt = receipt && receipt !== 'missing' && receipt.mechanical === 'not-submitted' ? undefined : Date.now();
+    }
     /** The finished submission trace, once (connector-run reports it). */
     takeSubmissionSummary(): string | undefined { const value = this.summary; this.summary = undefined; return value; }
     private async proof(op: LocalHotelOperation, page: PageGuard, salt: string): Promise<AccountObservation> {
@@ -205,8 +248,6 @@ export class MarriottAccountDriver implements AccountDriver {
         // document an earlier proof read may continue through its exact-document probe.
         const home = {read: 'marriott.home' as const, ...(this.accountDocument ? {verified: this.accountDocument} : {})};
         let document: DocumentHandle;
-        // In place: no home tab to read without creating one is a completed unknown.
-        if (this.inPlace && !this.account) return {status: 'unavailable'};
         if (this.account) {
             trace.enter('home-ready');
             const state = await browser.ready(this.account, until, undefined, home);
@@ -227,7 +268,12 @@ export class MarriottAccountDriver implements AccountDriver {
         // Identity 1, optional form 1, the full 3 s gap, identity 2, optional form 2, then any
         // required session evidence, then final continuity, in that order.
         trace.enter('identity-1');
-        const first = await this.identity(browser, document, salt);
+        // Live 2026-12-24: a session that had just expired answered this first read with a redirect, and
+        // a fresh proof about 7 s later read the same session normally (signed out). It is marked like
+        // identity 2 below.
+        const first = await this.identity(browser, document, salt, true);
+        // That unknown keeps the saved layer open only on the home document this sample read.
+        if (page.sessionEnded && !await this.sameHome(browser, document)) return {status: 'context-changed'};
         if (first.kind === 'unavailable' || first.kind === 'context-changed') return {status: first.kind};
         page.usable();
         // The sign-in tab is opened (or reused) only when userDetails does not confirm. A definite
@@ -237,7 +283,12 @@ export class MarriottAccountDriver implements AccountDriver {
         trace.enter('gap');
         await browser.hold(this.timing.accountGapMs);
         trace.enter('identity-2');
-        let second = await this.identity(browser, document, salt);
+        // Live 2026-12-22: a session that ended after the positive first sample answered this read with a
+        // redirect. Only identity 1 and this read after a positive first are marked for it, never the
+        // confirming or the session read.
+        let second = await this.identity(browser, document, salt, first.kind === 'positive');
+        // That unknown keeps the saved layer open only on the home document both samples read.
+        if (page.sessionEnded && !await this.sameHome(browser, document)) return {status: 'context-changed'};
         if (second.kind === 'unavailable' || second.kind === 'context-changed') return {status: second.kind};
         // Live 2026-10-21: remembered-member state can become signed in without human input.
         // A first positive at identity-2 needs one confirming read across the same full gap;
@@ -277,29 +328,50 @@ export class MarriottAccountDriver implements AccountDriver {
         if (!await this.same(browser, document)) { page.restrict('context-changed'); return {status: 'context-changed'}; }
         return this.signedOut(reason);
     }
+    /** The owned sign-in tab, ready for the person or for credential preparation (whose own step reuses
+     * it through this seam). A positively observed unregistered landing is not presentable (4c): the
+     * typed branch below. Only in the human phase's own preparation step, a tab standing on another
+     * registered Marriott route is navigated once to the sign-in page first (`signInNavigation`); the
+     * proof that follows in that same step then decides, so a session that turns out signed in
+     * continues the run without a wait. Nothing here fills, clicks or submits. */
     async humanTab(op: LocalHotelOperation): Promise<Params<'human.wait'>['tab']> {
-        return this.step(op, 'human-preparation', async () => {
+        return this.step(op, 'human-preparation', async page => {
             const browser = new MarriottBrowser(op, this.timing);
             if (!this.human) {
                 this.trace.enter('human-create');
-                const created = await this.trace.watch('tab.create', browser.call('tab.create', {route: 'marriott.login', href: 'https://www.marriott.com/sign-in.mi', intentId: randomHex()}));
+                const created = await this.trace.watch('tab.create', browser.call('tab.create', {route: 'marriott.login', href: marriottSignInHref, intentId: randomHex()}));
                 this.human = created.tab as TabHandle;
             }
-            // human.wait presents only the login route without a pending navigation. A positively
-            // observed unregistered landing is not presentable (4c): the typed branch below.
             this.trace.enter('human-ready');
-            const state = await this.loginReady(browser, this.human);
+            let state = await this.loginReady(browser, this.human);
+            if (page.kind === 'human-preparation') this.landed(state);
+            if (signInNavigation(page.kind, state)) {
+                this.trace.enter('human-navigate');
+                await this.trace.watch('tab.navigate', browser.call('tab.navigate', {tab: this.human, route: 'marriott.login', href: marriottSignInHref, actionId: actionId()}));
+                state = await this.loginReady(browser, this.human);
+            }
             if (state === 'unregistered') throw new HumanTabUnavailable();
             this.humanWaiting();
             return this.human;
         }, true);
     }
+    /** The landing record (`MarriottLanding`) of a saved submission, once, from the human phase's first
+     * readiness read of the same owned sign-in tab: `credentialDocument` takes its tab from `humanTab`,
+     * so `credential.tab` is `this.human`. No read, wait or failure is added. */
+    private landed(state: Results<'tab.state'> | 'unregistered'): void {
+        const trace = this.submission;
+        if (!trace?.settlement || trace.landing) return;
+        const same = state !== 'unregistered' && state.route === 'marriott.login' && !!state.document && state.document.id === this.credential?.document.id;
+        const landing = trace.landing = marriottLanding(state === 'unregistered' ? 'unregistered' : state.route as MarriottRoute, same ? trace.settlement.facts['notice-class'] : undefined);
+        hotelTrace({source: 'marriott', stage: 'sign-in', step: 'saved.landing', phase: 'point', cause: landingCause(landing)});
+        this.summary = landingLine(landing);
+    }
     humanWaiting(): void { this.trace.enter('human-wait'); this.trace.call('human.wait'); }
     async settle(op: LocalHotelOperation): Promise<void> {
         this.trace.enter('cleanup');
         await this.stopObserver(new MarriottBrowser(op, this.timing));
-        this.credential = undefined;
-        for (const tab of [this.account, this.human]) if (tab) await this.trace.watch('tab.close', op.call('tab.close', {tab}));
+        this.credential = undefined; this.submittedAt = undefined;
+        for (const tab of [this.account, this.human]) if (tab) await this.trace.watch('tab.close', marriottOperation(op).call('tab.close', {tab}));
         this.account = undefined; this.accountDocument = undefined; this.human = undefined;
         this.trace.enter('post-proof');
     }
@@ -307,20 +379,34 @@ export class MarriottAccountDriver implements AccountDriver {
         this.reason = reason;
         return {status: 'signed-out'};
     }
+    /** The last proof was signed out on two remembered-member reads (`AccountDriver.rememberedSignedOut`). */
+    rememberedSignedOut(): boolean { return this.reason === 'remembered-member'; }
     private async same(browser: MarriottBrowser, document: DocumentHandle): Promise<boolean> {
         try { await browser.call('document.probe', {document, facts: ['document.same']}); return true; }
         catch (error) { if (error instanceof ConnectorError && contextCodes.includes(error.code)) return false; throw error; }
+    }
+    /** Whether the owned account tab still shows this exact home document, interactive or better.
+     * No browser-primitives command reads the address and the document together: a page
+     * that moves in place between them, before its address event retires the handle, still binds the
+     * same document (review, brief 129). The tab is therefore read again after the first document read:
+     * a move to another route shows there. */
+    private async sameHome(browser: MarriottBrowser, document: DocumentHandle): Promise<boolean> {
+        const home = (state: Results<'tab.state'>) => state.route === 'marriott.home' && state.document?.id === document.id && (state.ready === 'interactive' || state.ready === 'complete');
+        try {
+            const first = await browser.call('tab.state', {tab: this.account!}), again = await browser.call('tab.state', {tab: this.account!});
+            return home(first) && home(again);
+        } catch (error) { if (error instanceof ConnectorError && contextCodes.includes(error.code)) return false; throw error; }
     }
     /** D1: the owned sign-in tab on `marriott.login` with one form, one password and no notice.
      * The second sample must show the same document as the first. A positively observed non-form
      * landing (another route or an unregistered page) is `null`; a failed or timed-out read is
      * `failed` and sets the saved veto: it is never positive absence. A second sample that finds the
      * sign-in page reloaded, re-rendered or elsewhere is no page evidence (`null`), never a veto: the
-     * proof then needs the independent identity or session evidence. */
-    private async loginSample(browser: MarriottBrowser, page: PageGuard, previous?: DocumentHandle): Promise<LoginSample> {
+     * proof then needs the independent identity or session evidence. The same holds when the sign-in
+     * document's full address changed between the samples (on the primitives build a same-document
+     * address change keeps its document). */
+    private async loginSample(browser: MarriottBrowser, page: PageGuard, previous?: FormSample): Promise<LoginSample> {
         let state: Results<'tab.state'> | 'unregistered';
-        // In place: a sign-in tab is never created, so none gives no page evidence.
-        if (this.inPlace && !this.human) return null;
         try {
             if (!this.human) {
                 this.trace.enter('login-create');
@@ -338,7 +424,7 @@ export class MarriottAccountDriver implements AccountDriver {
         }
         // A positive non-form landing, or a different sign-in document on the second sample, is no page evidence.
         if (state === 'unregistered' || state.pageDisposition === 'unregistered' || state.route !== 'marriott.login' || !state.document) return null;
-        if (previous && state.document.id !== previous.id) return null;
+        if (previous && (state.document.id !== previous.document.id || state.href !== previous.href)) return null;
         let facts;
         this.trace.enter(previous ? 'login-shape-2' : 'login-shape-1');
         try { facts = (await browser.call('document.probe', {document: state.document, facts: ['marriott.login-shape.forms', 'marriott.login-shape.passwords', 'marriott.login-shape.notice-class']})).facts; }
@@ -353,24 +439,38 @@ export class MarriottAccountDriver implements AccountDriver {
         const stop = noticeStop(value('marriott.login-shape.notice-class'));
         if (stop) throw stop;
         const form = value('marriott.login-shape.forms') === 'one' && value('marriott.login-shape.passwords') === 'one' && value('marriott.login-shape.notice-class') === 'none';
-        return form ? state.document as DocumentHandle : null;
+        return form ? {document: state.document as DocumentHandle, href: state.href} : null;
     }
     /** userDetails. A numeric member (any status) is unavailable: never coerced. A complete 200 JSON
      * status success is authenticated whether or not a member number is present (live round 4,
      * 2026-10-18: success with an empty member on a signed-in session). The member value and the
-     * observation's digest are never used. */
-    private async identity(browser: MarriottBrowser, document: DocumentHandle, salt: string): Promise<Identity> {
-        const read = await this.fetch(browser, document, 'marriott.identity', salt);
+     * observation's digest are never used. `sessionEndProbe` marks the read for the page guard. */
+    private async identity(browser: MarriottBrowser, document: DocumentHandle, salt: string, sessionEndProbe = false): Promise<Identity> {
+        const read = await this.identityRead(browser, document, salt, sessionEndProbe);
+        if (this.submittedAt !== undefined) traceIdentity(read, Date.now() - this.submittedAt);
+        return read;
+    }
+    private async identityRead(browser: MarriottBrowser, document: DocumentHandle, salt: string, sessionEndProbe: boolean): Promise<Identity> {
+        const read = await this.fetch(browser, document, 'marriott.identity', salt, sessionEndProbe);
         if (!('observation' in read)) return read;
-        const {observation, status} = read;
-        // An observed numeric member stops the proof before any other evidence counts,
-        // whatever the status: its representation is unresolved (no coercion, no anonymity).
-        if (fact(observation, 'identity.member-class') === 'number') return {kind: 'unavailable'};
-        if (status === 401 || status >= 500 && status < 600) return {kind: 'nonconfirming', status};
-        if (status !== 200 || fact(observation, 'response.json') !== 'true' || !observation.complete) return {kind: 'unavailable'};
-        if (fact(observation, 'identity.status') === 'other' && fact(observation, 'identity.member-class') === 'string') return {kind: 'nonconfirming', status, remembered: true};
-        if (fact(observation, 'identity.status') !== 'success') return {kind: 'nonconfirming', status};
-        return {kind: 'positive', observation};
+        const {observation} = read, kind = identityClass(observation.facts, observation.complete);
+        return kind.kind === 'positive' ? {kind: 'positive', observation} : kind.kind === 'refused' ? {kind: 'unavailable'} : kind;
+    }
+    /** Browser-primitives build: one local proof read of the handed-off sign-in tab during the
+     * harness's human wait (connector/primitive-human.ts), on the operation's grant, as the tab stands.
+     * On the sign-in page its form shape and notice decide (coverage-checked `dom.read`, page-facts.ts):
+     * a challenge notice is `challenge`, a refusal notice stops as ACCESS_DENIED, and only the stable
+     * sign-in form (D1: one form, one password, no notice) is `sign-in`. Once the tab has left the
+     * sign-in page, userDetails is read from its document twice across the account gap (the policy's
+     * `request.send`, account-reads.ts); two positive reads on the same document are `signed-in`. All
+     * else, including a stale or changed document, is `pending`; a removed tab throws `tab-gone`. It
+     * never navigates, creates a tab, clicks or restarts a sign-in, and keeps no state. */
+    async humanProof(op: LocalHotelOperation, tab: string, trigger: HumanProofTrigger, salt: string): Promise<HumanTabEvidence> {
+        void trigger; void salt; // The tab is read as it stands; the account reads salt their own digests.
+        const grant = op.primitive;
+        if (!grant) throw new HotelError('UNEXPECTED_RESPONSE', 'marriott-primitive-grant');
+        try { return await humanTabEvidence(grant, tab, () => op.check(), this.timing.accountGapMs, () => op.reference.owner); }
+        catch (error) { if (error instanceof PrimitiveError && (error.code === 'stale-handle' || error.code === 'document-changed')) return {state: 'pending'}; throw error; }
     }
     /** The session endpoint: consulted only for independent signed-out evidence when the
      * sign-in page does not establish it. 5xx is server-error, which signs nothing out. */
@@ -383,10 +483,10 @@ export class MarriottAccountDriver implements AccountDriver {
         if (status !== 200 || fact(observation, 'response.json') !== 'true' || !observation.complete) return {kind: 'unavailable'};
         return {kind: 'ok', observation};
     }
-    private async fetch(browser: MarriottBrowser, document: DocumentHandle, endpoint: 'marriott.session' | 'marriott.identity', salt: string): Promise<{observation: Observation; status: number} | {kind: 'unavailable' | 'context-changed'}> {
+    private async fetch(browser: MarriottBrowser, document: DocumentHandle, endpoint: 'marriott.session' | 'marriott.identity', salt: string, sessionEndProbe = false): Promise<{observation: Observation; status: number} | {kind: 'unavailable' | 'context-changed'}> {
         let observation: Observation;
         this.trace.fetching();
-        try { observation = await browser.call('fetch.read', {document, endpoint, input: {}, salt}); this.delivered.push(observation.result); }
+        try { observation = await browser.call('fetch.read', {document, endpoint, input: {}, salt}, {sessionEndProbe}); this.delivered.push(observation.result); }
         catch (error) {
             if (!(error instanceof ConnectorError)) throw error;
             if (contextCodes.includes(error.code)) return {kind: 'context-changed'};
@@ -422,6 +522,7 @@ export class MarriottAccountDriver implements AccountDriver {
         const browser = new MarriottBrowser(op, this.timing), started = Date.now();
         const settled = (outcome: NonNullable<MarriottSubmissionTrace['settlement']>['outcome'], route: string, facts: Record<string, string>, observer: Record<string, string>) => {
             trace.settlement = {outcome, seconds: Math.round((Date.now() - started) / 1000), route, facts, observer};
+            traceSettlement(trace.settlement);
         };
         if (!credential) return;
         if (trace.receipt !== 'missing' && trace.receipt.mechanical === 'not-submitted') {
@@ -502,6 +603,51 @@ export class MarriottAccountDriver implements AccountDriver {
         catch (error) { currentPage()?.cleanupFailed(error); throw error; }
     }
 }
+type Fact = {id: string; value: string | number};
+/** One userDetails answer's class, from its closed facts. A refusal (403/429) is ACCESS_DENIED. An
+ * observed numeric member stops the proof before any other evidence counts, whatever the status:
+ * its representation is unresolved (no coercion, no anonymity). */
+function identityClass(facts: readonly Fact[], complete: boolean): {kind: 'positive'} | {kind: 'unavailable'} | {kind: 'refused'} | {kind: 'nonconfirming'; status: number; remembered?: true} {
+    const value = (id: string) => facts.find(item => item.id === id)?.value, status = value('http.status');
+    if (status === 403 || status === 429) return {kind: 'refused'};
+    if (typeof status !== 'number' || value('identity.member-class') === 'number') return {kind: 'unavailable'};
+    if (status === 401 || status >= 500 && status < 600) return {kind: 'nonconfirming', status};
+    if (status !== 200 || value('response.json') !== 'true' || !complete) return {kind: 'unavailable'};
+    if (value('identity.status') === 'other' && value('identity.member-class') === 'string') return {kind: 'nonconfirming', status, remembered: true};
+    if (value('identity.status') !== 'success') return {kind: 'nonconfirming', status};
+    return {kind: 'positive'};
+}
+type Owner = Extract<AccountObservation, {status: 'authenticated'}>['owner'];
+/** The handed-off tab's evidence (`MarriottAccountDriver.humanProof`). Grant refusals propagate. */
+async function humanTabEvidence(grant: PrimitiveGrant, tab: string, check: () => void, gapMs: number, owner: () => Owner): Promise<HumanTabEvidence> {
+    const pending = {state: 'pending'} as const;
+    /** The tab's current top document on a policy page, settled; null while it loads or is elsewhere. */
+    const bound = async (): Promise<{document: string; href: string} | null> => {
+        const state = await grant.call('tab.state', {tab});
+        if (state.pending || state.page !== 'policy' || state.href === null) return null;
+        return {document: (await grant.call('document.bind', {tab})).document, href: state.href};
+    };
+    const at = await bound();
+    if (!at) return pending;
+    if (marriottRouteOf(at.href) === 'marriott.login') {
+        const shape = await readCoveredLoginShape(read => grant.call('dom.read', read), at.document, at.href), notice = shape['notice-class']!;
+        if (notice === 'challenge') return {state: 'challenge'};
+        if (refusalNotices.includes(notice)) throw new HotelError('ACCESS_DENIED', 'marriott-human-sign-in');
+        return shape.forms === 'one' && shape.passwords === 'one' && notice === 'none' ? {state: 'sign-in'} : pending;
+    }
+    const calls: AccountCalls = {send: q => grant.call('request.send', q), digest: q => grant.call('network.digest', q), classify: q => grant.call('network.classify', q)};
+    const positive = async (): Promise<boolean> => {
+        const read = await marriottAccountRead(calls, at.document, 'marriott.identity'), kind = identityClass(read.facts, read.complete).kind;
+        if (kind === 'refused') throw new HotelError('ACCESS_DENIED', 'marriott-human-sign-in');
+        return kind === 'positive';
+    };
+    // As the account proof: two positive userDetails reads across the full gap, on one continuous document.
+    if (!await positive()) return pending;
+    check(); await delay(gapMs); check();
+    if ((await bound())?.document !== at.document || !await positive() || (await bound())?.document !== at.document) return pending;
+    return {state: 'signed-in', proof: {status: 'authenticated', owner: owner(), capturedAt: Date.now()}};
+}
+
 /** One value-free line: closed classes and a whole-second duration only. */
 function summarize(trace: MarriottSubmissionTrace): string {
     const receipt = trace.receipt === 'missing' ? 'receipt missing' : `receipt ${trace.receipt.mechanical} at ${trace.receipt.stage ?? 'no stage'}`;

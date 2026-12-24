@@ -55,7 +55,8 @@ def clean_env(env) -> dict:
 
 
 def _spawn(argv, cwd, payload, on_child, call_id):
-    options = dict(cwd=cwd, env=clean_env(os.environ),
+    # The child's request-trace records join the dispatcher's under the same call.
+    options = dict(cwd=cwd, env={**clean_env(os.environ), "PA_TRACE_ID": call_id},
                    stdin=subprocess.DEVNULL if payload is None else subprocess.PIPE,
                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     if on_child is None:

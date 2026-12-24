@@ -17,6 +17,7 @@ import {installationCapabilityFile, installationExchangeMs} from '../credentials
 import type {PairingAcceptance} from '../pairing.js';
 import {randomHex} from '../transport/wire.js';
 import {openPairingIngress, pinsAgree, type IngressExchange, type PairingIngress, type PairingIngressOptions} from './pairing-ingress.js';
+import {assertInstallationTarget,installationArguments,readInstallationConnection,type InstallationTarget} from '../../../installation-target.js';
 
 export type PairingWorkerErrorCode = 'invalid-input' | 'worker-verification' | 'worker-exited' | 'worker-protocol' | 'identity-mismatch' | 'pins-disagree' | 'timeout' | 'cancelled';
 /** No raw child output, exception text, path or transcript is reported. */
@@ -31,6 +32,7 @@ export function workerLaunch(bundle: string): {node: string; entry: string} {
     return {node: path.join(bundle, 'Contents', 'MacOS', 'node'), entry: path.join(bundle, 'Contents', 'Resources', 'worker', 'entry.js')};
 }
 export type PairingWorkerOptions = Installation & {
+    target?: InstallationTarget;
     /** Absolute path of the signed worker bundle (PersonalAssistantWorker.app). */
     bundle: string;
     /** Must verify the approved signed worker bundle at this exact path or reject.
@@ -44,32 +46,33 @@ export type PairingWorkerOptions = Installation & {
 const signatureSchema = s.object({signature: s.text(128, 128, /^[a-f0-9]{128}$/)});
 const lineLimit = 8192, outputLimit = 24576;
 
-/** The worker exchange is bound to the listener which authenticated its intent.
- * There is no public adapter for an arbitrary exchange plus replacement flag. */
+/** The worker exchange is bound to the listener which authenticated it.
+ * There is no public adapter for an arbitrary exchange. */
 export interface SignedWorkerPairingIngress extends PairingIngress {
     pairWithSignedWorker(options: PairingWorkerOptions): Promise<PairingAcceptance>;
 }
-export async function openSignedWorkerPairingIngress(options: PairingIngressOptions & {phase: 'pairing'; intent: 'pair' | 're-pair'}): Promise<SignedWorkerPairingIngress> {
-    const {intent, installation} = options;
-    if (options.phase !== 'pairing' || !['pair', 're-pair'].includes(intent)) throw new PairingWorkerError('invalid-input');
-    const ingress = await openPairingIngress({...options, intent, installation});
+export async function openSignedWorkerPairingIngress(options: Omit<PairingIngressOptions, 'intent'> & {phase: 'pairing'}): Promise<SignedWorkerPairingIngress> {
+    const {installation} = options;
+    const extensionId=options.extensionId;
+    if (options.phase !== 'pairing') throw new PairingWorkerError('invalid-input');
+    const ingress = await openPairingIngress({...options, intent: 'pair'});
     const deadline = (JSON.parse(ingress.files[installationCapabilityFile]!) as {expiresAt: number}).expiresAt;
     return {...ingress, pairWithSignedWorker: async options => {
         if (!options || options.installation !== installation) throw new PairingWorkerError('invalid-input');
         // Capture before accept yields; neither caller mutation nor extra fields
-        // can change the intent which this listener authenticated.
-        const worker = {...options, deadline: Math.min(options.deadline, deadline)};
-        return pairWithSignedWorker(await ingress.accept(worker.signal), worker, intent);
+        // can change the target which this listener authenticated.
+        if(options.target){assertInstallationTarget(options.target);if(options.target.kind==='joint'&&(options.target.extensionId!==extensionId||installation!=='first-install'))throw new PairingWorkerError('invalid-input');}
+        const worker = {...options,...options.target?{target:Object.freeze({...options.target})}:{}, deadline: Math.min(options.deadline, deadline)};
+        return pairWithSignedWorker(await ingress.accept(worker.signal), worker);
     }};
 }
 
 /** Complete ordinary pairing with an already-authenticated installation ingress.
- * Upgrade always passes expectedInstallationId to ingress.begin. Pin replacement
- * requires the explicit re-pair intent captured when this listener was opened.
- * Both acceptances must agree before returning. Callers may publish discovery
+ * Upgrade always passes expectedInstallationId to ingress.begin. A pin is never
+ * replaced. Both acceptances must agree before returning. Callers may publish discovery
  * only afterward, then verify the real 1.0 hello before ordinary admission.
  */
-async function pairWithSignedWorker(exchange: IngressExchange, options: PairingWorkerOptions, intent: 'pair' | 're-pair'): Promise<PairingAcceptance> {
+async function pairWithSignedWorker(exchange: IngressExchange, options: PairingWorkerOptions): Promise<PairingAcceptance> {
     if (!options || typeof options.bundle !== 'string' || !path.isAbsolute(options.bundle) || typeof options.verifyBundle !== 'function' ||
         !s.timestamp.check(options.deadline) || !['first-install', 'upgrade'].includes(options.installation) ||
         (options.installation === 'upgrade' ? !s.installationId.check(options.expectedInstallationId) : options.expectedInstallationId !== undefined)) {
@@ -77,7 +80,9 @@ async function pairWithSignedWorker(exchange: IngressExchange, options: PairingW
     }
     // Copy all routing/authority inputs before the first await.
     const {bundle, verifyBundle, signal, expectedInstallationId} = options;
-    const replacePin = intent === 're-pair';
+    const target=options.target??{kind:'legacy'};
+    assertInstallationTarget(target);
+    const connection=target.kind==='joint'?JSON.stringify(readInstallationConnection(target)):undefined;
     const deadline = Math.min(options.deadline, Date.now() + installationExchangeMs);
     let child: ChildProcessByStdio<Writable, Readable, null> | undefined;
     let failure: PairingWorkerError | undefined, completed = false;
@@ -96,6 +101,7 @@ async function pairWithSignedWorker(exchange: IngressExchange, options: PairingW
         if (child) { child.stdin.destroy(); child.stdout.destroy(); if (!closed) child.kill('SIGKILL'); }
     };
     const assertLive = () => {
+        if(connection!==undefined&&JSON.stringify(readInstallationConnection(target))!==connection)fail('identity-mismatch');
         if (signal?.aborted) fail('cancelled');
         if (Date.now() >= deadline) fail('timeout');
         if (failure) throw failure;
@@ -115,7 +121,7 @@ async function pairWithSignedWorker(exchange: IngressExchange, options: PairingW
         catch (error) { if (failure) throw failure; throw new PairingWorkerError('worker-verification'); }
         assertLive();
         const launch = workerLaunch(bundle);
-        try { child = spawn(launch.node, [launch.entry, '--hotel-pairing'], {stdio: ['pipe', 'pipe', 'ignore'], shell: false}); }
+        try { child = spawn(launch.node, [launch.entry, '--hotel-pairing',...installationArguments(target)], {stdio: ['pipe', 'pipe', 'ignore'], shell: false}); }
         catch { throw new PairingWorkerError('worker-exited'); }
         child.on('error', () => fail('worker-exited'));
         child.stdin.on('error', () => fail('worker-exited'));
@@ -164,22 +170,13 @@ async function pairWithSignedWorker(exchange: IngressExchange, options: PairingW
         const connectorSignature = await guarded(() => exchange.sign(worker));
         if (!await guarded(() => verify(connector.endpoint, 'pairing', body, connectorSignature))) throw new PairingWorkerError('worker-protocol');
         assertOffersLive();
-        // Re-pair commits the connector first. A refusal cannot replace the
-        // worker pin; a later worker failure retains partial state for a fresh
-        // deliberate re-pair. Ordinary pairing preserves its existing order.
-        let connectorAcceptance: PairingAcceptance | undefined;
-        if (replacePin) {
-            connectorAcceptance = await guarded(() => exchange.finish(signed.signature));
-            if (!pairingAcceptanceSchema.check(connectorAcceptance) || canonical(connectorAcceptance) !== canonical({...body, connectorSignature, workerSignature: signed.signature})) throw new PairingWorkerError('pins-disagree');
-            assertOffersLive();
-        }
-        const acceptance = await request({action: 'finish', connectorSignature, workerSignature: signed.signature, replacePin}, true);
+        const acceptance = await request({action: 'finish', connectorSignature, workerSignature: signed.signature, replacePin: false}, true);
         const expected = {...body, connectorSignature, workerSignature: signed.signature};
         if (!pairingAcceptanceSchema.check(acceptance) || canonical(acceptance) !== canonical(expected)) throw new PairingWorkerError('pins-disagree');
         await guarded(() => closure);
         if (!cleanExit) throw new PairingWorkerError('worker-exited');
         assertOffersLive();
-        connectorAcceptance ??= await guarded(() => exchange.finish(signed.signature));
+        const connectorAcceptance = await guarded(() => exchange.finish(signed.signature));
         if (!await guarded(() => pinsAgree(connectorAcceptance, acceptance))) throw new PairingWorkerError('pins-disagree');
         assertOffersLive(); completed = true;
         return structuredClone(connectorAcceptance);

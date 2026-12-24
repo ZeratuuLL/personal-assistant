@@ -1,65 +1,120 @@
-import {setupAuthentication} from './auth-setup.js';
 import { enrollCredentials, migrateCredentials } from './credential-accessor.js';
 import { withDiagnostics, diagnosticStep, reportFailure, startDiagnosticLog, completeDiagnosticLog, type FailureContext } from "./diagnostics.js";
-import { serveBridge, bridgeRequest } from "./bridge/runtime.js";
-import { migrateProfile } from "./profile-migration.js";
-import { FlightError, type ErrorCode } from "./errors.js";
+import { FlightError, SignedOutError, type ErrorCode } from "./errors.js";
+import { RouteSearchError, mapExtensionTransport } from "./route-errors.js";
+import { withFlightTrace, describeFlightTrace, flightTrace, traceSlug, traceAccountEvent, traceResults } from "./flight-trace.js";
 import { recordAuthObservation } from "./auth-observations.js";
 import type { SourceName } from "./sources.js";
+import type { AccountSource } from "./provider-routes.js";
+import { readInstallationConnection, resolveInstallationTarget, type InstallationTarget } from "../../browser-extension/src/installation-target.js";
 import { pathToFileURL } from "node:url";
 import { parseArgs, usage } from "./args.js";
 import * as core from "./core.js";
 import { renderResults } from "./render.js";
-export function main(argv = process.argv.slice(2), searchFlights = core.searchFlights, setup = setupAuthentication): Promise<number> {
-  return withDiagnostics(() => execute(argv, searchFlights, setup));
+import {flightInstallationArgs,withFlightInstallation} from './installation.js';
+import {preflightFlightInstallation,preflightFlightTransport,flightAdmissionGuard,flightTransportGuard} from './installation-preflight.js';
+import type {SignInCause} from './pricing.js';
+import {profiles} from './profile.js';
+import {associateJointAccount,mapJointAssociationError,admitSearchWithAssociation,jointAssociationEligible} from './joint-association.js';
+import {withAccountObservation} from '../../credential-worker/src/extension-host.js';
+import {withSignInNotice} from './extension-runtime/sign-in-notice.js';
+export function main(argv = process.argv.slice(2), searchFlights = core.searchFlights): Promise<number> {
+  // One sign-in notice deadline for the whole call (r35: the person hears within about 30 s).
+  return withSignInNotice(() => withFlightTrace(() => withDiagnostics(() => execute(argv, searchFlights))));
 }
-async function execute(argv: string[], searchFlights:typeof core.searchFlights, setupAuthentication:typeof import('./auth-setup.js').setupAuthentication): Promise<number> {
-  let context: FailureContext = {};
-  let observation: {source: SourceName; profile: string; operation: 'auth-check' | 'auth-login'} | undefined;
-  let result: 'authenticated' | ErrorCode = 'authenticated';
+// The request trace's operation name for each command.
+const traceOperations: Partial<Record<string, string>> = {search: 'flights', 'auth-check': 'account', 'auth-associate': 'associate'};
+// The terminal record: the error code, and the finite reason it was reached when one is known.
+// A failure first ends the request or search step it interrupted, with the same code.
+function traceResult(error?: unknown, open?: 'request' | 'search'): void {
+  if (error === undefined) { flightTrace('result', 'operation', 'end', {outcome: 'completed'}); return; }
+  const code = error instanceof FlightError ? error.code : 'UNEXPECTED_RESPONSE';
+  const outcome = code === 'LOGIN_CANCELLED' ? 'cancelled' : code === 'LOGIN_TIMEOUT' || code === 'SEARCH_TIMEOUT' ? 'timeout' : 'failed';
+  let cause = 'unclassified';
   try {
-    const command = parseArgs(argv);
+    if (error instanceof RouteSearchError) cause = error.failure.reason;
+    else if (error instanceof SignedOutError) cause = error.confirmed ? 'signed-out-confirmed' : 'signed-out';
+    else if (error instanceof FlightError) cause = 'flight-error';
+  } catch { /* The code alone still stands. */ }
+  if (open) flightTrace(open === 'request' ? 'admission' : 'search', open, 'end', {outcome: open === 'request' && outcome === 'failed' ? 'refused' : outcome, error: traceSlug(code)});
+  flightTrace('result', 'operation', 'end', {outcome, error: traceSlug(code), cause});
+}
+// The airline commands that run on this Mac's joint browser installation; no other command needs Chrome.
+const installationCommands: readonly string[] = ['auth-associate', 'search', 'auth-check'];
+// The installation such a command uses: the recorded one, which an explicit pin must match.
+function commandInstallation(pin?: InstallationTarget): InstallationTarget {
+  try {
+    if (!pin) return resolveInstallationTarget('joint');
+    readInstallationConnection(pin);
+    return pin;
+  } catch (error) { mapExtensionTransport(error); }
+}
+// A joint search's one association: the ordinary sign-in notice, cancellable by signal.
+async function searchAssociation(source: AccountSource, profile: string, target: InstallationTarget): Promise<void> {
+  const abort = new AbortController(), cancel = () => abort.abort();
+  process.once('SIGINT', cancel); process.once('SIGTERM', cancel);
+  try {
+    await associateJointAccount(source, profile, target, abort.signal, true,
+      () => console.log(`Complete login or verification for profile '${profile}' with ${source} in the browser page. This request will resume automatically; close the tab to cancel.`));
+  } finally { process.off('SIGINT', cancel); process.off('SIGTERM', cancel); }
+}
+async function execute(argv: string[], searchFlights:typeof core.searchFlights): Promise<number> {
+  let context: FailureContext = {};
+  let observation: {source: SourceName; profile: string; operation: 'auth-check'} | undefined;
+  let result: 'authenticated' | ErrorCode = 'authenticated';
+  let open: 'request' | 'search' | undefined;
+  try {
+    const selected=flightInstallationArgs(argv),command=parseArgs(selected.args);
+    const source=command.kind==='search'?command.query.provider:'source' in command?command.source:undefined;
+    const profile=command.kind==='search'?command.query.profile:'profile' in command?command.profile:undefined;
+    const airline=source==='alaska'||source==='delta'||source==='united';
+    context = command.kind === 'search' ? {operation:'search',source,profile} : {operation:command.kind,source,profile};
+    describeFlightTrace(source,traceOperations[command.kind]??command.kind);
+    flightTrace('admission','request','start');open='request';
+    // The extension host's lifecycle events reach the trace.
+    return await withAccountObservation(traceAccountEvent,async()=>{
+    const usesInstallation=airline&&installationCommands.includes(command.kind);
+    if(selected.target&&(!usesInstallation||!profile&&command.kind!=='search'))throw new FlightError('INVALID_INPUT');
+    // An unsupported mode reports its own reason before any account admission.
+    if(command.kind==='search')try{core.validateSearchRequest(command.query,command.options);}
+    catch(error){flightTrace('admission','request','end',{outcome:'refused',cause:'request-validation'});open=undefined;throw error;}
+    const target=usesInstallation?commandInstallation(selected.target):undefined;
+    // Signed out (signed-out spec): no profile, or a profile whose sign-in ends on the person's side.
+    // The installation's connection is then transport only: no binding, credential or Keychain read.
+    let signInFailure:SignInCause|undefined;
+    const transport=(cause?:SignInCause)=>{const admitted=preflightFlightTransport(target!);signInFailure=cause;
+      flightTrace('admission','signed-out','point',{cause:cause?cause.replace(/_/g,'-'):'no-profile'});return admitted;};
+    const directory=()=>profiles.require(source as AccountSource,profile!);
+    const admit=()=>preflightFlightInstallation(target!,directory(),source as AccountSource,profile!);
+    const searchAdmission=async(source:AccountSource,profile:string)=>{
+      try{directory();}catch(error){if(error instanceof FlightError&&error.code==='PROFILE_NOT_FOUND')return transport('not_set_up');throw error;}
+      return admitSearchWithAssociation(admit,()=>jointAssociationEligible(target!,directory(),source,profile),
+        ()=>searchAssociation(source,profile,target!),source,transport);
+    };
+    const snapshot=command.kind!=='auth-associate'&&target&&(source==='alaska'||source==='delta'||source==='united')
+      ?command.kind==='search'?profile?await searchAdmission(source,profile):transport():admit():undefined;
+    const binding=snapshot&&'binding' in snapshot?(snapshot as ReturnType<typeof preflightFlightInstallation>).binding:undefined;
     context = command.kind === "search" ? {operation:"search", source:command.query.provider, profile:command.query.profile} : {operation:command.kind, ...("source" in command ? {source:command.source} : {}), ...("profile" in command ? {profile:command.profile} : {})};
-    if (command.kind === 'auth-check' || command.kind === 'auth-login') observation = {source: command.source, profile: command.profile, operation: command.kind};
+    if (command.kind === 'auth-check') observation = {source: command.source, profile: command.profile, operation: command.kind};
     diagnosticStep("operation-started");
-    switch (command.kind) {
+    flightTrace('admission','request','end',{outcome:'completed',cause:snapshot?'installation-preflight':'no-installation-target'});open=undefined;
+    await withFlightInstallation(snapshot?.target,async()=>{switch (command.kind) {
+      case 'auth-associate':{
+        const abort=new AbortController(),cancel=()=>abort.abort();process.once('SIGINT',cancel);process.once('SIGTERM',cancel);
+        try{await associateJointAccount(command.source,command.profile,target!,abort.signal,command.interactive,()=>console.log(`Complete verification for profile '${command.profile}' with ${command.source} in the browser page. This request will resume automatically; close the tab to cancel.`));console.log('Joint account association verified.');}
+        catch(error){mapJointAssociationError(error);}
+        finally{process.off('SIGINT',cancel);process.off('SIGTERM',cancel);}
+        break;
+      }
       case "help": console.log(usage); break;
-      case "browser-start": await serveBridge(command.profile); break;
-      case "browser-status": {
-        const state=await bridgeRequest(command.profile);
-        console.log("connected" in state && state.connected ? "United tab connected." : "United tab not connected. Click the extension on the United tab you want to use.");
-        break;
-      }
-      case "browser-inspect": case "browser-login": case "browser-open": {
-        const state=await bridgeRequest(command.profile,command.kind==="browser-login"?"open-login":command.kind==="browser-open"?"open-search":"inspect");
-        if (!("page" in state)) throw new FlightError("UNEXPECTED_RESPONSE");
-        console.log(`United page: ${state.page}. Session evidence: ${state.session}. Login form: ${state.loginForm?"shown":"not shown"}. Search form: ${state.searchForm?"shown":"not shown"}. Site error: ${state.errorShown?"shown":"not shown"}.`);
-        break;
-      }
       case "sources": console.log(core.listSources().join("\n")); break;
       case "profiles": {
         const names = core.listProfiles(command.source).map(p => `${p.profile} · ${p.source}`);
         console.log(names.length ? names.join("\n") : `No profiles configured for ${command.source}. Use profile add --source ${command.source} --profile NAME.`);
         break;
       }
-      case "profile-migrate": await migrateProfile(command.source, command.profile, command.from); console.log("Profile copied to device-local storage. Original preserved; verify with auth check before retiring it."); break;
       case "profile-add": core.createProfile(command.source, command.profile); console.log(`Created ${command.source} profile '${command.profile}'.`); break;
       case "profile-delete": await core.deleteProfile(command.source, command.profile, command.confirmed); console.log(command.source === "expedia" ? "Local Expedia profile alias deleted. Its Keychain record was not changed." : "Local browser profile deleted."); break;
-      case "auth-setup": {
-        const logPath=startDiagnosticLog(context);
-        if(logPath)console.log('Setup diagnostics: '+logPath);
-        const setup=await setupAuthentication(command.source,command.profile,()=>console.log('Starting secure macOS credential enrollment.'),
-          ()=>console.log(`Complete login or verification for profile '${command.profile}' with ${command.source} in the browser page. This request will resume automatically; close the tab to cancel.`));
-        console.log(command.source+" profile '"+command.profile+"': credentials stored in Keychain; session authenticated; account verified.");
-        const methods:Record<typeof setup.method,string>={
-          'password-login':'Stored credentials were submitted; the account was verified after reopening.',
-          'credential-recovery':'Stored-credential recovery was attempted; the account was verified after reopening.',
-          'manual-login':'The session was verified after browser login or verification.',
-          'session-reused':'The verified session was reused; no credential recovery was needed during this run.',
-        };
-        console.log(methods[setup.method]);
-        break;
-      }
       case "auth-enroll": {
         if (command.source === "expedia") {
           // Device-owner setup: the alias must already exist, and Expedia is not contacted.
@@ -84,33 +139,23 @@ async function execute(argv: string[], searchFlights:typeof core.searchFlights, 
         break;
       }
       case "auth-check": await core.checkAuthentication(command.source, command.profile); console.log(`${command.source} profile '${command.profile}' is authenticated.`); break;
-      case "auth-login": {
-        const logPath = startDiagnosticLog(context);
-        console.log(logPath ? 'Login diagnostics: ' + logPath : 'Live login diagnostics could not be saved.');
-        console.log("Checking the saved session.");
-        let passwordSubmitted = false, passwordAttempted = false;
-        try {await core.login(command.source, command.profile, {
-          interactive:command.interactive,
-          onRecoveryEvidence:events=>{passwordSubmitted=events.includes("password-submitted");passwordAttempted=events.includes("password-form-action");},
-          onVerificationReady: () => console.log(`Complete login or verification for profile '${command.profile}' with ${command.source} in the browser page. This request will resume automatically; close the tab to cancel.`),
-          onCredentialEnrollmentReady: () => console.log("Credentials are not enrolled. Starting native Keychain setup."),
-          onManualLoginReady: () => console.log("Sign in in the dedicated browser. Completion is detected automatically; close the login tab to cancel."),
-        });}catch(error){
-          if(passwordAttempted)console.log("The saved password form action was attempted; authentication was not confirmed.");
-          if(passwordSubmitted && error instanceof FlightError && error.code==='VERIFICATION_REQUIRED')
-            console.log("Credentials were submitted from Keychain; provider verification is pending. No visible browser was opened.");
-          throw error;
-        }
-        console.log(`${command.source} profile '${command.profile}' is authenticated.`);
-        if(passwordAttempted)console.log("The saved password form action completed and the account was verified on a separate check.");
-        if(passwordSubmitted) console.log("Credentials were submitted from Keychain; authentication was confirmed after reopening the browser.");
-        break;
+      case "search": {
+        flightTrace('search','search','start');open='search';
+        const found=await searchFlights(command.query,command.options,signInFailure?{signInFailure}:{});
+        const rendered=renderResults(found);
+        traceResults(found);
+        flightTrace('search','search','end',{outcome:'completed'});open=undefined;
+        console.log(rendered);break;
       }
-      case "search": console.log(renderResults(await searchFlights(command.query, command.options))); break;
-    }
+    }},snapshot?.connection,binding,snapshot&&(source==='alaska'||source==='delta'||source==='united')
+      ?binding&&profile?flightAdmissionGuard(snapshot as ReturnType<typeof preflightFlightInstallation>,profiles.require(source,profile),source,profile):flightTransportGuard(snapshot):undefined,
+      !!snapshot&&!binding);
     if (!completeDiagnosticLog()) console.error('The final diagnostic checkpoint could not be saved.');
+    traceResult();
     return 0;
+    });
   } catch (error) {
+    traceResult(error, open);
     result = error instanceof FlightError ? error.code : 'UNEXPECTED_RESPONSE';
     const rendered = reportFailure(error, context);
     console.error(rendered.text);

@@ -31,7 +31,7 @@ export async function setupCredentials({root, node, run, readIdentity}) {
 export async function installRepository({root, node, run, credentials, readIdentity}) {
   await run('Install JavaScript dependencies', 'npm', ['ci']);
   await run('Install Python environment with uv', 'uv', ['sync','--frozen']);
-  await run('Build browser extension', node, [path.join(root, 'packages/browser-extension/build.mjs')]);
+  await run('Build unified browser extension', node, [path.join(root, 'packages/browser-extension/build.mjs'), '--installation', 'joint']);
   if (credentials) {
     console.log('First device setup may require macOS approval for “Personal Assistant Local Code Signing”. Enter any Mac password only in the macOS dialog.');
     await setupCredentials({root, node, run, readIdentity});

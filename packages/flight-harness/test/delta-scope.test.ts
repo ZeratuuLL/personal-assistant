@@ -1,7 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import {normalizeDeltaDomCapture} from '../src/providers/delta-normalize.js';
-import {deltaCabinProducts,deltaProductTier,type DeltaDomCapture,type DeltaDomOption} from '../../browser-extension/src/delta-dom-search-protocol.js';
-import {captureScope,matchesCaptureLeg,matchesCaptureTier,effectiveCaptureScope,serializeCaptureScope,type CaptureScope} from '../../browser-extension/src/capture-scope.js';
+import {deltaCabinProducts,deltaProductTier,type DeltaDomCapture,type DeltaDomOption} from '../src/providers/delta/dom-protocol.js';
+import {captureScope,matchesCaptureLeg,matchesCaptureTier,effectiveCaptureScope,serializeCaptureScope,type CaptureScope} from '../src/capture-scope.js';
 import {applyFilters,timeWindow,productFilter,type Filters} from '../src/filters.js';
 const query={provider:'delta' as const,profile:'fixture',origin:'SEA',destination:'SFO',depart:'2026-11-09',returnDate:'2026-11-11',adults:1,children:0,points:false};
 const row=():DeltaDomOption=>({key:'synthetic',origin:'SEA',destination:'SFO',departureTime:'17:54',arrivalTime:'20:17',arrivalDate:query.depart,durationMinutes:143,stops:0,flightNumbers:['DL3991'],cabins:['BMAIN','BDCP','CFIRST'],segments:[{origin:'SEA',destination:'SFO',departureTime:'17:54',arrivalTime:'20:17',departureDate:query.depart,arrivalDate:query.depart,durationMinutes:143,connectionMinutes:null,flightNumber:'DL3991',operatingAirline:null}],fares:[{product:'Main Basic',available:true,amount:202,from:true},{product:'Main Classic',available:true,amount:282,from:true},{product:'Comfort Basic',available:true,amount:292,from:true},{product:'First Classic',available:true,amount:500,from:true}]});

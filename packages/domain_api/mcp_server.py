@@ -2,9 +2,13 @@
 
 Standalone discovery lists every maintained task tool and the skill loader.
 App-delegated discovery exposes the same complete inventory.
-Functional calls use the same registry as the API loop. App readiness uses the private sink;
-no intermediate progress is sent to the host/model protocol.
+Functional calls use the same registry as the API loop. App readiness uses the private sink.
+With no private sink configured (a standalone host registers this server without one), a call's
+authored readiness sentence goes to the host as MCP progress on the host's own progress token, out
+of band and never in a tool result; nothing else is sent that way, and how the host shows it is the
+host's own.
 """
+import asyncio
 import json
 import os
 import signal
@@ -49,6 +53,56 @@ class Sink:
                 self._address = None
 
 
+class HostProgress:
+    """One call's readiness sentences sent to the host as MCP progress, best effort, never waited for.
+
+    Made on the server's event loop at the call's start; called with every event of the call from any
+    thread. Only a ``readiness`` event's authored ``message`` is passed on, with a per-call count and
+    the host's own progress token; the thread only schedules it onto the loop, into a small bounded
+    queue. One sender task sends them in order and swallows every failure. ``stop`` (on the loop, when
+    the call has ended) drops what is still queued and cancels the sender, so a finished token gets
+    no progress and the call never waits for a send.
+    """
+
+    QUEUE_SIZE = 8
+
+    def __init__(self, session, token, request_id):
+        self._loop, self._ended = asyncio.get_running_loop(), False
+        self._queue: asyncio.Queue = asyncio.Queue(self.QUEUE_SIZE)
+        self._task = self._loop.create_task(self._send(session, token, request_id))
+
+    def __call__(self, event: dict) -> None:
+        message = event.get("message")
+        if event.get("kind") != "readiness" or not isinstance(message, str) or self._ended:
+            return
+        try:
+            self._loop.call_soon_threadsafe(self._put, message)
+        except Exception:  # the loop is gone: the call is over
+            pass
+
+    def _put(self, message: str) -> None:
+        if self._ended:
+            return
+        try:
+            self._queue.put_nowait(message)
+        except asyncio.QueueFull:
+            pass
+
+    async def _send(self, session, token, request_id) -> None:
+        sent = 0
+        while True:
+            message = await self._queue.get()
+            sent += 1
+            try:
+                await session.send_progress_notification(token, sent, message=message, related_request_id=request_id)
+            except Exception:  # a refused or failed send never changes the call
+                pass
+
+    def stop(self) -> None:
+        self._ended = True
+        self._task.cancel()
+
+
 class ToolServer:
     """The tools, the calls in progress and the protocol server built from them.
 
@@ -56,9 +110,12 @@ class ToolServer:
     own; ``sink`` is given every event and defaults to the environment's.
     """
 
-    def __init__(self, *, definitions: dict | None = None, root=None, sink=None):
-        self.registry = invoke.Registry(definitions=definitions, root=root)
+    def __init__(self, *, definitions: dict | None = None, root=None, sink=None, browser_installation=None):
+        self.registry = invoke.Registry(definitions=definitions, root=root, browser_installation=browser_installation)
         self._sink = sink if sink is not None else Sink(os.environ.get(SINK_ENV), os.environ.get(TOKEN_ENV))
+        # Whether an app sink was configured at all (injected, or named by the environment): then
+        # readiness is the app's alone, even after that sink fails, and never goes to the host.
+        self._private_sink = sink is not None or bool(os.environ.get(SINK_ENV))
         self._active: dict = {}     # each call in progress -> an event set when its command has ended
         self.server = self._build()
 
@@ -93,26 +150,44 @@ class ToolServer:
     async def _list(self) -> list[types.Tool]:
         return self.tools()
 
+    def _host_progress(self, context) -> HostProgress | None:
+        """Decided once, before the call starts: host progress only with no app sink configured and a
+        progress token from the host."""
+        token = context.meta.progressToken if context.meta is not None else None
+        if self._private_sink or token is None:
+            return None
+        try:
+            return HostProgress(context.session, token, context.request_id)
+        except RuntimeError:  # not on an asyncio loop: no progress
+            return None
+
     async def _call(self, name: str, arguments: dict) -> types.CallToolResult:
-        meta = self.server.request_context.meta
+        context = self.server.request_context
+        meta = context.meta
         extra = (meta.model_extra or {}) if meta is not None else {}
         host_id = extra.get(HOST_CALL_ID)
-        call = await anyio.to_thread.run_sync(lambda: self.registry.begin(name, arguments, self._sink, host_id))
-        ended = self._active[call] = threading.Event()
-
-        def wait() -> dict:
-            try:
-                return call.wait()
-            finally:
-                self._active.pop(call, None)
-                ended.set()
-
+        progress = self._host_progress(context)
+        sink = progress if progress is not None else self._sink
         try:
-            result = await anyio.to_thread.run_sync(wait, abandon_on_cancel=True)
-            return _result(result)
-        except anyio.get_cancelled_exc_class():
-            call.cancel()
-            raise
+            call = await anyio.to_thread.run_sync(lambda: self.registry.begin(name, arguments, sink, host_id))
+            ended = self._active[call] = threading.Event()
+
+            def wait() -> dict:
+                try:
+                    return call.wait()
+                finally:
+                    self._active.pop(call, None)
+                    ended.set()
+
+            try:
+                result = await anyio.to_thread.run_sync(wait, abandon_on_cancel=True)
+                return _result(result)
+            except anyio.get_cancelled_exc_class():
+                call.cancel()
+                raise
+        finally:
+            if progress is not None:
+                progress.stop()
 
 
 def _result(result: dict | str) -> types.CallToolResult:
@@ -131,8 +206,17 @@ async def serve(tool_server: ToolServer) -> None:
         tool_server.cancel_all(STOP_SECONDS)  # the input closed: the caller is gone
 
 
-def main() -> int:
-    tool_server = ToolServer()
+def main(argv=None) -> int:
+    import argparse
+    from .browser_installation import add_arguments, from_arguments
+    parser = argparse.ArgumentParser(prog="bin/pa-tools", allow_abbrev=False)
+    add_arguments(parser)
+    args = parser.parse_args(argv)
+    try:
+        installation = from_arguments(args)
+    except ValueError as error:
+        parser.error(str(error))
+    tool_server = ToolServer(browser_installation=installation)
 
     def stop(*_) -> None:
         tool_server.cancel_all(STOP_SECONDS)

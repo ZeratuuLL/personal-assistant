@@ -1,5 +1,5 @@
 import {normalizeAirportLocalLeg,civilMinutes as minutes,civilStamp as local,type CivilSegment} from './airport-local.js';
-import {validUnitedCapture,validUnitedQuery,unitedProductTier,type UnitedCapture,type UnitedOption,type UnitedSearchQuery} from '../../../browser-extension/src/united-search-protocol.js';
+import {validUnitedCapture,validUnitedQuery,unitedProductTier,type UnitedCapture,type UnitedOption,type UnitedSearchQuery} from './united/protocol.js';
 import type {FlightSearch,FlightOption,Fare,SearchResult} from '../types.js';
 import {FlightError} from '../errors.js';
 const fail=():never=>{throw new FlightError('UNEXPECTED_RESPONSE');};
@@ -15,7 +15,7 @@ function normalizeLeg(row:UnitedOption,date:string,origin:string,destination:str
  }
  const fares:Fare[]=row.fares.map(f=>{
   if(f.from!==from)fail();
-  return {product:f.product,available:true,cash:f.amount,currency:'USD',tier:unitedProductTier(f.product),priceBasis:'per-person',priceScope:oneWay?'one-way':'round-trip',priceKind:from?'starting-from':'itinerary'};
+  return {product:f.product,available:true,cash:f.amount,currency:'USD',tier:unitedProductTier(f.product),...(f.product==='Economy Standard'?{standard:true as const}:{}),priceBasis:'per-person',priceScope:oneWay?'one-way':'round-trip',priceKind:from?'starting-from':'itinerary'};
  });
  return normalizeAirportLocalLeg(row,segments,date,origin,destination,fares);
 }
@@ -25,8 +25,10 @@ export function unitedQuery(query:FlightSearch):UnitedSearchQuery {
  const q={origin:query.origin,destination:query.destination,depart:query.depart,returnDate:query.returnDate??null,outboundFlight:query.outboundFlight??null,outboundFare:query.outboundFare??null};
  if(!validUnitedQuery(q))throw new FlightError('INVALID_INPUT');return q;
 }
+/** The one check of a United capture: here, where it becomes a result. The query was checked once,
+ * by `unitedQuery`, before the search; it is only read here. */
 export function normalizeUnitedCapture(data:UnitedCapture,query:FlightSearch,searchedAt=new Date().toISOString()):SearchResult {
- const q=unitedQuery(query);if(!validUnitedCapture(data)||data.phase!==(q.outboundFlight?'return':'outbound'))fail();
+ const q={...query,returnDate:query.returnDate??null};if(!validUnitedCapture(data)||data.phase!==(q.outboundFlight?'return':'outbound'))fail();
  let outbound:FlightOption[];
  if(data.phase==='outbound')outbound=data.options.map(row=>normalizeLeg(row,q.depart,q.origin,q.destination,q.returnDate!==null,q.returnDate===null));
  else{

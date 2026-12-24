@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {cardsFrom} from '../src/providers/marriott/results-dom.js';
-import {listedSlide, marriottDatedLink, marriottSearchPage, accountPoints, modeNotes, overviewOf, roomDetails, slideRate, stayPoints} from '../src/providers/marriott/layers.js';
+import {cardsFrom, hotelPageLink, linkCounts, otherSite, parseCard} from '../src/providers/marriott/results-dom.js';
+import {listedSlide, marriottDatedLink, marriottSearchPage, accountPoints, settledPoints, modeNotes, overviewLink, overviewOf, roomCoverage, roomDetails, slideRate, stayPoints} from '../src/providers/marriott/layers.js';
 import {cancellationSentence, cardText} from '../src/providers/marriott/connector-room-modes.js';
 import type {MarriottPublicPricePage} from '../src/providers/marriott/protocol.js';
 
@@ -29,9 +29,72 @@ test('Marriott level 1 prints each card as shown: price with its unit and fee, d
     assert.deepEqual(result.hotels, [
         {name: 'JW Marriott Miami', distance: '0.1 mi from destination', price: {amount: '237', unit: 'USD / Night', label: 'as listed'}, ref: {code: 'MIAJW', hotel: 'https://www.marriott.com/hotels/travel/miajw-jw-marriott-miami'}},
         {name: 'Brickell Arch, a Luxury Collection Hotel, Miami', distance: '0.1 mi from destination', price: {amount: '260', unit: 'USD / Night', taxes: 'Includes 40 USD Destination Fee', label: 'as listed'}, ref: {code: 'MIALD', hotel: 'https://www.marriott.com/hotels/travel/miald-brickell-arch-a-luxury-collection-hotel-miami'}},
-        {name: 'Hotel Beaux Arts, Autograph Collection', distance: '0.7 mi from destination', price: 'no price shown', ref: {code: 'MIAAK', hotel: 'https://www.marriott.com/hotels/travel/miaak-hotel-beaux-arts-autograph-collection'}},
+        {name: 'Hotel Beaux Arts, Autograph Collection', distance: '0.7 mi from destination', price: 'sold out', ref: {code: 'MIAAK', hotel: 'https://www.marriott.com/hotels/travel/miaak-hotel-beaux-arts-autograph-collection'}},
     ]);
     assert.equal(result.coverage, '3 hotels shown of 96 Marriott results; every result within 48.3 km read.');
+});
+
+test('a card\'s reviews link gives its hotel page whether relative or absolute; a card without one is counted', () => {
+    const page = 'https://www.marriott.com/hotels/travel/miajw-jw-marriott-miami';
+    for (const href of ['/en-US/hotels/miajw-jw-marriott-miami/reviews/', 'https://www.marriott.com/en-us/hotels/miajw-jw-marriott-miami/reviews/', '/hotels/miajw-jw-marriott-miami/reviews?x=1#top']) assert.equal(hotelPageLink(href), page, href);
+    for (const href of ['https://example.com/en-us/hotels/miajw-jw-marriott-miami/reviews/', '/en-us/hotels/miajw-jw-marriott-miami/overview/', '']) assert.equal(hotelPageLink(href), null, href);
+    const noReviews = live.slice(0, 5).filter(row => row.attributes.every(a => a.value !== 'reviews')), odd = live.slice(5, 10).map(row => row.attributes.some(a => a.value === 'reviews') ? {...row, attributes: attrs({href: '/en-US/reviews/', 'data-testid': 'reviews'})} : row);
+    const cards = cardsFrom([...noReviews, ...odd, ...live.slice(10)] as never);
+    assert.deepEqual(cards.map(card => card.hotel), [null, null, 'https://www.marriott.com/hotels/travel/miaak-hotel-beaux-arts-autograph-collection']);
+    assert.deepEqual(linkCounts(cards), {cards: 3, reviews: 2, linked: 1, elsewhere: 0, unmatched: 1});
+});
+
+// Live 2026-12-22 (Miami, 2027-03-17 to 19): the two Ritz-Carlton cards of the page name their hotel in a
+// title link, not the title button, and link www.ritzcarlton.com; both were dropped as name-missing.
+const ritz = (name: string, code: string, slug: string) => {
+    const [card, , , ...rates] = rows(name, code, slug, `${name} | 3.1 mi from destination View Details 900USD / Night View Rates`, '900USD / Night');
+    const href = `https://www.ritzcarlton.com/en/hotels/${slug}/overview/`;
+    return [card!, {tag: 'a', text: name, attributes: attrs({'aria-label': name, href, class: 't-subtitle-xl card-title-xl-to-m title-container analytics-click custom_click_track'})},
+        {tag: 'a', text: '4.6 (812 reviews)', attributes: attrs({href, 'data-testid': 'reviews'})}, ...rates];
+};
+test('a card naming its hotel in a title link is listed under its own name, marked as having its hotel page on another website', () => {
+    const grove = ritz('The Ritz-Carlton Coconut Grove, Miami', 'MIARZ', 'miarz-the-ritz-carlton-coconut-grove-miami'), south = ritz('The Ritz-Carlton, South Beach', 'MIASB', 'miasb-the-ritz-carlton-south-beach');
+    const cards = cardsFrom([...live.slice(0, 5), ...grove, ...live.slice(5, 10), ...south] as never);
+    assert.deepEqual(cards.map(card => { const parsed = parseCard(card); return typeof parsed === 'string' ? parsed : [parsed.name, parsed.propertyCode, parsed.amount]; }), [
+        ['JW Marriott Miami', 'MIAJW', 237], ['The Ritz-Carlton Coconut Grove, Miami', 'MIARZ', 900],
+        ['Brickell Arch, a Luxury Collection Hotel, Miami', 'MIALD', 260], ['The Ritz-Carlton, South Beach', 'MIASB', 900]]);
+    assert.deepEqual(linkCounts(cards), {cards: 4, reviews: 4, linked: 2, elsewhere: 2, unmatched: 0});
+    // A card without any name element stays unnamed: it never takes a neighbour's name.
+    assert.equal(parseCard(cardsFrom([...live.slice(0, 5), ...grove.filter((_, i) => i !== 1), ...south] as never)[1]!), 'name-missing');
+    const page = {pagination: {from: 1, to: 1, total: 1}, candidateCount: 1, coverage: {catalog: {hotels: 1, stopReason: 'completed'}, maxDistanceKm: 48},
+        properties: [{name: 'The Ritz-Carlton, South Beach', amount: 900, reference: null, propertyCode: 'MIASB', distanceKm: 5, sourcePage: 1}]} as unknown as MarriottPublicPricePage;
+    const hotel = marriottSearchPage(page, new Map([['MIASB', cards[3]!]])).hotels[0]!;
+    // Its details read only its www.marriott.com room page (marriott-ritz-rooms.test.ts).
+    assert.deepEqual(hotel.ref, {code: 'MIASB', hotel: null, elsewhere: true});
+});
+// Live real-par7 (2027-04-07 to 09): both Ritz-Carlton cards linked their hotel page over http (title and
+// reviews links alike); none was marked elsewhere and both details failed for want of a hotel page link.
+test('a card linking another website over http is marked elsewhere; a www.marriott.com link never is', () => {
+    const http = (slug: string) => `http://www.ritzcarlton.com/en/hotels/${slug}/overview/`;
+    const grove = ritz('The Ritz-Carlton Coconut Grove, Miami', 'MIARZ', 'miarz-the-ritz-carlton-coconut-grove-miami'), south = ritz('The Ritz-Carlton, South Beach', 'MIASB', 'miasb-the-ritz-carlton-south-beach');
+    const overHttp = (card: typeof grove, slug: string) => card.map(row => row.attributes.some(a => a.name === 'href' && a.value.includes('ritzcarlton.com'))
+        ? {...row, attributes: row.attributes.map(a => a.name === 'href' ? {...a, value: http(slug)} : a)} : row);
+    const cards = cardsFrom([...live.slice(0, 5), ...overHttp(grove, 'miarz-the-ritz-carlton-coconut-grove-miami'), ...overHttp(south, 'miasb-the-ritz-carlton-south-beach')] as never);
+    assert.deepEqual(cards.map(card => [card.hotel, card.elsewhere]), [['https://www.marriott.com/hotels/travel/miajw-jw-marriott-miami', undefined], [null, true], [null, true]]);
+    assert.deepEqual(linkCounts(cards), {cards: 3, reviews: 3, linked: 1, elsewhere: 2, unmatched: 0});
+    for (const href of [http('miarz-the-ritz-carlton-coconut-grove-miami'), http('miasb-the-ritz-carlton-south-beach'), 'https://www.ritzcarlton.com/en/hotels/miasb-the-ritz-carlton-south-beach/overview/']) assert.equal(otherSite(href), true, href);
+    for (const href of ['http://www.marriott.com/en-us/hotels/miajw-jw-marriott-miami/reviews/', 'https://www.marriott.com/en-us/hotels/miajw-jw-marriott-miami/reviews/', '/en-US/hotels/miajw-jw-marriott-miami/reviews/', 'javascript:void(0)', '']) assert.equal(otherSite(href), false, href);
+});
+test('the room page\'s hotel link: the one travel slug shown, else the one of the hotel\'s code, else none', () => {
+    const jw = '/hotels/travel/miajw-jw-marriott-miami', other = 'https://www.marriott.com/hotels/travel/miald-brickell-arch-a-luxury-collection-hotel-miami';
+    assert.deepEqual(overviewLink([jw, jw + '/'], 'MIAJW'), {link: 'https://www.marriott.com/hotels/travel/miajw-jw-marriott-miami', found: 1});
+    assert.deepEqual(overviewLink([other, 'https://www.marriott.com/en-us/hotels/travel/miajw-jw-marriott-miami'], 'MIAJW'), {link: 'https://www.marriott.com/hotels/travel/miajw-jw-marriott-miami', found: 2});
+    assert.deepEqual(overviewLink([other, '/hotels/travel/miaxx-another'], 'MIAJW'), {link: null, found: 2});
+    assert.deepEqual(overviewLink(['https://example.com/hotels/travel/miajw-jw-marriott-miami'], 'MIAJW'), {link: null, found: 0});
+});
+
+// Live 2026-12-22 (JW Marriott Miami): another source's sign-in tab covered the room page; 12 of its 14 cards
+// stayed empty and the note said they could not be read as room types.
+test('room types missing from a page read behind another tab are said to be not drawn, otherwise not readable', () => {
+    const covered = '2 of the 14 room types on the room page are listed. The page\'s tab was behind another tab while it was read, so the others were not drawn. Ask for the hotel\'s details again with a fresh read for the full list.';
+    for (const samples of [['hidden', 'hidden'], ['visible', 'hidden'], ['hidden', 'visible']]) assert.equal(roomCoverage(2, 14, samples), covered, samples.join());
+    for (const samples of [['visible', 'visible'], ['unknown', 'unknown']]) assert.equal(roomCoverage(2, 14, samples), '2 of the 14 room types on the room page are listed; the others could not be read as room types, so they are not listed.', samples.join());
+    assert.equal(roomCoverage(14, 14, ['hidden', 'hidden']), undefined);
 });
 
 // Live 2026-10-21 (M-2): JW Marriott Miami overview page, the rows dom.read gave for each block.
@@ -81,9 +144,23 @@ test('Marriott verify finds a rate by its listed slide: two packages with one ti
 
 // Live 2026-10-21 account page rows (figures replaced).
 test('Marriott points: the one balance figure of the "Points Balance" wallet block', () => {
-    assert.equal(accountPoints(['Points Balance Expires Dec 31, 2099 12,345'], ['12,345']), '12,345');
+    assert.deepEqual(accountPoints(['Points Balance Expires Dec 31, 2099 12,345'], ['12,345']), {figure: '12,345', expires: true});
     assert.equal(accountPoints([], []), null);
     assert.equal(accountPoints(['Points Balance 12,345'], ['12,345', '120']), null);
+    assert.deepEqual(accountPoints(['Points Balance 0'], ['0']), {figure: '0', expires: false});
+});
+
+// Live 2026-12-24: the figure counts up from 0 while drawn; only a figure that has stopped changing is read.
+test('Marriott points: a balance only once the agreeing reads span 1.5 s', () => {
+    const reads = (figures: string[], expires = true) => figures.map((figure, i) => ({at: i * 500, read: {figure, expires}}));
+    const counting = ['0', '700', '1,900', '2,500', '2,500', '2,500'];
+    assert.equal(settledPoints(reads(counting)), null);
+    assert.equal(settledPoints(reads([...counting, '2,500'])), '2,500');
+    assert.equal(settledPoints(reads(['0', '300', '900', '1,400', '2,100', '2,600', '3,000'])), null);
+    // A settled 0 beside an expiry date is a count that never ran; a 0 alone is a balance.
+    assert.equal(settledPoints(reads(['0', '0', '0', '0'])), null);
+    assert.equal(settledPoints(reads(['0', '0', '0', '0'], false)), '0');
+    assert.equal(settledPoints([]), null);
 });
 
 // Kept from the retired room-offers suite (live 2026-10-20 points slides).

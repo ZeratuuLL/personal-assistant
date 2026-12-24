@@ -1,7 +1,6 @@
-import type {Results} from '../../../../browser-extension/src/hotel/connector/contract.js';
-import type {MarriottPublicQuery} from '../../../../browser-extension/src/hotel/providers/marriott/query.js';
+import type {Results} from '../../connector/compat/legacy-contract.js';
+import type {MarriottPublicQuery} from './site.js';
 import {ConnectorError} from '../../connector/client.js';
-import {debugEvent} from '../../connector/debug-log.js';
 import {actionId, normalizeText, notMember, type DocumentHandle, type MarriottBrowser, type NodeHandle} from './connector-browser.js';
 import {cardText, rateModalLinks} from './connector-room-modes.js';
 
@@ -23,18 +22,14 @@ const renderedText = /\d[\d,]*(?:\.\d{2})?\s?USD\b|\$\s?\d|\b\d[\d,]* Points\b/i
 /** Polls (about 1 s apart) until the room list shows rendered room or rate content, or `until`; it
  * never fails the detail: an unrendered list is then read as it is (and sampled when it misses). */
 export async function roomsRendered(b: MarriottBrowser, document: DocumentHandle, until: number): Promise<boolean> {
-    const began = Date.now();
-    let polls = 0;
     try {
         while (true) {
-            polls++;
             const read = await b.call('dom.read', {document, selector: renderedRoots, fields: ['text'], limit: 20, maxTextPerRow: 400});
-            if (read.rows.some(row => renderedText.test((row.text ?? '').replace(/\u200c/g, '')))) { debugEvent('rooms-rendered', {source: 'marriott', rendered: true, polls, ms: Date.now() - began}); return true; }
+            if (read.rows.some(row => renderedText.test((row.text ?? '').replace(/\u200c/g, '')))) return true;
             if (Date.now() + b.timing.hintPollMs >= until) break;
             await b.pause(b.timing.hintPollMs);
         }
     } catch (error) { quiet(error); if (!(error instanceof ConnectorError) || !['timeout', 'document-changed', 'stale-handle'].includes(error.code)) throw error; }
-    debugEvent('rooms-rendered', {source: 'marriott', rendered: false, polls, ms: Date.now() - began});
     return false;
 }
 const isoDate = (v: string | undefined) => v && /^\d\d\/\d\d\/\d{4}$/.test(v) ? `${v.slice(6)}-${v.slice(0, 2)}-${v.slice(3, 5)}` : v;
@@ -75,7 +70,6 @@ export async function roomStay(b: MarriottBrowser, document: DocumentHandle, q: 
     const occupied = guests.length > 0 && guests.every(m => m[1] === '1' && Number(m[2]) === q.adults);
     const names = (await b.call('dom.read', {document, selector: identitySelector, fields: ['text'], limit: 20, maxTextPerRow: 240})).rows.map(row => normalizeText(row.text ?? '')).filter(Boolean);
     const identity = names.length === 0 ? 'link' : names.includes(normalizeText(hotel)) ? 'page' : 'mismatch';
-    debugEvent('rates-stay', {source: 'marriott', proof: 'header', headers: headers.length, dates, occupancy: guests.length, occupied, identity});
     return {stay: dates && occupied && identity !== 'mismatch', points};
 }
 
@@ -117,9 +111,9 @@ const cardParts = [cardV2, `${cardV2} h3.room-name`, cardButtons, `${cardV2} .pr
 export interface V2Slide {clone: boolean; text: string; title: string | null; popular: boolean; description: string | null; fee: string | null; audience: string | null; price: string | null; modal: number | null; policy: string | null}
 /** `partial`: the card was cut by the read's row bound (its rates are not all read). */
 export interface V2Card {text: string; name: string | null; names: number; button: string | null; buttons: number; firstButton: number; price: string | null; fee: string | null; slides: V2Slide[]; partial: boolean}
-const clean = (text: string | undefined) => (text ?? '').replace(/‌/g, '').replace(/\s+/g, ' ').trim();
+export const clean = (text: string | undefined) => (text ?? '').replace(/‌/g, '').replace(/\s+/g, ' ').trim();
 const nightlyOf = (text: string) => { const all = [...text.matchAll(/(?<![\d,.])(\d[\d,]*(?:\.\d{2})?)\s?USD Avg \/ Night/g)]; return all.length === 1 ? `${all[0]![1]}USD Avg / Night` : null; };
-async function readCardsV2(b: MarriottBrowser, document: DocumentHandle): Promise<{cards: V2Card[]; complete: boolean}> {
+export async function readCardsV2(b: MarriottBrowser, document: DocumentHandle): Promise<{cards: V2Card[]; complete: boolean}> {
     const read = await b.call('dom.read', {document, selector: cardParts, fields: ['text', 'tag', 'attributes'], attributeNames: ['class', 'data-testid'], limit: 200, maxTextPerRow: 2000});
     const cards: V2Card[] = [];
     let buttons = 0;
@@ -164,10 +158,11 @@ const ownSlides = (card: V2Card) => { const seen = new Set<string>(); return car
 interface CardRead {card: V2Card; change: 'changed' | 'unchanged' | 'unstable'; open: 'expanded' | 'already-open'}
 /** `only`: the cards to expand (layered `rooms`, the named rooms); `listed`: every named card seen. */
 /** `late`: the step's time ran out before every named card was read. */
-interface CardProgress {order: string[]; reads: Map<string, CardRead>; tried: Set<string>; scrolled: Set<number>; unnamed: number; only?: ReadonlySet<string>; listed: string[]; late?: boolean}
-const newProgress = (only?: ReadonlySet<string>): CardProgress => ({order: [], reads: new Map(), tried: new Set(), scrolled: new Set(), unnamed: 0, only, listed: []});
-/** The page's uniquely named cards with one rates button. */
-const namedCards = (cards: V2Card[]) => { const names = cards.map(card => card.name); return cards.filter(card => !!card.name && card.names === 1 && names.filter(name => name === card.name).length === 1 && card.buttons === 1); };
+interface CardProgress {order: string[]; reads: Map<string, CardRead>; tried: Set<string>; scrolled: Set<number>; unnamed: number; cut?: boolean; only?: ReadonlySet<string>; listed: string[]; single: string[]; late?: boolean}
+const newProgress = (only?: ReadonlySet<string>): CardProgress => ({order: [], reads: new Map(), tried: new Set(), scrolled: new Set(), unnamed: 0, only, listed: [], single: []});
+/** The page's uniquely named cards with one rates button, or none: live 2026-12-22 (MIAJW) a room with a
+ * single rate shows it on its card, with no View Rates button (only "Select", which books: never clicked). */
+const namedCards = (cards: V2Card[]) => { const names = cards.map(card => card.name); return cards.filter(card => !!card.name && card.names === 1 && names.filter(name => name === card.name).length === 1 && card.buttons <= 1); };
 const expandedKey = (card: V2Card | undefined) => card && !card.partial && card.button === 'Hide Rates' && card.slides.length ? JSON.stringify([card.text, card.slides]) : null;
 /** Reads (about 0.5 s apart) until `key` gives the same non-null value twice, or `until`. */
 async function settled(b: MarriottBrowser, document: DocumentHandle, until: number, key: (cards: V2Card[]) => string | null): Promise<V2Card[] | null> {
@@ -181,40 +176,45 @@ async function settled(b: MarriottBrowser, document: DocumentHandle, until: numb
     }
 }
 /** Live 2026-10-20: only the first two cards render; the others are empty RateCardV2 shells until
- * scrolled into view. Each shell is scrolled to once (dom.scroll, one node read for all of them). */
-async function renderLazy(b: MarriottBrowser, document: DocumentHandle, end: number, progress: CardProgress): Promise<boolean> {
+ * scrolled into view. Each shell is scrolled to once (dom.scroll, one node read for all of them).
+ * True only when at least one shell was scrolled: live (South Beach, 2026-12-23) a long list still had
+ * unscrolled shells when the time guard stopped the scrolling, and returning true then kept the caller's
+ * loop spinning, with nothing scrolled, until the page step timed out. */
+export async function renderLazy(b: MarriottBrowser, document: DocumentHandle, end: number, progress: CardProgress): Promise<boolean> {
     const shells = await b.call('dom.read', {document, selector: cardV2, fields: ['text'], limit: 200, maxTextPerRow: 40});
     const lazy = shells.rows.flatMap((row, index) => !clean(row.text) && !progress.scrolled.has(index) ? [index] : []);
     if (!lazy.length) return false;
     const nodes = (await b.call('dom.read', {document, selector: cardV2, fields: ['text', 'node'], limit: Math.max(...lazy) + 1, maxTextPerRow: 40})).rows;
+    let scrolled = 0;
     for (const index of lazy) {
         if (Date.now() + 3000 > end) break;
         progress.scrolled.add(index);
         const node = nodes[index]?.node;
         if (!node) continue;
-        try { await b.call('dom.scroll', {document, node: node as NodeHandle, actionId: actionId(), block: 'center'}); } catch (error) { quiet(error); }
+        try { await b.call('dom.scroll', {document, node: node as NodeHandle, actionId: actionId(), block: 'center'}); scrolled++; } catch (error) { quiet(error); }
         await b.pause(Math.min(250, Math.max(1, end - Date.now())));
     }
-    debugEvent('rates-cards', {source: 'marriott', stage: 'lazy', shells: lazy.length} as never);
-    return true;
+    return scrolled > 0;
 }
 /** Layered `rooms`: only the named cards (normalized names) expanded and read on this room page in
- * this mode, each with its rate slides; `listed` names every card the page showed. */
-export async function marriottNamedCards(b: MarriottBrowser, document: DocumentHandle, names: string[], end: number, mode: 'cash' | 'points'): Promise<{listed: string[]; cards: Map<string, {card: V2Card; slides: V2Slide[]}>; late: boolean}> {
+ * this mode, each with its rate slides; `listed` names every card the page showed; `unnamed`: the page's
+ * cards its last read could not name; `full`: the list was read in full (no unnamed card, and the read
+ * not cut by its row bound); `single`: the named single-rate cards (no rates button, never expanded). */
+export async function marriottNamedCards(b: MarriottBrowser, document: DocumentHandle, names: string[], end: number, mode: 'cash' | 'points'): Promise<{listed: string[]; unnamed: number; full: boolean; single: string[]; cards: Map<string, {card: V2Card; slides: V2Slide[]}>; late: boolean}> {
     const progress = newProgress(new Set(names.map(normalizeText)));
     const late = await readCardsInStep(b, document, end, progress, mode);
     const cards = new Map<string, {card: V2Card; slides: V2Slide[]}>();
     for (const [name, read] of progress.reads) if (read.change === 'changed') cards.set(normalizeText(name), {card: read.card, slides: ownSlides(read.card)});
-    return {listed: progress.listed, cards, late};
+    return {listed: progress.listed, unnamed: progress.unnamed, full: !progress.unnamed && !progress.cut, single: progress.single, cards, late};
 }
 /** The room page's room types as their collapsed cards name them (layered `open`), lazy shells
  * scrolled into view first; only uniquely named cards with one rates button. */
-export async function marriottRoomNames(b: MarriottBrowser, document: DocumentHandle, end: number): Promise<{names: string[]; cards: number}> {
+export async function marriottRoomNames(b: MarriottBrowser, document: DocumentHandle, end: number): Promise<{names: string[]; cards: number; cut: boolean}> {
     const progress = newProgress(), key = (cards: V2Card[]) => namedCards(cards).length ? JSON.stringify(cards.map(card => [card.name, card.button])) : null;
     let ready = await settled(b, document, Math.min(end - 1500, Date.now() + 6000), key);
     while (ready && ready.some(card => !card.name) && await renderLazy(b, document, end - 4000, progress))
         ready = await settled(b, document, Math.min(end - 1500, Date.now() + 4000), key) ?? ready;
-    return {names: namedCards(ready ?? []).map(card => card.name!), cards: ready?.length ?? 0};
+    return {names: namedCards(ready ?? []).map(card => card.name!), cards: ready?.length ?? 0, cut: !!ready?.some(card => card.partial)};
 }
 /** Polls (about 1 s apart) until each of `names` shows its rates read identically twice (recorded as
  * changed), or `until`; a card never stable keeps its latest read (collapsed: `unchanged`). Returns the
@@ -250,6 +250,32 @@ async function settleOpened(b: MarriottBrowser, document: DocumentHandle, names:
     }
     return {collapsed, cut};
 }
+/** Live 2026-12-22 (MIAJW, signed in): a single-rate card shows its rate in the card itself, no li slide:
+ * span.rate-name (the rate's name), div.price (a d-none span with the other taxes state's amount, the
+ * shown amount, "USD Avg / Night"), two div.avg-per-night totals (one d-none: the "Show with taxes and
+ * fees" box only moves d-none between them), a rate-modal link and a "Select" button. Only shown rows
+ * are read, and the price row's rendered text leaves its hidden twin out. By room name. */
+async function singleRates(b: MarriottBrowser, document: DocumentHandle): Promise<Map<string, V2Slide>> {
+    const read = await b.call('dom.read', {document, selector: `${cardV2}, :is(${cardV2} h3.room-name, ${cardV2} .rate-name, ${cardV2} .price, ${cardV2} div.avg-per-night):not(li *)`, fields: ['text', 'tag', 'attributes'], attributeNames: ['class', 'data-testid'], limit: 200, maxTextPerRow: 400});
+    return singleRateSlides(read.rows);
+}
+/** The single-rate cards' rates from `singleRates`' rows (rendered text; a hidden row reads `visible: false`). */
+export function singleRateSlides(rows: readonly Row[]): Map<string, V2Slide> {
+    const found = new Map<string, V2Slide>();
+    let name: string | null = null, title: string | null = null, price: string | null = null, totals: string[] = [];
+    const flush = () => { if (name && title && price) found.set(name, {clone: false, text: [price, ...totals].join(' '), title, popular: false, description: null, fee: null, audience: null, price: nightlyOf(price), modal: null, policy: null}); };
+    for (const row of rows) {
+        const text = clean(row.text), cls = attr(row, 'class') ?? '';
+        if (attr(row, 'data-testid') === 'RateCardV2') { flush(); name = title = price = null; totals = []; continue; }
+        if (row.visible === false) continue;
+        if (row.tag === 'h3' && /(?:^|\s)room-name(?:\s|$)/.test(cls)) name ??= text;
+        else if (/(?:^|\s)rate-name(?:\s|$)/.test(cls)) title ??= text || null;
+        else if (/(?:^|\s)price(?:\s|$)/.test(cls)) price ??= text || null;
+        else if (/(?:^|\s)avg-per-night(?:\s|$)/.test(cls) && /Total Per Room/.test(text)) totals.push(text);
+    }
+    flush();
+    return found;
+}
 /** Hide Rates on the cards already read, so the next read's 200 rows reach the others. */
 async function collapseRead(b: MarriottBrowser, document: DocumentHandle, end: number, progress: CardProgress): Promise<void> {
     const cards = (await readCardsV2(b, document)).cards.filter(card => card.button === 'Hide Rates' && progress.reads.get(card.name ?? '')?.change === 'changed');
@@ -278,9 +304,18 @@ async function readEveryCard(b: MarriottBrowser, document: DocumentHandle, end: 
     const all = namedCards(ready), named = all.filter(card => !progress.only || progress.only.has(normalizeText(card.name!)));
     for (const card of all) if (!progress.listed.includes(card.name!)) progress.listed.push(card.name!);
     progress.unnamed = ready.length - all.length;
+    // A read cut by its row bound leaves whole cards out (its last card is then partial).
+    progress.cut = ready.some(card => card.partial);
     for (const card of named) if (!progress.order.includes(card.name!)) progress.order.push(card.name!);
     const open = named.filter(card => card.button === 'Hide Rates' && !progress.tried.has(card.name!)).map(card => card.name!);
     for (const name of open) progress.tried.add(name);
+    // A single-rate card (no rates button) is never expanded (its "Select" books): its one rate is read from the card.
+    const singles = named.filter(card => card.buttons === 0 && !progress.tried.has(card.name!));
+    for (const card of singles) { progress.tried.add(card.name!); if (!progress.single.includes(card.name!)) progress.single.push(card.name!); }
+    if (singles.length) {
+        const shown = await singleRates(b, document);
+        for (const card of singles) { const slide = shown.get(card.name!); if (slide) progress.reads.set(card.name!, {card: {...card, slides: [slide]}, change: 'changed', open: 'already-open'}); }
+    }
     const closed = named.filter(card => card.button === 'View Rates' && !progress.tried.has(card.name!) && progress.reads.get(card.name!)?.change !== 'changed');
     const clicked = new Set<string>();
     if (closed.length) {
@@ -331,7 +366,6 @@ async function readCardsInStep(b: MarriottBrowser, document: DocumentHandle, end
     try { complete = await readEveryCard(b, document, end, progress); }
     catch (error) { quiet(error); if (!(error instanceof ConnectorError && error.code === 'timeout')) throw error; late = true; }
     late ||= !!progress.late;
-    debugEvent('rates-cards', {source: 'marriott', mode, cards: progress.order.length, read: [...progress.reads.values()].filter(read => read.change === 'changed').length, unnamed: progress.unnamed, complete} as never);
     return late;
 }
 /** A rate's own text after its title, badge, description, cancellation line and fee label (live

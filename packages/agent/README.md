@@ -154,6 +154,8 @@ bin/agent chat
 
 If no server is listening, the chat says so and prints the command to start one.
 
+Sign-in prompts appear in the chat while a task is running.
+
 ## 3. Choose runtime, model and effort
 
 A new chat needs three choices. If you ran `bin/agent chat` in step 2, answer

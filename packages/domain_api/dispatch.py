@@ -17,12 +17,17 @@ The assistant's result carries no call identifier, path, standard error or hint.
 call that does not end ``ok``, and an ``ok`` call with an unclassified failure in one of its
 parts, is filed in the private trace under the call identifier (``trace.record``), with
 the names of the request's fields but not their values.
+
+Every call also opens and closes a value-free ``request_trace`` timeline under the same
+call identifier, which the child joins through ``PA_TRACE_ID``; old timelines are pruned
+when a call begins.
 """
 import json
+import time
 import traceback
 
 from . import definition as definition_module
-from . import errors, execute, trace
+from . import errors, execute, trace, request_trace
 from .validate import Request, validate
 
 _TRACE_OUTPUT_LIMIT = 20_000
@@ -33,31 +38,77 @@ def dispatch(tool, arguments, sink, call_id=None, **options) -> dict:
     return begin(tool, arguments, sink, call_id, **options).wait()
 
 
-def begin(tool, arguments, sink, call_id=None, *, definitions: dict | None = None, root=None, on_child=None) -> "Dispatched":
+def begin(tool, arguments, sink, call_id=None, *, definitions: dict | None = None, root=None, on_child=None, browser_installation=None) -> "Dispatched":
     """Validate, map and start one tool call; return it running, or already settled.
 
     ``definitions`` defaults to the repository's own and ``root`` to this checkout.
     """
     call_id = trace.call_id_for(call_id)
+    request_trace.prune()
+    request, started = None, time.monotonic()
     try:
         request = validate(tool, arguments, definitions if definitions is not None else _definitions())
         if not isinstance(request, Request):
+            request_trace.record(call=call_id, source="dispatch", operation="call", stage="admission",
+                                 step="validate", phase="point", outcome="refused",
+                                 error=_slug(request.get("error") if isinstance(request, dict) else None))
+            _trace_end(call_id, None, request, started)
             return Dispatched(call_id, settled=request)
+        request_trace.record(call=call_id, **_names(request), stage="result", step="call", phase="start")
         command = request.definition.command(request.operation, request.arguments)
-        call = execute.start(command.words, command.payload, sink, call_id=call_id, effect=request.effect,
+        from .browser_installation import RECORD_REFUSED_CODE, InstallationRefused, for_request
+        try:
+            private_args = for_request(request, browser_installation)
+        except InstallationRefused as refused:
+            settled = {"status": "error", "error": RECORD_REFUSED_CODE, "message": str(refused)}
+            _trace_end(call_id, request, settled, started)
+            return Dispatched(call_id, settled=settled)
+        words = [*command.words, *private_args] if private_args else command.words
+        terminal = _TerminalSink(sink)
+        call = execute.start(words, command.payload, terminal, call_id=call_id, effect=request.effect,
                              readiness=request.definition.readiness, root=root, on_child=on_child)
-        return Dispatched(call_id, call=call, request=request)
+        return Dispatched(call_id, call=call, request=request, terminal=terminal, started=started)
     except Exception as error:  # a fault of ours, never the model's: say nothing about it
         trace.record(call_id, error, {"stage": "before start", "traceback": traceback.format_exc()})
-        return Dispatched(call_id, settled={"status": "error", "error": errors.UNKNOWN_CODE,
-                                            "message": errors.UNKNOWN_MESSAGE})
+        settled = {"status": "error", "error": errors.UNKNOWN_CODE, "message": errors.UNKNOWN_MESSAGE}
+        _trace_end(call_id, request if isinstance(request, Request) else None, settled, started)
+        return Dispatched(call_id, settled=settled)
+
+
+class _TerminalSink:
+    """Readiness stays immediate; the original terminal event is forwarded once."""
+
+    def __init__(self, sink):
+        self.sink, self.pending, self.sent = sink, None, False
+
+    def __call__(self, event):
+        if event.get("kind") == "result":
+            if self.pending is None and not self.sent:
+                self.pending = event
+        elif not self.sent:
+            self.forward(event)
+
+    def forward(self, event):
+        try:
+            if self.sink is not None:
+                self.sink(event)
+        except Exception:
+            pass
+
+    def finish(self):
+        if self.sent or self.pending is None:
+            return
+        self.sent = True
+        self.forward(self.pending)
 
 
 class Dispatched:
     """One tool call. ``wait`` returns the assistant's result; ``cancel`` stops the command."""
 
-    def __init__(self, call_id: str, *, settled: dict | str | None = None, call=None, request: Request | None = None):
+    def __init__(self, call_id: str, *, settled: dict | str | None = None, call=None, request: Request | None = None,
+                 terminal=None, started: float | None = None):
         self.call_id, self._settled, self._call, self._request = call_id, settled, call, request
+        self._terminal, self._started = terminal, started
 
     def cancel(self) -> None:
         if self._call is not None:
@@ -66,12 +117,37 @@ class Dispatched:
     def wait(self) -> dict | str:
         if self._settled is None:
             try:
-                self._settled = _shape(self._request, self._call.wait(), self.call_id)
+                outcome = self._call.wait()
+                self._settled = _shape(self._request, outcome, self.call_id)
             except Exception as error:
                 trace.record(self.call_id, error, {"stage": "after start", "traceback": traceback.format_exc()})
                 self._settled = errors.error_summary(None, self._request.definition,
                                                      uncertain=self._request.effect == "write")
+            finally:
+                if self._terminal is not None:
+                    self._terminal.finish()
+            _trace_end(self.call_id, self._request, self._settled, self._started)
         return self._settled
+
+
+def _slug(name) -> str | None:
+    """A definition-owned name (tool, operation, result code) in request-trace slug form."""
+    return name.lower().replace("_", "-") if isinstance(name, str) else None
+
+
+def _names(request: Request) -> dict:
+    return {"source": _slug(request.tool), "operation": _slug(request.operation)}
+
+
+def _trace_end(call_id: str, request: Request | None, settled, started: float | None) -> None:
+    """The call's closing request-trace record: how it settled, by its public result code only."""
+    status = settled.get("status") if isinstance(settled, dict) else None
+    code = _slug(settled.get("error")) if isinstance(settled, dict) else None
+    outcome = ("completed" if status == "ok" else "refused" if status == "rejected" else "cancelled" if code == errors.STOPPED_CODE
+               else "timeout" if code and code.endswith("timeout") else "failed")
+    names = _names(request) if request is not None else {"source": "dispatch", "operation": "call"}
+    request_trace.record(call=call_id, **names, stage="result", step="call", phase="end", outcome=outcome, error=code,
+                         dur=None if started is None else int((time.monotonic() - started) * 1000))
 
 
 def _definitions() -> dict:

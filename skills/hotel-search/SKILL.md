@@ -7,9 +7,10 @@ description: Search IHG, Hilton, Marriott and Expedia hotels; read chain hotel a
 
 Use the registered `hotel` tool with its declared schema.
 Supported sources are IHG, Hilton, Marriott and Expedia.
-Every request selects `accounts` explicitly, with a source and saved profile
-for each source. Resolve the intended profile from the user or established
-context; do not infer a different account or enroll one.
+Every request selects `accounts` explicitly: a source, and the saved profile to
+sign in with when the user or established context names one. Do not infer a
+different account or enroll one. Without a profile, the hotels, details and rates
+views read as a visitor who is not signed in; `points` needs a profile.
 
 Scope is one room for one to three adults, no children, with cash prices in USD.
 For chain sources, payments can include cash and points; cash-plus-points is
@@ -43,6 +44,9 @@ decision the user needs:
    A new place, dates or guests starts a new hotels request.
 2. `details` opens selected hotels for address, parking, breakfast, amenities,
    policies and room-type names. It does not fetch rates.
+   When a hotel's details say its hotel page was not read
+   (`information.notRead`, shown as "Hotel page not read"), its address,
+   amenities and policies are unknown, not absent.
 3. `rates` reads selected hotel/room pairs, with features and each rate's label,
    amount, unit, tax wording, cancellation and payment options.
 4. `points` reads the selected accounts' points balances live.
@@ -74,10 +78,28 @@ The backend owns account verification and authentication recovery. Use only the
 final task result or terminal error. Do not start separate authentication,
 setup or diagnostic operations.
 
-After `LOGIN_TIMEOUT`, relay that human login is still needed and the attempt
-timed out after 10 minutes. Do not retry automatically; wait for renewed human
+A person who must sign in has two minutes once the tab is shown. When a hotels,
+details or rates sign-in ends without a sign-in (tab closed, timed out, not
+accepted), the tool reads that source as a visitor instead; that is a result, not
+an error. After `LOGIN_TIMEOUT`, relay that human login is still needed: the person
+did not sign in within the sign-in time (two minutes once the tab was shown). Do not retry automatically; wait for renewed human
 availability. Keep identity, connection failures and page timeouts distinct.
 Never ask for passwords or codes in chat or inspect private backend state.
+
+## Signed-in and visitor prices
+
+Each source's result carries `pricing_session`, and a `pricing_note` unless its
+prices were read signed in with the requested profile. Pass that source's
+`pricing_note` on to the user with its prices. Never present prices whose
+`pricing_session.state` is not `signed_in` as member prices or as the person's
+account prices. Expedia prices are always `not_member_priced`. A room's
+`points_note` says why a signed-out read has no points prices: pass it on as
+written, and never claim the hotel has no points rates for a signed-in member.
+
+After a source fell back to visitor prices (`reason` `sign_in_failed`), leave that
+source's profile out of later details and rates requests for the same stay, so
+the person is not asked to sign in again. Use the profile again only when the
+user asks.
 
 ## Freshness, coverage and retries
 

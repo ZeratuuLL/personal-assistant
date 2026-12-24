@@ -3,6 +3,40 @@
 Start here on a new Mac. Repository setup installs the tools; each service's
 connection and credentials belong to this device.
 
+## The Personal Assistant extension
+
+Airline and hotel chain searches use one Chrome extension, **Personal Assistant
+Joint** (the Personal Assistant extension). `npm run setup` builds it into
+`dist/joint-browser-extension`; building installs nothing. Install it once per Mac
+as [Install the Personal Assistant extension](#install-the-personal-assistant-extension)
+describes. Signed recovery and first association are separate steps
+([hotel guide](../packages/hotel-harness/README.md)). The installation is recorded
+on this Mac in `browser-bridge-joint/`.
+
+The tool server (`bin/pa-tools`, which Claude Code and Codex register without flags)
+and `bin/agent serve` read that record when they start; restart them after
+installing. The direct command-line utilities (`npm run hotel`, `npm run flight`)
+use the same recorded installation. Task arguments cannot select an installation.
+
+Without a record, the servers still start, and every call that needs no browser
+runs as usual (metadata, Expedia and the other services). A browser call refuses
+and points to this guide until the extension is set up. A record that is
+incomplete or unreadable, or an installation that changed, refuses browser calls
+the same way until it is finished or repaired. There is no other extension to fall
+back to.
+
+The older flight and hotel extensions have been removed from this repository and
+are no longer used. Nothing uninstalls their Chrome entries or deletes their saved
+data; see [saved device state](device-local-state.md).
+
+For an already completed joint installation, use the
+[joint upgrade command](../packages/hotel-harness/README.md#update-the-joint-installation).
+It automatically reloads the same extension ID and verifies the authenticated
+target build before completing. A partial update remains unavailable to tasks;
+preserve its transaction and resolve the failure before resuming the same target.
+This command does not deploy the shared signed helper or copy an existing
+installation's state.
+
 ## Install prerequisites
 
 - [Node.js](https://nodejs.org/en/download), version 22 or later, with npm.
@@ -32,6 +66,63 @@ still needs attention. Follow the printed guidance before using that service.
 If no Maps key exists, continue with [Maps](#maps) below. No special setup flag is
 needed for the normal device check.
 
+## Install the Personal Assistant extension
+
+Airline and hotel chain sources need this once per Mac. Run the steps in this
+order from the repository root: the extension's install checks the signed worker
+that credentials setup installs, so it cannot run first.
+
+1. Install Keychain support and the signed worker:
+
+   ```bash
+   npm run setup:credentials
+   ```
+
+   This does everything `npm run setup` does, including building the extension
+   into `dist/joint-browser-extension`. It then installs the Keychain helper and
+   its signed worker, `PersonalAssistantWorker.app`, in
+   `~/Library/Application Support/Personal Assistant/`. The first run may ask for
+   macOS approval for "Personal Assistant Local Code Signing"; enter your Mac
+   password only in the macOS dialog. To see the build digest, the `--build`
+   value below, run `npm run build:browser-extension`. It rebuilds the same
+   release from the same source and prints
+   `Personal Assistant extension built (build DIGEST).`. Setup writes the same
+   line to the log named by its final `Setup log:` line.
+
+2. Get the worker's pin, the SHA-256 of its `entry.js`. The first field of the
+   output is the `--worker-sha256` value:
+
+   ```bash
+   WORKER="$HOME/Library/Application Support/Personal Assistant/PersonalAssistantWorker.app"
+   shasum -a 256 "$WORKER/Contents/Resources/worker/entry.js"
+   ```
+
+3. Install the extension for one profile name. `--root` must be the fixed
+   profiles root shown here. The Hilton, IHG and Marriott profiles with that name
+   share the installation.
+
+   ```bash
+   npm run hotel-connector -- install \
+     --root "$HOME/Library/Application Support/Personal Assistant/browser-profiles" \
+     --profile PROFILE --build BUILD \
+     --worker "$WORKER" --worker-sha256 WORKER_SHA256 \
+     --release-dir "$PWD/dist/joint-browser-extension"
+   ```
+
+   The command asks you to load the extension folder in Chrome once and press
+   Enter. It then opens a page in Chrome to pair with the worker and verifies the
+   loaded build. `npm run hotel-connector -- --help` lists every option.
+
+If the install stops with `worker-invalid`, check that step 1 finished. On a new
+Mac this usually means credentials setup has not run, so there is no installed
+worker or Keychain helper to check against. After any later
+`npm run setup:credentials`, repeat step 2: a reinstalled worker can have a
+different pin.
+
+To update a completed installation, use the
+[joint upgrade command](../packages/hotel-harness/README.md#update-the-joint-installation)
+instead; it takes no worker options.
+
 ## Connect the services you use
 
 Follow the service guide for initial enrollment and the intended account or
@@ -43,10 +134,22 @@ workspace. Credentials stay in the service's secure prompt or device storage.
 | Gmail and Google Calendar | Google client configuration and account consent | [Google profiles](google-workspace.md#profile-setup-and-migration) |
 | Notion | Account consent and workspace selection | [Notion connection](notion.md#connect-an-account-and-its-workspaces) |
 | Slack | Approved Slack app and workspace consent | [Slack setup](slack.md#setup) |
-| Airline flight sources | Native credential support, Chrome extension and selected airline/profile | [Flight setup](flight-accounts.md) |
-| Hotel chain sources | Native credential support, Hotels extension and selected provider/profile | [Hotel setup](../packages/hotel-harness/README.md#owner-credential-setup) |
-| Expedia hotel and flight searches | Shared profile and private contact setup; email verification during a search | [Expedia setup](flight-accounts.md#expedia-profiles) |
+| Airline flight sources | Native credential support, shared Chrome extension and selected airline/profile | [Flight setup](flight-accounts.md) |
+| Hotel chain sources | Native credential support, shared Chrome extension and selected provider/profile | [Hotel setup](../packages/hotel-harness/README.md#owner-credential-setup) |
+| Expedia hotel and flight searches | Shared profile and private contact setup; a Google connection for the contact's email, from which a search reads its verification code | [Expedia setup](flight-accounts.md#expedia-profiles) |
 | Weather | No key or sign-in | [Weather](../packages/weather/README.md) |
+
+Airlines and hotel chains use one [Personal Assistant extension](#the-personal-assistant-extension).
+Expedia connects directly.
+Airline and hotel searches add inactive tabs to an existing ordinary,
+non-incognito Chrome window. When
+no ordinary window exists, the extension creates one. A sign-in that needs the
+person brings its tab forward and waits two minutes for the sign-in. If the person
+closes the tab or the time runs out, the search continues without signing in and
+says so in its result. IHG and Marriott also bring a tab forward for a few
+seconds while they read parts that Chrome draws only in a visible tab; sources take
+[turns](device-local-state.md#front-tab-turns) for this. Owned provider tabs close when proof and the
+original request no longer need them; existing user tabs stay open.
 
 ### Maps
 

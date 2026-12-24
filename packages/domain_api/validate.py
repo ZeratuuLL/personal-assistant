@@ -160,6 +160,10 @@ def _rule_fault(rule: dict, supplied: dict, complete: dict, definition: Definiti
         keys = [item[rule["key"]] for item in value if isinstance(item, dict) and rule["key"] in item] \
             if isinstance(value, list) else []
         return rule["field"] if any(keys.count(key) > 1 for key in keys) else None
+    if kind == "each_requires":
+        value = lookup(complete, rule["field"])
+        items = value if isinstance(value, list) else []
+        return f"{rule['field']}.{rule['key']}" if any(isinstance(item, dict) and rule["key"] not in item for item in items) else None
     raise ValueError(f"unknown rule kind: {kind}")
 
 
