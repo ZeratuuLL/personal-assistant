@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "source": "hilton",
+  "documents": ["https://www.hilton.com"],
+  "classes": ["tab", "read", "act", "observe", "request", "credential"],
+  "observe": [
+    {"id": "hilton.login", "origin": "https://www.hilton.com", "path": "/en/auth2/api/guest/login/*", "methods": ["POST"], "export": "sealed", "maxBodyBytes": 65536,
+     "digests": [{"id": "error-status", "paths": [["error", "status"]]}, {"id": "status", "paths": [["status"]]}, {"id": "member", "paths": [["data", "userInfo", "hhonorsNumber"]]}]}
+  ],
+  "request": [
+    {"id": "hilton.graphql", "origin": "https://www.hilton.com", "path": "/graphql/customer", "methods": ["POST"], "headers": ["accept", "content-type", "dx-platform"],
+     "credentials": "same-origin", "redirects": [], "export": "body", "maxBodyBytes": 262144,
+     "bind": [{"from": {"cookie": "webGuestMetadata", "path": ["guestId"]}, "to": {"bodyPath": ["variables", "guestId"]}, "maxLength": 32,
+               "require": [{"path": ["webGuestTokenType"], "equals": "user"}, {"path": ["userRealm"], "noneOf": ["corp"]}]}],
+     "responseHeaders": [{"name": "dx-completeness", "charset": "digits", "maxLength": 4}]}
+  ],
+  "pageValues": {"readable": [["__ENV", "DX_GRAPHQL_CLIENT_URI"], ["__ENV", "APP_VER"]], "bindable": []}
+}

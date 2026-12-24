@@ -4,7 +4,7 @@ import { hotelCapabilities,hotelSourceCatalog,type HotelSource } from '../source
 import { unread,type Part,type Section } from './dispatch.js';
 import { hotelLabels,rateLabels,roomLabels,type Label } from './names.js';
 import type { HotelPage,PointsBalance,RoomPage,SearchPage,ShownAmount } from './reader.js';
-import { commandLine,type HotelEntry,type LayerCommand,type LayerQuery,type RoomEntry } from './request.js';
+import { commandLine,type HotelEntry,type LayerCommand,type LayerQuery,type LayerTarget,type RoomEntry } from './request.js';
 
 // Text for an agent reader: every name is printed exactly as the next command takes it.
 const amount=(shown:ShownAmount)=>`${shown.amount} ${shown.unit}${shown.taxes?', '+shown.taxes:''} (${shown.label})`;
@@ -19,16 +19,20 @@ function searchLines(page:SearchPage,source:HotelSource):string[] {
  if(source==='expedia')return [`Coverage: ${page.coverage}`,page.hotels.length?'Hotels (name | location | distance | full-stay price | booking link):':'No hotels listed.',
   ...page.hotels.map(hotel=>`- ${hotel.name} | ${hotel.location??'location not shown'} | ${hotel.distance??'distance not shown'} | ${price(hotel)} | ${hotel.link??'no booking link given'}`)];
  const printed=hotelLabels(page.hotels);
- return [`Coverage: ${page.coverage}`,page.hotels.length?'Hotels (name for --hotels | location | distance | starting price):':'No hotels listed.',
-  ...page.hotels.map((hotel,i)=>`- ${name(printed[i]!)} | ${hotel.location??'location not shown'} | ${hotel.distance??'distance not shown'} | ${price(hotel)}`)];
+ // A points column only where the source read points for the overview.
+ const points=page.hotels.some(hotel=>hotel.points!==undefined),pointsOf=(hotel:SearchPage['hotels'][number])=>hotel.points===undefined?'points not read':typeof hotel.points==='string'?hotel.points:amount(hotel.points);
+ return [`Coverage: ${page.coverage}`,page.hotels.length?`Hotels (name for --hotels | location | distance | starting price${points?' | starting points':''}):`:'No hotels listed.',
+  ...page.hotels.map((hotel,i)=>`- ${name(printed[i]!)} | ${hotel.location??'location not shown'} | ${hotel.distance??'distance not shown'} | ${price(hotel)}${points?` | ${pointsOf(hotel)}`:''}`)];
 }
 function openLines(pages:HotelPage[]):string[] {
  return pages.flatMap(page=>{
   if(page.status==='not read')return [`${page.hotel}: not read (${page.reason})`];
   const printed=roomLabels(page.rooms);
+  const rooms=[page.rooms.length?'  Room types (name for --rooms | description):':'  No room types listed.',...page.coverage?[`  Coverage: ${page.coverage}`]:[],...page.rooms.map((room,i)=>`  - ${name(printed[i]!)} | ${room.description??'no description shown'}`)];
+  // A hotel page the provider did not open: one line for what it would have given, never "none listed".
+  if('notRead' in page.information)return [page.hotel,`  Hotel page not read: ${page.information.notRead}`,...rooms];
   return [page.hotel,`  Address: ${page.address??'not shown on the hotel page'}`,`  Amenities and policies: ${page.amenities.join('; ')||'none listed'}`,
-   'text' in page.information?`  Parking and amenities: ${page.information.text}`:`  Parking and amenities not extracted: ${page.information.failure}`,
-   page.rooms.length?'  Room types (name for --rooms | description):':'  No room types listed.',...page.coverage?[`  Coverage: ${page.coverage}`]:[],...page.rooms.map((room,i)=>`  - ${name(printed[i]!)} | ${room.description??'no description shown'}`)];
+   'text' in page.information?`  Parking and amenities: ${page.information.text}`:`  Parking and amenities not extracted: ${page.information.failure}`,...rooms];
  });
 }
 function roomsLines(pages:RoomPage[]):string[] {
@@ -40,6 +44,7 @@ function roomsLines(pages:RoomPage[]):string[] {
   return [title,`  ${page.summary}`,...page.description?[`  Room: ${page.description}`]:[],...page.features.length?[`  Features: ${page.features.join('; ')}`]:[],
    page.rates.length?'  Rates (label for verify | amount | cancellation | payment options):':'  No rates listed.',
    ...page.rates.map((rate,i)=>`  - ${name(printed[i]!)} | ${amount(rate.amount)} | ${rate.cancellation??'cancellation not shown'} | ${rate.payment??'payment options not shown'}`),
+   ...page.points_note?[`  ${page.points_note}`]:[],
    ...page.listedAt?[`  Rates as listed at ${page.listedAt}; the verify details below were read after that.`]:[],
    ...page.verify.map((label,i)=>`  Verify ${label}: ${page.verified[i]}`)];
  });
@@ -75,13 +80,13 @@ export function retryLines(command:LayerCommand,sections:Section[]):string[] {
  const longer=longerPageTimeout();
  if(command==='search')return sections.flatMap(section=>(section.timedOut??[]).map(query=>commandLine('search',[section],{query,pageTimeout:longer})));
  if(command!=='open'&&command!=='rooms')return [];
- const byQuery=new Map<string,{query:LayerQuery;targets:{source:Section['source'];profile:string}[];entries:(HotelEntry|RoomEntry)[];late:boolean}>();
+ const byQuery=new Map<string,{query:LayerQuery;targets:LayerTarget[];entries:(HotelEntry|RoomEntry)[];late:boolean}>();
  for(const section of sections)for(const part of section.parts){
   const missed=(part.result as (HotelPage|RoomPage)[]).filter(unread);
   if(!missed.length)continue;
   const key=JSON.stringify(part.query),entry=byQuery.get(key)??{query:part.query!,targets:[],entries:[],late:false};
   entry.late||=missed.some(page=>'timedOut' in page&&page.timedOut===true);
-  entry.targets.push({source:section.source,profile:section.profile});
+  entry.targets.push({source:section.source,...section.profile===undefined?{}:{profile:section.profile}});
   entry.entries.push(...missed.map(page=>'room' in page?{source:section.source,hotel:page.hotel,room:page.room,...page.verify.length?{verify:page.verify}:{}}:{source:section.source,hotel:page.hotel}));
   byQuery.set(key,entry);
  }
@@ -90,10 +95,11 @@ export function retryLines(command:LayerCommand,sections:Section[]):string[] {
 export function renderLayer(command:LayerCommand,sections:Section[]):string {
  const lines:string[]=[];
  for(const section of sections){
-  lines.push(`## ${hotelSourceCatalog[section.source].label} (profile ${section.profile})`);
+  lines.push(`## ${hotelSourceCatalog[section.source].label} (${section.profile===undefined?'no profile':`profile ${section.profile}`})`);
   for(const part of section.parts){
    const query=part.query as LayerQuery;
-   const asked=when(part,section.source);
+   // The signed-out fallback's sentence, before the prices it is about.
+   const asked=when(part,section.source)+(part.pricing_note?` ${part.pricing_note}`:'');
    // The query is printed for the commands that take it back; a source without them has none to pass it to.
    if(command==='search')lines.push(`Stay ${query.checkIn} → ${query.checkOut}. ${asked}`,`Query${hotelCapabilities[section.source].views.includes('open')?' (pass as --query)':''}: ${JSON.stringify(query)}`,...searchLines(part.result as SearchPage,section.source));
    else if(command==='points'){const points=part.result as PointsBalance;lines.push(asked,`${points.program} balance: ${points.balance}`);}

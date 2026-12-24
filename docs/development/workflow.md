@@ -38,12 +38,14 @@ when new requirements arrive during active work, before starting affected work.
 - **Documentation only:** the agent talking to the human edits directly on a
   separate branch or existing feature checkout. This includes skills and persona
   instructions. Check diff, links and consistency; regenerate derived files when
-  applicable. No plan, DAG, orchestrator, worker, mentor review, separate worktree
-  or E2E run is required. See [documentation checks](acceptance-and-review.md#documentation-checks).
+  applicable. No plan, DAG, orchestrator, implementer, mentor review or separate
+  worktree is required. Behavior-changing instructions follow
+  [fresh E2E](acceptance-and-review.md#fresh-e2e-task). See
+  [documentation checks](acceptance-and-review.md#documentation-checks).
 - **Simple code changes or bounded debugging:** main hands the request to the
   [orchestrator](../../agents/orchestrator.md), which assigns a scoped implementer
   on an isolated branch/worktree and observes the result. Avoid formal planning
-  or review ceremony; code changes still require
+  or review ceremony; code changes still follow
   [fresh E2E](acceptance-and-review.md#fresh-e2e-task) before opening a PR.
 - **Complex code changes:** main hands the goal and constraints to the
   [orchestrator](../../agents/orchestrator.md), which owns execution. Follow the
@@ -66,7 +68,6 @@ briefs.
 | Task tools, schemas and skills | [Skill design](skill-design.md), [domain tools](../../packages/domain_api/README.md) |
 | Saved connections and credentials | [Device-local state](../device-local-state.md), [credential accessor](../../packages/credential-accessor/README.md) |
 | Airline accounts and browser access | [Flight accounts](../flight-accounts.md), [browser integration](../../packages/browser-extension/README.md) |
-| Experimental United selected-tab connection | [Selected-tab guide](../united-selected-tab.md) |
 | Hotels and connector lifecycle | [Hotel component](../../packages/hotel-harness/README.md), [browser integration](../../packages/browser-extension/README.md#hotels) |
 | Expedia hotel and flight source | [Expedia component](../../packages/expedia/README.md), [credential setup](../flight-accounts.md) |
 | Gmail and Calendar | [Google Workspace](../google-workspace.md) |
@@ -100,8 +101,9 @@ the main checkout's ignored `.dev/worktrees/`; other working folders follow
 For complex code changes, integrate accepted nodes into the feature branch in
 dependency order, remove completed subtask branches/worktrees, and require the
 fixed acceptance tests, [independent review](acceptance-and-review.md#integrated-review)
-and fresh E2E before publication. Recognized failure cancels affected work; retain
-only what diagnosis needs and never merge failed work into main.
+and any required fresh E2E before publication. Recognized failure cancels
+affected work; retain only what diagnosis needs and never merge failed work into
+main.
 
 For any change, complete its chosen checks and open one PR to main. Include the
 [published acceptance context](acceptance-and-review.md#published-acceptance-context)

@@ -1,6 +1,6 @@
 {
   "tool": "hotel",
-  "description": "Browse hotels with the person's saved IHG, Hilton, Marriott and Expedia accounts, in layers: hotels in an area, then chosen hotels' details and room types, then chosen rooms' rates; and read points balances. Expedia offers only the hotels view, with cash prices. One to three sources per request, each reported on its own. Nothing is booked.",
+  "description": "Browse IHG, Hilton, Marriott and Expedia hotels, signed in with the person's saved accounts or as a visitor who is not signed in, in layers: hotels in an area, then chosen hotels' details and room types, then chosen rooms' rates; and read points balances. Expedia offers only the hotels view, with cash prices. One to three sources per request, each reported on its own. Nothing is booked.",
   "selector": "view",
   "launcher": ["npm", "run", "hotel", "--"],
   "command": ["$words", "$fields", "--json"],
@@ -8,17 +8,17 @@
   "fields": {
     "accounts": {
       "type": "array",
-      "description": "The saved accounts to use: one to three, at most one per source. Each source is read and reported separately.",
+      "description": "The sources to read, each with the saved account to sign in with: one to three, at most one per source. Each source is read and reported separately.",
       "minItems": 1, "maxItems": 3,
       "items": {
         "type": "object",
         "properties": {
           "source": {"type": "string", "description": "The hotel chain, or Expedia.", "enum": ["ihg", "hilton", "marriott", "expedia"]},
-          "profile": {"type": "string", "description": "Name of the saved account for that source.", "pattern": "^(?![\\s\\S]{33})[a-z0-9_-]+(\\.[a-z0-9_-]+)*(?![\\s\\S])"}
+          "profile": {"type": "string", "description": "Name of the saved account for that source. Leave it out to read the hotels, details and rates views as a visitor who is not signed in; the points view needs it.", "pattern": "^(?![\\s\\S]{33})[a-z0-9_-]+(\\.[a-z0-9_-]+)*(?![\\s\\S])"}
         },
-        "required": ["source", "profile"]
+        "required": ["source"]
       },
-      "part": {"each": "accounts", "args": [{"option": "--source", "field": "source"}, {"option": "--profile", "field": "profile"}]}
+      "part": {"each": "accounts", "args": [{"option": "--source", "field": "source"}, {"option": "--profile", "field": "profile", "absent": ""}]}
     },
     "destination": {"type": "string", "description": "Where to stay: a city or area with its state and country, as specific as the person gave it.", "minLength": 1, "maxLength": 75},
     "check_in": {"type": "string", "description": "Check-in date for one exact stay. Give it together with check_out.", "format": "date"},
@@ -91,7 +91,7 @@
   },
   "operations": {
     "hotels": {
-      "description": "List the hotels in an area for a stay: name, location, distance and starting price per source, with the query object the details and rates views take. Expedia gives the total stay price and a booking link.",
+      "description": "List the hotels in an area for a stay: name, location, distance and starting price per source, with the query object the details and rates views take. Expedia gives the total stay price and a booking link. Each source's part carries `pricing_session`: its `state` (signed_in, signed_out or not_member_priced) and `reason` (profile_verified, no_profile, sign_in_failed with a `cause`, or service_access for Expedia), and `site_shows_signed_in` when the site showed an account that was not proven. Every part not signed in with the given profile also carries `pricing_note`, a sentence to pass on.",
       "effect": "read", "words": ["search"],
       "fields": ["accounts", "destination", "check_in", "check_out", "arrival_from", "arrival_through", "nights", "weekdays_only",
                  "adults", "payments", "max_distance", "distance_unit", "name", "brand", "fresh", "page_timeout_seconds"],
@@ -112,7 +112,7 @@
       ]
     },
     "details": {
-      "description": "Open chosen hotels from a hotels result: address, amenities and policies (parking, breakfast, fees) and the room types of each. Not available for Expedia.",
+      "description": "Open chosen hotels from a hotels result: address, amenities and policies (parking, breakfast, fees) and the room types of each, with `pricing_session` and `pricing_note` per source as in the hotels view. Not available for Expedia.",
       "effect": "read", "words": ["open"],
       "fields": ["accounts", "query", "hotels", "fresh", "page_timeout_seconds"], "required": ["accounts", "query", "hotels"],
       "rules": [{"unique_by": ["accounts", "source"]}],
@@ -123,7 +123,7 @@
       ]
     },
     "rates": {
-      "description": "Read chosen rooms from a details result: the room's features and every rate with its label, amount and unit, cancellation and payment options. Not available for Expedia.",
+      "description": "Read chosen rooms from a details result: the room's features and every rate with its label, amount and unit, cancellation and payment options, with `pricing_session` and `pricing_note` per source as in the hotels view. Signed out, a room may carry `points_note`; pass it on. Not available for Expedia.",
       "effect": "read", "words": ["rooms"],
       "fields": ["accounts", "query", "rooms", "fresh", "page_timeout_seconds"], "required": ["accounts", "query", "rooms"],
       "rules": [{"unique_by": ["accounts", "source"]}],
@@ -136,13 +136,14 @@
     "points": {
       "description": "Read the points balance of each named account, live. Not available for Expedia.", "effect": "read",
       "fields": ["accounts", "page_timeout_seconds"], "required": ["accounts"],
-      "rules": [{"unique_by": ["accounts", "source"]}],
+      "rules": [{"unique_by": ["accounts", "source"]}, {"each_requires": ["accounts", "profile"]}],
       "examples": [{"view": "points", "accounts": [{"source": "ihg", "profile": "personal"}, {"source": "hilton", "profile": "personal"}, {"source": "marriott", "profile": "personal"}]}]
     }
   },
   "errors": {
     "HOTEL_SEARCH_TIMEOUT": "The hotel request timed out. No prices or sign-in state are claimed.",
     "HOTEL_PAGE_TIMEOUT": "A provider page took longer than the page limit. Nothing was retried; the item may be tried again, with a longer page limit if the person wants to wait.",
+    "HOTEL_PAGE_NOT_RENDERED": "The hotel results were not read because their tab could not be brought to the front (another site's tab was in front, the window is hidden or the screen is off). A longer page limit will not help. Retry this source shortly; if another site is waiting for sign-in, finish that first.",
     "CURRENCY_UNSUPPORTED": "Prices are read in USD only. Nothing was loaded.",
     "PAYMENT_UNSUPPORTED": "This chain does not offer the requested payment type.",
     "SEARCH_FIRST": "This chain has no saved hotels result for this exact stay from the last 60 minutes. Run the hotels view first, then use its names.",
@@ -156,7 +157,7 @@
     "HOTEL_BROWSER_SETUP_REQUIRED": {"line": "The hotel connection is not set up. The person needs to complete hotel setup first.", "public_code": "hotel_connection_setup_required"},
     "HOTEL_BROWSER_BUILD_REQUIRED": {"line": "The hotel connection is unavailable. Setup needs the person's attention before it can be used.", "public_code": "hotel_connection_unavailable"},
     "HOTEL_BROWSER_STATE_INVALID": {"line": "The saved hotel connection or sign-in record is invalid. Saved information was preserved; setup needs the person's attention.", "public_code": "hotel_connection_invalid"},
-    "HOTEL_BROWSER_CONNECTION_REQUIRED": {"line": "The hotel connection is unavailable; account sign-in was not checked.", "public_code": "hotel_connection_required"},
+    "HOTEL_BROWSER_CONNECTION_REQUIRED": {"line": "The hotel connection is unavailable or was lost; no result is claimed.", "public_code": "hotel_connection_required"},
     "HOTEL_EXTENSION_NOT_STARTED": {"line": "The hotel connection did not start. The person needs to restore it before trying again.", "public_code": "hotel_connection_not_started"},
     "HOTEL_BROWSER_ADMISSION_TIMEOUT": {"line": "The hotel connection did not start this request in time; another request for this chain may still be finishing.", "public_code": "hotel_request_start_timeout"},
     "HOTEL_BROWSER_UPDATE_REQUIRED": {"line": "The hotel connection needs an update before it can be used.", "public_code": "hotel_connection_update_required"},
@@ -178,7 +179,7 @@
     "CREDENTIAL_REJECTED": "The hotel site rejected the saved credential. No password was retried; the person needs to update it.",
     "CREDENTIAL_RECOVERY_UNAVAILABLE": "Saved sign-in is not available for this chain.",
     "CREDENTIAL_WORKER_UPDATE_REQUIRED": {"line": "Saved hotel sign-in needs an update by the person before it can be used.", "public_code": "credential_sign_in_update_required"},
-    "LOGIN_TIMEOUT": "Human login is still needed. This attempt timed out after 10 minutes. Make sure the person is available to sign in before calling this tool again.",
+    "LOGIN_TIMEOUT": "Human login is still needed. The person did not sign in within the sign-in time (two minutes once the tab was shown). Make sure the person is available to sign in before calling this tool again.",
     "LOGIN_CANCELLED": "Sign-in was cancelled; saved state was preserved.",
     "UNEXPECTED_RESPONSE": "The hotel request got an unexpected response. No sign-in or result is claimed.",
     "DESTINATION_AMBIGUOUS": "The destination matched more than one place. Give the exact place with city, state and country; none was chosen for you.",
@@ -186,7 +187,7 @@
     "SITE_CHANGED": "The hotel site's search controls or results did not look as expected. No results are claimed.",
     "INVALID_INPUT": "The request could not be used as given.",
     "PROFILE_MISMATCH": "The saved account or connection does not match the requested source and account.",
-    "PROFILE_BUSY": "This saved account is already in use by another hotel request.",
+    "PROFILE_BUSY": "This saved account is in use by another request right now; try again shortly.",
     "ACCESS_DENIED": "The hotel site denied access. This does not show whether the sign-in expired. Do not retry automatically.",
     "NETWORK_ERROR": "The hotel site could not be reached.",
     "SIGNED_OUT": "The hotel account was signed out during the request. No results are claimed.",
@@ -195,16 +196,27 @@
     "EXPEDIA_UNSUPPORTED": "Expedia cannot take this request: it offers only the hotels view with cash prices, without a brand filter, a name filter over 100 characters or a distance other than 1 to 200 whole kilometres. Nothing was requested from Expedia; other sources are reported separately.",
     "EXPEDIA_STORE_FAILED": {"line": "The saved Expedia access could not be read or updated reliably. No results are claimed.", "public_code": "expedia_saved_access_failed"},
     "EXPEDIA_VERIFICATION_FAILED": "Expedia verification did not succeed. No new access was saved and no results are claimed.",
+    "EXPEDIA_VERIFICATION_PENDING": "Another request for this Expedia account is still verifying its access; try again in a few minutes.",
+    "EXPEDIA_GOOGLE_SIGN_IN_UNFINISHED": "Expedia's verification code is read from the connected Google email account, and the Google sign-in it needed was not finished in time, was cancelled or failed. No Expedia code was requested and no results are claimed; search again and complete the Google sign-in.",
+    "EXPEDIA_MAILBOX_REQUIRED": "There is no single connected Google account that receives this Expedia account's email, so its verification code cannot be read. No Expedia code was requested. If none is connected, connect that Google account with the Google account setup; if more than one matches, keep only one; if the Google connection is signed in to another account, sign it in again to the account that receives the email. Then search again.",
+    "EXPEDIA_MAILBOX_UNREADABLE": "The connected Google account's mailbox could not be read, so no Expedia code was requested. Check that Google connection, then search again.",
+    "EXPEDIA_CODE_EMAIL_NOT_FOUND": "Expedia's verification email was not found in the connected Google account within 45 seconds of Expedia sending it. Nothing was saved and no results are claimed; search again in a few minutes.",
+    "EXPEDIA_CODE_EMAIL_UNREADABLE": "Expedia sent its verification email, but the connected Google account's mailbox or that message could not be read, so the code was not read. Nothing was saved and no results are claimed; check that Google connection, then search again.",
+    "EXPEDIA_EMAIL_CHECK_REQUIRED": "Expedia needs its one-time email check on this Mac before it can search without a named account; if several Expedia accounts are set up, name one. Nothing was requested from Expedia.",
     "EXPEDIA_RATE_LIMITED": "Expedia's request limit or quota was reached. Nothing was retried.",
     "EXPEDIA_ACCESS_REFUSED": "Expedia refused the request. This does not show expired access. Do not retry automatically.",
     "EXPEDIA_UNAVAILABLE": "The Expedia service is temporarily unavailable. Nothing was retried.",
     "EXPEDIA_NETWORK_ERROR": "Expedia could not be reached or did not respond in time. Nothing was retried."
   },
   "readiness": [
-    {"marker": "the user needs to sign in in the Chrome tab this command opened", "streams": ["stderr"],
-     "message": "Sign in to the hotel site in the Chrome tab that just opened. The request continues once you are signed in."},
-    {"marker": "Enter the Expedia verification code", "streams": ["stderr"],
-     "message": "Enter the verification code from Expedia in the dialog that just opened on this Mac. The request continues by itself afterwards; press Cancel in the dialog to cancel."}
+    {"marker": "IHG: the user needs to sign in in the IHG tab in Chrome", "streams": ["stderr"],
+     "message": "Sign in to IHG in the IHG tab in Chrome. The tab may stay behind another tab for a few seconds until a read finishes. The request continues once you are signed in."},
+    {"marker": "Hilton: the user needs to sign in in the Hilton tab in Chrome", "streams": ["stderr"],
+     "message": "Sign in to Hilton in the Hilton tab in Chrome. The tab may stay behind another tab for a few seconds until a read finishes. The request continues once you are signed in."},
+    {"marker": "Marriott: the user needs to sign in in the Marriott tab in Chrome", "streams": ["stderr"],
+     "message": "Sign in to Marriott in the Marriott tab in Chrome. The tab may stay behind another tab for a few seconds until a read finishes. The request continues once you are signed in."},
+    {"marker": "Sign in to Google in the page that opens, so the tool can read the Expedia verification code", "streams": ["stderr"],
+     "message": "Sign in to Google in the page that opened, so the tool can read the Expedia verification code from your email. The request continues by itself afterwards."}
   ],
   "failure_paths": ["sections.failure.code"]
 }

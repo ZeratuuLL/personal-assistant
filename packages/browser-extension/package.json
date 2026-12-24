@@ -1,8 +1,11 @@
 {
   "name": "@personal-assistant/browser-extension",
-  "version": "0.3.0",
+  "version": "1.0.1",
   "private": true,
   "type": "module",
-  "description": "Device-local background Chrome connection with fixed provider operations",
-  "scripts": {"build": "node build.mjs", "pretest": "node generate-hotel-primitives.mjs", "test": "node --import tsx --test test/*.test.ts"}
+  "description": "Unified device-local Chrome connection for airline and hotel operations",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --import tsx --test test/*.test.ts"
+  }
 }

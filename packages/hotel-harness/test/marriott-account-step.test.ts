@@ -1,19 +1,21 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { errorCodes,methods } from '../../browser-extension/src/hotel/connector/contract.js';
 import { HotelError } from '../src/errors.js';
-import { labelMarriottAccountError,marriottAccountPhases,marriottErrorDisplay,marriottHttpClass,MarriottAccountTrace,marriottHttpClasses,marriottIdentityStatuses,marriottMemberClasses } from '../src/providers/marriott/errors.js';
+import { labelMarriottAccountError, marriottAccountPhases, marriottErrorDisplay, marriottHttpClass, MarriottAccountTrace, marriottHttpClasses, marriottIdentityStatuses, marriottMemberClasses } from '../src/providers/marriott/errors.js';
 
 const prefix = 'marriott-account-';
-
+// The Marriott flows' own method vocabulary (the primitive adapter answers these) and the codes it
+// yields: the closed lists the display must accept.
+const flowMethods = ['tab.create','tab.navigate','tab.state','tab.close','tab.wait','dom.read','dom.click','dom.scroll','document.probe','url.observe','document.extract','fetch.read','network.observe','network.read','network.stop','private.release','human.wait'];
+const flowCodes = ['document-changed','stale-handle','timeout','cancelled','unauthorized-origin','unauthorized-action','network-error','redirect-refused','oversized','effect-unknown','invalid-input','internal-error','epoch-unknown','cleanup-unconfirmed'];
 test('the display turns an account step into its printed lines', () => {
  for (const phase of marriottAccountPhases) {
   assert.deepEqual(marriottErrorDisplay(prefix + phase), ['Stage: ' + phase]);
   assert.deepEqual(marriottErrorDisplay(prefix + phase + '-at-tab-wait-code-timeout-http-none-identity-other-member-number'),
    ['Stage: ' + phase, 'Method: tab.wait', 'Error: timeout', 'HTTP: none', 'Identity status: other', 'Member class: number']);
  }
- for (const method of Object.keys(methods)) assert.deepEqual(marriottErrorDisplay(prefix + 'identity-1-at-' + method.replace('.', '-')), ['Stage: identity-1', 'Method: ' + method]);
- for (const code of errorCodes) assert.deepEqual(marriottErrorDisplay(prefix + 'consent-code-' + code), ['Stage: consent', 'Error: ' + code]);
+ for (const method of flowMethods) assert.deepEqual(marriottErrorDisplay(prefix + 'identity-1-at-' + method.replace('.', '-')), ['Stage: identity-1', 'Method: ' + method]);
+ for (const code of flowCodes) assert.deepEqual(marriottErrorDisplay(prefix + 'consent-code-' + code), ['Stage: consent', 'Error: ' + code]);
  for (const http of marriottHttpClasses) assert.deepEqual(marriottErrorDisplay(prefix + 'session-read-http-' + http), ['Stage: session-read', 'HTTP: ' + http]);
  for (const status of marriottIdentityStatuses) for (const klass of marriottMemberClasses)
   assert.deepEqual(marriottErrorDisplay(prefix + 'identity-2-identity-' + status + '-member-' + klass), ['Stage: identity-2', 'Identity status: ' + status, 'Member class: ' + klass]);
@@ -34,3 +36,4 @@ test('the trace labels only runs the driver reached and keeps foreign steps', ()
  assert.equal(labelled.step, prefix + 'identity-1-at-fetch-read-code-timeout-http-5xx', 'unlisted fact values are dropped');
  const foreignError = new Error('x'); assert.equal(labelMarriottAccountError(foreignError, trace), foreignError);
 });
+

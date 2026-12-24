@@ -1,22 +1,24 @@
+import type {ChromeApi, ChromeEvent} from '../../../chrome/api.js';
 import type {HotelBrowserApi} from '../../runtime.js';
 import type {IngressRuntime} from '../credentials/installation-ingress.js';
 
-type Event<T> = {addListener(callback: T): void};
-/** The Chrome surface the composed 1.0 worker uses (mocked in tests). */
-export type RuntimeApi = Omit<HotelBrowserApi, 'storage' | 'alarms' | 'runtime'> & {
+type Listening<E> = E extends ChromeEvent<infer L> ? Pick<ChromeEvent<L>, 'addListener'> : never;
+/** What the composed 1.0 worker needs from the shared Chrome layer. `ChromeApi` (and so
+ * the context's shared view) is accepted unchanged; tests supply only these members. */
+export type RuntimeApi = Omit<HotelBrowserApi, 'storage' | 'alarms' | 'runtime' | 'tabs'> & {
+    /** The primitive executors follow a prerendered replacement on it. */
+    tabs: HotelBrowserApi['tabs'] & {onReplaced: ChromeApi['tabs']['onReplaced']};
     storage: {
-        local: {get(key: string): Promise<Record<string, unknown>>; set(value: Record<string, unknown>): Promise<void>; remove(key: string): Promise<void>};
-        session: {get(key: string): Promise<Record<string, unknown>>; set(value: Record<string, unknown>): Promise<void>};
+        local: ChromeApi['storage']['local'];
+        session: Pick<ChromeApi['storage']['session'], 'get' | 'set'>;
     };
     runtime: HotelBrowserApi['runtime'] & IngressRuntime['runtime'] & {
-        onInstalled: Event<() => void>;
-        onStartup: Event<() => void>;
-        getContexts?(filter: {contextTypes: ['OFFSCREEN_DOCUMENT']; documentUrls: [string]}): Promise<unknown[]>;
+        onInstalled: Listening<ChromeApi['runtime']['onInstalled']>;
+        onStartup: Listening<ChromeApi['runtime']['onStartup']>;
+        getContexts?: ChromeApi['runtime']['getContexts'];
+        /** Its `host_permissions` bound every primitive policy. */
+        getManifest: ChromeApi['runtime']['getManifest'];
     };
-    alarms?: {
-        get(name: string): Promise<unknown>;
-        create(name: string, options: {periodInMinutes: number}): Promise<void>;
-        onAlarm: Event<(alarm: {name: string}) => void>;
-    };
-    offscreen?: {createDocument(options: {url: string; reasons: ['WORKERS']; justification: string}): Promise<void>};
+    alarms?: Pick<ChromeApi['alarms'], 'create'> & {get(name: string): Promise<unknown>; onAlarm: Listening<ChromeApi['alarms']['onAlarm']>};
+    offscreen?: ChromeApi['offscreen'];
 };

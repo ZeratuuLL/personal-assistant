@@ -1,5 +1,5 @@
 import type {CredentialTicket, SubmissionReceipt} from '../../../browser-extension/src/hotel/connector/pairing.js';
-import {submissionStages, type SubmissionStage} from '../../../browser-extension/src/hotel/connector/contract.js';
+import {submissionStages, type SubmissionStage} from '../../../browser-extension/src/hotel/connector/core-contract.js';
 import * as s from '../../../browser-extension/src/hotel/connector/schema.js';
 import {ConnectorError} from './client.js';
 

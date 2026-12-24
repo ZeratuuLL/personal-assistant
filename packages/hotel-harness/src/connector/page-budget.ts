@@ -1,10 +1,19 @@
 import {AsyncLocalStorage} from 'node:async_hooks';
 import {performance} from 'node:perf_hooks';
-import {methods, type Handle, type Method, type Params, type Results} from '../../../browser-extension/src/hotel/connector/contract.js';
+import {methods, type Handle, type Method, type Params, type Results} from './compat/legacy-contract.js';
 import {ConnectorError} from '../../../browser-extension/src/hotel/connector/transport/wire.js';
 import {HotelError} from '../errors.js';
 import type {RestrictCause} from './path-records.js';
-import {debugEvent} from './debug-log.js';
+import {hotelTrace, pageStage} from './trace.js';
+
+/** A wait that rejects as `cancelled` on its signal's abort. */
+export const delay = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) return reject(new ConnectorError('cancelled'));
+    const done = () => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); };
+    const onAbort = () => { done(); reject(new ConnectorError('cancelled')); };
+    const timer = setTimeout(() => { done(); resolve(); }, Math.max(0, ms));
+    signal?.addEventListener('abort', onAbort, {once: true});
+});
 
 /** Contract 4b: the one shared page guard. A page step has one origin, taken before its first local
  * initiation or preparation call, and one fixed end: the earliest of origin + 20,000 ms, the original
@@ -57,7 +66,8 @@ export const longerPageHint = (): string => pageSeams.stepMs >= maxPageTimeoutS 
 const pageCleanupMethods: readonly Method[] = ['private.release', 'tab.close', 'network.stop'];
 /** Reads whose rejection is a failed evidence read (contract 4b: it sets the saved veto). Context
  * changes (`contextCodes`) before a counted candidate exists are ordinary loading; inside a
- * `counted` scope they are the candidate's lost continuity and restrict at the seam. */
+ * `counted` scope they are the candidate's lost continuity and restrict at the seam. One other
+ * rejection does not restrict: the marked read of `sessionEnded` below. */
 const evidenceMethods: readonly Method[] = ['sdk.read', 'fetch.read', 'document.probe', 'document.extract', 'network.observe', 'network.read'];
 const contextCodes: readonly string[] = ['document-changed', 'stale-handle', 'node-replaced'];
 /** The required reads of a step: evidence reads and the tab observations around them. */
@@ -81,9 +91,9 @@ const restrictive = (value: unknown): boolean => {
     return Array.isArray(facts) && facts.some(fact => fact && typeof fact === 'object' && restrictiveFact(String((fact as {id?: unknown}).id), (fact as {value?: unknown}).value));
 };
 
-/** What the guard needs from an operation: LocalHotelOperation and the provider fixtures both
- * satisfy it. `end` is the absolute request end (LocalHotelOperation sends it as the command
- * deadline); an operation that ignores it is still bounded by the guard's own race. */
+/** What the guard needs from an operation: Marriott's primitive adapter (MarriottPrimitiveOperation)
+ * satisfies it. `end` is the absolute request end; the adapter ignores it, and every call is still
+ * bounded by the guard's own race. */
 export interface PageCallTarget {
     /** `end`: the absolute request end. */
     call<M extends Method>(method: M, params: Params<M>, options?: {timeoutMs?: number; end?: number}): Promise<Results<M>>;
@@ -150,6 +160,16 @@ export class PageGuard {
     private readonly candidates: string[] = [];
     private replaced = 0;
     restricted = false;
+    /** The read its provider marked as `sessionEndProbe` was refused with a redirect during an initial
+     * proof (contract 4b's one exemption). Live 2026-12-22 (Marriott): 1 of 145 account reads in 28 runs
+     * was refused this way, right after a positive first sample, while the 9 other runs that started
+     * signed out all answered normally. Live 2026-12-24: the first read of a session that had just
+     * expired was refused this way, and a fresh proof about 7 s later read it normally as signed out.
+     * The redirect therefore suggests, but does not prove, that the session was ending; an
+     * already signed-out session does not answer this way. It is no evidence: the read stays rejected
+     * and the proof stays unknown. It only leaves the saved layer to a fresh proof
+     * (`HotelRecoveryPolicy.proveStep`). */
+    sessionEnded = false;
     constructor(options: PageGuardOptions) {
         const clock = pageSeams.clock;
         this.kind = options.kind; this.provider = options.provider; this.enclosing = options.enclosing; this.onRestrict = options.onRestrict;
@@ -247,16 +267,16 @@ export class PageGuard {
         finally { this.candidates.pop(); }
     }
     /** A full stability delay inside the step, or the step stops now: never a shortened delay. */
-    async hold(ms: number, sleep: (ms: number, signal: AbortSignal) => Promise<void>, signal: AbortSignal): Promise<void> {
+    async hold(ms: number, sleep: (ms: number, signal: AbortSignal) => Promise<void> = delay, signal?: AbortSignal): Promise<void> {
         this.live();
         if (ms >= this.left()) throw this.expire();
-        await this.race(sleep(ms, signal));
+        await this.race(sleep(ms, signal!));
         this.live();
     }
     /** A sparse poll pause, clamped to the end; the next call then meets the end. */
-    async pause(ms: number, sleep: (ms: number, signal: AbortSignal) => Promise<void>, signal: AbortSignal): Promise<void> {
+    async pause(ms: number, sleep: (ms: number, signal: AbortSignal) => Promise<void> = delay, signal?: AbortSignal): Promise<void> {
         this.live();
-        await this.race(sleep(Math.max(0, Math.min(ms, this.left())), signal));
+        await this.race(sleep(Math.max(0, Math.min(ms, this.left())), signal!));
         if (this.state === 'stopped') throw this.first;
     }
     /** Resolves with `work`, or rejects with the governing cause at the fixed end or on an earlier
@@ -281,8 +301,8 @@ export class PageGuard {
      * again, and a late result is rejected (a delivered private capture gets its release attempt).
      * Rejections of evidence reads set the saved veto before any caller can catch them. Cleanup
      * methods keep their own bounds. */
-    async call<M extends Method>(op: PageCallTarget, method: M, params: Params<M>, options: {timeoutMs?: number; navigationProbe?: boolean} = {}): Promise<Results<M>> {
-        const {navigationProbe = false, ...callOptions} = options;
+    async call<M extends Method>(op: PageCallTarget, method: M, params: Params<M>, options: {timeoutMs?: number; navigationProbe?: boolean; sessionEndProbe?: boolean} = {}): Promise<Results<M>> {
+        const {navigationProbe = false, sessionEndProbe = false, ...callOptions} = options;
         if (pageCleanupMethods.includes(method)) {
             // Mandatory cleanup: its own bound, its failure recorded here, and the step awaits it.
             const attempt = op.call(method, params, callOptions).catch((error: unknown) => { this.cleanupFailed(error); throw error; });
@@ -333,7 +353,12 @@ export class PageGuard {
             // refusal, and every method outside this exact post-submit probe, remains restrictive.
             const navigation = navigationProbe && this.kind === 'post-submit' && method === 'document.probe' && code === 'unauthorized-origin';
             const context = code !== undefined && (contextCodes.includes(code) || navigation);
-            if (evidenceMethods.includes(method) && !context) this.restrict('evidence-read-refused');
+            // A read its provider marked (Marriott: identity 1, or identity 2 after a positive first),
+            // refused with a redirect: the session was ending. Any other read, code, page kind or a
+            // counted candidate restricts.
+            const sessionEnd = sessionEndProbe && this.kind === 'initial-proof' && method === 'fetch.read' && code === 'redirect-refused' && !this.candidates.length;
+            if (sessionEnd) this.sessionEnded = true;
+            else if (evidenceMethods.includes(method) && !context) this.restrict('evidence-read-refused');
             // A counted candidate whose read is refused for a changed context lost its continuity.
             if (context && this.candidates.length) this.restrict('candidate-read-context-changed');
             throw error;
@@ -438,7 +463,15 @@ const maxPageRecords = 64;
 const records: PageRecord[] = [];
 export const pageRecords = (): PageRecord[] => records.map(record => ({...record}));
 function keep(record: PageRecord): void {
-    try { records.push(record); if (records.length > maxPageRecords) records.shift(); debugEvent('page', {...record}); } catch { /* recording never changes an outcome */ }
+    try {
+        records.push(record); if (records.length > maxPageRecords) records.shift();
+        hotelTrace({source: record.provider, stage: pageStage(record.kind), step: 'page-' + record.kind, phase: 'end',
+            outcome: record.outcome === 'completed' ? 'completed' : record.outcome === 'page-timeout' || record.outcome === 'operation-timeout' ? 'timeout' : record.outcome === 'cancelled' ? 'cancelled' : 'failed',
+            // `cause`: the phase the page reached (as `PageGuard.phase`), the timeout's own phase included.
+            ...record.outcome === 'completed' ? {} : {error: record.outcome}, cause: record.phase ?? (record.usableMs !== undefined ? 'evidence' : record.interactiveMs !== undefined ? 'usable' : 'load'), dur: record.elapsedMs,
+            counts: {'tail-ms': record.tailMs, 'target-miss': record.targetMiss ? 1 : 0, replacements: record.replacements,
+                ...record.interactiveMs !== undefined ? {'interactive-ms': record.interactiveMs} : {}, ...record.usableMs !== undefined ? {'usable-ms': record.usableMs} : {}}});
+    } catch { /* recording never changes an outcome */ }
 }
 
 /** Runs `work` as the outer page step of `guard`. Work must complete the guard explicitly; a return
@@ -448,7 +481,7 @@ function keep(record: PageRecord): void {
  * preparation outcome) is propagated unchanged. */
 export async function withPage<T>(guard: PageGuard, work: (guard: PageGuard) => Promise<T>): Promise<T> {
     let failure: unknown;
-    debugEvent('page-start', {provider: guard.provider, page: guard.kind});
+    hotelTrace({source: guard.provider, stage: pageStage(guard.kind), step: 'page-' + guard.kind, phase: 'start'});
     try {
         let value: T;
         try { value = await scope.run(guard, () => guard.retire(() => work(guard))); }

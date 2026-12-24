@@ -55,8 +55,8 @@ the transaction, including access verification and recovery. If that helper
 exits unexpectedly, the transaction fails; a surviving client cannot save a late result.
 Credential updates recheck the contact and generation before saving.
 Saved bearer access must pass provider identity verification before use. Eligible
-recovery belongs to the pending search; automatic or necessary human verification
-completes there before the original search resumes. Cancellation or failed identity proof
+recovery belongs to the pending search and completes there before the original
+search resumes; the only person step it can need is a Google sign-in. Cancellation or failed identity proof
 must prevent later verification, persistence or content dispatch.
 
 Never put contacts, codes or tokens in command arguments, ordinary results,
@@ -73,22 +73,44 @@ directory. A transaction lease lasts at most 15 minutes, each store operation
 30 seconds, and shutdown has a five-second grace period. These are helper
 bounds, not the provider token's lifetime.
 
-`src/prompt.ts` supplies `askEmail` for owner setup and `askCode` for request
-verification. Each takes `{profile, signal, deadlineMs}`, with an absolute
-deadline; further prompts consume the remaining window. Entered values use a
-private pipe. Cancellation or timeout kills and reaps the owned dialog process
-group and ignores late answers. The access coordinator owns readiness events.
+Overlapping calls for one profile share one verification. Next to the lock,
+`<alias>.attempt` holds only the last attempt's start, window end, outcome
+(`pending`, `verified`, `failed`, `cancelled` or `unconfirmed`) and end time;
+only the lock holder writes it, whole, before its mailbox check and when the
+attempt ends (on cancellation, in the same tick as the fence). The window is
+four minutes from that write. A call that finds the profile busy waits 30
+seconds, or to the end of a pending attempt's window, never beyond the window
+plus 30 seconds, so it keeps waiting while the holder's Google sign-in runs. Once it holds the lock, a call whose
+wait overlapped the recorded attempt requests no code: after `verified` it
+proves the saved access and continues; any other outcome is
+`verification-failed`. Giving up while that attempt is still pending is
+`verification-pending`. The record and its times never reach a result,
+message or trace.
+
+`src/prompt.ts` supplies `askEmail` for owner setup only. It takes
+`{profile, signal, deadlineMs}`, with an absolute ten-minute deadline. The
+entered value uses a private pipe. Cancellation or timeout kills and reaps the
+owned dialog process group and ignores late answers. No search asks a person to
+type a verification code. The access coordinator owns readiness events.
 
 ### Automatic email verification
 
-Valid verified access does not read a mailbox. Recovery captures the message
-freshness boundary before its single signup request. Once Expedia accepts that
-request, one absolute 600-second verification window covers automatic retrieval
-and any native fallback. Automatic polling has a 45-second budget within that
-window, with five-second abortable pauses only while mail is not yet available.
-Neither polling nor fallback resets the deadline.
+Valid verified access does not read a mailbox. Recovery runs in this order, inside
+one absolute four-minute window that starts at the attempt record:
 
-`src/mail-code.ts` provides `proveMailbox`, `describeCodeMail` and `findCode`
+1. `proveMailbox` checks the one Google connection the configured contact selects.
+   It runs before any Expedia request, so a mailbox the tool cannot read never
+   causes an Expedia email.
+2. If that connection's saved Google login has expired (`login-required`), the
+   search sends its readiness notice (`mailboxSignInLine`) and `renewMailbox`
+   runs the connection's own Google sign-in, as an ordinary Gmail call does. The
+   person has two minutes. The signed-in account must be the connected one.
+3. The freshness boundary is captured, and the single signup request is sent.
+4. Once Expedia accepts it, polling has 45 seconds, with five-second abortable
+   pauses only while mail is not yet available.
+5. A found code is submitted once.
+
+`src/mail-code.ts` provides `proveMailbox`, `renewMailbox`, `describeCodeMail` and `findCode`
 through a private Python helper. The configured contact must select exactly one
 existing Google binding, and the existing Google session callback proves the
 mailbox identity before reading mail. The helper uses the existing read-only
@@ -99,20 +121,43 @@ and extracts the observed unique six-digit code from the decoded body.
 `describeCodeMail` reports structural facts for maintenance without returning
 message content or codes.
 
-Each helper call is bounded by 20 seconds and the remaining caller deadline.
+Each helper call is bounded by 20 seconds, or 120 seconds for `renew`, and the
+remaining caller deadline. Only `renew` signs in to Google again. It never
+creates a binding or switches accounts.
+
+The Google consent page opens as an ordinary Gmail renewal opens it: `open -a
+"Google Chrome"`, then the default browser. Unlike `auth login` in a terminal,
+the helper shows no consent address if both fail, because its output goes
+nowhere. The address is not added to the person's notice either. A readiness
+notice carries only the definition's fixed sentence, and the line that
+triggers it stays in the call's captured output, so the address would pass
+through a stored channel. If no page opens, the sign-in ends after two minutes
+as `mail-sign-in-unfinished`.
 Input and replies use private pipes; contact, code, body and token never enter
 model-facing tool results, diagnostics or command arguments. Cooperative shutdown
 has a five-second grace period, then TERM has another five seconds before
 KILL and reaping. Escalation or unconfirmed cleanup is terminal.
 
-Unavailable, unmatched, login-required, ambiguous or unreadable mail falls back
-to `askCode` within the same remaining window. A confirmed local lookup timeout
-can also fall back; request cancellation cannot. An automatically found code is
-submitted once. Only the existing eligible verification-rejected response with
-attempts remaining permits native fallback; it never causes another signup or
-mail polling loop. A successful automatic verification needs no native dialog
-or human-readiness event. Provider expiry, locking, refusal, quotas, network
-failure and uncertain cleanup remain terminal.
+When no code can be read, the search ends with a plain error and never asks a
+person to type the code:
+
+- `mailbox-required`: no single connected Google account receives the contact's
+  email. The check found no binding for the address, several bindings, or a
+  connection signed in to a different account. No code was requested.
+- `mailbox-unreadable`: the mailbox check could not run (Google unavailable,
+  timeout or helper failure). No code was requested.
+- `mail-sign-in-unfinished`: the Google sign-in timed out, failed, or signed in
+  to another account. No code was requested.
+- `code-email-missing`: after the code request, the mailbox was read and the
+  email was not there within the 45 seconds.
+- `code-email-unread`: after the code request, a look could not read the
+  mailbox, or the message was ambiguous or unreadable. The code was not read.
+  Only a look that read the mailbox and found no email counts as not found.
+
+Any code rejection, even one with attempts remaining, is `verification-failed`;
+it never causes another signup or mail polling loop. Request cancellation,
+provider expiry, locking, refusal, quotas, network failure and uncertain cleanup
+remain terminal.
 
 ## Source boundaries
 

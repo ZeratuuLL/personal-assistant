@@ -50,19 +50,25 @@
  * Packaged load/reload verification happens before `protect`. */
 import fs from 'node:fs';
 import path from 'node:path';
-import {createHash, generateKeyPairSync, randomBytes} from 'node:crypto';
-import {ambiguousInstallLockEntry, atomicExtensionWrite, extensionId, inspectInstallLock, outsideCheckout, readDeviceConnection, readDeviceConnectionRecord, unusedPort, withInstallLock, type Connection} from '../../../install.js';
+import {generateKeyPairSync, randomBytes} from 'node:crypto';
+import {ambiguousInstallLockEntry, atomicExtensionWrite, extensionId, inspectInstallLock, outsideCheckout, privateRead, readDeviceConnection, readDeviceConnectionRecord, readFlightLanes, unusedPort, withInstallLock, type Connection} from '../../../install.js';
 import {BridgeError} from '../../../errors.js';
 import type {ConnectorHello, Discovery} from '../transport/wire.js';
+import {bounds} from '../core-contract.js';
 import {installationCapabilityFile, installationListenerFile} from '../credentials/installation-constants.js';
 import {listenerConfigSchema, validCapabilityConfig} from '../credentials/installation-wire.js';
 import {ReleaseError, releaseError} from './errors.js';
 import {inspectExtension, maxExtensionFileBytes, protectExtension, readExtensionFile, unprotectExtension, type Boundary} from './modes.js';
 import {nativeConnectionCheck} from './native.js';
-import {connectorSidecarName, removeSidecarTemps, selectOrdinaryPorts, signDiscovery, verifySidecar, writeSidecar} from './sidecar.js';
-import {createTransition, fileDigest, newTransaction, readTransition, removeTransitionTemps, transitionMarkerName, validTransition, writeTransition,
-    type InstallMode, type InstallPhase, type InstallTransition, type Inventory, type Publication} from './transition.js';
-import {encodeTransportConfiguration, transportConfigurationFile} from '../runtime/configuration.js';
+import {connectorSidecarName, listenerPortCount, listenerPorts, removeSidecarTemps, selectOrdinaryPorts, signDiscovery, verifySidecar, writeSidecar} from './sidecar.js';
+import {createTransition, fileDigest, newTransaction, readTransition, removeTransitionTemps, transitionMarkerName, validTransition,
+    writeTransition, type InstallMode, type InstallPhase, type InstallTransition, type Inventory, type Publication} from './transition.js';
+import {encodeTransportConfiguration, parseTransportConfiguration, transportConfigurationFile} from '../runtime/configuration.js';
+import {prepareJointDevice,syncJointDevice,beginJointDeviceUpdate,readCompletedJointDevice,readJointDeviceForProtection} from '../../../device/joint.js';
+import {installationRoot} from '../../../installation-target.js';
+import {loadPinned} from '../credentials/crypto.js';
+import {readOwner, sha256} from '../../../device/state.js';
+import type {DeviceRelease} from '../../../device/release.js';
 
 /** An immutable release: the shipped files (manifest.json without `key`, no config.js or
  * per-installation configuration) and its expected build digest. */
@@ -87,6 +93,10 @@ export interface InstallerOptions {
     profileLock: ProfileLock;
     /** Test-only interruption point; invoked inside the locks after each durable change. */
     boundary?: Boundary;
+    /** Test-only: the joint migration's port selection (default `selectOrdinaryPorts`), so tests see its exclusions. */
+    selectPorts?: typeof selectOrdinaryPorts;
+    /** The single Chrome-loaded device. The hotel extension remains private staging. */
+    device?: {root: string; release: DeviceRelease;installation:'joint';excludedPorts?:readonly number[]};
 }
 export interface DiscoveryPublication {
     /** The connector's actual identity, obtained through the installation ingress (Q11). */
@@ -113,7 +123,6 @@ export const placeholderBuild = '0'.repeat(64);
  * case folding and normalization are intentionally never used as filesystem semantics. */
 export const nameKey = (name: string) => name.replace(/[A-Z]/g, value => value.toLowerCase());
 const reservedKeys = new Set([...reservedNames].map(nameKey));
-const sha256 = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex');
 
 /** 0.3 `config.js` bytes, kept identical so the legacy configuration semantics survive for rollback. */
 export function legacyConfiguration(connection: Pick<Connection, 'port' | 'token'>): string {
@@ -253,6 +262,11 @@ async function candidateIdentity(): Promise<Connection> {
     const publicKey = key.publicKey.toString('base64'); key.privateKey.fill(0);
     return {version: 2, token: randomBytes(32).toString('hex'), port: await unusedPort(), publicKey, extensionId: extensionId(publicKey), extensionDirectory: extensionName};
 }
+function readWorkerPin(directory: string) {
+    return loadPinned({readIdentity: async () => JSON.parse(privateRead(path.join(directory, 'identity.json'), 65536)),
+        readPin: async () => JSON.parse(privateRead(path.join(directory, 'pin.json'), 65536)),
+        writeIdentity: async () => { throw new ReleaseError('state-invalid'); }, writePin: async () => { throw new ReleaseError('state-invalid'); }}, 'signed-worker');
+}
 
 export class ConnectorInstaller {
     private constructor(private readonly options: InstallerOptions, private marker: InstallTransition) {}
@@ -263,12 +277,76 @@ export class ConnectorInstaller {
     get transitionDigest(): string { return sha256(JSON.stringify(this.marker) + '\n'); }
     private get boundary(): Boundary { return this.options.boundary ?? (() => {}); }
 
+    /** Mirror only registered configuration; staging's legacy config.js is not a
+     * Flights configuration and must never replace flight-bridge.json. Called with
+     * profile and hotel-install locks held. The joint device writer owns the innermost lock. */
+    private async mirror(): Promise<void> {
+        const device = this.options.device;
+        if (!device || !this.marker.releaseInventory || this.marker.phase === 'release-writing') return;
+        const connection = readDeviceConnection(this.options.root);
+        const current = readDeviceConnection(device.root);
+        if (current.publicKey !== connection.publicKey || current.extensionId !== connection.extensionId || current.token === connection.token || current.port === connection.port)
+            throw new ReleaseError('state-invalid');
+        const binding = this.marker.device;
+        if (!binding || binding.root !== device.root) throw new ReleaseError('state-invalid');
+        const extension = path.join(this.options.root, extensionName);
+        verifyInstalled(extension, this.marker.releaseInventory, this.marker.configurationInventory ?? this.marker.pairingInventory ?? null,
+            this.marker.phase === 'discovery-publishing', this.retained);
+        const configuration = new Map<string, string>();
+        for (const {name} of [...this.retained, ...(this.marker.configurationInventory ?? []), ...(this.marker.pairingInventory ?? [])]) {
+            const file = path.join(extension, name);
+            if (fs.lstatSync(file, {throwIfNoEntry: false})) configuration.set(name, readExtensionFile(file).toString('utf8'));
+        }
+        const hotel={owner: binding.owner, expectedOwner: binding.owner, configuration, transient: (this.marker.pairingInventory ?? []).map(entry => entry.name).filter(name => configuration.has(name))};
+        await syncJointDevice({release:device.release,hotel,expectedExtensionId:connection.extensionId,
+            ...(this.marker.jointUpdate ? {transaction:this.marker.transaction} : {})});
+        this.boundary('device:mirrored');
+    }
+
+    /** The durable hotel marker precedes device invalidation. Re-enter only its
+     * recorded update, including a crash before the device journal was written. */
+    private async prepareJointUpdate(): Promise<void> {
+        if (!this.marker.jointUpdate) return;
+        const device = this.options.device;
+        if (!device || !this.marker.device) throw new ReleaseError('state-invalid');
+        await beginJointDeviceUpdate({release:device.release, owner:this.marker.device.owner,
+            expectedExtensionId:this.marker.extensionId!, expectedCompletion:this.marker.jointUpdate.completion,
+            transaction:this.marker.transaction});
+        this.boundary('device:update-prepared');
+    }
+
+    /** Seed the device with N5b, retaining its connection record. A hotel-only
+     * installation therefore also uses the Flights-anchored device directory. */
+    private static async deviceIdentity(options: InstallerOptions, owner: string | undefined, candidate?: Connection): Promise<Connection | undefined> {
+        if (!options.device) return candidate;
+        const {root, release} = options.device;
+        if (root === options.root || root.startsWith(options.root + path.sep) || options.root.startsWith(root + path.sep)) throw new ReleaseError('invalid-input');
+        if (!owner) throw new ReleaseError('state-invalid');
+        await prepareJointDevice(release,owner,options.device.excludedPorts??[]);
+        const device = readDeviceConnection(root);
+        if (!candidate) return undefined;
+        for(let tries=0;candidate.port===device.port||options.device.excludedPorts?.includes(candidate.port);tries++){
+            if(tries>=16)throw new ReleaseError('busy');
+            candidate.port=await unusedPort();
+        }
+        return {...candidate, publicKey: device.publicKey, extensionId: device.extensionId};
+    }
+
     /** Start a transaction, or resume the root's unfinished one for the same mode and target. */
     static async begin(options: InstallerOptions, target: {release: string; build: string}): Promise<ConnectorInstaller> {
         if (!options || typeof options.root !== 'string' || !path.isAbsolute(options.root) || !['upgrade', 'first-install'].includes(options.mode) || typeof options.profileLock !== 'function' ||
             !target || typeof target.release !== 'string' || !releasePattern.test(target.release) || target.release.length > 32 ||
             typeof target.build !== 'string' || !digestPattern.test(target.build) || target.build === placeholderBuild) throw new ReleaseError('invalid-input');
         const boundary = options.boundary ?? (() => {});
+        // Only a completed joint installation is upgraded: there is no device-less (pre-1.0) upgrade.
+        if (options.mode === 'upgrade' && !options.device) throw new ReleaseError('invalid-input');
+        if (options.device && (options.device.release.release !== target.release || options.device.release.build !== target.build)) throw new ReleaseError('invalid-input');
+        if (options.device && (!path.isAbsolute(options.device.root) || options.device.root === options.root ||
+            options.device.root.startsWith(options.root + path.sep) || options.root.startsWith(options.device.root + path.sep))) throw new ReleaseError('invalid-input');
+        if(options.device&&(options.device.installation!=='joint'||options.device.root!==installationRoot('joint')||path.basename(options.root)!=='.hotel-browser-bridge-joint'||
+            options.device.release.build!==target.build||options.device.release.release!==target.release||
+            options.device.excludedPorts?.some(port=>!Number.isInteger(port)||port<1024||port>65535)))throw new ReleaseError('invalid-input');
+        target = {release: target.release, build: target.build};
         const candidate = options.mode === 'first-install' ? await candidateIdentity() : undefined;
         try {
             return await options.profileLock(async () => {
@@ -287,45 +365,85 @@ export class ConnectorInstaller {
                     fs.chmodSync(root, 0o700);
                     boundary('first-install:root-created');
                     requireRoot(root);
-                    return withInstallLock(root, () => {
+                    return withInstallLock(root, async () => {
                         if (fs.readdirSync(root).some(name => !lockNames.test(name))) throw new ReleaseError('state-invalid');
                         const marker: InstallTransition = {version: 1, kind: 'install', mode: 'first-install', transaction: newTransaction(), sequence: 1,
                             phase: 'identity-pending', target: {release: target.release, build: target.build}, extensionId: null, connectionDigest: null,
-                            releaseInventory: null, configurationInventory: null, publication: null};
+                            releaseInventory: null, configurationInventory: null, publication: null,
+                            ...(options.device ? {device: {root: options.device.root, owner: newTransaction()}} : {})};
                         createTransition(root, marker); boundary('marker:identity-pending');
+                        const identity = await ConnectorInstaller.deviceIdentity(options, marker.device?.owner, candidate);
                         const installer = new ConnectorInstaller(options, marker);
-                        installer.publishIdentity(candidate!);
+                        installer.publishIdentity(identity!);
                         return installer;
                     }, () => preflightExtensionNames(root));
                 }
                 requireRoot(root);
-                return withInstallLock(root, () => {
+                return withInstallLock(root, async () => {
+                    if(options.device){
+                        const saved=readTransition(root);
+                        if(saved?.kind==='install'&&saved.phase==='complete'){
+                            if(saved.device?.root!==options.device.root)throw new ReleaseError('state-invalid');
+                            if(saved.target.release===target.release&&saved.target.build===target.build){
+                                if(options.mode!=='upgrade'&&saved.mode!==options.mode)throw new ReleaseError('state-invalid');
+                                const installer=new ConnectorInstaller(options,saved);
+                                installer.validate();
+                                return installer;
+                            }
+                            if(options.mode!=='upgrade')throw new ReleaseError('state-invalid');
+                        }
+                    }
                     removeTransitionTemps(root); removeSidecarTemps(root);
                     const existing = readTransition(root);
+                    if (existing?.kind === 'install' && existing.device?.root !== options.device?.root) throw new ReleaseError('state-invalid');
                     // Rollback markers (any phase) belong to N9a-7's reviewed handoff.
                     if (existing && existing.kind !== 'install') throw new ReleaseError('transition-active');
                     if (existing && existing.phase !== 'complete') {
                         // Resume only the same deliberate transaction shape; never adopt a foreign one.
                         if (existing.mode !== options.mode || existing.target.release !== target.release || existing.target.build !== target.build) throw new ReleaseError('transition-active');
                         const installer = new ConnectorInstaller(options, existing);
-                        if (existing.phase === 'identity-pending') installer.publishIdentity(candidate!);
-                        else { installer.validate(); installer.clearPairing(boundary); }
+                        if (existing.phase === 'identity-pending') installer.publishIdentity((await ConnectorInstaller.deviceIdentity(options, existing.device?.owner, candidate))!);
+                        else {
+                            installer.validate();
+                            if(options.mode==='upgrade'&&!existing.jointUpdate)throw new ReleaseError('state-invalid');
+                            await installer.prepareJointUpdate();
+                            installer.clearPairing(boundary); await installer.mirror();
+                        }
                         return installer;
                     }
                     // An existing root without an unfinished first-install marker is never a new device.
-                    // A valid record (0.3 or completed 1.0) is an installation; anything else is partial.
+                    // A valid record is an installation; anything else is partial.
                     if (options.mode === 'first-install') {
                         try { readDeviceConnection(root); } catch { throw new ReleaseError('state-invalid'); }
                         throw new ReleaseError('installation-present');
                     }
+                    // Upgrade mode always has the device (begin refuses it without one): only a completed joint installation is upgraded.
+                    const device = options.device!;
                     const connection = ConnectorInstaller.upgradeSource(root);
+                    const deviceConnection = readDeviceConnection(device.root);
+                    if (deviceConnection.publicKey !== connection.publicKey || deviceConnection.extensionId !== connection.extensionId) throw new ReleaseError('state-invalid');
+                    if(!existing||existing.phase!=='complete'||!existing.device||!existing.publication||!existing.configurationInventory||!existing.releaseInventory)throw new ReleaseError('state-invalid');
+                    new ConnectorInstaller(options,existing).validate();
+                    const extension=path.join(root,extensionName);
+                    if(inspectExtension(extension).state!=='protected')throw new ReleaseError('verification-failed');
+                    verifyInstalled(extension,existing.releaseInventory,existing.configurationInventory,false);
+                    const discovery=await verifySidecar(root,connection),publication=existing.publication;
+                    if(discovery.installationId!==publication.installationId||discovery.generation!==publication.generation||
+                        !sameJSON(listenerPorts(discovery),publication.ordinaryPorts)||helloDigest(discovery.connector)!==publication.connectorDigest||
+                        discovery.connector.build!==existing.target.build||discovery.connector.release!==existing.target.release)throw new ReleaseError('verification-failed');
+                    const {completion,inventory}=readCompletedJointDevice({kind:'joint',extensionId:connection.extensionId});
+                    if(readOwner(device.root)!==existing.device.owner||inventory.build!==existing.target.build||inventory.release!==existing.target.release||
+                        !sameJSON(inventory.files.filter(entry=>entry.role==='hotel-config').map(({name,sha256})=>({name,sha256})).sort((a,b)=>a.name.localeCompare(b.name)),existing.configurationInventory))throw new ReleaseError('verification-failed');
+                    const jointUpdate: InstallTransition['jointUpdate'] = {completion,publication:structuredClone(publication)};
                     // The completed transaction's configuration stays installed until this one publishes its own.
-                    const retained = existing?.phase === 'complete' && existing.configurationInventory?.length ? {retainedConfiguration: structuredClone(existing.configurationInventory)} : {};
+                    const retained = existing.configurationInventory.length ? {retainedConfiguration: structuredClone(existing.configurationInventory)} : {};
                     const marker: InstallTransition = {version: 1, kind: 'install', mode: 'upgrade', transaction: newTransaction(), sequence: 1,
                         phase: 'prepared', target: {release: target.release, build: target.build}, extensionId: connection.extensionId,
-                        connectionDigest: fileDigest(path.join(root, 'connection.json')), releaseInventory: null, configurationInventory: null, publication: null, ...retained};
+                        connectionDigest: fileDigest(path.join(root, 'connection.json')), releaseInventory: null, configurationInventory: null, publication: null, ...retained, device: existing.device, jointUpdate};
                     writeTransition(root, marker); boundary('marker:prepared');
-                    return new ConnectorInstaller(options, marker);
+                    const installer=new ConnectorInstaller(options, marker);
+                    await installer.prepareJointUpdate();
+                    return installer;
                 }, () => preflightExtensionNames(root));
             });
         } catch (error) { throw lockAware(options.root, error); }
@@ -377,6 +495,9 @@ export class ConnectorInstaller {
                 }
             }
             const bytes = JSON.stringify(planned) + '\n';
+            // A joint retry may use only its already recorded candidate, never
+            // silently replace an identity whose planned bytes were lost.
+            if(this.options.device&&this.marker.connectionDigest!==null&&this.marker.connectionDigest!==sha256(bytes))throw new ReleaseError('state-invalid');
             if (this.marker.connectionDigest !== sha256(bytes)) {
                 this.marker = {...this.marker, sequence: this.marker.sequence + 1, extensionId: planned.extensionId, connectionDigest: sha256(bytes)};
                 writeTransition(root, this.marker); boundary('marker:identity-planned');
@@ -435,13 +556,15 @@ export class ConnectorInstaller {
         return this.marker.retainedConfiguration && ['prepared', 'release-writing', 'release-written', 'discovery-publishing'].includes(this.marker.phase) ? this.marker.retainedConfiguration : [];
     }
     private require(...phases: InstallPhase[]): void { if (!phases.includes(this.marker.phase)) throw new ReleaseError('transition-phase'); }
-    private async locked<T>(work: (connection: Connection, boundary: Boundary) => T): Promise<T> {
+    private async locked<T>(work: (connection: Connection, boundary: Boundary) => T,readOnly=false): Promise<T> {
         try {
             return await this.options.profileLock(async () => {
                 requireRoot(this.options.root);
-                return withInstallLock(this.options.root, () => {
-                    removeTransitionTemps(this.options.root); removeSidecarTemps(this.options.root);
-                    return work(this.validate(), this.boundary);
+                return withInstallLock(this.options.root, async () => {
+                    if(!readOnly){removeTransitionTemps(this.options.root); removeSidecarTemps(this.options.root);}
+                    const result = work(this.validate(), this.boundary);
+                    if(!readOnly)await this.mirror();
+                    return result;
                 }, () => preflightExtensionNames(this.options.root));
             });
         } catch (error) { throw lockAware(this.options.root, error); }
@@ -489,6 +612,7 @@ export class ConnectorInstaller {
      * Locks are released before the caller opens the installation page. */
     async provisionPairing(files: Readonly<Record<string, string>>): Promise<void> {
         this.require('release-written');
+        if(this.marker.jointUpdate)throw new ReleaseError('invalid-input');
         let configuration: unknown, listener: unknown;
         const names = [installationCapabilityFile, installationListenerFile];
         if (!files || Object.keys(files).sort().join('\n') !== names.join('\n') ||
@@ -536,6 +660,21 @@ export class ConnectorInstaller {
         await this.locked((_connection, boundary) => this.clearPairing(boundary));
     }
 
+    /** One new credential listener per source for a joint migration, distinct from every port in use:
+     * the hotel connection's own port, the existing joint listeners, the incumbent hotel endpoints
+     * (`excludedPorts`), the joint device port and the joint flight lanes (also idle ones). */
+    private async sourceListenerPorts(connection: Connection, existing: readonly number[]): Promise<number[]> {
+        const device = this.options.device;
+        if (device?.installation !== 'joint') throw new ReleaseError('state-invalid');
+        let deviceConnection: Connection, lanes: number[];
+        try {
+            deviceConnection = readDeviceConnection(device.root);
+            lanes = Object.values(readFlightLanes(device.root, deviceConnection)?.lanes ?? {});
+        } catch (error) { throw releaseError(error); }
+        return (this.options.selectPorts ?? selectOrdinaryPorts)(connection.port, listenerPortCount - bounds.ordinarySlots, undefined,
+            [...existing, ...device.excludedPorts ?? [], deviceConnection.port, ...lanes]);
+    }
+
     /** After pairing supplied the actual identity: publish the authenticated sidecar and
      * deliver the browser transport configuration files, then verify the sidecar. */
     async publishDiscovery(input: DiscoveryPublication, configuration: BrowserTransportConfiguration): Promise<Discovery> {
@@ -546,16 +685,31 @@ export class ConnectorInstaller {
         // loaded-build evidence is obtained through the later 1.0 handshake.
         if (input.connector.release !== this.marker.target.release || input.connector.build !== this.marker.target.build) throw new ReleaseError('invalid-input');
         const persisted = this.marker.publication;
+        const previous = this.marker.jointUpdate?.publication;
+        // Joint migration: a publication from before the per-source credential listeners has only the
+        // ordinary ports. Its ports stay exactly as they are; this upgrade only appends one listener per source.
+        const extending = previous !== undefined && previous.ordinaryPorts.length === bounds.ordinarySlots;
+        const extended = (ports: readonly number[]) => extending && ports.length === listenerPortCount && sameJSON(ports.slice(0, bounds.ordinarySlots), previous!.ordinaryPorts);
+        if(previous&&(input.installationId!==previous.installationId||
+            input.generation!==undefined&&input.generation!==previous.generation||
+            input.ordinaryPorts!==undefined&&!sameJSON([...input.ordinaryPorts],previous.ordinaryPorts)&&!extended(input.ordinaryPorts)))throw new ReleaseError('invalid-input');
         if (persisted && (input.installationId !== persisted.installationId || helloDigest(input.connector) !== persisted.connectorDigest ||
             (input.generation !== undefined && input.generation !== persisted.generation) ||
             (input.ordinaryPorts !== undefined && !sameJSON([...input.ordinaryPorts], persisted.ordinaryPorts)))) throw new ReleaseError('invalid-input');
         // Read-only preparation outside the locks; the record is re-validated under them.
         let connection: Connection;
         try { connection = readDeviceConnection(this.options.root); } catch (error) { throw releaseError(error); }
-        const ordinaryPorts = persisted?.ordinaryPorts ?? input.ordinaryPorts ?? await selectOrdinaryPorts(connection.port);
-        const signed = await signDiscovery(connection, {installationId: input.installationId, connector: input.connector, ordinaryPorts, generation: persisted?.generation ?? input.generation});
+        // The journaled publication (a resumed transaction) always wins, so the migration's new ports are chosen once.
+        const ordinaryPorts = persisted?.ordinaryPorts ?? (input.ordinaryPorts && extended(input.ordinaryPorts) ? input.ordinaryPorts : undefined) ??
+            (extending ? [...previous!.ordinaryPorts, ...await this.sourceListenerPorts(connection, previous!.ordinaryPorts)] : undefined) ??
+            previous?.ordinaryPorts ?? input.ordinaryPorts ?? await selectOrdinaryPorts(connection.port,listenerPortCount,undefined,this.options.device?.excludedPorts);
+        // Only ports this transaction adds are judged against the exclusions; an upgrade's existing ports stay.
+        const added = ordinaryPorts.filter(port => !previous?.ordinaryPorts.includes(port));
+        if(this.options.device&&added.some(port=>this.options.device!.excludedPorts?.includes(port)))throw new ReleaseError('busy');
+        if (this.options.device && ordinaryPorts.includes(readDeviceConnection(this.options.device.root).port)) throw new ReleaseError('busy');
+        const signed = await signDiscovery(connection, {installationId: input.installationId, connector: input.connector, ordinaryPorts, generation: persisted?.generation ?? previous?.generation ?? input.generation});
         const publication: Publication = {installationId: signed.discovery.installationId, generation: signed.discovery.generation,
-            ordinaryPorts: [...signed.discovery.ordinaryPorts], connectorDigest: helloDigest(signed.discovery.connector)};
+            ordinaryPorts: listenerPorts(signed.discovery), connectorDigest: helloDigest(signed.discovery.connector)};
         const files = configuration.files({discovery: structuredClone(signed.discovery), connection: structuredClone(connection)});
         if (!(files instanceof Map) || files.size > 16) throw new ReleaseError('invalid-input');
         // Collisions are judged by filesystem-equivalent keys, in every phase, before any write.
@@ -610,18 +764,36 @@ export class ConnectorInstaller {
             }
             if (inspectExtension(extension).state !== 'protected') throw new ReleaseError('verification-failed');
         });
+        if(this.options.device)await this.protectJointDevice();
+    }
+
+    private async protectJointDevice():Promise<void>{
+        const device=this.options.device!,binding=this.marker.device;
+        if(!binding||binding.root!==installationRoot('joint'))throw new ReleaseError('state-invalid');
+        await this.options.profileLock(()=>withInstallLock(this.options.root,()=>withInstallLock(device.root,async()=>{
+            const hotel=this.validate(),current=readDeviceConnection(device.root);
+            const inventory=readJointDeviceForProtection({release:device.release,owner:binding.owner,expectedExtensionId:hotel.extensionId,
+                ...(this.marker.jointUpdate?{transaction:this.marker.transaction}:{})});
+            if(current.extensionId!==hotel.extensionId||current.publicKey!==hotel.publicKey||readOwner(device.root)!==binding.owner||inventory.extensionId!==current.extensionId||inventory.build!==this.marker.target.build||inventory.release!==this.marker.target.release)throw new ReleaseError('verification-failed');
+            const extension=path.join(device.root,current.extensionDirectory);
+            const expected=this.marker.configurationInventory??[];
+            const actual=inventory.files.filter(entry=>entry.role==='hotel-config');
+            if(!sameJSON(actual.map(({name,sha256})=>({name,sha256})).sort((a,b)=>a.name.localeCompare(b.name)),expected)||inventory.files.some(entry=>entry.role==='transient'))throw new ReleaseError('verification-failed');
+            protectExtension(extension,this.boundary);
+        })));
     }
 
     /** Final verification of installed bytes, modes and the persisted discovery, then record completion. */
     async complete(): Promise<void> {
         this.require('protected', 'complete');
+        const readOnly=!!this.options.device&&this.marker.phase==='complete';
         let connection: Connection;
         try { connection = readDeviceConnection(this.options.root); } catch (error) { throw releaseError(error); }
         const discovery = await verifySidecar(this.options.root, connection);
         const publication = this.marker.publication!;
         if (discovery.connector.release !== this.marker.target.release || discovery.connector.build !== this.marker.target.build ||
             helloDigest(discovery.connector) !== publication.connectorDigest || discovery.installationId !== publication.installationId ||
-            discovery.generation !== publication.generation || !sameJSON(discovery.ordinaryPorts, publication.ordinaryPorts)) throw new ReleaseError('verification-failed');
+            discovery.generation !== publication.generation || !sameJSON(listenerPorts(discovery), publication.ordinaryPorts)) throw new ReleaseError('verification-failed');
         await this.locked(current => {
             const extension = path.join(this.options.root, extensionName);
             if (inspectExtension(extension).state !== 'protected' || !sameJSON(current, connection)) throw new ReleaseError('verification-failed');
@@ -631,7 +803,7 @@ export class ConnectorInstaller {
             if (manifest.key !== current.publicKey || manifest.version !== this.marker.target.release ||
                 !readExtensionFile(path.join(extension, 'config.js')).equals(Buffer.from(legacyConfiguration(current)))) throw new ReleaseError('verification-failed');
             if (this.marker.phase !== 'complete') this.advance('complete');
-        });
+        },readOnly);
     }
 }
 export {connectorSidecarName, transitionMarkerName};

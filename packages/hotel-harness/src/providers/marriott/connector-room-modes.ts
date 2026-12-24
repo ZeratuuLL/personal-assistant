@@ -1,9 +1,7 @@
-import type {Results} from '../../../../browser-extension/src/hotel/connector/contract.js';
+import type {Results} from '../../connector/compat/legacy-contract.js';
 import {ConnectorError} from '../../connector/client.js';
-import {debugEnabled, debugEvent} from '../../connector/debug-log.js';
 import {actionId, notMember, type DocumentHandle, type MarriottBrowser, type NodeHandle, type TabHandle} from './connector-browser.js';
-import {roomsRendered, sessionExpired} from './connector-rooms.js';
-import {errorClass} from './search-trace.js';
+import {clean, roomsRendered, sessionExpired} from './connector-rooms.js';
 
 /** The room page's own controls beyond View Rates (live 2026-10-19 room-view samples, Le Méridien Tampa):
  *  - "Show with taxes and fees": input[data-testid="showFullPrice"] (id Showwithtaxesandfees, label[for]),
@@ -17,12 +15,10 @@ import {errorClass} from './search-trace.js';
  *    li.rate__slide), whose own dialog (not sampled yet; candidates are book-CustomModal / role=dialog)
  *    is read for the cancellation sentence and closed again.
  *  - the header's "Use Points/Awards": input[name="useRewardsPoints"] (label[for]) beside an "Edit"
- *    button (button.new-edit-button, role=link). The points flow is not sampled yet: Edit, the
- *    checkbox, then the opened form's Update/Search button; every stage leaves a value-free sample of
- *    the visible controls (debug log) so the next live run shows the form. */
+ *    button (button.new-edit-button, role=link). The points flow: Edit, the
+ *    checkbox, then the opened form's Update/Search button. */
 type Row = Results<'dom.read'>['rows'][number];
 const attr = (row: Row, name: string) => row.attributes?.find(a => a.name === name)?.value;
-const clean = (text: string | undefined) => (text ?? '').replace(/‌/g, '').replace(/\s+/g, ' ').trim();
 const unwinds = (error: unknown) => error instanceof ConnectorError && error.code === 'cancelled';
 const replaced = (error: unknown) => error instanceof ConnectorError && ['document-changed', 'stale-handle', 'node-replaced'].includes(error.code);
 /** A read of a document its tab is navigating away from: any refusal but the page step's own end or an access stop. */
@@ -52,30 +48,6 @@ async function successor(b: MarriottBrowser, tab: TabHandle, document: DocumentH
     return {document: next, route: state.route ?? null, expired: false, navigating: !next && (!state.document || state.document.id !== document.id || state.ready === 'loading')};
 }
 
-/** Debug-only, value-free: the visible buttons, inputs, labels and dialogs of the room page at one
- * stage of a room step (`label`), once per label per run. Never throws or changes an outcome. */
-export async function roomStepSample(b: MarriottBrowser, document: DocumentHandle | null, label: string, seen: Set<string>): Promise<void> {
-    if (!debugEnabled() || !document || seen.has(label)) return;
-    seen.add(label);
-    const sample: Record<string, unknown> = {label};
-    const compact = (rows: Row[]) => rows.filter(row => row.visible !== false).map(row => ({...row.tag ? {tag: row.tag} : {}, ...row.text ? {text: row.text} : {}, ...row.attributes?.length ? {attributes: Object.fromEntries(row.attributes.map(a => [a.name, a.value]))} : {}}));
-    const read = async (key: string, selector: string, attributeNames: string[], maxTextPerRow: number, limit: number, pageText = false) => {
-        try {
-            const r = await b.call('dom.read', {document, selector, fields: ['text', 'tag', 'attributes'], attributeNames, limit, maxTextPerRow});
-            // Dialog candidates: page wrappers' and cards' text is replaced by a marker (the dialog's own text stays).
-            const rows = pageText ? r.rows : r.rows.map(row => row.text && cardText(clean(row.text)) ? {...row, text: '[card or page text]'} : row);
-            sample[key] = {total: r.total, rows: compact(rows).slice(0, 120)};
-        }
-        catch (error) { if (unwinds(error)) throw error; sample[key] = 'error-' + errorClass(error); }
-    };
-    try {
-        await read('controls', `:is(button, a[role="button"], a[role="link"], [role="button"], input, select, label):not(header *)${notMember}`, ['id', 'name', 'type', 'class', 'data-testid', 'aria-label', 'role', 'checked', 'aria-checked', 'for', 'disabled', 'value'], 100, 200, true);
-        await read('dialogs', `${dialogs}, [data-testid="book-CustomModal"] *`, ['class', 'role', 'aria-modal', 'data-testid', 'aria-label'], 1500, 120, false);
-        await read('prices', `${cardV2} .price, ${cardV2} .taxes-label, ${cardV2} li.rate__slide, [class*="point" i]:not(header *)${notMember}`, ['class', 'data-testid'], 300, 40, true);
-    } catch (error) { if (unwinds(error)) throw error; }
-    debugEvent('room-step', {source: 'marriott', sample} as never);
-}
-
 // ---- Show with taxes and fees ----
 export type TaxProof = 'attribute' | 'text' | 'totals-rose';
 export interface TaxesShown {document: DocumentHandle; checked: boolean; proof: TaxProof | null; stage: 'checked' | 'box-missing' | 'click-unverified' | 'totals-fell' | 'no-change' | 'expired'}
@@ -96,7 +68,7 @@ async function boxChecked(b: MarriottBrowser, document: DocumentHandle): Promise
 /** Checks "Show with taxes and fees" once on this room page and proves it from the page (≤ 5 s). */
 export async function showTaxes(b: MarriottBrowser, tab: TabHandle, start: DocumentHandle, until: number): Promise<TaxesShown> {
     let document = start;
-    const done = (stage: TaxesShown['stage'], proof: TaxProof | null = null): TaxesShown => { debugEvent('rates-taxes', {source: 'marriott', stage, proof, reloaded: document.id !== start.id}); return {document, checked: stage === 'checked', proof, stage}; };
+    const done = (stage: TaxesShown['stage'], proof: TaxProof | null = null): TaxesShown => ({document, checked: stage === 'checked', proof, stage});
     const first = await boxChecked(b, document);
     if (first.rows.length !== 1) return done('box-missing');
     const id = attr(first.rows[0]!, 'id');
@@ -222,14 +194,10 @@ const submitLabel = /^(?:update|update search|search|find hotels|find|search hot
 export type ModeSwitch = {document: DocumentHandle} | {reason: 'points-control-unverified' | 'points-actuation-unverified' | 'points-mode-unverified' | 'foreign-landing'; stage: string; document: DocumentHandle | null; expired: boolean};
 /** The site's own mode switch on this room page: Edit (when shown), the Use Points/Awards checkbox,
  * the form's submit button (when one appears), then the room page in `wanted` mode (the same document
- * re-rendered or the tab's next room document), its room list rendered. Each stage is sampled. */
-export async function switchRoomMode(b: MarriottBrowser, tab: TabHandle, start: DocumentHandle, wanted: 'points' | 'cash', until: number, seen: Set<string>): Promise<ModeSwitch> {
+ * re-rendered or the tab's next room document), its room list rendered. */
+export async function switchRoomMode(b: MarriottBrowser, tab: TabHandle, start: DocumentHandle, wanted: 'points' | 'cash', until: number): Promise<ModeSwitch> {
     let document = start;
-    const fail = async (reason: Extract<ModeSwitch, {reason: string}>['reason'], stage: string, expired = false): Promise<ModeSwitch> => {
-        debugEvent('rates-mode', {source: 'marriott', wanted, stage, outcome: reason});
-        if (!expired) await roomStepSample(b, document, `mode-${wanted}-${stage}`, seen).catch(error => { if (unwinds(error)) throw error; });
-        return {reason, stage, document, expired};
-    };
+    const fail = (reason: Extract<ModeSwitch, {reason: string}>['reason'], stage: string, expired = false): ModeSwitch => ({reason, stage, document, expired});
     const visibleButtons = async () => (await b.call('dom.read', {document, selector: switchButtons, fields: ['text', 'tag', 'attributes'], attributeNames: ['class', 'role', 'value', 'type'], limit: 200, maxTextPerRow: 60})).rows;
     const buttonsKey = (rows: Row[]) => JSON.stringify(rows.filter(row => row.visible !== false).map(row => clean(row.text) || attr(row, 'value') || ''));
     // Edit opens the header form (or it is already the form's own button).
@@ -254,7 +222,6 @@ export async function switchRoomMode(b: MarriottBrowser, tab: TabHandle, start: 
                 break;
             }
         }
-        await roomStepSample(b, document, `mode-${wanted}-edit-opened`, seen);
     }
     // The points checkbox: the visible one (the opened form's when there are several), toggled when not yet `wanted`.
     const boxes = await b.call('dom.read', {document, selector: pointsBox, fields: ['tag', 'attributes'], attributeNames: ['id', 'checked', 'aria-checked'], limit: 6});
@@ -268,7 +235,6 @@ export async function switchRoomMode(b: MarriottBrowser, tab: TabHandle, start: 
     let submitted = false;
     try {
         const rows = await visibleButtons(), index = rows.findIndex(row => row.visible !== false && submitLabel.test(clean(row.text) || attr(row, 'value') || ''));
-        await roomStepSample(b, document, `mode-${wanted}-checkbox`, seen);
         if (index >= 0) {
             const label = clean(rows[index]!.text) || attr(rows[index]!, 'value') || '';
             const node = await nodeOf(b, document, switchButtons, index, row => (clean(row.text) || attr(row, 'value') || '') === label, ['value']);
@@ -291,7 +257,7 @@ export async function switchRoomMode(b: MarriottBrowser, tab: TabHandle, start: 
             document = next.document;
             await roomsRendered(b, document, until);
         } else if (next.navigating) continue;
-        try { if (await roomMode(b, document) === wanted) { debugEvent('rates-mode', {source: 'marriott', wanted, stage: submitted ? 'submitted' : 'checkbox', outcome: 'switched', reloaded: document.id !== start.id}); return {document}; } }
+        try { if (await roomMode(b, document) === wanted) return {document}; }
         catch (error) { if (unwinds(error) || !replaced(error) && !(document === submittedFrom && departed(error))) throw error; }
     }
     return fail('points-mode-unverified', submitted ? 'submitted-no-mode' : 'no-submit-no-mode');

@@ -1,4 +1,4 @@
-import {compare,inWindow,type Comparison,type Window} from '../../browser-extension/src/capture-scope.js';
+import {compare,inWindow,type Comparison,type Window} from './capture-scope.js';
 export {compare,inWindow};
 export type {Comparison,Window};
 import { FlightError } from './errors.js';
@@ -62,7 +62,7 @@ function legMatches(segments:FlightSegment[],f:Filters,dep?:Window,arr?:Window,l
   if(f.maxDuration!==undefined&&(duration===undefined||!Number.isFinite(duration)||duration<0||duration>f.maxDuration))return false;
   if(f.airlines&&segments.some(s=>!s.operatingCarrier||!f.airlines!.includes(s.operatingCarrier)))return false;
   for(let i=1;i<segments.length;i++){
-    if(f.excludeConnections?.includes(segments[i]!.origin))return false;
+    if(f.excludeConnections&&(!segments[i]!.origin||f.excludeConnections.includes(segments[i]!.origin)))return false;
     const layover=local?layovers?.[i-1]:(Date.parse(segments[i]!.departure)-Date.parse(segments[i-1]!.arrival))/60000;
     if(f.minLayover!==undefined&&(layover===undefined||!Number.isFinite(layover)||layover<f.minLayover))return false;
     if(f.maxLayover!==undefined&&(layover===undefined||!Number.isFinite(layover)||layover<0||layover>f.maxLayover))return false;
@@ -76,6 +76,9 @@ export function perPerson(fare:Fare,points=false):number|undefined {
 export function applyFilters(result:SearchResult,f:Filters={}):SearchResult {
   if((f.returnDeparture||f.returnArrival)&&!result.query.returnDate)bad();
   let provisionalPriceOrder=false;
+  // Under "Main or lower" a flight's price is its standard main fare, so a cheaper Basic or
+  // Saver fare never decides the order. Flights without one follow, by departure.
+  const standardOrder=f.product?.op==='<='&&f.product.value==='Main'&&(f.sort??'price')==='price';
   const filter=(flights:FlightOption[],inbound=false)=>{
     const kept=flights.flatMap(option=>{
       if(!legMatches(option.segments,f,inbound?f.returnDeparture:f.outboundDeparture,inbound?f.returnArrival:f.outboundArrival,option.timeBasis==='airport-local',option.durationMinutes,option.layoverMinutes))return [];
@@ -101,7 +104,7 @@ export function applyFilters(result:SearchResult,f:Filters={}):SearchResult {
     const cashFares=out.flatMap(o=>o.fares).filter(fare=>perPerson(fare)!==undefined);
     const displayedAmountsOnly=!result.query.points&&!f.currency&&cashFares.length>0&&cashFares.every(fare=>!fare.currency);
     if(displayedAmountsOnly&&(f.sort??'price')==='price')provisionalPriceOrder=true;
-    const price=(o:FlightOption)=>Math.min(...o.fares.map(x=>{
+    const price=(o:FlightOption)=>Math.min(...o.fares.filter(x=>!standardOrder||x.standard).map(x=>{
       if(!result.query.points&&!displayedAmountsOnly&&x.currency!==(f.currency??'USD'))return Infinity;
       return perPerson(x,result.query.points)??Infinity;
     }));
@@ -119,5 +122,5 @@ export function applyFilters(result:SearchResult,f:Filters={}):SearchResult {
   };
   const outbound=filter(result.outbound),inbound=result.inbound?filter(result.inbound,true):undefined;
   const noMatch=result.query.provider==='expedia'?'No options Expedia returned match these local filters. This does not mean Expedia has no flights.':'No captured options match these local filters. This does not mean the airline has no flights.';
-  return {...result,outbound,inbound,displayLimit:f.limit??10,warnings:[...result.warnings,...(provisionalPriceOrder?['Sorted by displayed per-person amounts; currency is unverified, so this price order is provisional.']:[]),...(!outbound.length?[noMatch]:[])]};
+  return {...result,outbound,inbound,displayLimit:f.limit??10,warnings:[...result.warnings,...(provisionalPriceOrder?['Sorted by displayed per-person amounts; currency is unverified, so this price order is provisional.']:[]),...(standardOrder&&outbound.length?["Ordered by each flight's standard fare; lower Basic or Saver fares are listed with it."]:[]),...(!outbound.length?[noMatch]:[])]};
 }

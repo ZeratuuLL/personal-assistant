@@ -7,10 +7,12 @@
 // Claim: over accepted inputs (inputs for which artifactDigest does not throw),
 // two artifacts produce the same hashed stream only if they are equal modulo
 // these explicit exclusions:
-//   (E1) the files config.js, build-identity.json and the per-installation
+//   (E1) the files config.js, build-identity.json, the per-installation
 //        configuration files installation-listener.json and
 //        installation-capability.json (Ruling 5 Q1: written, re-protected and
-//        removed only by the deliberate installer, never in the release);
+//        removed only by the deliberate installer, never in the release) and
+//        the device's flight connection configuration flight-bridge.json
+//        (written only by the device writer, src/device);
 //   (E2) the top-level manifest member "key";
 //   (E3) the value of the embedded self-digest literal in worker.js (its
 //        position is hashed, see S4);
@@ -80,9 +82,10 @@ const namePattern = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
 // sidecar (it records the digest, so it cannot be an input), the per-installation
 // pairing-ingress configuration (S-N9-pairing; its names are fixed, flat and
 // match namePattern, so dropping them is a name-set exclusion exactly like
-// config.js and leaves S1-S6 unchanged) and the manifest public key are not part
-// of the artifact digest.
-export const artifactDigestExcludedFiles = Object.freeze(['config.js', 'build-identity.json', 'installation-listener.json', 'installation-capability.json']);
+// config.js and leaves S1-S6 unchanged), the device's flight connection
+// configuration and its lane ports (the same kind of flat name-set exclusion)
+// and the manifest public key are not part of the artifact digest.
+export const artifactDigestExcludedFiles = Object.freeze(['config.js', 'build-identity.json', 'installation-listener.json', 'installation-capability.json', 'flight-bridge.json', 'flight-lanes.json']);
 export const artifactDigestExcludedManifestKeys = Object.freeze(['key']);
 
 function invalidManifest() {

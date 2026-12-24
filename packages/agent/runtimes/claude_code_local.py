@@ -38,6 +38,8 @@ class ClaudeCodeLocal:
     efforts = ("low", "medium", "high", "xhigh", "max")
 
     def launch(self, model: str, effort: str, native: dict, context: TurnContext) -> Launch:
+        from ...domain_api.browser_installation import checked
+        installation = checked(getattr(context, "browser_installation", None))
         limit_ms = assistant_mode.CALL_LIMIT_SECONDS * 1000
         registered = [f"mcp__{assistant_mode.SERVER_NAME}__{name}" for name in assistant_mode.bindings()]
         session = ["--resume", native["session_id"]] if native else []
@@ -46,7 +48,7 @@ class ClaudeCodeLocal:
             context.private_dir / f"{context.conversation_id}-{context.turn}.mcp.json",
             {"mcpServers": {assistant_mode.SERVER_NAME: {
                 "command": assistant_mode.server_command(context.checkout),
-                "args": [],
+                "args": installation.startup_args() if installation else [],
                 "env": {assistant_mode.SINK_ENV: context.sink_address, assistant_mode.TOKEN_ENV: context.sink_token},
                 "timeout": limit_ms}}})
         argv = ["-p", *session, "--model", model, "--effort", effort,

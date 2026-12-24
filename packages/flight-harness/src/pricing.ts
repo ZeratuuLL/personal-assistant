@@ -1,0 +1,38 @@
+/** The signed-out fallback's label (signed-out spec, orch78 2026-12-23): which account, if any, the
+ * prices were read for. Only a proven sign-in for the requested profile is `signed_in`; everything
+ * else is a visitor's price, said in one plain sentence. Expedia is never member-priced. */
+export type PricingState = 'signed_in' | 'signed_out' | 'not_member_priced';
+export type PricingReason = 'profile_verified' | 'no_profile' | 'sign_in_failed' | 'service_access';
+export type SignInCause = 'not_set_up' | 'tab_closed' | 'timed_out' | 'not_accepted' | 'other_account' | 'unknown';
+export interface PricingSession {
+  state: PricingState;
+  reason: PricingReason;
+  /** Only with `sign_in_failed`. */
+  cause?: SignInCause;
+  /** Only without a proven sign-in, when the page already showed a signed-in account at no extra read. */
+  site_shows_signed_in?: true;
+}
+export const signedIn: PricingSession = Object.freeze({state: 'signed_in', reason: 'profile_verified'});
+export const noProfile: PricingSession = Object.freeze({state: 'signed_out', reason: 'no_profile'});
+export const memberPricingUnavailable: PricingSession = Object.freeze({state: 'not_member_priced', reason: 'service_access'});
+export function signInFailed(cause: SignInCause, siteShowsSignedIn = false): PricingSession {
+  return {state: 'signed_out', reason: 'sign_in_failed', cause, ...(siteShowsSignedIn ? {site_shows_signed_in: true as const} : {})};
+}
+const causes: Record<SignInCause, string> = {
+  not_set_up: ' because this account is not set up on this Mac', tab_closed: ' because the sign-in tab was closed', timed_out: ' in time',
+  not_accepted: ' because the site did not accept the sign-in', other_account: ' because a different account is signed in', unknown: '',
+};
+/** The one sentence for the result; none for a verified profile. */
+export function pricingNote(session: PricingSession): string | undefined {
+  if (session.state === 'signed_in') return undefined;
+  if (session.state === 'not_member_priced') return 'Expedia verified access to its search service; these prices are not presented as member prices.';
+  let note = 'These prices were read without a confirmed sign-in, so treat them as prices for a visitor who is not signed in.';
+  if (session.reason === 'no_profile') note += ' No account profile was given.';
+  if (session.reason === 'sign_in_failed') note += ' Sign-in did not complete' + causes[session.cause ?? 'unknown'] + '.';
+  if (session.site_shows_signed_in) note += ' The site appeared to be signed in to an account, so the prices may be that account\'s.';
+  return note;
+}
+/** The fixed first line of a search or return result: the closed words, parseable. */
+export function pricingHeader(session: PricingSession): string {
+  return ['Pricing:', session.state, session.reason, ...(session.cause ? [session.cause] : []), ...(session.site_shows_signed_in ? ['site_shows_signed_in'] : [])].join(' ');
+}

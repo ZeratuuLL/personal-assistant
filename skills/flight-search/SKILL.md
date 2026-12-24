@@ -10,10 +10,10 @@ The backend owns provider access, identity checks, credential recovery, parsing,
 filters and saved results. Do not access the provider site yourself, inspect
 private connection state or call a separate login/setup operation.
 
-Choose `source` and `profile` explicitly from the user or established context.
+Choose `source` explicitly, and `profile` from the user or established context.
 There is no default source; `list_sources` reports installed support and
-`list_profiles` lists saved aliases for a source. Ask if the intended profile is
-unresolved. An alias is source-specific and remains bound to its verified account.
+`list_profiles` lists saved aliases for a source. A search may leave the profile
+out to search as a visitor who is not signed in; `connection_status` needs it. An alias is source-specific and remains bound to its verified account.
 Do not create, migrate, delete or rebind profiles through a task request.
 
 The sources are Alaska, Delta, United and Expedia. Searches remain experimental;
@@ -25,7 +25,7 @@ booking links, not airline points or account balances. Booking is unsupported.
 
 Expedia supports adult cash searches, one way or a complete round trip, with
 Main or First cabin requests. Children, points, Saver, `cabin_at_least`,
-operating-airline restrictions and the airlines' chosen-outbound/return-selection
+`cabin_at_most`, operating-airline restrictions and the airlines' chosen-outbound/return-selection
 flow are unsupported. Its round-trip options are complete paired offers; keep each offer's segments and
 price scope together in the existing itinerary/fare presentation.
 
@@ -39,17 +39,24 @@ schema for supported combinations and types.
 
 ## Search choices and filters
 
-Default to standard economy, including cheap-flight requests: set
-`cabin: "main"`. Prefer Alaska Main, Delta Main Classic or United Economy
-Standard, using the actual returned product name. Exclude Saver/Basic Economy
-from recommendations; if Main is unavailable, say so. Honor other requested
-cabins while preserving this exclusion.
+For ordinary economy on Alaska, Delta and United, including cheap-flight
+requests, set `cabin_at_most: "main"`. It returns every fare below Business and
+First with exact product names, ordered by each flight's standard fare.
+Recommend the fare marked Standard main (Alaska Main, Delta Main Classic,
+United Economy Standard). If a flight has none, say so. Never recommend Basic or
+Saver by default; recommend it only if the user chooses it. When a cheaper Basic
+or Saver fare is shown, give its price and any returned restrictions in one
+short line. State seat-selection, change or refund conditions only when the
+tool returns them; otherwise say they were not returned. Refundability is not
+required. For Expedia, use `cabin: "main"` and report the non-Basic economy
+offer; say that Basic fares and exact airline fare brands are not listed, and do
+not infer them.
 
 Use the requested route and dates. Omit `return` for one way. An example shape
 with near-term dates is:
 
 ```json
-{"operation":"search","source":"alaska","profile":"lifeng.wei","origin":"SEA","destination":"SFO","depart":"2026-12-20","return":"2026-12-23","cabin":"main","max_stops":0,"limit":10,"fresh":true}
+{"operation":"search","source":"alaska","profile":"lifeng.wei","origin":"SEA","destination":"SFO","depart":"2026-12-20","return":"2026-12-23","cabin_at_most":"main","sort":"price","max_stops":0,"limit":10,"fresh":true}
 ```
 
 Replace the profile and dates with the user's actual inputs. Defaults are one
@@ -60,8 +67,8 @@ nights from the actual destination-local arrival, including overnight flights.
 
 Time windows are minute-inclusive and airport-local, including overnight
 windows. Departure and arrival filters are independent for each leg.
-`cabin` selects an exact group; `cabin_at_least` selects that group or better.
-They conflict. Unknown tiers do not satisfy ordered comparisons. Known Delta
+`cabin` selects an exact group. `cabin_at_least` selects that group or higher.
+`cabin_at_most` selects that group or lower. Set only one. Unknown tiers do not satisfy ordered comparisons. Known Delta
 mixed offers must satisfy every advertised tier; other unclassified mixed cabins
 are excluded.
 
@@ -84,6 +91,10 @@ They are not confirmed selected-itinerary totals or exhaustive return availabili
 To obtain actual return choices, provide both `outbound_flight` and
 `outbound_fare`, copied from the selected current result. Connected flight
 numbers are comma-separated. Do not invent or substitute a fare.
+For ordinary economy, copy the exact fare marked Standard main into
+`outbound_fare` and keep `cabin_at_most: "main"`. If the user chose a different
+supported fare, copy that exact fare instead. Show every return product the
+airline offers for that selection.
 
 Returned choices apply to that outbound/fare and requested return date. Return
 time filters become actual return availability only after this selection.
@@ -118,8 +129,10 @@ outbound/return quotes together.
 
 ## Saved results and concurrency
 
-Only one flight request can run at a time. Wait for its final result before
-starting another. A busy result starts no new work.
+Requests for different airlines can run at the same time. Each airline serves
+one request at a time: a second request for the same airline waits or returns
+busy. A busy result starts no new work; retry it after the other request's
+final result.
 Other domains have their own concurrency limits.
 
 Airline-source normalized captures are retained for one week, partitioned by
@@ -149,11 +162,27 @@ Ordinary searches own account verification and authentication recovery. An
 account mismatch is not permission to change the selected account or its binding.
 Use only the final task result or terminal error.
 
-After `LOGIN_TIMEOUT`, report that human login is still needed and the attempt
-timed out after 10 minutes. Wait for renewed human availability before another
+A person who must sign in has two minutes once the tab is shown. When a search's
+sign-in ends without a sign-in (tab closed, timed out, not accepted), the search
+continues as a visitor; that is a result, not an error.
+After `LOGIN_TIMEOUT`, report that human login is still needed: the person did
+not sign in within the sign-in time (two minutes once the tab was shown). Wait for renewed human availability before another
 attempt. Never retry automatically, submit alternate credentials or enroll an
 account. Never request passwords or verification codes in chat; verification
 and recovery remain backend-owned, including for Expedia.
+
+## Signed-in and visitor prices
+
+A search's text starts with a line `Pricing: <state> <reason> [cause]
+[site_shows_signed_in]`. Unless that line is `Pricing: signed_in profile_verified`,
+the next line is the pricing note: pass it on to the user with the options that
+follow. Never present prices whose state is not `signed_in` as member prices or
+as the person's account prices. Expedia prices are always `not_member_priced`.
+
+After a search fell back to visitor prices (reason `sign_in_failed`), leave the
+profile out of that source's later steps for the same trip, such as the return
+step, so the person is not asked to sign in again. Use the profile again only when
+the user asks.
 
 ## Failures
 

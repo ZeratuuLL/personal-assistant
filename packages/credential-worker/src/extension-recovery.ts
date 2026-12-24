@@ -1,30 +1,49 @@
-import {readAccountConnection,readAccountBinding,readAccountIdentityAnchor} from '../../flight-harness/src/browser-transport.js';
+import {readAccountConnection,readAccountBinding} from '../../flight-harness/src/browser-transport.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import {createAccountHost,AccountHostError} from './extension-host.js';
-import {establishExtensionBinding,extensionAccountMatches} from '../../flight-harness/src/extension-binding.js';
-import type {AccountSource,LoginCredential} from '../../browser-extension/src/account-protocol.js';
+import {establishExtensionBinding} from '../../flight-harness/src/extension-binding.js';
+import {validAccountOutcome} from '../../flight-harness/src/extension-runtime/account-result.js';
+import type {AccountSource,LoginCredential} from '../../flight-transport/src/account-protocol.js';
 import type {RecoveryEvent,RecoveryResult} from './outcome.js';
+import {withFlightInstallation,flightCacheDirectory} from '../../flight-harness/src/installation.js';
+import {preflightFlightInstallation,flightAdmissionGuard} from '../../flight-harness/src/installation-preflight.js';
+import {assertInstallationTarget,type InstallationTarget} from '../../browser-extension/src/installation-target.js';
 export async function recoverExtensionAccount(directory:string,source:AccountSource,profile:string,credential:LoginCredential,
- signal:AbortSignal,emit:(event:RecoveryEvent)=>void,onVerificationReady?:()=>void):Promise<RecoveryResult> {
+ signal:AbortSignal,emit:(event:RecoveryEvent)=>void,onVerificationReady?:()=>void,target?:InstallationTarget):Promise<RecoveryResult> {
+ if(target)assertInstallationTarget(target);
+ if(target?.kind==='joint'){
+  const read=()=>preflightFlightInstallation(target,directory,source,profile),admission=read();
+  const continuity=flightAdmissionGuard(admission,directory,source,profile,read);
+  const guard=()=>{if(signal.aborted)throw new AccountHostError('cancelled');continuity();};
+  return withFlightInstallation(admission.target,()=>recoverScoped(directory,source,profile,credential,signal,emit,onVerificationReady,target,guard),admission.connection,admission.binding,guard);
+ }
+ return recoverScoped(directory,source,profile,credential,signal,emit,onVerificationReady);
+}
+async function recoverScoped(directory:string,source:AccountSource,profile:string,credential:LoginCredential,
+ signal:AbortSignal,emit:(event:RecoveryEvent)=>void,onVerificationReady?:()=>void,target?:InstallationTarget,guard?:()=>void):Promise<RecoveryResult> {
  const connection=readAccountConnection(directory);
  const saved=readAccountBinding(directory,source,profile,connection);
- const anchor=readAccountIdentityAnchor(directory,source,profile);
- const expected=saved??anchor;
- const host=await createAccountHost(connection);
+ if(guard&&!saved)throw new AccountHostError('invalid-response');
+ guard?.();const host=await createAccountHost(connection,guard?{guard}:{});
  try {
   await host.wait(signal);
-  const result=await host.run({action:'recover',source,profile,credential,expected:expected?{salt:expected.salt,identityDigest:expected.identityDigest}:null},signal,undefined,onVerificationReady?()=>{emit('verification-ready');onVerificationReady();}:undefined);
-  if(!('passwordAttempted' in result))return 'failed';
+  guard?.();
+  const request={action:'recover' as const,source,profile,credential,expected:saved?{salt:saved.salt,identityDigest:saved.identityDigest}:null};
+  // Without a saved binding the browser is asked for a new proof of the account.
+  const options={bind:!saved};
+  const result=await host.run(request,signal,undefined,onVerificationReady?()=>{emit('verification-ready');onVerificationReady();}:undefined,options);
+  // An authenticated result must name exactly the saved proof sent, as matched.
+  if(!validAccountOutcome(result,request,options))return 'failed';
   if(result.passwordAttempted)emit('password-form-action');
-  if(result.status==='authenticated'&&'identity' in result){
-   if(expected&&!extensionAccountMatches(expected,result.identity)){emit('account-mismatch');return 'failed';}
+  if(result.status==='authenticated'){
+   guard?.();
    if(!saved){
-    if(!result.passwordAttempted&&!anchor){emit('unknown-page');return 'unknown-page';}
-    establishExtensionBinding(directory,source,profile,connection.extensionId,result.identity,{passwordAttempted:result.passwordAttempted,identityAnchor:anchor?{salt:anchor.salt,identityDigest:anchor.identityDigest}:undefined});emit('account-bound');
+    if(!result.passwordAttempted||!result.proof){emit('unknown-page');return 'unknown-page';}
+    establishExtensionBinding(directory,source,profile,connection.extensionId,result.proof,{passwordAttempted:result.passwordAttempted});emit('account-bound');
    }
    emit('account-verified');emit('session-authenticated');
-   fs.rmSync(path.join(directory,'.flight-cache'),{recursive:true,force:true});return 'authenticated';
+   fs.rmSync(target?.kind==='joint'?flightCacheDirectory(directory,'chrome',target):path.join(directory,'.flight-cache'),{recursive:true,force:true});return 'authenticated';
   }
   if('formShape' in result && result.formShape){
    const shape=result.formShape;
@@ -36,6 +55,7 @@ export async function recoverExtensionAccount(directory:string,source:AccountSou
   if('stage' in result){emit(`extension-${result.stage}`);emit(`extension-page-${result.lastPageState}`);}
   switch(result.status){
    case 'cancelled':emit('extension-cancelled');return 'failed';
+   case 'closed-by-person':emit('extension-closed-by-person');return 'failed';
    case 'browser-required':emit('extension-browser-required');return 'failed';
    case 'contract-unobserved':emit('extension-contract-unobserved');emit('unknown-page');return 'unknown-page';
    case 'verification-required':emit('verification-ready');return 'verification-required';

@@ -1,4 +1,5 @@
-import type {CaptureScope} from '../../browser-extension/src/capture-scope.js';
+import type {CaptureScope} from './capture-scope.js';
+import {pricingNote, type PricingSession} from './pricing.js';
 export type { SourceName as ProviderName } from "./sources.js";
 import type { SourceName as ProviderName } from "./sources.js";
 export interface FlightSearch {
@@ -29,6 +30,8 @@ export interface Fare {
   priceKind?: "starting-from" | "itinerary";
   tier?: "Saver" | "Main" | "First";
   tiers?: ("Saver" | "Main" | "First")[];
+  /** The airline's standard main product: Alaska Main, Delta Main Classic or United Economy Standard. */
+  standard?: true;
   priceBasis?: "per-person" | "average-per-person" | "unknown";
   priceScope?: "one-way" | "round-trip" | "unknown";
   available: boolean;
@@ -47,6 +50,10 @@ export interface FlightOption {
   duration: string;
   durationMinutes?: number;
   returnSegments?: FlightSegment[];
+  /** The source's flight details could not be read for this leg: its segments hold only what the
+   * result row showed (flight numbers, the leg's ends), with '' for connections, and no operating airline. */
+  detailsNotRead?: true;
+  returnDetailsNotRead?: true;
   returnDurationMinutes?: number;
   stops: number;
   fares: Fare[];
@@ -62,4 +69,20 @@ export interface SearchResult {
   coverage?: "complete" | "initial-results" | "return-results";
   cache?: { source: "live" | "cache"; expiresAt: string };
   displayLimit?: number;
+  /** Whose prices these are (pricing.ts); set on every search and return result, never cached. */
+  pricing_session?: PricingSession;
+  /** The plain sentence for `pricing_session`; absent for a verified profile. */
+  pricing_note?: string;
+  /** Internal, never rendered: a signed-out read whose one page sample showed an account signed in
+   * (providers/visitor-sample.ts). `labelled` moves it into `pricing_session.site_shows_signed_in`. */
+  siteShowsSignedIn?: true;
+  /** Internal, never rendered or cached: a result whose prices were not read (providers/signed-out.ts). */
+  pricesNotRead?: true;
+}
+/** The result with its label and sentence. */
+export function labelled(result: SearchResult, session: PricingSession): SearchResult {
+  const {pricing_note: _old, siteShowsSignedIn, pricesNotRead: _notRead, ...rest} = result;
+  if (siteShowsSignedIn && session.state === 'signed_out') session = {...session, site_shows_signed_in: true};
+  const note = pricingNote(session);
+  return {...rest, pricing_session: session, ...(note ? {pricing_note: note} : {})};
 }

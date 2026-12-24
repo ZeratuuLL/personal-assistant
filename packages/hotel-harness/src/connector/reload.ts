@@ -1,5 +1,5 @@
 import {ConnectorError} from './client.js';
-import {refusalDiagnostic} from '../../../browser-extension/src/hotel/connector/contract.js';
+import {refusalDiagnostic} from '../../../browser-extension/src/hotel/connector/core-contract.js';
 import {pageSeams} from './page-budget.js';
 
 /** Live (IHG catalog read, Marriott shell wait): the connector refused `document-changed` on a

@@ -25,6 +25,13 @@ KINDS = {
     "cancelled": ("LOGIN_CANCELLED", "LOGIN_CANCELLED"),
     "login-timeout": ("LOGIN_TIMEOUT", "LOGIN_TIMEOUT"),
     "verification-failed": ("EXPEDIA_VERIFICATION_FAILED", "EXPEDIA_VERIFICATION_FAILED"),
+    "mail-sign-in-unfinished": ("EXPEDIA_GOOGLE_SIGN_IN_UNFINISHED", "EXPEDIA_GOOGLE_SIGN_IN_UNFINISHED"),
+    "mailbox-required": ("EXPEDIA_MAILBOX_REQUIRED", "EXPEDIA_MAILBOX_REQUIRED"),
+    "mailbox-unreadable": ("EXPEDIA_MAILBOX_UNREADABLE", "EXPEDIA_MAILBOX_UNREADABLE"),
+    "code-email-missing": ("EXPEDIA_CODE_EMAIL_NOT_FOUND", "EXPEDIA_CODE_EMAIL_NOT_FOUND"),
+    "code-email-unread": ("EXPEDIA_CODE_EMAIL_UNREADABLE", "EXPEDIA_CODE_EMAIL_UNREADABLE"),
+    "email-check-required": ("EXPEDIA_EMAIL_CHECK_REQUIRED", "EXPEDIA_EMAIL_CHECK_REQUIRED"),
+    "verification-pending": ("EXPEDIA_VERIFICATION_PENDING", "EXPEDIA_VERIFICATION_PENDING"),
     "verification-required": ("ACCOUNT_VERIFICATION_REQUIRED", "SIGNED_OUT"),
     "access-expired": ("ACCOUNT_VERIFICATION_REQUIRED", "SIGNED_OUT"),
     "identity-mismatch": ("IDENTITY_MISMATCH", "PROFILE_MISMATCH"),
@@ -44,8 +51,8 @@ PUBLIC_CODES = {
     "CREDENTIAL_INVALID_PAYLOAD": "credential_invalid",
     "EXPEDIA_STORE_FAILED": "expedia_saved_access_failed",
 }
-PROMPT = ("Enter the Expedia verification code for profile 'home' in the dialog on this Mac. "
-          "This request will resume automatically; press Cancel in the dialog to cancel.")
+PROMPT = ("Sign in to Google in the page that opens, so the tool can read the Expedia verification code for "
+          "profile 'home' from your email. This request will resume automatically.")
 STAY = {"destination": "Seattle, WA, USA", "checkIn": "2027-02-10", "checkOut": "2027-02-12", "adults": 2,
         "currency": "USD", "payments": ["cash"]}
 
@@ -154,13 +161,13 @@ class ExpediaSource(unittest.TestCase):
         failed = {"command": "search", "sections": [limited], "retry": [], "next": []}
         self.assertEqual(errors.detect_code(self.hotel, failed, ""), "EXPEDIA_RATE_LIMITED")
 
-    def test_the_verification_code_prompt_is_readiness_on_each_harness_stream(self):
-        marker = "Enter the Expedia verification code"
+    def test_the_google_sign_in_notice_is_readiness_on_each_harness_stream(self):
+        marker = "Sign in to Google in the page that opens, so the tool can read the Expedia verification code"
         for tool, stream, other in ((self.flight, "stdout", "stderr"), (self.hotel, "stderr", "stdout")):
             expected = next(item["message"] for item in tool.readiness if item["marker"] == marker)
             self.assertEqual(recognised(tool, stream, PROMPT), [expected], tool.tool)
             self.assertEqual(recognised(tool, other, PROMPT), [], tool.tool)
-        # The flight prompt is printed with the result text and is removed from what the assistant reads.
+        # The flight notice is printed with the result text and is removed from what the assistant reads.
         self.assertEqual(errors.without_readiness(PROMPT + "\n1. Option", self.flight), "1. Option")
 
 

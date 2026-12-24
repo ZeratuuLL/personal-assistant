@@ -1,17 +1,27 @@
 import type {CredentialTicket} from '../pairing.js';
-import {bounds, budgetDiagnostic, commandSchema, inputSchemas, jsonDigest, methods, observationDigest, outputSchemas, ownsHandle, replyMatchesCommand, resolveDeadline, validateCommand,
-    type CapturedObservationPolicy, type Command, type ErrorCode, type Handle, type HandleBinding, type Method,
-    type OperationOwner, type Params, type Reply} from '../contract.js';
+import {bounds, budgetDiagnostic, cleanupTabsSchema, coreContract, jsonDigest, observationDigest, operationMethods as sessionMethods, ownsHandle,
+    type CapturedPolicy, type ContractSet, type ErrorCode, type Handle, type HandleBinding, type OperationParams,
+    type CleanupObservation, type HumanPresentationEvent, type OperationOwner, type PresentationObservation, type WireCommand as Command, type WireReply as Reply} from '../core-contract.js';
+type Method = string;
+/** A captured-result policy of the executor's contract set; the session keeps it by result handle. */
+type CapturedObservationPolicy = CapturedPolicy;
+// The executor-facing shapes: validated by, and narrowed to, the executor's own contract set.
+type ExecutorCommand = Command & {method: any; params?: any};
+type ExecutorCapture = CapturedPolicy & {[key: string]: any};
 import {jsonBytes} from '../schema.js';
-import {ConnectorScheduler, type Purpose, type Site} from './scheduler.js';
+import {ConnectorScheduler, type AdmissionObserver, type Purpose, type Site} from './scheduler.js';
 import {ConnectorError, fixedFailure, randomHex, type Lane} from './wire.js';
 
-/** `refusalDiagnostic`: the peer's hello opted in to the 2.7.1 error diagnostic (contract.ts acceptsRefusalDiagnostic). */
-export interface Peer {id: string; clientId: string; lane: Lane; refusalDiagnostic?: boolean}
+/** `refusalDiagnostic`: the peer's hello opted in to the 2.7.1 error diagnostic (contract.ts acceptsRefusalDiagnostic).
+ * `source`: a credential listener reserved for one site; such a peer is authorized only for that site's operations. */
+export interface Peer {id: string; clientId: string; lane: Lane; source?: Site; refusalDiagnostic?: boolean; presentationObservation?: boolean; presentationEvents?: boolean; cleanupObservation?: boolean; cleanupTabsObservation?: boolean; admissionEvents?: boolean}
 export interface ExecutionContext {
+    /** Passive, command-local presentation evidence; never authorization. */
+    presentation?(stage: 'attempted' | 'acknowledged'): void;
     owner: OperationOwner; provider: Site; deadline: number; signal: AbortSignal;
     bindHandle(binding: Omit<HandleBinding, 'owner' | 'provider'>): void;
-    capture(policy: CapturedObservationPolicy): void;
+    /** `policy`: the executor's own contract set's captured-result policy (the session keeps it opaque). */
+    capture(policy: ExecutorCapture): void;
     retainPrivateBytes(bytes: number): void;
     /** Captures nothing can read again: a replaced document's (the handle bindings stay),
      * or one explicitly retired by private.release (N1 then deletes that binding). */
@@ -44,8 +54,13 @@ export interface ExecutionContext {
  * Its absolute deadline also governs any nested cleanup. */
 export interface PrimitiveExecutor {
     capabilities: readonly string[];
-    execute(command: Command, context: ExecutionContext): Promise<unknown>;
-    settle(owner: OperationOwner, deadline: number): Promise<boolean>;
+    /** The method table this executor serves; omitted: the core `operation.*` set. */
+    contract?: ContractSet;
+    /** Internal notification once a new operation obtains admission; never resume/replay. */
+    opened?(owner: OperationOwner, provider: Site): void;
+    /** `command` has passed the executor's own contract set (`contract`), whose types the executor narrows it to. */
+    execute(command: ExecutorCommand, context: ExecutionContext): Promise<unknown>;
+    settle(owner: OperationOwner, deadline: number, observe?: (cleanup: CleanupObservation['cleanup'], tabs?: CleanupObservation['tabs']) => void): Promise<boolean>;
     /** Drop one private result whose reply never reaches the client (replaced by a refusal): its
      * capture and bytes, idempotently. Returns the operation's new private-byte total (retained
      * bytes plus outstanding reservations), or undefined when the executor holds no such state. */
@@ -56,6 +71,10 @@ interface RecordEntry {fingerprint: string; reply?: Reply; pending: Promise<Repl
  * work it started. Every fence and permission below is derived from these records and the two
  * monotonic operation flags, never from a snapshot of operation-wide state. */
 interface CommandState {
+    present?: (event: HumanPresentationEvent, headroom: number) => void;
+    observationEnabled?: boolean;
+    presentation?: PresentationObservation['presentation'];
+    observationFrozen?: boolean;
     readonly method: Method;
     /** An `effect-unknown-after-dispatch` method. */
     readonly effect: boolean;
@@ -90,6 +109,9 @@ const settlementOf = (work: Promise<unknown>): Promise<void> => Promise.resolve(
 /** Page-kernel refusals returned before its action ID is claimed. The injection was dispatched,
  * but these codes prove that the requested page effect did not run. */
 const definiteEffectRefusals: ReadonlySet<ErrorCode> = new Set(['stale-handle', 'node-replaced', 'unauthorized-action', 'guard-failed']);
+type CleanupResult = {complete: true; cleanup: 'complete'} | {complete: false; cleanup: Exclude<CleanupObservation['cleanup'], 'complete'>; tabs?: CleanupObservation['tabs']};
+const cleanupComplete = (): CleanupResult => ({complete: true, cleanup: 'complete'});
+const cleanupFailed = (cleanup: Exclude<CleanupObservation['cleanup'], 'complete'>, tabs?: CleanupObservation['tabs']): CleanupResult => ({complete: false, cleanup, ...(cleanup === 'tabs-unconfirmed' && tabs !== undefined ? {tabs} : {})});
 interface Operation {
     owner: OperationOwner; provider: Site; purpose: Purpose; deadline: number; proof: string; peers: Map<Lane, string>;
     state: 'queued' | 'active' | 'cancelling' | 'settling' | 'closed'; controller: AbortController;
@@ -100,12 +122,14 @@ interface Operation {
      * pending-work registry, the credential-settlement obligation and the uncertain-action fence
      * are read from here. */
     commands: Set<CommandState>; serial: Promise<unknown>;
-    cleanup?: Promise<boolean>; attempt?: Promise<boolean>; cleanupComplete: boolean;
+    cleanup?: Promise<CleanupResult>; attempt?: Promise<CleanupResult>; cleanupComplete: boolean;
     publicBytes: number; privateBytes: number; captureBytes: number;
     /** Monotonic until closure: a dispatched effect of this operation is uncertain (every further
      * effect is refused) / an action-bearing effect was actually dispatched (never rolled back). */
     unknown: boolean; effects: boolean;
     humanDeadline?: number;
+    /** Where this operation's extension-tier admission spans go: the ordinary peer that opened or last resumed it. */
+    admission?: AdmissionObserver;
 }
 const operationKey = (owner: OperationOwner) => owner.clientId + ':' + owner.operationId;
 /** A digest, never the payload: a repeated request ID or action ID is compared by it. */
@@ -123,12 +147,20 @@ export const peerFailure = (peer: Pick<Peer, 'refusalDiagnostic'>, error: unknow
 };
 /** The final delivery boundary: whichever peer started the request, a reply handed to this
  * receiving peer (resolved or a joined pending one) keeps its diagnostic only if this peer opted in. */
-export const replyForPeer = (peer: Pick<Peer, 'refusalDiagnostic'>, reply: Reply): Reply =>
-    reply.ok || peer.refusalDiagnostic === true || !Object.hasOwn(reply.error, 'diagnostic') ? reply : {...reply, error: {code: reply.error.code}} as Reply;
+export const replyForPeer = (peer: Pick<Peer, 'refusalDiagnostic' | 'presentationObservation' | 'cleanupObservation' | 'cleanupTabsObservation'>, reply: Reply): Reply => {
+    if (reply.ok && peer.cleanupTabsObservation !== true && reply.cleanupObservation?.tabs !== undefined) reply = {...reply, cleanupObservation: {cleanup: reply.cleanupObservation.cleanup}};
+    if (reply.ok && peer.cleanupObservation !== true && Object.hasOwn(reply, 'cleanupObservation')) {
+        const {cleanupObservation: _cleanup, ...legacy} = reply; reply = legacy as Reply;
+    }
+    if (peer.presentationObservation !== true && Object.hasOwn(reply, 'observation')) {
+        const {observation: _observation, ...legacy} = reply;
+        reply = legacy as Reply;
+    }
+    return reply.ok || peer.refusalDiagnostic === true || !Object.hasOwn(reply.error, 'diagnostic') ? reply : {...reply, error: {code: reply.error.code}} as Reply;
+};
 const errorReply = (c: Command, error: ErrorCode | ReturnType<typeof fixedFailure>): Reply => ({protocol: 1, requestId: c.requestId, owner: c.owner, method: c.method, ok: false, error: typeof error === 'string' ? {code: error} : error} as Reply);
 const successReply = (c: Command, result: unknown): Reply => ({protocol: 1, requestId: c.requestId, owner: c.owner, method: c.method, ok: true, result} as Reply);
-const operationMethods = Object.keys(methods).filter(m => m.startsWith('operation.')) as Method[];
-export const sessionCapabilities = operationMethods.map(m => methods[m].capability);
+export const sessionCapabilities = Object.values(sessionMethods).map(policy => policy.capability);
 
 /** Socket-independent state. A new worker always has a new epoch: no replay of
  * old actions, handles or operation.open is possible after lost memory. */
@@ -138,7 +170,11 @@ export class ConnectorSessions {
     private readonly operations = new Map<string, Operation>();
     private readonly seen = new Set<string>();
     private stopped = false;
+    /** The method table this session validates with: the executor's contract set, else the core
+     * `operation.*` set (the new build). */
+    private readonly contract: ContractSet;
     constructor(readonly scheduler: ConnectorScheduler, private readonly executor: PrimitiveExecutor) {
+        this.contract = executor.contract ?? coreContract;
         this.capabilities = [...new Set([...sessionCapabilities, ...executor.capabilities])];
     }
     detach(peer: Peer): void {
@@ -148,7 +184,8 @@ export class ConnectorSessions {
      * Merely authenticating on the reserved listener grants no operation access. */
     authorizeCredentialPeer(peer: Peer, owner: OperationOwner): void {
         const op = this.operations.get(operationKey(owner));
-        if (peer.lane !== 'credential' || owner.epoch !== this.epoch || peer.clientId !== owner.clientId || !op || op.purpose === 'search' || op.state !== 'active') throw new ConnectorError('ownership-mismatch');
+        if (peer.lane !== 'credential' || owner.epoch !== this.epoch || peer.clientId !== owner.clientId || !op || op.purpose === 'search' || op.state !== 'active' ||
+            peer.source !== undefined && peer.source !== op.provider) throw new ConnectorError('ownership-mismatch');
         op.peers.set('credential', peer.id);
     }
     /** N5 supplies only a verified signed ticket. This is deliberately not a
@@ -172,7 +209,7 @@ export class ConnectorSessions {
     }
     /** Include the serialized frame and socket backlog in the operation budget.
      * A cached result is not permission to allocate another oversized envelope. */
-    outbound(reply: Reply, bufferedBytes: number, peer: Pick<Peer, 'refusalDiagnostic'> = {}): Reply {
+    outbound(reply: Reply, bufferedBytes: number, peer: Pick<Peer, 'refusalDiagnostic' | 'presentationObservation' | 'cleanupObservation' | 'cleanupTabsObservation'> = {}): Reply {
         const op = this.operations.get(operationKey(reply.owner));
         const size = jsonBytes(reply);
         if (op && op.publicBytes + op.privateBytes + op.captureBytes + bufferedBytes + size > bounds.operationBufferedBytes) {
@@ -180,7 +217,7 @@ export class ConnectorSessions {
             this.discardUnreachable(op, reply);
             return replyForPeer(peer, {protocol: 1, requestId: reply.requestId, owner: reply.owner, method: reply.method, ok: false, error: failure} as Reply);
         }
-        return reply;
+        return replyForPeer(peer, reply);
     }
     /** A successful fetch.read/sdk.read reply that will not reach the client carries the only
      * reference to its new private result: drop that capture everywhere (executor capture and
@@ -198,48 +235,50 @@ export class ConnectorSessions {
         } catch { /* accounting only */ }
     }
     private state(op: Operation) { return {state: op.state, deadline: op.deadline, creationStopped: op.state !== 'active'}; }
-    async dispatch(peer: Peer, value: unknown): Promise<Reply> {
-        if (!commandSchema.check(value)) throw new ConnectorError(jsonBytes(value) > bounds.commandBytes ? 'oversized' : 'invalid-input');
+    /** `admission`: where an operation this peer opens or resumes sends its extension-tier admission spans. */
+    async dispatch(peer: Peer, value: unknown, present?: (event: HumanPresentationEvent, headroom: number) => void, admission?: AdmissionObserver): Promise<Reply> {
+        if (!this.contract.commandSchema.check(value)) throw new ConnectorError(jsonBytes(value) > bounds.commandBytes ? 'oversized' : 'invalid-input');
         const command = structuredClone(value);
         let reply: Reply;
-        try { reply = await this.accept(peer, command); } catch (error) { reply = errorReply(command, fixedFailure(error)); }
+        try { reply = await this.accept(peer, command, present, admission); } catch (error) { reply = errorReply(command, fixedFailure(error)); }
         return replyForPeer(peer, reply);
     }
-    private async accept(peer: Peer, c: Command): Promise<Reply> {
+    private async accept(peer: Peer, c: Command, present?: (event: HumanPresentationEvent, headroom: number) => void, admission?: AdmissionObserver): Promise<Reply> {
         if (this.stopped) throw new ConnectorError('effect-unknown');
         if (c.owner.clientId !== peer.clientId) throw new ConnectorError('ownership-mismatch');
         if (c.owner.epoch !== this.epoch) throw new ConnectorError('effect-unknown');
-        if (!inputSchemas[c.method].check(c.params)) throw new ConnectorError('invalid-input');
+        if (!this.contract.inputSchemas[c.method]!.check(c.params)) throw new ConnectorError('invalid-input');
         let op = this.operations.get(operationKey(c.owner));
         if (c.method === 'operation.open' && !op) {
             if (peer.lane !== 'ordinary') throw new ConnectorError('unauthorized-action');
-            op = this.open(peer, c);
+            op = this.open(peer, c, admission);
         }
         if (!op) throw new ConnectorError('effect-unknown');
         if (c.method === 'operation.resume') {
             if (peer.lane !== 'ordinary') throw new ConnectorError('unauthorized-action');
-            const supplied = (c.params as Params<'operation.resume'>).resumeProof;
+            const supplied = (c.params as OperationParams<'operation.resume'>).resumeProof;
             let difference = 0;
             for (let i = 0; i < op.proof.length; i++) difference |= op.proof.charCodeAt(i) ^ supplied.charCodeAt(i);
             if (difference) throw new ConnectorError('ownership-mismatch');
-            if (!resolveDeadline(c.method, Date.now(), op.deadline, c.deadline, c.timeoutMs)) throw new ConnectorError(c.deadline <= Date.now() || op.deadline <= Date.now() ? 'timeout' : 'invalid-input');
-            op.peers.set(peer.lane, peer.id); return successReply(c, this.state(op));
+            if (!this.contract.resolveDeadline(c.method, Date.now(), op.deadline, c.deadline, c.timeoutMs)) throw new ConnectorError(c.deadline <= Date.now() || op.deadline <= Date.now() ? 'timeout' : 'invalid-input');
+            op.peers.set(peer.lane, peer.id); op.admission = admission; return successReply(c, this.state(op));
         }
         if (op.peers.get(peer.lane) !== peer.id) throw new ConnectorError('ownership-mismatch');
         const context = {capabilities: this.capabilities, provider: op.provider, now: Date.now(), operationDeadline: op.deadline,
             owner: op.owner, lane: peer.lane, lease: op.purpose === 'search' ? 'site-sequence' as const : 'exclusive-auth' as const};
-        const validation = validateCommand(c, context);
+        const validation = this.contract.validateCommand(c, context);
         if (!validation.ok) throw new ConnectorError(validation.code);
         if (c.method === 'operation.state') return successReply(c, this.state(op));
         if (c.method === 'operation.cancel' || c.method === 'operation.close') {
-            const complete = await this.finish(op, validation.deadline);
-            return successReply(c, c.method === 'operation.close' ? {closed: true, cleanup: complete ? 'complete' : 'unconfirmed'} :
-                {cancelled: true, effects: op.unknown ? 'unknown' : op.effects ? 'known' : 'none', cleanup: complete ? 'complete' : 'unconfirmed'});
+            const result = await this.finish(op, validation.deadline);
+            const reply = successReply(c, c.method === 'operation.close' ? {closed: true, cleanup: result.complete ? 'complete' : 'unconfirmed'} :
+                {cancelled: true, effects: op.unknown ? 'unknown' : op.effects ? 'known' : 'none', cleanup: result.complete ? 'complete' : 'unconfirmed'});
+            return peer.cleanupObservation === true ? {...reply, cleanupObservation: {cleanup: result.cleanup, ...(!result.complete && peer.cleanupTabsObservation === true && result.tabs !== undefined ? {tabs: result.tabs} : {})}} as Reply : reply;
         }
         const previous = op.records.get(c.requestId);
         if (previous) {
             if (previous.fingerprint !== fingerprint(c)) throw new ConnectorError('invalid-input');
-            return previous.reply ?? (methods[c.method].cancellation === 'effect-unknown-after-dispatch' ? errorReply(c, 'effect-unknown') : previous.pending);
+            return previous.reply ?? (this.contract.methods[c.method]!.cancellation === 'effect-unknown-after-dispatch' ? errorReply(c, 'effect-unknown') : previous.pending);
         }
         if (op.records.size >= bounds.handlesPerOperation) throw new ConnectorError('buffer-exhausted');
         if (op.state !== 'active' && !(c.method === 'operation.open' && op.state === 'queued')) throw new ConnectorError('cancelled');
@@ -261,7 +300,7 @@ export class ConnectorSessions {
         // command retires without dispatch. Local release/proof take no turn at all: they
         // wait for no renderer work, pacing or other command.
         const predecessors = selected.serial;
-        const record: CommandState = {method: c.method, effect: methods[c.method].cancellation === 'effect-unknown-after-dispatch',
+        const record: CommandState = {method: c.method, present: peer.lane === 'ordinary' && peer.presentationEvents === true ? present : undefined, observationEnabled: c.method === 'human.wait' && (peer.presentationObservation === true || peer.presentationEvents === true), effect: this.contract.methods[c.method]!.cancellation === 'effect-unknown-after-dispatch',
             local: c.method === 'private.release' || c.method === 'private.prove', phase: 'queued', uncertain: false, refused: false, pending: new Set(), done: false};
         let yielded!: () => void;
         const yieldPoint = new Promise<void>(resolve => { yielded = resolve; });
@@ -281,8 +320,11 @@ export class ConnectorSessions {
         // repeated request ID is refused instead of answered from memory. While
         // the read runs, a duplicate joins it; once settled, the record holds
         // only the refusal, so no reply body stays reachable from it.
-        const read = methods[c.method].cancellation === 'stop-read';
+        const read = this.contract.methods[c.method]!.cancellation === 'stop-read';
+        // Include admission/turn waits that have no executor command record yet.
         const delivery = run().then(reply => {
+            record.observationFrozen = true;
+            if (record.observationEnabled) reply = {...reply, observation: {presentation: record.presentation ?? 'not-observed'}} as Reply;
             // Settled: the command's payload copies are no longer held; keep only its record.
             selected.publicBytes -= retainedCommandBytes - Math.min(retainedCommandBytes, settledRecordBytes);
             const size = jsonBytes(reply);
@@ -340,11 +382,11 @@ export class ConnectorSessions {
         if (signal.aborted) throw new ConnectorError('cancelled');
         if (Date.now() >= deadline) throw new ConnectorError('timeout');
     }
-    private open(peer: Peer, c: Command): Operation {
+    private open(peer: Peer, c: Command, admission?: AdmissionObserver): Operation {
         if (this.seen.has(operationKey(c.owner))) throw new ConnectorError('effect-unknown');
         if (this.seen.size >= 65536) throw new ConnectorError('buffer-exhausted');
-        const p = c.params as Params<'operation.open'>, now = Date.now();
-        const validation = validateCommand(c, {capabilities: this.capabilities, provider: p.provider, now, operationDeadline: c.deadline, owner: c.owner, lane: peer.lane, lease: p.purpose === 'search' ? 'site-sequence' : 'exclusive-auth'});
+        const p = c.params as OperationParams<'operation.open'>, now = Date.now();
+        const validation = this.contract.validateCommand(c, {capabilities: this.capabilities, provider: p.provider, now, operationDeadline: c.deadline, owner: c.owner, lane: peer.lane, lease: p.purpose === 'search' ? 'site-sequence' : 'exclusive-auth'});
         if (!validation.ok) throw new ConnectorError(validation.code);
         for (const [key, old] of this.operations) if (old.state === 'closed' && old.deadline <= now) this.operations.delete(key);
         if (this.operations.size >= 128) throw new ConnectorError('buffer-exhausted');
@@ -352,7 +394,7 @@ export class ConnectorSessions {
         const controller = new AbortController();
         const op: Operation = {owner: {...c.owner}, provider: p.provider, purpose: p.purpose, deadline, proof: randomHex(32), peers: new Map([[peer.lane, peer.id]]),
             state: 'queued', controller, admitted: Promise.resolve(), leased: false, timer: setTimeout(() => { void this.finish(op, Date.now() + bounds.cleanupDefaultMs); }, Math.max(1, deadline - now)),
-            records: new Map(), actions: new Map(), handles: new Map(), captures: new Map(), commands: new Set(), serial: Promise.resolve(), cleanupComplete: false, publicBytes: 0, privateBytes: 0, captureBytes: 0, unknown: false, effects: false};
+            records: new Map(), actions: new Map(), handles: new Map(), captures: new Map(), commands: new Set(), serial: Promise.resolve(), cleanupComplete: false, publicBytes: 0, privateBytes: 0, captureBytes: 0, unknown: false, effects: false, admission};
         this.operations.set(operationKey(c.owner), op);
         this.seen.add(operationKey(c.owner));
         const admissionDeadline = Math.min(validation.deadline, now + (p.admissionMs ?? bounds.admissionDefaultMs));
@@ -364,10 +406,16 @@ export class ConnectorSessions {
             retryTimer = setTimeout(resolve, Math.max(0, admissionDeadline - Date.now()));
             controller.signal.addEventListener('abort', () => resolve(), {once: true});
         })]).finally(() => clearTimeout(retryTimer));
-        op.admitted = retried.then(() => this.scheduler.acquire(op.owner, p.provider, p.purpose, admissionDeadline, controller.signal)).then(() => {
+        op.admitted = retried.then(() => this.scheduler.acquire(op.owner, p.provider, p.purpose, admissionDeadline, controller.signal, event => op.admission?.(event))).then(() => {
             op.leased = true;
-            if (!controller.signal.aborted) op.state = 'active';
-        }).catch(error => { op.state = 'closed'; clearTimeout(op.timer); throw error; });
+            if (!controller.signal.aborted) {
+                op.state = 'active';
+                try { this.executor.opened?.({...op.owner}, op.provider); } catch { /* notification only */ }
+            }
+        }).catch(error => {
+            op.state = 'closed'; clearTimeout(op.timer);
+            throw error;
+        });
         // Cancellation can arrive before the first serial continuation observes it.
         void op.admitted.catch(() => {});
         return op;
@@ -431,6 +479,14 @@ export class ConnectorSessions {
         const retired = (): ConnectorError | undefined => controller.signal.aborted || op.state !== 'active' ? new ConnectorError('cancelled') : Date.now() >= deadline ? new ConnectorError('timeout') : undefined;
         const task = Promise.resolve().then(() => this.executor.execute(c, {
             owner: {...op.owner}, provider: op.provider, deadline, signal: controller.signal,
+            presentation: stage => {
+                if (!record.observationEnabled || record.observationFrozen || retired()) return;
+                if (stage === 'attempted' && record.presentation === undefined) record.presentation = stage;
+                else if (stage === 'acknowledged' && record.presentation === 'attempted') record.presentation = stage;
+                else return;
+                try { record.present?.({type: 'human-presentation', protocol: 1, requestId: c.requestId, owner: {...c.owner}, method: 'human.wait', stage},
+                    bounds.operationBufferedBytes - op.publicBytes - op.privateBytes - op.captureBytes - bounds.outboundBytes); } catch { /* evidence only */ }
+            },
             // A fence wait releases this command's turn in the dispatch order; before any
             // dispatch it also records that nothing has reached Chrome.
             awaitingFence: () => { if (record.phase === 'queued') record.phase = 'fenced'; yielded(); },
@@ -473,7 +529,7 @@ export class ConnectorSessions {
             // Inside the underlying task, so before any later command of this operation runs,
             // and even when a timeout or disconnect already lost the reply: a validated release
             // acknowledgement deletes the result's binding, and every consumer then refuses it.
-            if (c.method === 'private.release' && outputSchemas['private.release'].check(result)) op.handles.delete((c.params as Params<'private.release'>).result.id);
+            if (c.method === 'private.release' && this.contract.outputSchemas['private.release']!.check(result)) op.handles.delete((c.params as {result: Handle}).result.id);
             return result;
         });
         record.task = settlementOf(task); op.commands.add(record);
@@ -481,7 +537,7 @@ export class ConnectorSessions {
         // in turn) but not the turn: later commands of the operation may start while it runs.
         // Effects and resource commands hold the turn until they settle; per-tab physical order
         // stays with the executor's per-tab fence.
-        if (methods[c.method].cancellation === 'stop-read') yielded();
+        if (this.contract.methods[c.method]!.cancellation === 'stop-read') yielded();
         record.settled = this.settlement(record).then(() => { op.commands.delete(record); });
         try {
             const result = await Promise.race([task, interruption]);
@@ -492,8 +548,8 @@ export class ConnectorSessions {
                 throw new ConnectorError(op.controller.signal.aborted ? 'cancelled' : 'timeout');
             }
             let reply = successReply(c, result);
-            if (!replyMatchesCommand(reply, c, op.captures.get((c.params as {result?: Handle}).result?.id ?? ''))) {
-                const refused = errorReply(c, record.effect ? 'effect-unknown' : jsonBytes(reply) > methods[c.method].maxOutputBytes ? 'oversized' : 'invalid-result');
+            if (!this.contract.replyMatchesCommand(reply, c, op.captures.get((c.params as {result?: Handle}).result?.id ?? ''))) {
+                const refused = errorReply(c, record.effect ? 'effect-unknown' : jsonBytes(reply) > this.contract.methods[c.method]!.maxOutputBytes ? 'oversized' : 'invalid-result');
                 this.discardUnreachable(op, reply); reply = refused;
             }
             if (action) { action.reply = reply; if (!reply.ok && reply.error.code === 'effect-unknown') poison(); }
@@ -546,19 +602,19 @@ export class ConnectorSessions {
         // leaves the underlying cleanup running and the lease held.
         let timer: ReturnType<typeof setTimeout> | undefined;
         await Promise.race([Promise.all(pending.map(async op => {
-            if (op.cleanup && await op.cleanup) return;
+            if (op.cleanup && (await op.cleanup).complete) return;
             await this.finish(op, deadline);
         })), new Promise<void>(resolve => { timer = setTimeout(resolve, Math.max(1, deadline - Date.now())); })]).finally(() => clearTimeout(timer));
     }
-    private finish(op: Operation, deadline: number): Promise<boolean> {
-        if (op.cleanupComplete) return Promise.resolve(true);
+    private finish(op: Operation, deadline: number): Promise<CleanupResult> {
+        if (op.cleanupComplete) return Promise.resolve(cleanupComplete());
         if (op.cleanup) return op.cleanup;
         op.state = 'cancelling'; op.controller.abort(); clearTimeout(op.timer);
         // One attempt per operation at a time, covering every wait and the settle
         // itself. A caller whose bound expires leaves it running; later calls join
         // it. Only an attempt that ends unconfirmed is cleared, for a fresh retry.
         op.attempt ??= (async () => {
-            try { await op.admitted; } catch { return true; }
+            try { await op.admitted; } catch { return cleanupComplete(); }
             // Dispatch is frozen and logical work retired (state, abort above). Wait for
             // in-flight execution only within a quarter of the one cleanup deadline: never
             // unboundedly for a hung injection, so primitive settlement keeps its bounded share
@@ -566,26 +622,34 @@ export class ConnectorSessions {
             // alone decides whether physical execution is confirmed ended.
             op.state = 'settling';
             await this.settledBy([...op.commands].flatMap(command => command.task ? [command.task] : []), Date.now() + Math.floor(Math.max(0, deadline - Date.now()) / 4));
-            if (!await this.executor.settle({...op.owner}, deadline)) return false;
+            let component: Exclude<CleanupObservation['cleanup'], 'complete'> = 'unknown';
+            let tabs: CleanupObservation['tabs'];
+            if (!await this.executor.settle({...op.owner}, deadline, (value, detail) => {
+                if (value === 'primitives-unconfirmed' || value === 'credentials-unconfirmed' || value === 'tabs-unconfirmed' || value === 'multiple-unconfirmed') component = value;
+                if (value === 'tabs-unconfirmed' && cleanupTabsSchema.check(detail)) tabs = detail;
+            })) return cleanupFailed(component, tabs);
             // Credential delivery needs actual settlement of its submission task (already given
             // the bounded in-flight wait above): owned-tab closure, which may have discharged the
             // primitive fences, cannot erase it. A later cleanup attempt confirms once it settles.
-            if ([...op.commands].some(command => command.method === 'credentials.submit' && !command.done)) return false;
-            if (op.leased) await this.scheduler.release(op.owner, op.provider);
-            return true;
-        })().catch(() => false).then(complete => {
+            if ([...op.commands].some(command => command.method === 'credentials.submit' && !command.done)) return cleanupFailed('credentials-unconfirmed');
+            if (op.leased) {
+                try { await this.scheduler.release(op.owner, op.provider); } catch { return cleanupFailed('lease-release-refused'); }
+            }
+            return cleanupComplete();
+        })().catch(() => cleanupFailed('unknown')).then(result => {
+            const complete = result.complete;
             op.attempt = undefined;
             if (complete) { op.state = 'closed'; op.cleanupComplete = true; op.handles.clear(); op.captures.clear(); op.privateBytes = 0; op.captureBytes = 0; }
             else op.state = 'settling';
-            return complete;
+            return result;
         });
         let timer: ReturnType<typeof setTimeout> | undefined;
-        op.cleanup = Promise.race([op.attempt, new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), Math.max(1, deadline - Date.now())); })]).then(complete => {
+        op.cleanup = Promise.race([op.attempt, new Promise<CleanupResult>(resolve => { timer = setTimeout(() => resolve(cleanupFailed('deadline')), Math.max(1, deadline - Date.now())); })]).then(result => {
             clearTimeout(timer);
             // An unconfirmed result is not cached: a later finish, wake or same-site
             // admission retries (or joins the still-running attempt).
-            if (!complete) { op.cleanup = undefined; if (!op.cleanupComplete) op.state = 'settling'; }
-            return complete;
+            if (!result.complete) { op.cleanup = undefined; if (!op.cleanupComplete) op.state = 'settling'; }
+            return result;
         });
         return op.cleanup;
     }

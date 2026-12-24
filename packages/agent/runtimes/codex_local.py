@@ -99,11 +99,13 @@ class CodexLocal:
     efforts = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 
     def launch(self, model: str, effort: str, native: dict, context: TurnContext) -> Launch:
+        from ...domain_api.browser_installation import checked
+        installation = checked(getattr(context, "browser_installation", None))
         policy = assistant_mode.text_for_turn(getattr(context, "context_update", ""))
         server = f"mcp_servers.{assistant_mode.SERVER_NAME}"
         settings = {
             f"{server}.command": assistant_mode.server_command(context.checkout),
-            f"{server}.args": [],
+            f"{server}.args": installation.startup_args() if installation else [],
             f"{server}.env_vars": [assistant_mode.SINK_ENV, assistant_mode.TOKEN_ENV],
             f"{server}.enabled_tools": assistant_mode.bindings(),
             f"{server}.tool_timeout_sec": assistant_mode.CALL_LIMIT_SECONDS,

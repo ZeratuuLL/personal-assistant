@@ -1,7 +1,7 @@
-import { hotelAccountStages } from '../../../../browser-extension/src/hotel/protocol.js';
+import { hotelAccountStages } from '../../connector/compat/account-stages.js';
 
 /** The value-free steps of IHG's layered reads; only a complete step of this closed grammar is shown. */
-export const ihgLayerSteps = ['destination', 'home-configuration', 'points-mode', 'rate-details-close', 'results-cards', 'room-card', 'rooms-stay-unverified', 'tab', 'view-prices'] as const;
+export const ihgLayerSteps = ['destination', 'home-configuration', 'points-mode', 'rate-details-close', 'results-cards', 'results-not-rendered', 'room-card', 'rooms-stay-unverified', 'tab', 'view-prices'] as const;
 export function ihgErrorDisplay(step:string|undefined):string[]{
  if(step==='ihg-host-timeout')return ['Browser connection: request timed out; search stage unavailable.'];
  if(step==='ihg-host-cancelled')return ['Browser connection: request cancelled; search stage unavailable.'];

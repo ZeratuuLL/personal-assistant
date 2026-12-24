@@ -5,6 +5,8 @@ import {profilesDir} from '../../flight-harness/src/config.js';
 import {withProfileLock} from '../../flight-harness/src/profile-lock.js';
 import {FlightError} from '../../flight-harness/src/errors.js';
 import {hotelBridgeNamespace,hotelBridgeRoot} from '../../hotel-state/src/bridge.js';
+import {assertInstallationTarget,readInstallationConnection,type InstallationTarget} from '../../browser-extension/src/installation-target.js';
+import {assertJointHotelProof,readJointHotelProof,type JointHotelProof} from './connector/installation.js';
 import {hotelProfilePattern,isChainSource,isHotelSource,validateHotelProfile as validate} from './sources.js';
 export const profilesRoot=profilesDir;
 export {HotelError} from './errors.js';
@@ -26,9 +28,34 @@ export interface ProfileSelection {
 }
 const aliased = (source:string) => source===hotelBridgeNamespace || isHotelSource(source)&&isChainSource(source);
 export class Sessions {
-  constructor(readonly root = profilesRoot, private readonly selection?:ProfileSelection) {}
+  readonly target:InstallationTarget;
+  private readonly installationSnapshot?:string;
+  private readonly jointProofs=new Map<string,JointHotelProof>();
+  constructor(readonly root = profilesRoot, private readonly selection?:ProfileSelection, target:InstallationTarget={kind:'legacy'}) {
+    assertInstallationTarget(target);
+    this.target=Object.freeze({...target});
+    if(target.kind==='joint')this.installationSnapshot=JSON.stringify(readInstallationConnection(this.target));
+  }
+  assertInstallation():void {
+    if(this.target.kind==='joint'&&JSON.stringify(readInstallationConnection(this.target))!==this.installationSnapshot)
+      throw new HotelError('HOTEL_BROWSER_STATE_INVALID');
+    for(const [profile,proof] of this.jointProofs)assertJointHotelProof(this.root,profile,proof);
+  }
+  async preflightInstallation(profile:string):Promise<JointHotelProof|undefined>{
+    this.assertInstallation();
+    if(this.target.kind!=='joint')return undefined;
+    const existing=this.jointProofs.get(profile);
+    if(existing)return existing;
+    const proof=await readJointHotelProof(this.root,profile,this.target);
+    this.assertInstallation();
+    const concurrent=this.jointProofs.get(profile);
+    if(concurrent&&JSON.stringify(concurrent)!==JSON.stringify(proof))throw new HotelError('HOTEL_BROWSER_STATE_INVALID');
+    this.jointProofs.set(profile,proof);
+    return proof;
+  }
   /** Public selection happens once. Pinned sessions recheck it at existing lock boundaries. */
   select(source:string, requested:string):ProfileSelection {
+    this.assertInstallation();
     validateNamespace(source,requested);
     if(!aliased(source))return Object.freeze({source,requested,profile:requested,canonicalAlias:requested});
     const directory=path.join(this.root,source);
@@ -57,6 +84,7 @@ export class Sessions {
     return Object.create(this,{selection:{value:selection}}) as Sessions;
   }
   assertSelection(selection:ProfileSelection):void {
+    this.assertInstallation();
     const current=this.select(selection.source,selection.requested);
     if(current.profile!==selection.profile || current.canonicalAlias!==selection.canonicalAlias ||
       selection.directoryIdentity!==undefined&&current.directoryIdentity!==selection.directoryIdentity)throw new HotelError('PROFILE_MISMATCH');
@@ -111,10 +139,34 @@ export class Sessions {
     validateNamespace(source, profile);
     return path.join(this.root, source, profile);
   }
+  /** The signed-out fallback with no profile: the name of the installation's existing Hotels connection
+   * (`hotels/<name>` holding this target's bridge), used only as transport. Its account directories,
+   * credentials and records are never read. One installation serves one name; with several, the first
+   * in name order. None: the existing browser-setup error. */
+  installationConnectionName():string {
+    this.assertInstallation();
+    const namespace=path.join(this.root,hotelBridgeNamespace);
+    const names=fs.existsSync(namespace)?fs.readdirSync(namespace,{withFileTypes:true}).filter(entry=>entry.isDirectory()&&hotelProfilePattern.test(entry.name)).map(entry=>entry.name).sort():[];
+    const name=names.find(name=>fs.existsSync(hotelBridgeRoot(this.root,name,this.target)));
+    if(name===undefined)throw new HotelError('HOTEL_BROWSER_SETUP_REQUIRED');
+    return name;
+  }
+  /** `<root>/<source>/.signed-out`: a source's signed-out work and captures, outside every saved-profile
+   * directory (a profile name never starts with a dot). */
+  signedOutDirectory(source:string,create=true):string {
+    if(!isHotelSource(source))throw new HotelError('INVALID_INPUT');
+    this.assertInstallation();
+    const directory=path.join(this.root,source,'.signed-out');
+    this.safe(path.dirname(directory));
+    if(create)fs.mkdirSync(directory,{recursive:true,mode:0o700});
+    this.safe(directory);
+    return directory;
+  }
   /** `<root>/hotels/<profile>/.hotel-browser-bridge`, shared by every provider's same-name profile. */
   bridgeRoot(profile: string): string {
     validateNamespace(hotelBridgeNamespace, profile);
-    return hotelBridgeRoot(this.root, profile);
+    this.assertInstallation();
+    return hotelBridgeRoot(this.root, profile,this.target);
   }
   private safe(directory: string): void {
     for (let current = directory;; current = path.dirname(current)) {
@@ -166,11 +218,15 @@ export class Sessions {
     return names.map(name=>aliased(source)?this.select(source,name).canonicalAlias:name).sort();
   }
   async locked<T>(source: string, profile: string, work: (directory: string) => Promise<T>): Promise<T> {
+    this.assertInstallation();
     const directory = this.directory(source, profile);
     this.checkSelection(source,profile);this.safe(directory);
     try{return await withProfileLock(this.root,source,profile,async()=>{
       this.ensure(source,profile);
-      return work(directory);
+      this.assertInstallation();
+      const result=await work(directory);
+      this.assertInstallation();
+      return result;
     });}catch(error){return this.lockError(error);}
   }
   private lockError(error:unknown):never {

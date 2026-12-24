@@ -79,8 +79,8 @@ let context = Operations.Context(onProgress: reportProgress, note: note, freshVe
 switch command {
 case .status(let source, let profile, let verifyAccess):
     emit(Operations.status(source: source, profile: profile, verifyAccess: verifyAccess, context: context))
-case .recover(let source, let profile, let route, let hyattBootstrap):
-    emit(Operations.recover(source: source, profile: profile, route: route, hyattBootstrap: hyattBootstrap, context: context))
+case .recover(let source, let profile, let route, let hyattBootstrap, let installation):
+    emit(Operations.recover(source: source, profile: profile, route: route, hyattBootstrap: hyattBootstrap, installation: installation, context: context))
 case .migrate(let source, let profile):
     emit(Operations.migrate(source: source, profile: profile, context: context))
 case .enroll(let source, let profile):

@@ -1,25 +1,37 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import {createHash,randomBytes,randomUUID,timingSafeEqual} from 'node:crypto';
-import {identityDigest} from './account-binding.js';
+import {createHash,randomUUID,timingSafeEqual} from 'node:crypto';
 import {FlightError} from './errors.js';
 import {exactKeys} from '../../browser-extension/src/protocol.js';
-import {validProof,type AccountProof} from '../../browser-extension/src/account-protocol.js';
+import {validProof,type AccountProof} from '../../flight-transport/src/account-protocol.js';
+import type {ProofVerification} from './extension-runtime/account-result.js';
 import type {SourceName as AccountSource} from './sources.js';
+import {assertInstallationTarget, readInstallationConnection, type InstallationTarget} from '../../browser-extension/src/installation-target.js';
+import {flightInstallation} from './installation.js';
 export interface ExtensionBinding extends AccountProof {
  version:2;transport:'extension';source:AccountSource;profile:string;extensionId:string;establishedAt:number;
 }
 const bindingFile='.extension-account-binding.json';
 const invalid=():never=>{throw new FlightError('ACCOUNT_BINDING_INVALID');};
+function bindingPath(directory:string,extensionId:string,target:InstallationTarget|undefined,create=false):string {
+ if(target)assertInstallationTarget(target);
+ if(target?.kind!=='joint')return path.join(directory,bindingFile);
+ if(target.extensionId!==extensionId||readInstallationConnection(target).extensionId!==extensionId)return invalid();
+ const parent=path.join(directory,'.extension-account-bindings');
+ if(create&&!fs.lstatSync(parent,{throwIfNoEntry:false}))fs.mkdirSync(parent,{mode:0o700});
+ const stat=fs.lstatSync(parent,{throwIfNoEntry:false});
+ if(stat&&(!stat.isDirectory()||stat.isSymbolicLink()||stat.uid!==process.getuid?.()||(stat.mode&0o7777)!==0o700))return invalid();
+ return path.join(parent,extensionId+'.json');
+}
 export function validExtensionBinding(v:unknown,source:AccountSource,profile:string,extensionId:string):v is ExtensionBinding {
  return exactKeys(v,['version','transport','source','profile','extensionId','salt','identityDigest','establishedAt']) &&
   v.version===2&&v.transport==='extension'&&v.source===source&&v.profile===profile&&/^(?=.{1,32}$)[a-z0-9_-]+(?:\.[a-z0-9_-]+)*$/.test(profile)&&
   v.extensionId===extensionId&&/^[a-p]{32}$/.test(extensionId)&&validProof({salt:v.salt,identityDigest:v.identityDigest})&&Number.isSafeInteger(v.establishedAt)&&Number(v.establishedAt)>0;
 }
-export function readExtensionBinding(directory:string,source:AccountSource,profile:string,extensionId:string,fileName=bindingFile):ExtensionBinding|undefined {
+export function readExtensionBinding(directory:string,source:AccountSource,profile:string,extensionId:string,target=flightInstallation()):ExtensionBinding|undefined {
  let fd:number|undefined;
  try {
-  try{fd=fs.openSync(path.join(directory,fileName),fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);}
+  try{fd=fs.openSync(bindingPath(directory,extensionId,target),fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);}
   catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return;throw error;}
   const stat=fs.fstatSync(fd);
   if(!stat.isFile()||stat.uid!==process.getuid?.()||(stat.mode&0o777)!==0o600||stat.size>4096||stat.size===0)return invalid();
@@ -28,25 +40,29 @@ export function readExtensionBinding(directory:string,source:AccountSource,profi
   if(!validExtensionBinding(value,source,profile,extensionId))return invalid();return value;
  }catch{return invalid();}finally{if(fd!==undefined)fs.closeSync(fd);}
 }
-export function extensionAccountMatches(proof:AccountProof,identity:string):boolean {
- return timingSafeEqual(Buffer.from(proof.identityDigest,'hex'),Buffer.from(identityDigest(proof.salt,identity),'hex'));
-}
+const sameProof=(a:AccountProof,b:AccountProof)=>a.salt===b.salt&&timingSafeEqual(Buffer.from(a.identityDigest,'hex'),Buffer.from(b.identityDigest,'hex'));
+// The browser compared the signed-in account with these saved proofs and matched.
+const verified=(verification:ProofVerification|null|undefined,proof:AccountProof)=>
+ !!verification&&verification.outcome==='match'&&(sameProof(verification.primary,proof)||!!verification.secondary&&sameProof(verification.secondary,proof));
 // Separate schema and file: no extension binding can select a managed Chrome
-// directory. Caller holds the profile lock; only the signed worker establishes it.
-export function establishExtensionBinding(directory:string,source:AccountSource,profile:string,extensionId:string,identity:string,
- proof:{passwordAttempted:boolean;identityAnchor?:AccountProof},expected?:ExtensionBinding):ExtensionBinding {
- const fileName=bindingFile;
- if((!proof.passwordAttempted&&!proof.identityAnchor)||!identity.trim()||identity.length>256||/[\u0000-\u001f\u007f]/.test(identity))return invalid();
- if(proof.identityAnchor&&(!validProof(proof.identityAnchor)||!extensionAccountMatches(proof.identityAnchor,identity)))throw new FlightError('IDENTITY_MISMATCH');
- const existing=readExtensionBinding(directory,source,profile,extensionId);
+// directory. Caller holds the profile lock. A joint association is established
+// only by the explicit credential-free operator, after confirmed host cleanup.
+// The account identifier never reaches this process: `proof` is the browser's
+// salted digest of the account it authenticated.
+export function establishExtensionBinding(directory:string,source:AccountSource,profile:string,extensionId:string,proof:AccountProof,
+ authority:{passwordAttempted:boolean;identityAnchor?:AccountProof;verification?:ProofVerification|null;revalidate?:()=>void},expected?:ExtensionBinding,target=flightInstallation()):ExtensionBinding {
+ if(target?.kind==='joint'&&(authority.passwordAttempted||!authority.identityAnchor||!authority.revalidate||expected!==undefined))return invalid();
+ authority.revalidate?.();
+ if((!authority.passwordAttempted&&!authority.identityAnchor)||!validProof(proof))return invalid();
+ if(authority.identityAnchor&&(!validProof(authority.identityAnchor)||!verified(authority.verification,authority.identityAnchor)))throw new FlightError('IDENTITY_MISMATCH');
+ const existing=readExtensionBinding(directory,source,profile,extensionId,target);
  if(JSON.stringify(existing)!==JSON.stringify(expected))return invalid();
- if(expected&&!extensionAccountMatches(expected,identity))throw new FlightError('IDENTITY_MISMATCH');
+ if(expected&&!verified(authority.verification,expected))throw new FlightError('IDENTITY_MISMATCH');
  if(expected)return expected;
- const salt=randomBytes(32).toString('hex');
- const value:ExtensionBinding={version:2,transport:'extension',source,profile,extensionId,salt,identityDigest:identityDigest(salt,identity),establishedAt:Date.now()};
+ const value:ExtensionBinding={version:2,transport:'extension',source,profile,extensionId,salt:proof.salt,identityDigest:proof.identityDigest,establishedAt:Date.now()};
  if(!validExtensionBinding(value,source,profile,extensionId))return invalid();
- const temporary=path.join(directory,fileName+'.'+randomUUID());
- try {fs.writeFileSync(temporary,JSON.stringify(value)+'\n',{mode:0o600,flag:'wx'});fs.linkSync(temporary,path.join(directory,fileName));}
+ const destination=bindingPath(directory,extensionId,target,true),temporary=destination+'.'+randomUUID();
+ try {fs.writeFileSync(temporary,JSON.stringify(value)+'\n',{mode:0o600,flag:'wx'});bindingPath(directory,extensionId,target);authority.revalidate?.();fs.linkSync(temporary,destination);}
  finally {fs.rmSync(temporary,{force:true});}
  return value;
 }

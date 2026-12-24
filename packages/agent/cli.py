@@ -8,6 +8,7 @@ import sys
 from urllib.parse import urlsplit
 
 from . import server
+from ..domain_api import browser_installation
 
 
 def _host_name(value: str) -> str:
@@ -25,8 +26,9 @@ def _host_name(value: str) -> str:
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="bin/agent", description="Local conversation service for native and API runtimes.")
     commands = parser.add_subparsers(dest="command", required=True)
-    serve = commands.add_parser("serve", help="Run the server on 127.0.0.1.")
+    serve = commands.add_parser("serve", help="Run the server on 127.0.0.1.", allow_abbrev=False)
     serve.add_argument("--port", type=int, default=server.DEFAULT_PORT, help=f"default {server.DEFAULT_PORT}")
+    browser_installation.add_arguments(serve)
     serve.add_argument("--allow-host", metavar="NAME", type=_host_name,
                        help="also answer requests addressed to this host name on any port, for a private proxy "
                             "on this Mac; the server still listens on 127.0.0.1 only")
@@ -53,7 +55,11 @@ def main(argv: list[str]) -> int:
         for provider, status in statuses.items():
             print(f"{provider}: {status}")
         return 0
-    return server.serve(args.port, args.allow_host)
+    try:
+        target = browser_installation.from_arguments(args)
+    except ValueError as error:
+        parser.error(str(error))
+    return server.serve(args.port, args.allow_host, browser_installation=target)
 
 
 if __name__ == "__main__":

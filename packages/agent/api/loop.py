@@ -57,11 +57,16 @@ class APIRuntime:
         total = None
         try:
             check_cancel(cancel)
+            from ...domain_api.browser_installation import checked
+            installation = checked(getattr(request, "browser_installation", None))
             key = self.key_loader(self.provider)  # Fresh read per turn, before any HTTP.
             registry = self.registry
             if registry is None:
                 from ...domain_api.invoke import Registry
-                registry = Registry()
+                registry = Registry(browser_installation=installation)
+            elif installation is not None and installation != getattr(registry, "browser_installation", None):
+                # An injected registry is only checked against an installation the request names.
+                raise ValueError("registry installation mismatch")
             bootstrap = wire.bootstrap(self.provider, assistant_mode.text_with_skills())
             target = {"model": request.model, "protocol": self.history_wire_format,
                       "credential_binding": key.private_binding(self.provider)}

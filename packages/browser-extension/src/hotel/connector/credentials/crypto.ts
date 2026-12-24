@@ -1,7 +1,8 @@
 /** Shared WebCrypto only: usable in MV3 and the signed Node worker. No CLI
  * credential API, discovery trust, key generation on recovery, or exception text. */
 import * as s from '../schema.js';
-import {ownerSchema, submissionStages} from '../contract.js';
+import {ownerSchema} from '../core-contract.js';
+import {hotelConnectorSources} from '../../../primitives/source-origins.js';
 import type {EndpointIdentity, EndpointPin, EndpointRole, SealedCredentialEnvelope, SubmissionReceipt} from '../pairing.js';
 import {ConnectorError, randomHex} from '../transport/wire.js';
 
@@ -12,7 +13,7 @@ const key = s.text(64, 64, /^[a-f0-9]{64}$/), signature = s.text(128, 128, /^[a-
 export const identitySchema = s.object({role: s.enumeration(['connector', 'signed-worker']), installationId: s.installationId, signingPublicKey: key, sealingPublicKey: key, keyId: s.digest});
 export const pinSchema = s.object({version: s.literal(1), local: identitySchema, peer: identitySchema, pairingTranscriptDigest: s.digest});
 export const ticketSchema = s.object({version: s.literal(1), ticket: s.object({kind: s.literal('credential-ticket'), id: s.id}), owner: ownerSchema,
-    provider: s.enumeration(['hilton', 'ihg', 'marriott']), actionId: s.id, correlationId: s.id, expiresAt: s.timestamp});
+    provider: s.enumeration(hotelConnectorSources), actionId: s.id, correlationId: s.id, expiresAt: s.timestamp});
 export const documentSchema = s.object({kind: s.literal('document'), id: s.id});
 export const credentialSchema = s.object({username: s.text(1024, 1), password: s.text(4096, 1)});
 export interface Secret {username: string; password: string}
@@ -82,12 +83,6 @@ export type CredentialKeyOffer = s.Infer<typeof offerSchema>;
 export const envelopeSchema = s.object({version: s.literal(1), suite: s.literal('X25519-HKDF-SHA256-AES256GCM-Ed25519'), ticket: ticketSchema,
     senderKeyId: s.digest, recipientKeyId: s.digest, ephemeralPublicKey: key, nonce: s.text(24, 24, /^[a-f0-9]{24}$/),
     ciphertext: s.text(62000, 32, /^[a-f0-9]+$/), signature});
-export const ackSchema = s.object({type: s.literal('credential-ack'), ticket: ticketSchema, receiptId: s.id,
-    completedAt: s.timestamp, mechanical: s.enumeration(['submitted', 'not-submitted', 'unknown']), stage: s.optional(s.enumeration(submissionStages)), signature});
-export type CredentialAck = s.Infer<typeof ackSchema>;
-export const receiptSchema = s.object({version: s.literal(1), receiptId: s.id, owner: ownerSchema, provider: s.enumeration(['hilton', 'ihg', 'marriott']),
-    actionId: s.id, ticketId: s.id, workerKeyId: s.digest, connectorKeyId: s.digest, completedAt: s.timestamp,
-    mechanical: s.enumeration(['submitted', 'not-submitted', 'unknown']), stage: s.optional(s.enumeration(submissionStages)), workerStatus: s.literal('failed'), signature});
 export function liveTicket(ticket: unknown): void {
     if (!ticketSchema.check(ticket)) throw new ConnectorError('invalid-input');
     if (ticket.expiresAt <= Date.now()) throw new ConnectorError('timeout');

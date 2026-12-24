@@ -12,122 +12,187 @@
  * version), the worker stays inert and retries on the next wake. Only then does a
  * successful 1.0 handshake prove the loaded build.
  *
- * D-rest-1 I1: before the tab lifecycle exists, the 0.3 `hotelIhgHumanOwnershipV1`
- * record is removed. This happens on every 1.0 worker start before any operation
- * can be admitted; it is a one-time clear in effect because 1.0 never writes it. */
+ * D-rest-1 I1: before any runtime part exists, the 0.3 `hotelIhgHumanOwnershipV1`
+ * record is removed. This happens on every worker start before any operation can be
+ * admitted; it is a one-time clear in effect because nothing writes it.
+ *
+ * What the sessions serve comes from a composer (`RuntimeComposer`). The build composes
+ * `coreRuntime`: the session's own `operation.*` methods, the `primitive` method's
+ * executors (primitive-service.ts) and the credential lane; its browser work is the
+ * primitives'. This tree no longer builds the Hotels 1.0 parts (owned-tab lifecycle, 1.0
+ * executor); the tests of the incumbent route load them from the pinned test extract
+ * (hotel-harness/test/fixtures/incumbent/).
+ *
+ * Chrome is reached only through the context's shared view: listeners are event-hub
+ * subscriptions. */
+import type {ChromeApi} from '../../../chrome/api.js';
+import {sharedChrome} from '../../../chrome/events.js';
 import {readInstallationId} from '../../installation.js';
-import {HotelTabLifecycle} from '../../tab-lifecycle.js';
-import type {HotelBrowserApi} from '../../runtime.js';
 import {validHotelBridgeWake} from '../../bridge-wakeup-protocol.js';
-import {bounds} from '../contract.js';
+import {bounds, cleanupObservationCapability, cleanupTabsObservationCapability, coreContract} from '../core-contract.js';
+import {connectorIdentityStore} from '../credentials/bootstrap.js';
+import {HotelCredentialChannel} from '../credentials/channel.js';
 import {canonical} from '../credentials/crypto.js';
 import {registerInstallationIngress, type InstallationIngress} from '../credentials/installation-ingress.js';
-import type {PrimitiveInjections} from '../primitives/executor.js';
-import {packagedInjections} from '../primitives/packaged-injections.js';
-import {ConnectorScheduler, type LeaseStore, type Site} from '../transport/scheduler.js';
-import {ConnectorSessions} from '../transport/session.js';
+import {ConnectorScheduler, sites, type LeaseStore} from '../transport/scheduler.js';
+import {ConnectorSessions, type Peer, type PrimitiveExecutor} from '../transport/session.js';
 import {ConnectorTransport} from '../transport/worker.js';
-import {ConnectorError} from '../transport/wire.js';
+import {ConnectorError, admissionEventsCapability} from '../transport/wire.js';
+import {observerFinalizeCapability, primitiveCapability, type PrimitiveService} from '../transport/primitive.js';
+import {hostPermissionsOf, primitiveService} from './primitive-service.js';
+import type {ExecutorOptions} from '../../../primitives/executor.js';
 import type {RuntimeApi} from './api.js';
 import {parseTransportConfiguration, transportConfigurationFile} from './configuration.js';
-import {ComposedExecutor} from './executor.js';
-import {composedCapabilities, connectorHello} from './hello.js';
+import {composedCapabilities, connectorHello, connectorRelease} from './hello.js';
 
 export const leaseStorageKey = 'hotelsConnectorLeasesV1';
-export const legacyIhgOwnershipKey = 'hotelIhgHumanOwnershipV1';
+export const retiredOwnershipKey = 'hotelIhgHumanOwnershipV1';
+/** The extension's one wake alarm, shared with the flight connection. */
 export const wakeAlarm = 'hotels-connector-wake';
+export const wakeAlarmPeriodMinutes = 0.5;
 export const wakeupPagePath = 'bridge-wakeup.html';
-const sites: Site[] = ['hilton', 'ihg', 'marriott'];
 
 /** The production LeaseStore: one namespaced chrome.storage.local record. */
 export function storageLeaseStore(storage: RuntimeApi['storage']['local'], key = leaseStorageKey): LeaseStore {
     return {read: async () => (await storage.get(key))[key], write: journal => storage.set({[key]: journal})};
 }
-export interface RuntimeOptions {
+export interface RuntimeOptions<P extends RuntimeParts = RuntimeParts> {
+    /** What the sessions serve (default: the build's `coreRuntime`). */
+    runtime?: RuntimeComposer<P>;
     /** The embedded build digest (worker.js self-digest). */
     build: string;
     /** Reads one packaged per-installation file; undefined when absent. Defaults to fetch(getURL(name)). */
     readFile?(name: string): Promise<string | undefined>;
     socketFactory?(url: string): WebSocket;
-    /** Tests only; production reads the packaged worker-realm set. */
-    injections?: PrimitiveInjections;
     requestIntervalMs?: number;
+    /** The `primitive` method's per-lane executors. Absent: G0's executor over this Chrome (primitive-service.ts). */
+    primitives?: PrimitiveService;
+    /** Test seam: the page functions handed to the default executors' executeScript (default: the packaged ones). */
+    primitivePages?: ExecutorOptions["pages"];
 }
-export interface ComposedRuntime {transport: ConnectorTransport; sessions: ConnectorSessions; executor: ComposedExecutor; lifecycle: HotelTabLifecycle}
+/** The sessions' executor: it also answers the reserved credential lane (`channel`). */
+export interface RuntimeExecutor extends PrimitiveExecutor {
+    readonly channel: {handle(sessions: ConnectorSessions, peer: Peer, value: unknown): Promise<unknown>};
+    /** A recovered lease fence's quiescence; absent: nothing of the executor outlives a worker. */
+    quiesceRecovered?(owner: Parameters<PrimitiveExecutor['settle']>[0], site: (typeof sites)[number], deadline: number): Promise<boolean>;
+}
+export interface RuntimeParts {
+    executor: RuntimeExecutor;
+    /** Browser start (onStartup), before the wake. */
+    startup?(): Promise<void>;
+}
+/** What a composer gets: the shared Chrome view, the stored installation and the primitive executors. */
+export interface RuntimeContext {chrome: ChromeApi; installationId: string; primitives: PrimitiveService}
+/** The sessions' parts and the exact capability set they and the transport advertise. */
+export interface RuntimeComposer<P extends RuntimeParts = RuntimeParts> {capabilities: readonly string[]; compose(context: RuntimeContext): Promise<P>}
+/** The build's parts: no hotel method of its own. The credential lane keeps prepared entries
+ * (they fill through the lane that holds their grant); a fixed 1.0 submission has no executor here. */
+export const coreRuntime: RuntimeComposer = {
+    capabilities: composedCapabilities,
+    async compose(context) {
+        const channel = new HotelCredentialChannel(connectorIdentityStore(context.chrome.storage.local),
+            context.primitives.fill?.bind(context.primitives));
+        return {executor: {
+            // The reserved credential lane, and the cleanup observations the sessions report on close and
+            // cancel (core-contract.ts).
+            contract: coreContract, capabilities: [...channel.capabilities, cleanupObservationCapability, cleanupTabsObservationCapability], channel,
+            // The sessions answer every core method themselves.
+            async execute() { throw new ConnectorError('internal-error'); },
+            async settle(owner) { return channel.settle(owner); },
+        }};
+    },
+};
+export type ComposedRuntime<P extends RuntimeParts = RuntimeParts> = {transport: ConnectorTransport; sessions: ConnectorSessions} & P;
 
-export class ConnectorRuntime {
+export class ConnectorRuntime<P extends RuntimeParts = RuntimeParts> {
     readonly ingress: InstallationIngress;
-    private composing: Promise<ComposedRuntime | undefined> | undefined;
+    private composing: Promise<ComposedRuntime<P> | undefined> | undefined;
     private readonly read: (name: string) => Promise<string | undefined>;
-    constructor(private readonly api: RuntimeApi, private readonly options: RuntimeOptions) {
+    private readonly chrome: ChromeApi;
+    constructor(private readonly api: RuntimeApi, private readonly options: RuntimeOptions<P>) {
+        // `RuntimeApi` is the subset of `ChromeApi` that this runtime reaches.
+        const chrome = this.chrome = sharedChrome(api as unknown as ChromeApi);
         this.read = options.readFile ?? (async name => {
             try {
-                const response = await fetch(api.runtime.getURL(name), {cache: 'no-store'});
+                const response = await fetch(chrome.runtime.getURL(name), {cache: 'no-store'});
                 return response.ok ? await response.text() : undefined;
             } catch { return undefined; }
         });
-        this.ingress = registerInstallationIngress(api, {build: options.build, storage: api.storage.local,
+        this.ingress = registerInstallationIngress(chrome, {build: options.build, storage: chrome.storage.local,
             readConfig: async name => { const text = await this.read(name); if (text === undefined) throw new ConnectorError('access-denied'); return text; }});
-        api.runtime.onInstalled.addListener(() => { void this.activate(); });
-        api.runtime.onStartup.addListener(() => { void this.startup(); });
-        api.alarms?.onAlarm.addListener(alarm => { if (alarm.name === wakeAlarm) void this.wake(); });
-        api.runtime.onMessage.addListener((message, sender) => {
-            if (validHotelBridgeWake(message) && sender.id === api.runtime.id && sender.url === api.runtime.getURL(wakeupPagePath)) void this.wake();
+        chrome.runtime.onInstalled.addListener(() => { void this.activate(); });
+        chrome.runtime.onStartup.addListener(() => { void this.startup(); });
+        if (api.alarms) chrome.alarms.onAlarm.addListener(alarm => { if (alarm.name === wakeAlarm) void this.wake(); });
+        chrome.runtime.onMessage.addListener((message, sender) => {
+            if (validHotelBridgeWake(message) && sender.id === chrome.runtime.id && sender.url === chrome.runtime.getURL(wakeupPagePath)) void this.wake();
         });
     }
     /** Worker start / onInstalled: keep the alarm and offscreen probe, then wake. Never rejects. */
     async activate(): Promise<boolean> {
         try {
-            if (this.api.alarms && !await this.api.alarms.get(wakeAlarm)) await this.api.alarms.create(wakeAlarm, {periodInMinutes: 0.5});
+            if (this.api.alarms && !await this.chrome.alarms.get(wakeAlarm)) await this.chrome.alarms.create(wakeAlarm, {periodInMinutes: wakeAlarmPeriodMinutes});
         } catch { /* the other wake callers remain */ }
         try { await this.ensureWakeupPage(); } catch { /* the alarm remains */ }
         return this.wake();
     }
     private async startup(): Promise<boolean> {
         // Browser start: the ledger never assumes continuity across it.
-        try { const composed = await this.composing; await composed?.lifecycle.ledger.startup(); } catch { /* fail closed below */ }
+        try {
+            const composed = await this.composing;
+            if (composed) await composed.startup?.();
+        } catch { /* fail closed below */ }
         return this.activate();
     }
-    /** Compose if possible, then ConnectorTransport.wake(). Awaited and caught. */
+    /** Compose if possible, then ConnectorTransport.wake(). Awaited and caught.
+     * Unconfirmed cleanups are retried per source, concurrently, and the listeners start without
+     * waiting for them: a site whose cleanup is unconfirmed keeps its lease (and so its admission
+     * fence) until that cleanup confirms, and a same-site admission retries it first (session.ts
+     * `open`). Nothing else depends on it, so one source's stalled cleanup never delays the
+     * listeners or another source's admission. The wake itself settles after the retries (every
+     * caller discards it). */
     async wake(): Promise<boolean> {
         try {
             const composed = await this.compose();
             if (!composed) return false;
-            await composed.sessions.retryCleanup();
+            const retries = sites.map(site => composed.sessions.retryCleanup(site).catch(() => undefined));
             await composed.transport.wake();
+            await Promise.all(retries);
             return true;
         } catch { return false; }
     }
     /** The composed runtime, or undefined while inert. */
-    compose(): Promise<ComposedRuntime | undefined> {
+    compose(): Promise<ComposedRuntime<P> | undefined> {
         this.composing ??= this.build().then(composed => { if (!composed) this.composing = undefined; return composed; },
             error => { this.composing = undefined; throw error; });
         return this.composing;
     }
-    private async build(): Promise<ComposedRuntime | undefined> {
+    private async build(): Promise<ComposedRuntime<P> | undefined> {
+        const composer = (this.options.runtime ?? coreRuntime) as RuntimeComposer<P>;
         const config = parseTransportConfiguration(await this.read(transportConfigurationFile));
-        if (!config || canonical(config.discovery.connector) !== canonical(connectorHello(this.options.build))) return;
-        const storage = this.api.storage.local;
+        if (!config || canonical(config.discovery.connector) !== canonical(connectorHello(this.options.build, connectorRelease, composer.capabilities))) return;
+        const storage = this.chrome.storage.local;
         let installationId: string;
         try { installationId = await readInstallationId({get: key => storage.get(key)}, 'ordinary'); } catch { return; }
         if (installationId !== config.discovery.installationId) return;
-        await storage.remove(legacyIhgOwnershipKey); // D-rest-1 I1
-        // One packaged injections object (Ruling 7) for the executor and the lifecycle's pin probe.
-        const injections = this.options.injections ?? packagedInjections();
-        const lifecycle = new HotelTabLifecycle(this.api as unknown as HotelBrowserApi, installationId, injections.probes.pin);
-        await lifecycle.ledger.ready;
-        const executor = new ComposedExecutor(this.api, lifecycle, injections);
+        await storage.remove(retiredOwnershipKey); // D-rest-1 I1
+        const primitives = this.options.primitives ?? primitiveService(this.chrome, hostPermissionsOf(this.chrome.runtime), this.options.primitivePages);
+        const parts = await composer.compose({chrome: this.chrome, installationId, primitives});
+        const executor = parts.executor;
         const scheduler = await ConnectorScheduler.create(storageLeaseStore(storage), this.options.requestIntervalMs);
-        for (const site of sites) await scheduler.settleRecovered(site, owner => executor.quiesceRecovered(owner, site, Date.now() + bounds.cleanupDefaultMs));
+        // Each site's recovered fence settles on its own: the scheduler admits nothing on a site
+        // while its fence stands, so no other site (and no listener) waits for that quiescence.
+        // A fence that cannot settle stays for this worker, as before.
+        for (const site of sites) void scheduler.settleRecovered(site, owner => executor.quiesceRecovered?.(owner, site, Date.now() + bounds.cleanupDefaultMs) ?? Promise.resolve(true)).catch(() => false);
         const sessions = new ConnectorSessions(scheduler, executor);
-        if (sessions.capabilities.length !== composedCapabilities.length || composedCapabilities.some(c => !sessions.capabilities.includes(c))) throw new ConnectorError('internal-error');
+        const advertised = [...sessions.capabilities, admissionEventsCapability, primitiveCapability, observerFinalizeCapability];
+        if (advertised.length !== composer.capabilities.length || composer.capabilities.some(c => !advertised.includes(c))) throw new ConnectorError('internal-error');
         const transport = new ConnectorTransport(config, sessions, {get: key => storage.get(key)}, this.options.socketFactory,
-            (peer, value) => executor.channel.handle(sessions, peer, value));
-        return {transport, sessions, executor, lifecycle};
+            (peer, value) => executor.channel.handle(sessions, peer, value), primitives);
+        return {...parts, transport, sessions};
     }
     private async ensureWakeupPage(): Promise<void> {
-        const {offscreen, runtime} = this.api;
-        if (!offscreen || !runtime.getContexts) return;
+        if (!this.api.offscreen || !this.api.runtime.getContexts) return;
+        const {offscreen, runtime} = this.chrome;
         const url = runtime.getURL(wakeupPagePath);
         if (!(await runtime.getContexts({contextTypes: ['OFFSCREEN_DOCUMENT'], documentUrls: [url]})).length) {
             await offscreen.createDocument({url: wakeupPagePath, reasons: ['WORKERS'], justification: 'Run hidden workers that detect the local Personal Assistant connector listeners without opening a tab.'});

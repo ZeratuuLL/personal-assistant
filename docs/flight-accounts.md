@@ -3,6 +3,76 @@
 The commands here use native development tools. Personal-assistant tasks use the
 registered domain tools and expose no enrollment or login operation.
 
+Airline browser work runs on the Personal Assistant extension recorded on this
+Mac ([device setup](setup.md#the-personal-assistant-extension)). A signed-in
+airline search needs the completed installation and an account association for
+this profile and that extension. Only a flight search or the operator command
+below may create a missing association. No call enrolls an account, repairs a
+connection or changes credentials; missing or changed evidence refuses the
+account check.
+
+There is no first sign-up yet for a new Delta or United profile. Such a profile
+has no saved account proof, so it cannot be associated: its searches run signed
+out and say so with the signed-out note, until a later change adds sign-up.
+Existing profiles keep their association. A profile with an earlier account
+binding from the older extension can still be associated from it, and Alaska's
+managed-browser identity still proves its association.
+
+With the installation complete, the operator can establish an airline
+association from that saved proof with:
+
+```text
+npm run flight -- auth associate --source SOURCE --profile NAME
+```
+
+This observes an existing signed-in session and compares the same sealed identity
+handle with the profile's independent saved account proof, including Alaska's
+managed proof when present. It performs no login or credential recovery. Missing
+or conflicting proof refuses the action. After confirmed browser cleanup, it
+creates only an absent association for the recorded extension under the profile
+lock. It never copies or replaces the earlier binding and prints only a
+completion status. This operator action is unavailable to registered task calls.
+
+For Alaska, Delta and United, an operator can prepare a session and then
+establish the association with:
+
+```text
+npm run flight -- auth associate --source SOURCE --profile NAME --interactive
+```
+
+This option requires the same independent account proof and an absent joint
+association. Chrome can show an owned sign-in tab for the operator. After the
+session is verified and the owned browser work is cleaned up, a fresh
+association check verifies the account again before writing the binding. Alaska
+must match both independent account proofs when a managed proof is present.
+A refused, timed-out or unconfirmed handoff stops the command. This operation
+does not enroll credentials or access the Keychain.
+
+A joint flight search also associates automatically, once per call. This happens
+only when admission refuses solely because this source/profile has no joint
+association. The search is eligible only when all of these hold:
+
+- the joint installation is complete;
+- its connection names the selected extension ID;
+- the joint association is absent (a present or unreadable one is not eligible);
+- the same source/profile has its own saved proof: its earlier binding from the
+  older extension or, for Alaska alone, its managed-browser identity.
+
+The search then runs the credential-free interactive association above within the
+same call, with the ordinary sign-in notice, and reads admission again before
+continuing. A different signed-in account fails as `IDENTITY_MISMATCH` and writes
+nothing. An unfinished sign-in fails as `LOGIN_TIMEOUT`, and a closed tab as
+`LOGIN_CANCELLED`. A failed association, or an admission still refused afterwards,
+ends the call without a second attempt. Account checks and recovery never
+associate. The request trace records the step as `sign-in/search-association`
+under the search's call ID (`packages/flight-harness/src/joint-association.ts`).
+
+Ordinary opt-in recovery requires that association already to exist. The invoking
+adapter and signed worker each revalidate the completed installation, connection
+and account proof; a changed snapshot refuses further browser dispatch while
+preserving cleanup. Recovery does not establish a missing joint association or
+enroll missing credentials.
+
 ## Airline and chain credentials
 
 Each username/password source/profile pair has an independent credential entry
@@ -27,8 +97,7 @@ npm run flight -- auth enroll --source SOURCE --profile NAME
 
 Keep the command active until completion. Enrolling updates only that source/profile
 entry and does not log into the website. Reuse already enrolled credentials.
-For all three airlines, `auth setup` combines enrollment if missing with account
-verification. Ordinary search does not open credential enrollment.
+Ordinary search does not open credential enrollment.
 
 When status reports a legacy record or access needs migration, use the normal
 maintenance command for the affected source/profile:
@@ -44,32 +113,44 @@ second check; relay that failure rather than claiming setup is complete or
 re-enrolling. A successful command verifies credential access, not provider login.
 Keep the command active until it exits. No credential value is printed.
 
-A normal login request verifies a reusable session, then attempts saved credentials
+A search's sign-in verifies a reusable session, then attempts saved credentials
 once if recovery is needed, followed by a separate account check. All three
-airlines use the extension in ordinary Chrome. The tool still validates a profile's
-previously verified identity when its saved binding was established through
-Firefox or Alaska's former managed browser; those saved proofs are read without
-opening the old browser. Delta also permits this
-one attempt from its recognized homepage login entry when the existing session
-cannot be verified. Generic unknown pages and network failures are not sign-out.
+airlines use the [Personal Assistant extension](setup.md#the-personal-assistant-extension) in ordinary Chrome.
+Delta and United check their saved Chrome identities.
+Alaska also checks any retained account proof from its former managed
+browser without opening it. Generic unknown pages and network failures are not sign-out.
+When the sign-in state cannot be confirmed, a recognized login entry or full
+sign-in form gets the one saved attempt if enough time remains for it. A
+password-only form, or any other page reached during sign-in, goes to the person
+if the account has a verified binding. A network failure or a site block ends the
+call with its own error.
 Only the verified provider identity can establish or match the selected alias.
 
 Recognized airline verification, login errors and stalled login forms may
 show the same owned page for human completion, then verify the account and resume.
-Closing the tab cancels; the human step allows 10 minutes from its first prompt.
+The tool opens an inactive tab in an existing normal, non-incognito Chrome
+window, or in an unfocused window of its own when none exists. Opening a tab never
+focuses a window. Only when the person must act, for sign-in or verification,
+does the tool present the owned tab once, in a
+[front-tab turn](device-local-state.md#front-tab-turns): it selects the tab and
+focuses its window. Later waits leave selection to the user (`packages/browser-extension/src/primitives/executor.ts`
+`tab.present`, `packages/flight-harness/src/account/flow.ts`). Owned login tabs close after verified proof
+is captured; search tabs close when the requested results are captured or the
+operation fails or is cancelled. User tabs remain open.
+Closing the tab ends the wait at once. The person has two minutes once
+the tab has been shown, and at most three minutes from the handoff when the tab
+waits for the front. A search whose sign-in ends either way continues as a visitor
+who is not signed in and says so in its result.
 For `LOGIN_TIMEOUT`, follow the [flight skill](../skills/flight-search/SKILL.md#profiles-and-session-checks).
 Relay the actual readiness
 message while the existing command remains active. Do not start another login or ask for a code
-in chat. Before-password fallback requires a previously verified account binding.
-`auth login --source SOURCE --profile NAME --interactive` uses manual login;
-Delta and United require a Chrome account binding. Alaska accepts its Chrome
-binding or retained managed-browser proof. An interactive login verifies the
-account against that proof and writes no binding; credential login creates the
-Chrome binding. A missing binding needs secure initial setup.
+in chat. Handing the sign-in to the person requires a previously verified account
+binding: Delta and United need their Chrome account binding; Alaska accepts its
+Chrome binding or retained managed-browser proof. A profile without one searches
+signed out, as described at the top of this guide.
 
 - `KEYCHAIN_LOCKED`: the request stops. Unlock Keychain or approve the macOS
-  prompt, then run the command again. An explicitly requested `--interactive`
-  login does not read Keychain.
+  prompt, then run the command again.
 - `KEYCHAIN_ACCESS_DENIED`: resolve the reported access problem, never weaken
   permissions or retry repeatedly. Worker updates preserve the native accessor.
 - `CREDENTIAL_REJECTED`: the attempt stopped. Update the entry through native
@@ -119,20 +200,36 @@ it makes no Expedia request. Re-enrolling the same contact preserves saved
 access. Hotel and flight searches share this profile.
 
 The normal search owns provider verification. If recovery is needed, it sends
-one verification email per invocation. It first tries to retrieve the code
-privately through an existing [Google connection](google-workspace.md) whose
-verified Gmail mailbox matches the configured contact. This does not create a
-Google connection or select an account by a similarly named profile. Codes stay
+one verification email per invocation. It reads the code privately through the
+existing [Google connection](google-workspace.md) whose verified Gmail mailbox
+matches the configured contact. No one types the code. Recovery never creates a
+Google connection or selects an account by a similarly named profile. Codes stay
 inside the backend.
 
-Automatic retrieval polls for up to 45 seconds within the same ten-minute
-verification window, which starts when Expedia accepts the code request. If the mailbox or
-message is unavailable, unreadable or ambiguous, the search requests the private
-code dialog through its readiness event, using the remaining window. Successful
-verification checks the returned tenant identity, saves access and resumes that
-search. Valid saved access does not read email or request another code.
+The search checks that mailbox before it asks Expedia for a code. If the
+connection's saved Google login has expired, the search reports a readiness
+notice and opens that connection's own Google sign-in. The person has two
+minutes, and must sign in to the connected account. Then the search requests the
+code, polls the mailbox for up to 45 seconds, and continues. The whole
+verification has four minutes. Successful verification checks the returned
+tenant identity, saves access and resumes that search. Valid saved access does
+not read email or request another code.
 
-The provider's code-expiry rules still apply. Cancellation or timeout ends the
-attempt; a later attempt needing human verification requires renewed human
-availability. A failed or uncertain helper shutdown ends the attempt rather
-than continuing verification.
+When no code can be read, the search ends with an error naming what is needed:
+
+- No single connected Google account receives the contact's email. Connect it
+  with the [Google profile setup](google-workspace.md#profile-setup-and-migration),
+  keep only one matching connection, or sign a connection that is signed in to
+  another account in again to the right one. No Expedia email is sent.
+- The Google sign-in was not finished in time, was cancelled or failed. No
+  Expedia email is sent.
+- The connected Google mailbox could not be read. Check that Google connection.
+  No Expedia email is sent.
+- After Expedia sent its email, the mailbox was read and the code email was not
+  there within 45 seconds. Nothing is saved; search again later.
+- After Expedia sent its email, the mailbox or that message could not be read,
+  so the code was not read. Check that Google connection.
+
+The provider's code-expiry rules still apply. A rejected code, cancellation or a
+failed or uncertain helper shutdown ends the attempt rather than continuing
+verification.

@@ -8,6 +8,4 @@ __pycache__/
 *.py[cod]
 /.dev/
 /.codex/config.toml
-# Generated hotel connector injections (generate-hotel-primitives.mjs)
-packages/browser-extension/src/hotel/connector/primitives/generated/
 /experiments/

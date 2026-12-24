@@ -1,6 +1,5 @@
-import {submissionStages, type SubmissionStage} from '../../../browser-extension/src/hotel/connector/contract.js';
+import {submissionStages, type SubmissionStage} from '../../../browser-extension/src/hotel/connector/core-contract.js';
 import {pageKinds, type PageKind, type PageProvider} from './page-budget.js';
-import {debugEvent} from './debug-log.js';
 
 /** Value-free records of why the sign-in policy took each path (failure diagnostics only): every
  * field is a closed class from the lists below. No secret, page text, URL, identifier or account
@@ -21,8 +20,9 @@ const vetoCauses = [...restrictCauses, 'proof-challenge', 'proof-unknown', 'sign
 export type VetoCause = typeof vetoCauses[number];
 const proofVerdicts = ['authenticated', 'signed-out', 'unknown', 'challenge'] as const;
 type ProofVerdict = typeof proofVerdicts[number];
-/** The reason class beside a verdict: saved eligibility for signed-out, the unknown kind. */
-const proofReasons = ['session', 'saved-eligible', 'saved-ineligible', 'unavailable', 'context-changed', 'challenge'] as const;
+/** The reason class beside a verdict: saved eligibility for signed-out, the unknown kind
+ * (`session-ended`: the unknown that leaves the saved layer open, contract 4b). */
+const proofReasons = ['session', 'saved-eligible', 'saved-ineligible', 'unavailable', 'context-changed', 'session-ended', 'challenge'] as const;
 type ProofReason = typeof proofReasons[number];
 /** What the saved layer did, or why it was skipped. */
 const savedOutcomes = ['skipped-no-credentials', 'skipped-vetoed', 'skipped-used', 'skipped-human-entered',
@@ -66,7 +66,6 @@ export function recordPath(record: PathRecord): void {
         const kept = clean(record);
         if (!kept) return;
         records.push(kept);
-        debugEvent('path', {...kept});
         if (records.length > maxPathRecords) records.shift();
     } catch { /* diagnostics only */ }
 }

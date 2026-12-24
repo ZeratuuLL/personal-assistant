@@ -23,9 +23,15 @@ public enum HotelBridge {
     /// `hotel.json` naming this neutral profile, and a private bounded v2
     /// `connection.json`. No account binding is read. Returns the extension ID.
     @discardableResult
-    public static func validate(_ bridge: ProfileLayout) throws -> String {
+    public static func validate(_ bridge: ProfileLayout, installation: RecoveryInstallation? = nil) throws -> String {
+        try connection(bridge, installation: installation).0
+    }
+    public static func validatedBytes(_ bridge: ProfileLayout, installation: RecoveryInstallation) throws -> Data {
+        try connection(bridge, installation: installation).1
+    }
+    private static func connection(_ bridge: ProfileLayout, installation: RecoveryInstallation?) throws -> (String, Data) {
         guard bridge.source == namespace else { throw AccessorFailure(.invalidInput) }
-        let connectionRoot = bridge.profileDirectory + "/.hotel-browser-bridge"
+        let connectionRoot = bridge.profileDirectory + (installation == nil ? "/.hotel-browser-bridge" : "/.hotel-browser-bridge-joint")
         let settingsFile = connectionRoot + "/hotel.json"
         let connectionFile = connectionRoot + "/connection.json"
         try FileChecks.requireOwnedDirectory(connectionRoot)
@@ -48,6 +54,7 @@ public enum HotelBridge {
               let portNumber = connection["port"] as? NSNumber, CFGetTypeID(portNumber) != CFBooleanGetTypeID(),
               let port = connection["port"] as? Int, Double(port) == portNumber.doubleValue, (1024...65535).contains(port)
         else { throw AccessorFailure(.invalidInput) }
-        return extensionID
+        if let installation = installation, extensionID != installation.extensionID { throw AccessorFailure(.invalidInput) }
+        return (extensionID, connectionData)
     }
 }

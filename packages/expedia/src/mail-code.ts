@@ -114,6 +114,7 @@ export interface MailCode {
   proveMailbox(contact: string, options: MailCodeOptions): Promise<MailProof>;
   describeCodeMail(contact: string, window: MailWindow, options: MailCodeOptions): Promise<MailDescription>;
   findCode(contact: string, notBeforeMs: number, options: MailCodeOptions): Promise<MailCodeSearch>;
+  renewMailbox(contact: string, options: MailCodeOptions): Promise<MailProof>;
 }
 
 /**
@@ -126,6 +127,8 @@ export interface MailRuntime {
   readonly home: string;
   /** Longest single helper run; a request's budget is this or the time left, whichever is less. */
   readonly budgetMs: number;
+  /** Longest renewal run, which includes the person's Google sign-in; bounded the same way. */
+  readonly renewBudgetMs: number;
   /** After the input is closed, how long the helper may take to end itself. */
   readonly cooperativeMs: number;
   /** How long SIGTERM is given before SIGKILL, and SIGKILL before the helper is given up on. */
@@ -142,6 +145,7 @@ function productionRuntime(): MailRuntime {
     command: [path.join(projectRoot, ".venv", "bin", "python"), "-I", "-B", "-X", "utf8", "-c", program],
     home: os.userInfo().homedir,
     budgetMs: 20_000,
+    renewBudgetMs: 120_000,
     cooperativeMs: 5_000,
     terminateMs: 5_000,
   };
@@ -370,7 +374,7 @@ const isTime = (value: number): boolean => Number.isSafeInteger(value) && value 
 
 async function ask<T>(
   runtime: MailRuntime,
-  request: { op: "prove" | "describe" | "find"; contact: string; [field: string]: unknown },
+  request: { op: "prove" | "describe" | "find" | "renew"; contact: string; [field: string]: unknown },
   valid: boolean,
   options: MailCodeOptions,
   read: (reply: unknown) => T | undefined,
@@ -381,7 +385,7 @@ async function ask<T>(
     throw new MailCodeError("invalid-request");
   }
   const { op, contact, ...fields } = request;
-  const budget = Math.min(runtime.budgetMs, Math.floor(deadline - Date.now()));
+  const budget = Math.min(op === "renew" ? runtime.renewBudgetMs : runtime.budgetMs, Math.floor(deadline - Date.now()));
   if (budget < 1) throw new MailCodeError("timeout");
   const frame = JSON.stringify({ op, contact, budget_ms: budget, ...fields }) + "\n";
   if (Buffer.byteLength(frame) > MAX_REQUEST) throw new MailCodeError("invalid-request");
@@ -416,12 +420,14 @@ export function mailCodeFor(runtime: MailRuntime): MailCode {
       ),
     findCode: (contact, notBeforeMs, options) =>
       ask(runtime, { op: "find", contact, not_before_ms: notBeforeMs }, isTime(notBeforeMs), options, readSearch),
+    renewMailbox: (contact, options) => ask(runtime, { op: "renew", contact }, true, options, readProof),
   };
 }
 
 /**
  * Whether the saved Google account reads exactly the mailbox `contact` names.
- * Never signs in to Google and never infers a mailbox from an alias.
+ * Never signs in to Google and never infers a mailbox from an alias; a search
+ * asks this before Expedia is asked for a code.
  */
 export function proveMailbox(contact: string, options: MailCodeOptions): Promise<MailProof> {
   return mailCodeFor(productionRuntime()).proveMailbox(contact, options);
@@ -439,4 +445,15 @@ export function describeCodeMail(contact: string, window: MailWindow, options: M
  */
 export function findCode(contact: string, notBeforeMs: number, options: MailCodeOptions): Promise<MailCodeSearch> {
   return mailCodeFor(productionRuntime()).findCode(contact, notBeforeMs, options);
+}
+
+/**
+ * Renews the saved Google login of the one binding `contact` already selects,
+ * as an ordinary Gmail call does when its login has expired: the person signs
+ * in through that profile's own login, and the account must be the bound one.
+ * It never creates a binding or switches accounts. `bound` means the mailbox
+ * can be read again; anything else ends the search without a code request.
+ */
+export function renewMailbox(contact: string, options: MailCodeOptions): Promise<MailProof> {
+  return mailCodeFor(productionRuntime()).renewMailbox(contact, options);
 }

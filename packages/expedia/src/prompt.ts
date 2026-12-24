@@ -1,7 +1,9 @@
 import { spawn } from "node:child_process";
 
 /**
- * Private macOS dialogs for the Expedia contact email and verification code.
+ * The private macOS dialog for the Expedia contact email, at device-owner setup.
+ * A search never asks a person for its verification code: the code is read from
+ * the mailbox.
  *
  * The AppleScript program travels on the child's stdin and the entered value
  * returns on its stdout pipe. Arguments carry only the fixed script marker and
@@ -60,10 +62,9 @@ export interface PromptOptions {
   deadlineMs: number;
 }
 
-type PromptKind = "code" | "email";
+type PromptKind = "email";
 
 const PROMPTS: Record<PromptKind, { text: string; maxLength: number }> = {
-  code: { text: "Enter the verification code Expedia sent for Personal Assistant profile ", maxLength: 32 },
   email: { text: "Enter the contact email address for Personal Assistant Expedia profile ", maxLength: 254 },
 };
 
@@ -79,11 +80,6 @@ export interface DialogLauncher {
 }
 
 const OSASCRIPT: DialogLauncher = { command: "/usr/bin/osascript", prefixArgs: [] };
-
-/** Asks for the Expedia verification code; resolves with the trimmed entry. */
-export function askCode(options: PromptOptions): Promise<string> {
-  return runDialog("code", options, OSASCRIPT);
-}
 
 /** Asks for the Expedia contact email; resolves with the trimmed entry. */
 export function askEmail(options: PromptOptions): Promise<string> {
@@ -111,7 +107,7 @@ function dialogScript(text: string, giveUpSeconds: number): string {
   ].join("\n");
 }
 
-/** @internal Shared implementation of askCode/askEmail; tests inject a stub launcher. */
+/** @internal The implementation of askEmail; tests inject a stub launcher. */
 export function runDialog(kind: PromptKind, options: PromptOptions, launcher: DialogLauncher): Promise<string> {
   const { profile, signal, deadlineMs } = options;
   if (typeof profile !== "string" || !PROFILE_PATTERN.test(profile) || !Number.isFinite(deadlineMs)) {

@@ -1,14 +1,21 @@
-import {deltaProductTier,deltaProductTiers,validDeltaDomCapture,validDeltaDomQuery,type DeltaDomCapture,type DeltaDomOption,type DeltaDomSearchQuery} from '../../../browser-extension/src/delta-dom-search-protocol.js';
+import {deltaProductTier,deltaProductTiers,validDeltaDomCapture,validDeltaDomQuery,type DeltaDomCapture,type DeltaDomOption,type DeltaDomSearchQuery} from './delta/dom-protocol.js';
 import type {FlightSearch,FlightOption,Fare,SearchResult} from '../types.js';
 import {FlightError} from '../errors.js';
 import {normalizeAirportLocalLeg} from './airport-local.js';
 const fail=():never=>{throw new FlightError('UNEXPECTED_RESPONSE');};
 function normalizeLeg(row:DeltaDomOption,date:string,origin:string,destination:string,from:boolean,oneWay=false):FlightOption {
- if(row.flightNumbers.join(',')!==row.segments.map(s=>s.flightNumber).join(','))fail();
+ if(!row.detailsNotRead&&row.flightNumbers.join(',')!==row.segments.map(s=>s.flightNumber).join(','))fail();
  const fares:Fare[]=row.fares.map(f=>{
   if(f.from!==from)fail();
-  return {product:f.product,available:f.available,...(f.available?{cash:f.amount!,currency:'USD'}:{}),tier:deltaProductTier(f.product),...(f.mixedCabins?{tiers:deltaProductTiers(f.product,f.mixedCabins),indicators:['Mixed cabins: '+f.mixedCabins.join(' / ')]}:{}),priceBasis:'per-person',priceScope:oneWay?'one-way':'round-trip',priceKind:from?'starting-from':'itinerary'};
+  return {product:f.product,available:f.available,...(f.available?{cash:f.amount!,currency:'USD'}:{}),tier:deltaProductTier(f.product),...(f.product==='Main Classic'&&!f.mixedCabins?{standard:true as const}:{}),...(f.mixedCabins?{tiers:deltaProductTiers(f.product,f.mixedCabins),indicators:['Mixed cabins: '+f.mixedCabins.join(' / ')]}:{}),priceBasis:'per-person',priceScope:oneWay?'one-way':'round-trip',priceKind:from?'starting-from':'itinerary'};
  });
+ if(row.detailsNotRead){
+  // Only what the result row showed: the leg's ends and its flight numbers. Connections stay ''.
+  if(row.origin!==origin||row.destination!==destination||row.flightNumbers.length!==row.stops+1)fail();
+  const last=row.flightNumbers.length-1,n=row.durationMinutes;
+  return {timeBasis:'airport-local',detailsNotRead:true,segments:row.flightNumbers.map((flightNumber,i)=>({marketingAirline:flightNumber.slice(0,2),flightNumber,origin:i?'':origin,destination:i<last?'':destination,departure:i?'':`${date}T${row.departureTime}:00`,arrival:i<last?'':`${row.arrivalDate}T${row.arrivalTime}:00`})),
+   durationMinutes:n,duration:`${Math.floor(n/60)}h ${n%60}m`,stops:row.stops,fares,...(last?{}:{layoverMinutes:[]})};
+ }
  return normalizeAirportLocalLeg(row,row.segments,date,origin,destination,fares);
 }
 export function deltaDomQuery(query:FlightSearch):DeltaDomSearchQuery {
@@ -17,14 +24,16 @@ export function deltaDomQuery(query:FlightSearch):DeltaDomSearchQuery {
  const q={origin:query.origin,destination:query.destination,depart:query.depart,returnDate:query.returnDate??null,outboundFlight:query.outboundFlight??null,outboundFare:query.outboundFare??null};
  if(!validDeltaDomQuery(q))throw new FlightError('INVALID_INPUT');return q;
 }
+/** The one check of a Delta capture: here, where it becomes a result. The query was checked once,
+ * by `deltaDomQuery`, before the search; it is only read here. */
 export function normalizeDeltaDomCapture(data:DeltaDomCapture,query:FlightSearch,searchedAt=new Date().toISOString()):SearchResult {
- const q=deltaDomQuery(query);if(!validDeltaDomCapture(data)||data.phase!==(q.outboundFlight?'return':'outbound'))fail();
+ const q={...query,returnDate:query.returnDate??null};if(!validDeltaDomCapture(data)||data.phase!==(q.outboundFlight?'return':'outbound'))fail();
  let outbound:FlightOption[];
  if(data.phase==='outbound')outbound=data.options.map(row=>normalizeLeg(row,q.depart,q.origin,q.destination,q.returnDate!==null,q.returnDate===null));
  else{
   const selected=normalizeLeg(data.selectedOutbound!,q.depart,q.origin,q.destination,true);
   if(selected.segments.map(s=>s.flightNumber).join(',')!==q.outboundFlight||!selected.fares.some(f=>f.product===q.outboundFare&&f.available))fail();
-  outbound=data.options.map(row=>{const back=normalizeLeg(row,q.returnDate!,q.destination,q.origin,false);return {...selected,returnSegments:back.segments,returnDurationMinutes:back.durationMinutes,returnLayoverMinutes:back.layoverMinutes,fares:back.fares};});
+  outbound=data.options.map(row=>{const back=normalizeLeg(row,q.returnDate!,q.destination,q.origin,false);return {...selected,returnSegments:back.segments,returnDurationMinutes:back.durationMinutes,...(back.layoverMinutes?{returnLayoverMinutes:back.layoverMinutes}:{}),...(back.detailsNotRead?{returnDetailsNotRead:true as const}:{}),fares:back.fares};});
  }
  return {query,outbound,searchedAt,...(data.captureFilters?{captureFilters:data.captureFilters}:{}),coverage:q.returnDate===null?'complete':data.phase==='outbound'?'initial-results':'return-results',warnings:[
   'Delta search is experimental.',

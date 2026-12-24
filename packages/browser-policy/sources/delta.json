@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "source": "delta",
+  "documents": ["https://www.delta.com","https://signin.delta.com"],
+  "classes": ["tab", "read", "act", "observe", "request", "credential"],
+  "observe": [
+    {"id": "offers", "origin": "https://offer-api-prd.delta.com", "path": "/prd/rm-offer-gql", "methods": ["POST"], "export": "body", "maxBodyBytes": 2000000}
+  ],
+  "request": [
+    {"id": "dashboard", "origin": "https://www.delta.com", "path": "/login/login/getDashBrdData", "methods": ["POST"], "headers": ["content-type"], "credentials": "include", "redirects": [], "export": "sealed", "maxBodyBytes": 131072, "bind": [],
+     "digests": [{"id": "sm-number", "paths": [["smNumber"]]}],
+     "classify": [{"id": "logged-in", "path": ["loggedIn"], "boolean": true}]}
+  ],
+  "pageValues": {"readable": [], "bindable": []}
+}

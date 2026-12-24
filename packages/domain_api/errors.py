@@ -10,7 +10,7 @@ data that came with the failure, and ``uncertain`` plus ``note`` when a write ma
   line ``Error code: CODE``, from a ``CODE:`` word, and last from a listed code standing alone
   in standard error.
 - **Rule.** A code the tool's ``errors`` table lists uses its public alias (or its name) and the table's
-  line; ``LOGIN_TIMEOUT`` gets the one shared sentence. Anything else (no code, an unlisted
+  line; ``LOGIN_TIMEOUT`` gets the definition's own line, or the shared sentence when it has none. Anything else (no code, an unlisted
   code, a catch-all) is ``unknown_error``; the original stays in the private trace.
 - **Detail.** ``Error detail: NAME`` on standard error, when listed under the code, sets
   ``detail`` and that detail's line.
@@ -53,7 +53,7 @@ _COMMAND = r"(?:\./)?(?:bin/[a-z][a-z0-9-]*(?:\s|$)|npm\s+run\s+\S|uv\s+run\s+\S
 _COMMAND_START = re.compile(r"\s*" + _COMMAND)
 _BACKEND_LINE = re.compile(
     r"\s*(?:next(?: step)?|nextStep|retry|run(?: again)?)\s*:\s*" + _COMMAND
-    + r"|.*(?:Logs saved at|Details saved at|Diagnostic:|Debug log:|Setup log:|Logs:|[A-Za-z]+(?: [a-z]+)? diagnostics:)\s*(?:/|~/)\S"
+    + r"|.*(?:Logs saved at|Details saved at|Diagnostic:|Setup log:|Logs:|[A-Za-z]+(?: [a-z]+)? diagnostics:)\s*(?:/|~/)\S"
     + r"|\s*Diagnostic log could not be (?:saved|written)\.|Traceback \(most recent call last\):|\s+File \".*\", line \d+",
     re.IGNORECASE)
 
@@ -65,7 +65,10 @@ def is_catch_all(code: str | None, definition: Definition) -> bool:
 
 
 def message_for(code: str, definition: Definition) -> str:
-    return LOGIN_TIMEOUT_MESSAGE if code == LOGIN_TIMEOUT_CODE else definition.errors[code]
+    if code == LOGIN_TIMEOUT_CODE:
+        # Hotel and airline sites have their own sign-in time; Google, Slack and Notion consent keep the shared line.
+        return definition.errors.get(code) or LOGIN_TIMEOUT_MESSAGE
+    return definition.errors[code]
 
 
 def public_code_for(code: str, definition: Definition) -> str:

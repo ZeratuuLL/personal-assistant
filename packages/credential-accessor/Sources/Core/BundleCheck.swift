@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 import Security
 
 /// Protocol between the immutable native accessor and the replaceable worker bundle.
@@ -187,6 +188,33 @@ public struct WorkerBundle {
               let manifest = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               manifest["hotelHyattRecovery"] as? String == Self.hyattBootstrapRecovery
         else { throw AccessorFailure(.accessorInvalid, note: "worker lacks Hyatt bootstrap capability") }
+    }
+
+    /// Additive capability, checked only for explicitly routed joint recovery.
+    /// This manifest is covered by the worker seal already verified by validate().
+    public func requireJointRecoverySupport() throws {
+        let file = workerDirectory + "/manifest.json"
+        try FileChecks.requireOwnedRegularFile(file)
+        guard let data = FileManager.default.contents(atPath: file), data.count <= 4096,
+              let manifest = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let version = manifest["jointRecovery"] as? NSNumber,
+              CFGetTypeID(version) != CFBooleanGetTypeID(), version.doubleValue == 1 else {
+            throw AccessorFailure(.accessorInvalid, note: "worker lacks joint recovery capability")
+        }
+    }
+
+    /// Additive capability for the pinned prepared credential route
+    /// (`--credential prepared`), checked before any lock or Keychain read. A
+    /// worker without it never receives a prepared invocation and never falls
+    /// back to a legacy delivery: `accessor-update-required`.
+    public func requirePreparedRecoverySupport() throws {
+        let file = workerDirectory + "/manifest.json"
+        let missing = AccessorFailure(.accessorUpdateRequired, note: "worker lacks prepared recovery capability")
+        do { try FileChecks.requireOwnedRegularFile(file) } catch { throw missing }
+        guard let data = FileManager.default.contents(atPath: file), data.count <= 4096,
+              let manifest = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let version = manifest["preparedRecovery"] as? NSNumber,
+              CFGetTypeID(version) != CFBooleanGetTypeID(), version.doubleValue == 1 else { throw missing }
     }
 
     /// Cheap, unvalidated source list for an early `unsupported` decision.

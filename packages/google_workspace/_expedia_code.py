@@ -26,6 +26,8 @@ from .transport import _parse_json
 MAX_REQUEST_BYTES = 4096
 MAX_REPLY_BYTES = 1024
 MAX_BUDGET_MS = 20_000
+# A renewal includes the person's Google sign-in.
+MAX_RENEW_MS = 120_000
 MAX_CANDIDATES = 5
 WATCHER_NAME = "expedia-code-stdin"
 # The parsed sender of the owner's real verification email. Any other address is not this sender.
@@ -40,7 +42,7 @@ _MAX_SENDER_LENGTH = 64
 _DISCLOSED_DOMAINS = ("expedia.com", "expediagroup.com")
 _MIME_LABELS = frozenset({"multipart/alternative", "multipart/mixed", "multipart/related", "text/html", "text/plain"})
 _DIGITS = re.compile(r"[0-9]+")
-_TIME_FIELDS = {"prove": (), "describe": ("window_start_ms", "window_end_ms"), "find": ("not_before_ms",)}
+_TIME_FIELDS = {"prove": (), "renew": (), "describe": ("window_start_ms", "window_end_ms"), "find": ("not_before_ms",)}
 _SESSION_STATUS = {
     "PROFILE_NOT_FOUND": "no-mailbox",
     "PROFILE_REQUIRED": "ambiguous-mailbox",
@@ -131,7 +133,7 @@ def _request(raw):
     times = _TIME_FIELDS[operation]
     if set(value) != {"op", "contact", "budget_ms", *times}:
         raise _Unavailable
-    limits = {"budget_ms": MAX_BUDGET_MS, **dict.fromkeys(times, _MAX_TIME_MS)}
+    limits = {"budget_ms": MAX_RENEW_MS if operation == "renew" else MAX_BUDGET_MS, **dict.fromkeys(times, _MAX_TIME_MS)}
     if any(type(value[name]) is not int or not 1 <= value[name] <= limit for name, limit in limits.items()):
         raise _Unavailable
     if operation == "describe" and value["window_start_ms"] > value["window_end_ms"]:
@@ -277,7 +279,7 @@ def _find(session, cancellation, request):
 def _mailbox(session, cancellation, request):
     """Runs only after one saved binding matched the address and Gmail's live primary identity matched it."""
     cancellation.checkpoint()
-    if request["op"] == "prove":
+    if request["op"] in ("prove", "renew"):
         return {"status": "bound"}
     return (_describe if request["op"] == "describe" else _find)(session, cancellation, request)
 
@@ -289,8 +291,11 @@ def _answer(descriptor, cancellation, session):
     request = _request(raw)
     cancellation.limit(request["budget_ms"])
     cancellation.watch(descriptor)
+    # Only `renew` renews an expired login, through the matched profile's own login, exactly as an
+    # ordinary Gmail call does; the signed-in account must still be the bound one (ACCOUNT_MISMATCH
+    # otherwise). Lookups never sign in: their 20-second budget has no room for a person.
     return with_session("google", request["contact"], lambda active: _mailbox(active, cancellation, request),
-                        recover=False, **session)
+                        recover=request["op"] == "renew", **session)
 
 
 def run(descriptor, output, **session):

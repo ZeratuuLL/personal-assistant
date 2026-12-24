@@ -46,6 +46,10 @@ public enum Operations {
             self.freshVerify = freshVerify
             self.migrationStore = migrationStore
         }
+
+        /// Test support only: runs after the credential read, before the joint
+        /// connection is compared again. The production entry point never sets it.
+        public var testBeforeRecheck: (() -> Void)?
     }
 
     struct Target {
@@ -177,30 +181,47 @@ public enum Operations {
     /// has exited, including through cancellation. Never interactive.
     /// `hyattBootstrap` is the explicit first-login mode; without it Hyatt
     /// recovery is bound and a missing account binding is refused.
-    public static func recover(source: String, profile: String, route: RecoveryRoute? = nil, hyattBootstrap: Bool = false,
+    public static func recover(source: String, profile: String, route: RecoveryRoute? = nil, hyattBootstrap: Bool = false, installation: RecoveryInstallation? = nil,
                                context: Context = Context()) -> AccessorStatus {
         run(context) {
             // Validate again for direct callers, before any credential access.
             _ = try RecoveryRoute.parse(source: source, arguments: route?.arguments ?? [])
+            if let installation = installation { _ = try RecoveryInstallation.split(source: source, arguments: installation.arguments) }
             if hyattBootstrap && (source != "hyatt" || route != nil) { throw AccessorFailure(.invalidInput) }
             let target = try resolve(source: source, profile: profile, context: context)
             KeychainStore.disableInteraction()
             let (worker, _) = try validatedWorker(for: target.layout.source, context: context)
             if hyattBootstrap { try worker.requireHyattBootstrapSupport() }
+            if installation != nil { try worker.requireJointRecoverySupport() }
+            // The pinned prepared route (`--credential prepared`, joint only).
+            let prepared = installation?.prepared == true
+            if prepared { try worker.requirePreparedRecoverySupport() }
+            // The target lock serializes one source and profile on both routes.
             let lock = try ProfileLock.acquire(target.layout)
             defer { lock.release() }
 
             // Hotel credentials remain target-owned. Every hotel source uses the
-            // same-name shared hotels connection directly; it must also be idle
-            // before any credential bytes are read, so take its lock after the
-            // target lock and validate the connection under both.
+            // same-name shared hotels connection directly. Legacy route: it must
+            // be idle before any credential bytes are read, so its lock is taken
+            // after the target lock, the connection is validated under both, and
+            // the lock is kept through the worker's run (its one shared credential
+            // slot). Prepared route: the worker reaches its own source's lane, so
+            // no shared lock is taken and another hotel source is never refused.
+            // The joint connection is validated as a byte snapshot here and
+            // compared again before delivery below.
             var bridgeLock: ProfileLock?
+            var jointBridge: ProfileLayout?, jointBridgeBytes: Data?
+            let jointBytes = try installation?.validate(target: target.layout)
             defer { bridgeLock?.release() }
             if HotelBridge.sources.contains(target.layout.source) {
                 let bridge = try HotelBridge.layout(target: target.layout)
-                bridgeLock = try ProfileLock.acquire(bridge)
+                if !prepared { bridgeLock = try ProfileLock.acquire(bridge) }
                 try bridge.validate()
-                let extensionID = try HotelBridge.validate(bridge)
+                let extensionID = try HotelBridge.validate(bridge, installation: installation)
+                if let installation = installation {
+                    jointBridge = bridge
+                    jointBridgeBytes = try HotelBridge.validatedBytes(bridge, installation: installation)
+                }
                 if target.layout.source == "hyatt" {
                     if hyattBootstrap {
                         try HyattAccount.validateBootstrapState(target: target.layout)
@@ -225,10 +246,17 @@ public enum Operations {
             }
             var line = try Credential.encode(credential, source: target.layout.source, lineTerminated: true)
             defer { line.resetBytes(in: 0..<line.count) }
+            if let installation = installation {
+                context.testBeforeRecheck?()
+                guard try installation.validate(target: target.layout) == jointBytes else { throw AccessorFailure(.invalidInput) }
+                if let bridge = jointBridge {
+                    guard try HotelBridge.validatedBytes(bridge, installation: installation) == jointBridgeBytes else { throw AccessorFailure(.invalidInput) }
+                }
+            }
             let launch = WorkerLaunch(
                 executable: worker.nodeExecutable, entry: worker.entry, workingDirectory: worker.workerDirectory,
                 arguments: [target.layout.source, target.layout.profile] + (route?.arguments ?? [])
-                    + (hyattBootstrap ? HyattRecoveryMode.bootstrapArguments : []),
+                    + (hyattBootstrap ? HyattRecoveryMode.bootstrapArguments : []) + (installation?.arguments ?? []),
                 environment: WorkerRunner.environment(home: target.home),
                 timeout: context.workerTimeout, grace: context.workerGrace, onProgress: context.onProgress)
             return WorkerRunner.run(launch, input: line).accessorStatus

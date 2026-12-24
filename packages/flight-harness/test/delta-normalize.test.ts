@@ -1,6 +1,6 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import {normalizeDeltaDomCapture} from '../src/providers/delta-normalize.js';
-import type {DeltaDomCapture,DeltaDomOption} from '../../browser-extension/src/delta-dom-search-protocol.js';
+import type {DeltaDomCapture,DeltaDomOption} from '../src/providers/delta/dom-protocol.js';
 import {applyFilters,timeWindow,productFilter} from '../src/filters.js';
 import type {FlightSearch} from '../src/types.js';
 const query:FlightSearch={provider:'delta',profile:'fixture',origin:'SEA',destination:'JFK',depart:'2026-11-09',returnDate:'2026-11-11',adults:1,children:0,points:false};
@@ -20,4 +20,8 @@ test('Delta selected-outbound return totals keep differing experiences and expla
  const selected=row(),back=row();back.key='return';back.origin='JFK';back.destination='SEA';back.departureTime='17:53';back.arrivalTime='21:00';back.arrivalDate='2026-11-11';back.durationMinutes=367;back.stops=0;back.flightNumbers=['DL400'];back.cabins=['BMAIN','CMAIN'];back.segments=[{flightNumber:'DL400',origin:'JFK',destination:'SEA',departureDate:'2026-11-11',arrivalDate:'2026-11-11',departureTime:'17:53',arrivalTime:'21:00',durationMinutes:367,connectionMinutes:null,operatingAirline:null}];back.fares=[{product:'Main Basic',available:true,amount:457,from:false},{product:'Main Classic',available:true,amount:567,from:false}];
  const result=normalizeDeltaDomCapture({phase:'return',selectedOutbound:selected,options:[back]},{...query,outboundFlight:'DL810,DL5216',outboundFare:'Main Basic'});
  assert.deepEqual(result.outbound[0]!.fares.map(f=>f.cash),[457,567]);assert.equal(result.outbound[0]!.returnDurationMinutes,367);assert.match(result.warnings!.join(' '),/not a guarantee/);assert.match(result.warnings!.join(' '),/may change the outbound experience/);assert.ok(result.outbound[0]!.fares.every(f=>f.priceKind==='itinerary'));
+});
+test('a malformed Delta capture ends as UNEXPECTED_RESPONSE',()=>{
+ assert.throws(()=>normalizeDeltaDomCapture({...capture(),options:[{...row(),fares:[]}]},query),{code:'UNEXPECTED_RESPONSE'});
+ assert.throws(()=>normalizeDeltaDomCapture({...capture(),options:[{...row(),price:1} as DeltaDomOption]},query),{code:'UNEXPECTED_RESPONSE'});
 });

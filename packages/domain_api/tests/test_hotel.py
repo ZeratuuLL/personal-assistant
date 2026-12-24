@@ -61,6 +61,21 @@ class HotelDefinition(unittest.TestCase):
             self.assertEqual(self.check(request), results.invalid_parameter("accounts"), request["view"])
         self.assertEqual(self.check({"view": "points", "accounts": THREE + THREE[:1]}), results.invalid_parameter("accounts"))
 
+    def test_the_browsing_views_may_leave_out_the_profile_but_points_needs_it(self):
+        # A source without a profile is read as a visitor who is not signed in: an empty --profile
+        # keeps each source paired with its own profile.
+        bare = [{"source": "ihg"}, {"source": "hilton", "profile": "personal"}]
+        words = self.words(hotels(accounts=bare))
+        self.assertEqual(words[5:13], ["--source", "ihg", "--profile", "", "--source", "hilton", "--profile", "personal"])
+        for request in ({"view": "details", "accounts": bare, "query": QUERY, "hotels": HOTELS[:2]},
+                        {"view": "rates", "accounts": bare, "query": QUERY, "rooms": ROOMS[:2]}):
+            self.assertIsInstance(self.check(request), Request, request["view"])
+        self.assertEqual(self.check({"view": "points", "accounts": bare}), results.invalid_parameter("accounts.profile"))
+        self.assertEqual(self.check(hotels(accounts=[{"profile": "personal"}])), results.invalid_parameter("accounts.source"))
+        for view in ("hotels", "details", "rates"):
+            self.assertIn("`pricing_session`", self.hotel.operations[view].description, view)
+            self.assertIn("`pricing_note`", self.hotel.operations[view].description, view)
+
     def test_a_profile_name_may_join_its_segments_with_single_dots(self):
         def points(profile):
             return {"view": "points", "accounts": [{"source": "ihg", "profile": profile}]}
@@ -87,6 +102,21 @@ class HotelDefinition(unittest.TestCase):
         del section["failure"]
         self.assertIsNone(errors.detect_code(self.hotel, output, ""))
 
+    def test_a_page_that_did_not_render_keeps_its_own_category_and_line(self):
+        # Observed 2026-12-18: with the display off, IHG's results stayed skeletons; a longer limit cannot help.
+        section = {"source": "ihg", "profile": "personal", "parts": [], "notRun": [],
+                   "failure": {"code": "HOTEL_PAGE_NOT_RENDERED", "message": "utility wording", "step": "ihg-layer-results-not-rendered"}}
+        output = {"command": "search", "sections": [section], "retry": [], "next": []}
+        code = errors.detect_code(self.hotel, output, "")
+        self.assertEqual(code, "HOTEL_PAGE_NOT_RENDERED")
+        result = errors.error_summary(code, self.hotel, partial=errors.partial_of(output, code, self.hotel))
+        self.assertEqual((result["error"], result["message"]), ("HOTEL_PAGE_NOT_RENDERED", self.hotel.errors["HOTEL_PAGE_NOT_RENDERED"]))
+        # r30: it names the cause (the tab could not come to the front) and says to retry this source.
+        self.assertIn("could not be brought to the front", result["message"])
+        self.assertIn("Retry this source shortly", result["message"])
+        self.assertNotIn("longer page limit if", result["message"])
+        curated = errors.curated_failures(output, self.hotel)["sections"][0]["failure"]
+        self.assertEqual((curated["code"], curated["message"]), ("HOTEL_PAGE_NOT_RENDERED", self.hotel.errors["HOTEL_PAGE_NOT_RENDERED"]))
 
 if __name__ == "__main__":
     unittest.main()

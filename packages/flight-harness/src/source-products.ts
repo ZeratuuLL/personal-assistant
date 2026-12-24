@@ -1,6 +1,6 @@
-import {deltaDomProducts} from '../../browser-extension/src/delta-dom-search-protocol.js';
+import {deltaDomProducts} from './providers/delta/dom-protocol.js';
 import type {SourceName} from './sources.js';
-import {unitedProducts} from '../../browser-extension/src/united-search-protocol.js';
+import {unitedProducts} from './providers/united/protocol.js';
 export {unitedProducts};
 export function validOutboundFare(source:SourceName,value:unknown):value is string {
  if(typeof value!=='string')return false;

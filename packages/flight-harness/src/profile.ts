@@ -4,6 +4,7 @@ import path from "node:path";
 import { profilesDir, legacyProfilesDir } from "./config.js";
 import { withProfileLock } from './profile-lock.js';
 import { FlightError } from "./errors.js";
+import { flightTrace, errorSlug, elapsed } from "./flight-trace.js";
 import type { ProviderName } from "./types.js";
 
 // 1-32 characters: segments of a-z, 0-9, _ or -, joined by single dots (never leading, trailing or doubled).
@@ -78,16 +79,32 @@ export class ProfileStore {
   binding(source: ProviderName, profile: string): ProfileBinding {
     return this.readBinding(source, profile, this.require(source, profile));
   }
-  async withLock<T>(provider: ProviderName, name: string, work: (directory: string) => Promise<T>): Promise<T> {
+  async withLock<T>(provider: ProviderName, name: string, work: (directory: string, assertHeld?: () => void) => Promise<T>): Promise<T> {
     this.require(provider, name);
-    return withProfileLock(this.root, provider, name, async () => {
-      const dir = this.require(provider, name);
-      // An old-version process may still own this unversioned directory.
-      // Never guess that a legacy owner is dead.
-      if (fs.lstatSync(path.join(dir, '.harness-lock'), {throwIfNoEntry: false}))
-        throw new FlightError('PROFILE_BUSY');
-      return work(dir);
-    });
+    const started = performance.now();
+    let held = false;
+    flightTrace('admission', 'profile-lock', 'start', {source: provider});
+    try {
+      const value = await withProfileLock(this.root, provider, name, async assertHeld => {
+        const dir = this.require(provider, name);
+        // An old-version process may still own this unversioned directory.
+        // Never guess that a legacy owner is dead.
+        if (fs.lstatSync(path.join(dir, '.harness-lock'), {throwIfNoEntry: false}))
+          throw new FlightError('PROFILE_BUSY');
+        held = true;
+        flightTrace('admission', 'profile-lock', 'end', {source: provider, outcome: 'completed', dur: elapsed(started)});
+        // The saved profile's admission grant (T1). A held lock is refused at once and
+        // never waited for, so a granted lock is always uncontended.
+        flightTrace('admission', 'grant', 'start', {source: provider, lane: 'profile', cause: 'uncontended'});
+        return work(dir, assertHeld);
+      });
+      flightTrace('admission', 'grant', 'end', {source: provider, lane: 'profile', outcome: 'completed'});
+      return value;
+    } catch (error) {
+      if (!held) flightTrace('admission', 'profile-lock', 'end', {source: provider, outcome: 'refused', error: errorSlug(error), dur: elapsed(started)});
+      else flightTrace('admission', 'grant', 'end', {source: provider, lane: 'profile', outcome: 'failed', error: errorSlug(error)});
+      throw error;
+    }
   }
   async remove(provider: ProviderName, name: string, confirmed: boolean, beforeRemove?: () => void): Promise<void> {
     if (!confirmed) throw new FlightError("INVALID_INPUT");

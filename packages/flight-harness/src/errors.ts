@@ -1,6 +1,8 @@
 export const exitCodes = {
+  SELECTION_UNAVAILABLE:72, RESULTS_NOT_LOADED:73,
   EXPEDIA_UNSUPPORTED:58, EXPEDIA_STORE_FAILED:59, EXPEDIA_VERIFICATION_FAILED:60, EXPEDIA_RATE_LIMITED:61,
-  EXPEDIA_ACCESS_REFUSED:62, EXPEDIA_UNAVAILABLE:63, EXPEDIA_NETWORK_ERROR:64,
+  EXPEDIA_ACCESS_REFUSED:62, EXPEDIA_UNAVAILABLE:63, EXPEDIA_NETWORK_ERROR:64, EXPEDIA_VERIFICATION_PENDING:65, EXPEDIA_EMAIL_CHECK_REQUIRED:66,
+  EXPEDIA_GOOGLE_SIGN_IN_UNFINISHED:67, EXPEDIA_MAILBOX_REQUIRED:68, EXPEDIA_CODE_EMAIL_NOT_FOUND:69, EXPEDIA_MAILBOX_UNREADABLE:70, EXPEDIA_CODE_EMAIL_UNREADABLE:71,
   LOGIN_TIMEOUT:57,
   KEYCHAIN_ACCESSOR_UPDATE_REQUIRED:56,
   KEYCHAIN_AUTHORIZATION_INCOMPLETE:55,
@@ -30,13 +32,24 @@ export const exitCodes = {
 } as const;
 export type ErrorCode = keyof typeof exitCodes;
 // One sentence for every human-login window that ends without a completed login.
-export const loginTimeoutMessage = "Human login is still needed. This attempt timed out after 10 minutes. Make sure the person is available to sign in before calling this tool again.";
-// Each human login, consent or verification step gets this long from its first prompt.
-export const humanLoginWindowMs = 10 * 60 * 1000;
+export const loginTimeoutMessage = "Human login is still needed. The person did not sign in within the sign-in time (two minutes once the tab was shown). Make sure the person is available to sign in before calling this tool again.";
+// Each human login, consent or verification step gets this long from the moment its tab is shown
+// to the person (user decision 2026-12-23: "2 minutes"). Its end continues a search signed out.
+export const humanLoginWindowMs = 2 * 60 * 1000;
+// The whole handoff, from its start, in case the tab never gets the front: up to 60 s waiting for
+// a front turn, then the sign-in window. Its end is a timeout too.
+export const signInHandoffCapMs = 3 * 60 * 1000;
 const messages: Record<ErrorCode, string> = {
   EXPEDIA_UNSUPPORTED:"Expedia supports cash searches for adults only, one way or as complete round trips, with no cabin or exactly the Main or First cabin. Children, points, Saver, cabin ranges and a chosen outbound flight are not available. No search was performed.",
   EXPEDIA_STORE_FAILED:"The saved Expedia access on this device could not be read or updated reliably. Nothing further was saved and no results are claimed.",
   EXPEDIA_VERIFICATION_FAILED:"Expedia verification did not succeed. No new access was saved and no results are claimed.",
+  EXPEDIA_VERIFICATION_PENDING:"Another request for this Expedia account is still verifying its access; try again in a few minutes.",
+  EXPEDIA_EMAIL_CHECK_REQUIRED:"Expedia needs its one-time email check on this Mac before it can search without a named account; if several Expedia accounts are set up, name one. Nothing was requested from Expedia.",
+  EXPEDIA_GOOGLE_SIGN_IN_UNFINISHED:"Expedia's verification code is read from the connected Google email account, and the Google sign-in it needed was not finished in time, was cancelled or failed. No Expedia code was requested and no results are claimed; search again and complete the Google sign-in.",
+  EXPEDIA_MAILBOX_REQUIRED:"There is no single connected Google account that receives this Expedia account's email, so its verification code cannot be read. No Expedia code was requested. If none is connected, connect that Google account with the Google account setup; if more than one matches, keep only one; if the Google connection is signed in to another account, sign it in again to the account that receives the email. Then search again.",
+  EXPEDIA_MAILBOX_UNREADABLE:"The connected Google account's mailbox could not be read, so no Expedia code was requested. Check that Google connection, then search again.",
+  EXPEDIA_CODE_EMAIL_NOT_FOUND:"Expedia's verification email was not found in the connected Google account within 45 seconds of Expedia sending it. Nothing was saved and no results are claimed; search again in a few minutes.",
+  EXPEDIA_CODE_EMAIL_UNREADABLE:"Expedia sent its verification email, but the connected Google account's mailbox or that message could not be read, so the code was not read. Nothing was saved and no results are claimed; check that Google connection, then search again.",
   EXPEDIA_RATE_LIMITED:"Expedia's request limit or quota was reached. Nothing was retried.",
   EXPEDIA_ACCESS_REFUSED:"Expedia refused the request. This does not establish expired access. Nothing was retried.",
   EXPEDIA_UNAVAILABLE:"The Expedia service is temporarily unavailable. Nothing was retried.",
@@ -72,7 +85,7 @@ const messages: Record<ErrorCode, string> = {
   PROFILE_ALREADY_EXISTS: "The destination profile already exists. No browser data was overwritten or merged.",
   PROFILE_MIGRATION_REQUIRED: "A legacy profile exists in this checkout. The agent should migrate it with profile migrate --from the absolute legacy browser-profiles directory, then verify auth check. Do not create a replacement or delete the original.",
   BROWSER_CLOSED: "The dedicated browser closed before login verification. Its saved profile was preserved; sign-in is not verified.",
-  BROWSER_CONNECTION_REQUIRED: "The configured browser connection is unavailable. Retry the tool; this does not establish a login failure.",
+  BROWSER_CONNECTION_REQUIRED: "The browser connection or ordinary Chrome window is unavailable. Check the browser connection, then retry the tool. Existing normal windows are reused; a window is created only when none exists. This does not establish a login failure.",
   BROWSER_NOT_INSTALLED: "The selected browser engine is not installed. Install WebKit with the repository\'s Playwright CLI into ignored local storage before retrying.",
   LOGIN_FLOW_FAILED: "A website sign-in error was detected or reported. Review the login stage and network diagnostics; this does not establish invalid credentials. The browser profile was preserved.",
   LOGIN_CANCELLED: "The operation was cancelled. The browser profile was preserved; account verification may be incomplete.",
@@ -93,6 +106,8 @@ const messages: Record<ErrorCode, string> = {
   AUTH_INTERACTION_REQUIRED: "The source did not confirm access. Check diagnostic steps: session-signed-out indicates a signed-out page; session-challenge indicates verification; http-forbidden indicates an HTTP 403, which does not establish an expired login. Search handles confirmed sign-out recovery internally. An unresolved access response is terminal; do not infer that credentials expired.",
   SITE_CHANGED: "The source's page could not be recognized. The adapter needs updating; no fares were inferred.",
   NO_RESULTS: "The source reports no flights for this search.",
+  SELECTION_UNAVAILABLE: "The chosen outbound flight or fare is not offered on this search now. Search the outbound flights again and choose one of those shown.",
+  RESULTS_NOT_LOADED: "The airline's results did not load for this search. No results were returned, and no sign-in is being requested; searching again is reasonable.",
   NETWORK_ERROR: "The source could not be reached. Retry later.",
   RATE_LIMITED: "Searches are temporarily limited. Wait before retrying.",
   UNEXPECTED_RESPONSE: "The operation could not complete. No browser or credential details were printed.",
@@ -101,7 +116,8 @@ const messages: Record<ErrorCode, string> = {
 // detailed diagnostic. Never derive these from provider bodies or exceptions.
 export const failureReasons:Partial<Record<ErrorCode,string>> = {
   EXPEDIA_UNSUPPORTED:messages.EXPEDIA_UNSUPPORTED, EXPEDIA_STORE_FAILED:messages.EXPEDIA_STORE_FAILED,
-  EXPEDIA_VERIFICATION_FAILED:messages.EXPEDIA_VERIFICATION_FAILED, EXPEDIA_RATE_LIMITED:messages.EXPEDIA_RATE_LIMITED,
+  EXPEDIA_VERIFICATION_FAILED:messages.EXPEDIA_VERIFICATION_FAILED, EXPEDIA_VERIFICATION_PENDING:messages.EXPEDIA_VERIFICATION_PENDING, EXPEDIA_EMAIL_CHECK_REQUIRED:messages.EXPEDIA_EMAIL_CHECK_REQUIRED,
+  EXPEDIA_GOOGLE_SIGN_IN_UNFINISHED:messages.EXPEDIA_GOOGLE_SIGN_IN_UNFINISHED, EXPEDIA_MAILBOX_REQUIRED:messages.EXPEDIA_MAILBOX_REQUIRED, EXPEDIA_CODE_EMAIL_NOT_FOUND:messages.EXPEDIA_CODE_EMAIL_NOT_FOUND, EXPEDIA_MAILBOX_UNREADABLE:messages.EXPEDIA_MAILBOX_UNREADABLE, EXPEDIA_CODE_EMAIL_UNREADABLE:messages.EXPEDIA_CODE_EMAIL_UNREADABLE, EXPEDIA_RATE_LIMITED:messages.EXPEDIA_RATE_LIMITED,
   EXPEDIA_ACCESS_REFUSED:messages.EXPEDIA_ACCESS_REFUSED, EXPEDIA_UNAVAILABLE:messages.EXPEDIA_UNAVAILABLE,
   EXPEDIA_NETWORK_ERROR:messages.EXPEDIA_NETWORK_ERROR,
   LOGIN_TIMEOUT:"LOGIN_TIMEOUT: " + loginTimeoutMessage,
@@ -144,7 +160,11 @@ export const expediaFailureReasons:Partial<Record<ErrorCode,string>> = {
 export class FlightError extends Error {
   constructor(public readonly code: ErrorCode) { super(messages[code]); }
 }
-// Positive signed-out controls, distinct from generic HTTP 403/access failures.
+// A saved account with no verified account binding (docs/flight-accounts.md: a before-password
+// fallback needs one). Thrown before any sign-in step, so nothing was tried. The code stays
+// ACCOUNT_VERIFICATION_REQUIRED; the report says plainly that the account needs its first setup.
+export const setupRequiredDetail = "ACCOUNT_SETUP_REQUIRED";
+export const setupRequiredReason = "This saved account has not had its first setup: it has no verified account binding yet. The device owner needs to run its initial account setup. No sign-in was attempted and no saved password was used.";
 export class IdentityRequiredError extends FlightError {
   constructor() { super("ACCOUNT_VERIFICATION_REQUIRED"); }
 }
@@ -153,8 +173,27 @@ export class IdentityRequiredError extends FlightError {
 // `signedOutDetail` line so a caller can tell it from an access that merely went unconfirmed.
 export const signedOutDetail = "SESSION_SIGNED_OUT";
 export const signedOutReason = "The source shows this profile signed out. The check did not sign in.";
+// A session that needs the person to sign in, where this installation cannot hand the sign-in to
+// them (a legacy or base-port recovery path): no saved password is tried instead. The code and exit
+// code stay ACCOUNT_VERIFICATION_REQUIRED; the report replaces that code's automatic-login wording
+// with `manualSignInReason` and adds the `manualSignInDetail` line.
+export const manualSignInDetail = "MANUAL_SIGN_IN_REQUIRED";
+export const manualSignInReason = "The airline needs you to sign in to this account yourself. Sign in to it in Chrome, then retry. No saved password was used.";
+export class ManualSignInRequiredError extends FlightError {
+  constructor() { super("ACCOUNT_VERIFICATION_REQUIRED"); }
+}
 export class SignedOutError extends FlightError {
   constructor(readonly confirmed = false) { super("AUTH_INTERACTION_REQUIRED"); }
+}
+/** A page the search read and refused as one known kind of unsupported content, by its search
+ * reason. Its code is SITE_CHANGED; the failure report adds `Error detail: <detail>`, so the agent
+ * sees the class and a short cause instead of an unknown error. Closed names, never page text. */
+export const pageRefusalDetails = {'unsupported-products': 'UNSUPPORTED_FARES', 'details-modal-unsupported': 'UNSUPPORTED_DETAILS'} as const;
+export type PageRefusalDetail = typeof pageRefusalDetails[keyof typeof pageRefusalDetails];
+export const pageRefusalDetail = (reason: string): PageRefusalDetail | undefined =>
+  Object.hasOwn(pageRefusalDetails, reason) ? pageRefusalDetails[reason as keyof typeof pageRefusalDetails] : undefined;
+export class PageRefusalError extends FlightError {
+  constructor(readonly detail: PageRefusalDetail) { super("SITE_CHANGED"); }
 }
 export function renderError(error: unknown): { text: string; exitCode: number } {
   const safe = error instanceof FlightError ? error : new FlightError("UNEXPECTED_RESPONSE");

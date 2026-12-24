@@ -1,4 +1,4 @@
-import { errorCodes,methods,type Method } from '../../../../browser-extension/src/hotel/connector/contract.js';
+import { errorCodes,methods,type Method } from '../../connector/compat/legacy-contract.js';
 import { HotelError } from '../../errors.js';
 
 // Value-free step labels for the Marriott account proof and connect path. The
@@ -7,7 +7,7 @@ import { HotelError } from '../../errors.js';
 const proofPhases = ['home-create','home-ready','route-check','identity-1','login-create','login-ready','login-shape-1','gap','identity-2','login-shape-2','document-same','session-read'] as const;
 // `human-wait` covers the sign-in wait; with saved credentials it also covers their dispatch
 // until `credential-submitted`.
-const otherPhases = ['human-create','human-ready','human-wait','credential-submitted','consent','cleanup','post-proof'] as const;
+const otherPhases = ['human-create','human-ready','human-navigate','human-wait','credential-submitted','consent','cleanup','post-proof'] as const;
 export const marriottAccountPhases = [...proofPhases,...proofPhases.map(phase => 'reproof-' + phase),...otherPhases] as const;
 export type MarriottAccountPhase = typeof marriottAccountPhases[number];
 export const marriottHttpClasses = ['2xx','4xx','5xx','none'] as const;

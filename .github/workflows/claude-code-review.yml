@@ -51,6 +51,11 @@ jobs:
             That list supplements functional and design review; it is not exhaustive.
             For affected components, follow the guides linked from
             docs/development/workflow.md#component-guides.
+            Use your judgment to identify which features of the personal assistant
+            this change could materially affect. For those features, require evidence
+            that a fresh subagent, given only the user's request with no prior
+            context, succeeded end to end on the updated code. Limit coverage to
+            the affected workflows and flag missing evidence as blocking.
             Run:
             /code-review:code-review --comment ${{ github.repository }}/pull/${{ github.event.pull_request.number }}
           claude_args: '--allowedTools "mcp__github_inline_comment__create_inline_comment"'

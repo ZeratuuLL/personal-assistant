@@ -368,7 +368,7 @@ class Server(ThreadingHTTPServer):
         super().__init__((HOST, port), Handler)
 
 
-def serve(port: int = DEFAULT_PORT, allow_host: str | None = None) -> int:
+def serve(port: int = DEFAULT_PORT, allow_host: str | None = None, *, browser_installation=None) -> int:
     store = storage.Store(storage.home())
     lock = FileLock(str(store.lock_path), mode=0o600)
     try:
@@ -378,7 +378,7 @@ def serve(port: int = DEFAULT_PORT, allow_host: str | None = None) -> int:
         return 1
     try:
         recover(store)
-        turns = Turns(store, str(SKILL_CHECKOUT), runtimes.get)
+        turns = Turns(store, str(SKILL_CHECKOUT), runtimes.get, browser_installation=browser_installation)
         try:
             httpd = Server(port, store, turns, allow_host)
         except OSError as error:
