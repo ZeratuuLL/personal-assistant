@@ -2,7 +2,7 @@
 
 The registry is execution authority, never a model-facing tool catalog. Skill reads
 are independent of execution: they neither grant nor remove permission to call a
-registered binding. Sinks carry app/person events, not model progress.
+registered tool. Sinks carry app/person events, not model progress.
 """
 from collections.abc import Iterable
 
@@ -23,7 +23,7 @@ def visible_definitions(loaded_skills: Iterable[str], *, definitions=None) -> li
     """Fresh model declarations for authoritative loaded skills, never execution permission.
 
     The loader comes first; functional entries retain tools_document canonical order
-    and their complete maintained schemas. Unassociated bindings are always visible.
+    and their complete maintained schemas. Tools no skill names are always visible.
     No history is parsed or visibility state retained here.
     """
     loaded = set(loaded_skills)
@@ -52,24 +52,11 @@ def expand_skill_details(arguments) -> str | dict:
 
 
 class Registry:
-    """Bindings derived once from maintained definitions, with one effect check."""
+    """The task tools of the maintained definitions and the skill loader, by exact name."""
 
     def __init__(self, *, definitions=None, root=None):
         self.definitions = dispatch._definitions() if definitions is None else definitions
         self.root = root
-        self.bindings = {name: (definition, frozenset(op.name for op in operations))
-                         for definition in self.definitions.values()
-                         for name, effect, operations in generate.bindings(definition)}
-
-    def refusal(self, name, arguments) -> dict | None:
-        binding = self.bindings.get(name) if isinstance(name, str) else None
-        if binding is None or not isinstance(arguments, dict):
-            return results.unsupported_operation()
-        definition, operations = binding
-        selected = arguments.get(definition.selector)
-        if not isinstance(selected, str) or selected not in operations:
-            return results.unsupported_operation()
-        return None
 
     def begin(self, name, arguments, sink=None, call_id=None, *, on_child=None):
         """Return a cancellable call; only ``wait()``'s value belongs in model context.
@@ -80,9 +67,5 @@ class Registry:
         """
         if name == EXPAND_SKILL_DETAILS:
             return dispatch.Dispatched(trace.call_id_for(call_id), settled=expand_skill_details(arguments))
-        refused = self.refusal(name, arguments)
-        if refused is not None:
-            return dispatch.Dispatched(trace.call_id_for(call_id), settled=refused)
-        definition, _ = self.bindings[name]
-        return dispatch.begin(definition.tool, arguments, sink, call_id,
+        return dispatch.begin(name, arguments, sink, call_id,
                               definitions=self.definitions, root=self.root, on_child=on_child)

@@ -3,23 +3,27 @@
 **Builders** (pure; they read only the committed definitions and ``skills/<name>/SKILL.md``,
 and need no generated file on disk):
 
-- ``tools_document(definitions=None)``: ``{"tools": [...]}``, one entry per binding with its
-  ``name``, ``tool``, ``effect``, ``operations``, ``description`` and ``input_schema``.
+- ``tools_document(definitions=None)``: ``{"tools": [...]}``, one entry per definition with its
+  ``name``, ``read_only``, ``operations``, ``description`` and ``input_schema``.
 - ``skills_document()``: ``{"skills": [...]}``, the maintained text of the skills in ``SKILLS``,
   each ``{"id", "skill", "kind", "description", "text"}`` with ``id`` the skill's directory name.
 - ``skill_text(identifier)``: one skill's text; an identifier outside ``SKILLS`` raises
   ``UnknownSkill`` and nothing is read.
 
-**Bindings.** A tool's read binding is named after it (``weather``) and offers only its read
-operations; its write binding is ``<tool>_write`` and offers only its write operations, so a
-host can allow reads without writes. The dispatcher validates against the full definition.
+**Tools.** Each definition is one tool that offers all its operations. ``read_only`` says that
+none of them makes changes. The description lists the operations that change things apart from
+the others, with the condition for using them.
 
 **Host schemas.** ``input_schema`` is one flat object: the selector, as an enumeration of the
-binding's operations, plus every field they accept with its constraints, default and
-description; unknown properties are refused. Host schemas take no top-level
-``oneOf``/``anyOf``/``allOf``, so the tool description (under ``DESCRIPTION_LIMIT``) lists each
-operation with what it needs, and each field's description says which operations use it and
-carries every rule about it. The validator stays the authority for every rule.
+operations, plus every field they accept with its constraints, default and description; unknown
+properties are refused. Host schemas take no top-level ``oneOf``/``anyOf``/``allOf``, so the tool
+description lists each operation with what it needs, and each field's description says which
+operations use it and carries every rule about it. The validator stays the authority for every rule.
+
+**What hosts keep.** What a model must see to choose an operation belongs in the tool
+description and must fit ``DESCRIPTION_LIMIT``, because hosts may cut a longer one. Codex also
+removes every field description from an input schema over a size limit, 5,000 bytes unless its
+configuration raises it (codex-cli 0.175.0).
 
 **Reference.** ``generated/parameters.md`` is the one committed output. Per tool: a parameters
 table, an operations table (effect, required and other accepted parameters) and the rules in
@@ -40,23 +44,23 @@ REFERENCE_FILE = PACKAGE_DIR / "generated" / "parameters.md"
 SKILLS_DIR = PACKAGE_DIR.parents[1] / "skills"
 # The skills whose maintained text ``skill_text`` may return, by directory under ``skills/``.
 SKILLS = ("calendar-events", "flight-search", "gmail-reading", "hotel-search", "meeting-scheduling",
-          "notion", "place-info", "route-planning", "slack", "weather")
-# Canonical bindings named by each authored skill; unassociated bindings are direct.
+          "notion", "place-info", "route-planning", "slack", "todo", "weather")
+# The tools named by each authored skill; a tool no skill names is always visible.
 SKILL_TOOLS = {
-    "calendar-events": ("calendar", "calendar_write"),
+    "calendar-events": ("calendar",),
     "flight-search": ("flight",),
     "gmail-reading": ("gmail",),
     "hotel-search": ("hotel",),
-    "meeting-scheduling": ("gmail", "calendar", "calendar_write"),
-    "notion": ("notion", "notion_write"),
+    "meeting-scheduling": ("gmail", "calendar"),
+    "notion": ("notion",),
     "place-info": ("map",),
     "route-planning": ("map",),
-    "slack": ("slack", "slack_write"),
+    "slack": ("slack",),
+    "todo": ("todo",),
     "weather": ("weather",),
 }
-WRITE_SUFFIX = "_write"
-# Longest binding description allowed; hosts may cut tool descriptions near 2048 characters.
-DESCRIPTION_LIMIT = 1900
+# Longest tool description allowed; Claude Code cuts one loaded at startup at 4,096 characters.
+DESCRIPTION_LIMIT = 4000
 _SCHEMA_KEYS = ("type", "enum", "minimum", "maximum", "minLength", "maxLength", "pattern", "format",
                 "minItems", "maxItems", "uniqueItems", "maxProperties")
 
@@ -132,21 +136,7 @@ def rule_text(rule: dict) -> str:
     raise ValueError(f"unknown rule kind {kind}")
 
 
-# ---------------------------------------------------------------- bindings and schemas
-
-def binding_name(tool: str, effect: str) -> str:
-    return tool if effect == "read" else tool + WRITE_SUFFIX
-
-
-def bindings(definition) -> list[tuple[str, str, list]]:
-    """``(binding name, effect, operations)`` for each effect class the tool has, reads first."""
-    out = []
-    for effect in ("read", "write"):
-        operations = [op for op in definition.operations.values() if op.effect == effect]
-        if operations:
-            out.append((binding_name(definition.tool, effect), effect, operations))
-    return out
-
+# ---------------------------------------------------------------- tools and schemas
 
 def field_schema(field: dict) -> dict:
     """The host schema of one declared field: its value schema plus description and default."""
@@ -170,7 +160,7 @@ def field_schema(field: dict) -> dict:
 
 
 def _common_required(operations: list) -> dict[str, list[str]]:
-    """Fields needed by every operation of a binding, or by all but one of three or more,
+    """Fields needed by every operation of a tool, or by all but one of three or more,
     stated once: ``{field: [operations that do not need it]}``."""
     if len(operations) < 2:
         return {}
@@ -216,8 +206,10 @@ def _field_notes(field: str, operations: list) -> list[str]:
     """Where a field is used and the rules about it, for its host description."""
     users = [operation for operation in operations if field in operation.fields]
     notes = []
-    if len(users) < len(operations):
-        notes.append(f"Used by: {', '.join(operation.name for operation in users)}.")
+    others = [operation for operation in operations if field not in operation.fields]
+    if others:
+        label, named = ("Not used by", others) if len(others) < len(users) else ("Used by", users)
+        notes.append(f"{label}: {', '.join(operation.name for operation in named)}.")
     needed = [operation.name for operation in users if field in operation.required]
     if needed and len(needed) < len(users):
         notes.append(f"Required by: {', '.join(needed)}.")
@@ -232,13 +224,14 @@ def _field_notes(field: str, operations: list) -> list[str]:
     return notes
 
 
-def binding_entry(definition, name: str, effect: str, operations: list) -> dict:
-    """One host tool: name, description, input schema, and what the server needs to route it.
+def tool_entry(definition) -> dict:
+    """One host tool: name, whether it only reads, operations, description and input schema.
 
-    The description stays short: the tool, its access class, and one line per operation with
-    the fields it needs. Which operations use a field, and every composition rule, are written
-    in that field's own description; the reference has the full tables.
+    The description stays short: the tool, then one line per operation with the fields it needs,
+    the operations that make changes last. Which operations use a field, and every composition
+    rule, are written in that field's own description; the reference has the full tables.
     """
+    operations = list(definition.operations.values())
     fields = []
     for operation in operations:
         fields += [field for field in operation.fields if field not in fields]
@@ -252,24 +245,25 @@ def binding_entry(definition, name: str, effect: str, operations: list) -> dict:
         if notes:
             schema["description"] = " ".join([schema["description"], *notes])
         properties[field] = schema
-    access = "Reads only; it changes nothing." if effect == "read" else \
-        "Makes changes; use only for a change the person authorized."
     common = _common_required(operations)
-    header = [definition.description, access, *_common_lines(common)]
-    description = "\n".join([*header, "Operations:", *(_operation_summary(op, common) for op in operations)])
-    return {"name": name, "tool": definition.tool, "effect": effect,
+    reads = [_operation_summary(op, common) for op in operations if op.effect == "read"]
+    writes = [_operation_summary(op, common) for op in operations if op.effect == "write"]
+    lines = [definition.description, *_common_lines(common)]
+    if reads:
+        lines += ["Operations that only read:", *reads]
+    if writes:
+        lines += ["Operations that make changes; use only for a change the person authorized:", *writes]
+    return {"name": definition.tool, "read_only": not writes,
             "operations": [operation.name for operation in operations],
-            "description": description,
+            "description": "\n".join(lines),
             "input_schema": {"type": "object", "properties": properties,
                              "required": [definition.selector], "additionalProperties": False}}
 
 
 def tools_document(definitions: dict | None = None) -> dict:
-    """The host tool list, by tool then read before write, built from the definitions."""
+    """The host tool list, by name, built from the definitions."""
     definitions = definition_module.load_all() if definitions is None else definitions
-    return {"tools": [binding_entry(definitions[tool], name, effect, operations)
-                      for tool in sorted(definitions)
-                      for name, effect, operations in bindings(definitions[tool])]}
+    return {"tools": [tool_entry(definitions[tool]) for tool in sorted(definitions)]}
 
 
 # ---------------------------------------------------------------- skill text
@@ -339,9 +333,8 @@ def reference_markdown(definitions: dict) -> str:
     lines = ["# Task tool parameter reference", "",
              "Generated by `packages/domain_api/generate.py` from `packages/domain_api/definitions/`. "
              "Do not edit by hand: change a definition and regenerate.", "",
-             "Each tool has a read binding named after it and, when it has write operations, a separate "
-             "write binding named `<tool>_write`. A request names its operation in the selector field; "
-             "a field the chosen operation does not accept is rejected.", ""]
+             "Each tool offers all the operations listed for it. A request names its operation in the "
+             "selector field; a field the chosen operation does not accept is rejected.", ""]
     for tool in sorted(definitions):
         definition = definitions[tool]
         operations = list(definition.operations.values())

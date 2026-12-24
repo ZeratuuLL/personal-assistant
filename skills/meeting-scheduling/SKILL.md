@@ -5,10 +5,15 @@ description: Coordinate meetings from Gmail and Google Calendar, check availabil
 
 # Meeting scheduling
 
-Compose the registered `gmail` and `calendar` read tools with
-`calendar_write` for authorized event changes. Use the `gmail-reading` and `calendar-events`
+Compose the registered `gmail` and `calendar` tools; `calendar` also makes
+authorized event changes. Use the `gmail-reading` and `calendar-events`
 skills for message interpretation, invitations, recurrence and conditional edits.
 Do not construct command lines or use raw provider operations.
+
+A request to actually arrange a meeting belongs here. A request to add or remember
+the task of scheduling one belongs to the `todo` skill; recording that task does not
+authorize invitations, email or calendar changes. Resolve genuinely ambiguous
+intent from context before writing to either.
 
 Resolve the intended saved Google profile or account email and calendar from the
 user or established context. Each request verifies its selected account and owns
@@ -52,7 +57,7 @@ the same meeting. Resolve calendar, title, start/end, time zone, guests, locatio
 and notification intent. Include only relevant context in the description,
 not private thread history.
 
-Use `calendar_write` with `operation: "create"`. Ordinary nonrecurring
+Use `calendar` with `operation: "create"`. Ordinary nonrecurring
 events are supported. All-day events use paired dates without a time zone and
 an exclusive end. Leave description and attendees omitted for an empty event
 with no guests. Include attendees only when requested; at most 100 are supported.

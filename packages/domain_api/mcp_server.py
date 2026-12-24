@@ -1,6 +1,6 @@
 """Native stdio connector to the private invocation registry.
 
-Standalone discovery lists every maintained task binding and the skill loader.
+Standalone discovery lists every maintained task tool and the skill loader.
 App-delegated discovery exposes the same complete inventory.
 Functional calls use the same registry as the API loop. App readiness uses the private sink;
 no intermediate progress is sent to the host/model protocol.
@@ -50,7 +50,7 @@ class Sink:
 
 
 class ToolServer:
-    """The bindings, the calls in progress and the protocol server built from them.
+    """The tools, the calls in progress and the protocol server built from them.
 
     ``definitions`` and ``root`` are passed to the dispatcher and default to the repository's
     own; ``sink`` is given every event and defaults to the environment's.
@@ -80,7 +80,7 @@ class ToolServer:
         definitions = [*generate.tools_document(self.registry.definitions)["tools"], invoke.loader_definition()]
         return [types.Tool(name=entry["name"], description=entry["description"],
                            inputSchema=entry["input_schema"],
-                           annotations=types.ToolAnnotations(readOnlyHint=entry.get("effect", "read") == "read"))
+                           annotations=types.ToolAnnotations(readOnlyHint=entry.get("read_only", True)))
                 for entry in definitions]
 
     def _build(self) -> Server:

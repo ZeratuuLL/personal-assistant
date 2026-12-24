@@ -5,8 +5,8 @@ description: Read and manage Google Calendar events and invitations with explici
 
 # Calendar events
 
-Use `calendar` for reads and `calendar_write` for authorized mutations. Select
-the action with `operation`. Resolve `profile` to the user's saved
+Use `calendar` for reads and authorized mutations. Select the action with
+`operation`. Resolve `profile` to the user's saved
 Google profile or its account email; do not substitute another account.
 Choose the intended calendar explicitly. `primary` selects this account's own
 calendar. The backend owns authentication and identity verification.
@@ -45,13 +45,13 @@ the next invitation, find the next qualifying event, following pagination as
 needed. Report an honest no-match result when none is available.
 
 A request to inspect support or preview a reply does not authorize a real reply.
-For an authorized reply, use `calendar_write` with `operation: "respond"`,
+For an authorized reply, use `operation: "respond"` with
 the current event ID/etag, intended recurrence scope and `response` of
 `accepted`, `tentative` or `declined`. Replies target the selected account's
 own primary-calendar participant. A shared calendar's `self` does not by itself
 identify this account.
 
-Use the read binding's `respond_preview` for a read-only before/after preview.
+Use `respond_preview` for a read-only before/after preview.
 A preview does not change RSVP or send anything. Reply `comment` values are
 visible to other invitees; include one only when requested. `clear_comment`
 removes the prior note; omission preserves it. Large meetings may limit response
@@ -69,7 +69,7 @@ Check availability separately before recommending a slot and say whose was
 checked. Google's API does not expose native new-time proposal submission or
 retrieval. Native submission requires the Calendar UI; a returned draft is
 neither sent nor a reschedule. For an authorized organizer reschedule use
-`calendar_write` with `update`.
+`update`.
 
 ## Editing and cancellation
 

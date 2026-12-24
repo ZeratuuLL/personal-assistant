@@ -1,4 +1,4 @@
-"""The ``notion`` definition: the A18 and A19 requests, the read/write split
+"""The ``notion`` definition: the A18 and A19 requests, declared effects
 and the rejected combinations."""
 import unittest
 

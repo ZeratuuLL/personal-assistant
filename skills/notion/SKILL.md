@@ -5,10 +5,11 @@ description: Search, read, edit and comment in Notion using an explicit account 
 
 # Notion
 
-Use `notion` for reads and `notion_write` for authorized changes. Select `profile` explicitly from the user
-or established context. The backend owns connection, identity verification,
-provider schemas and recovery. Do not register an app-global connector, discover
-arbitrary provider tools or forward a raw tool name/payload.
+Use `notion` for reads and authorized changes. Select the action with `operation`.
+Select `profile` explicitly from the user or established context. The backend
+owns connection, identity verification, provider schemas and recovery. Do not
+register an app-global connector, discover arbitrary provider tools or forward a
+raw tool name/payload.
 
 Use the declared operation schema. Open property maps are resource data, not
 arbitrary provider requests. Read the current resource schema before mutation.
