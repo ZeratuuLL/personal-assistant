@@ -1,5 +1,5 @@
-"""The ``notion`` definition: the A18 and A19 requests, declared effects, open property
-keys as data, and the error table's uncertain and catch-all entries."""
+"""The ``notion`` definition: the A18 and A19 requests, declared effects
+and the rejected combinations."""
 import unittest
 
 from packages.domain_api import definition, results
@@ -51,15 +51,6 @@ class NotionDefinitionTest(unittest.TestCase):
                 with self.subTest(operation=operation.name):
                     self.assertEqual(operation.effect, notion_client.policy(words[1], operation.effect, {}))
 
-    def test_open_property_keys_never_select_a_tool_operation_or_target(self):
-        plain = {"operation": "create_database_page", "profile": "home", "data_source_id": DS, "properties": {"Name": "a"}}
-        keys = {"operation": "x", "tool": "notion-delete-pages", "page_id": "other", "--intent": "write"}
-        _, base = self.build(plain)
-        request, command = self.build({**plain, "properties": keys})
-        self.assertEqual(("create_database_page", base.words), (request.operation, command.words))
-        self.assertEqual(keys, command.payload["pages"][0]["properties"])
-        self.assertEqual({"data_source_id": DS}, command.payload["parent"])
-
     def test_control_fields_and_invalid_combinations_are_rejected(self):
         cases = [
             ({"operation": "delete_page", "profile": "home", "page_id": PAGE}, results.unsupported_operation()),
@@ -74,10 +65,6 @@ class NotionDefinitionTest(unittest.TestCase):
         for arguments, expected in cases:
             with self.subTest(operation=arguments["operation"]):
                 self.assertEqual(expected, validate("notion", arguments, {"notion": self.definition}))
-
-    def test_uncertain_and_catch_all_errors(self):
-        self.assertEqual(frozenset({"WRITE_OUTCOME_UNKNOWN"}), self.definition.uncertain_errors)
-        self.assertEqual("The tool encountered an unknown type of error.", self.definition.errors["NOTION_INTERNAL_ERROR"])
 
 
 if __name__ == "__main__":

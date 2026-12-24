@@ -27,6 +27,4 @@ result reaches the agent, report the collector delivery failure; do not infer
 anything about airline access. Generated artifacts remain in the printed temporary
 directory for review and can be deleted after removing the extension.
 
-Fixture verification: `node --test scripts/browser-probe/test.mjs`.
-Live ordinary-Chrome acceptance requires the user's installation action; synthetic
-collector/request fixtures cannot establish provider access or authentication.
+Ordinary-Chrome acceptance requires the user's installation action.

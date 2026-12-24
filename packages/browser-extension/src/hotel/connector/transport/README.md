@@ -129,8 +129,3 @@ It cannot open operations or use ordinary resume. N5 must first authenticate its
 sealed worker channel and authorize a specific active exclusive operation using
 `authorizeCredentialPeer`; this hook is not a wire command. Pairing, sealing,
 credential execution and receipts remain N5 responsibilities.
-
-The fixture tests use actual loopback WebSockets plus injected browser mechanics
-and durable in-memory journals. They exercise multi-socket and worker-instance
-restart behavior; packaged Chrome suspension, installation/cutover and live hotel
-outcomes remain the later integration gates.

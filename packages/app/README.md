@@ -9,12 +9,10 @@ It works on a laptop or a phone through private Tailscale access.
 - `web/` owns the static HTML, CSS, JavaScript and bundled Markdown parser.
 - `__init__.py` exposes the module-relative `WEB_DIR` asset location without
   importing agent code.
-- `tests/e2e/ui.e2e.mjs` owns browser acceptance checks; other tests here check
-  application resources and paths.
 
 [The agent package](../agent/README.md) owns runtime drivers, saved sessions, the
-HTTP server and API, the terminal client and synthetic backend fixtures. The
-server serves this package's assets, and the browser uses its HTTP API.
+HTTP server and API, and the terminal client. The server serves this package's
+assets, and the browser uses its HTTP API.
 
 The [product boundary](../../docs/product.md) covers backend ownership.
 Chats keep their backend/model family; supported model/effort changes use the
@@ -49,17 +47,3 @@ automatic retry.
 
 The [agent integration guide](../agent/README.md#runtime-task-integration-developers)
 owns event routes, private storage, tool registration and runtime settings.
-
-## Checks
-
-From the repository root:
-
-```bash
-uv run --frozen python -m unittest discover -s packages/app/tests
-npm run test:app-ui
-```
-
-The browser command starts and stops its own synthetic seed server. Its existing
-`--manifest` and `--url` options remain available for an already running fixture.
-`npm run test:agent-ui` remains an alias for compatibility. Backend API, runtime
-and terminal checks remain in the agent package.

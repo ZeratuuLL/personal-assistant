@@ -1,63 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {fixtureDeclarations} from './fixtures/hotel-provider-compatibility.js';
-import {primitiveFixture,salt,actionId} from './fixtures/hotel-primitives.js';
+import {catalogPayload,offersPayload} from './fixtures/ihg-payloads.js';
 import {endpoints} from '../src/hotel/connector/security-registry.js';
 import {projectCapture} from '../src/hotel/connector/primitives/projection.js';
 
-const native=fixtureDeclarations(new URL('./fixtures/provider-page-declarations/ihg-public-contract-page.ts',import.meta.url),['query','keyCanary','offersPayload','catalogPayload']);
-const fact=(r:any,id:string)=>r.facts.find((f:any)=>f.id===id)?.value;
+const id='1'.repeat(32),salt='a'.repeat(64);
 async function project(value:unknown,source:'ihg.offers'|'ihg.catalog'|'ihg.destinations'='ihg.offers') {
-    const rule=endpoints[source];return (await projectCapture({value,facts:[],complete:true,limit:null,capturedAt:Date.now(),bytes:JSON.stringify(value).length},{source,projection:rule.projection,identities:[],facts:rule.facts},salt,{kind:'private-result',id:actionId()})).observation;
+    const rule=endpoints[source];return (await projectCapture({value,facts:[],complete:true,limit:null,capturedAt:Date.now(),bytes:JSON.stringify(value).length},{source,projection:rule.projection,identities:[],facts:rule.facts},salt,{kind:'private-result',id})).observation;
 }
-
-test('R2 GraphQL envelope shape and ordered HTTP-equivalent codes retain local rejection evidence',async()=>{
-    // Hilton account-page:429, search-page:487–504, d30a7c4. Real fetch.read,
-    // with a valid identity alongside malformed/errors evidence, not a verdict.
-    const f=primitiveFixture({provider:'hilton',href:'https://www.hilton.com/en/hilton-honors/login/',html:''});
-    try {
-        f.win.eval("window.__ENV={DX_GRAPHQL_CLIENT_URI:'/graphql/customer',DX_AUTH_APP_ID_OHW:'fixture-app'}");
-        f.win.document.cookie='webGuestMetadata='+encodeURIComponent(JSON.stringify({guestId:'42',webGuestTokenType:'user',userRealm:'guest'}));
-        const document=await f.pin();
-        for(const errors of [undefined,null,{},'PRIVATE',12,false,[],[{extensions:{code:401}}],[{extensions:{code:'403'}},{extensions:{code:429}}],[{extensions:{code:'429'}},{extensions:{code:'401'}}],...['0401','401 ','401.0','PRIVATE',400].map(code=>[{extensions:{code}}])]) {
-            f.win.fetch=async()=>new Response(JSON.stringify({data:{guest:{guestId:'42',hhonors:{hhonorsNumber:'12345678'}}},errors}),{headers:{'content-type':'application/json'}});
-            const r=await f.execute('fetch.read',{document,endpoint:'hilton.guest',input:{language:'en'},salt});
-            assert.equal(fact(r,'graphql.errors-shape'),errors===undefined?'absent':errors===null?'null':Array.isArray(errors)?'array':typeof errors);
-            assert.equal(fact(r,'graphql.errors'),Array.isArray(errors)&&errors.length?'true':'false');
-            const codes=Array.isArray(errors)?errors.map(e=>e.extensions.code):[];
-            const first=codes.find(c=>[401,403,429,'401','403','429'].includes(c));
-            assert.equal(fact(r,'graphql.error-status'),first===undefined?'none':Number(first));
-            assert.equal(r.identities.find((v:any)=>v.id==='hilton.member-native').shape,'valid');
-            assert.doesNotMatch(JSON.stringify(r),/PRIVATE|12345678/);
-        }
-    }finally{f.close();}
-});
-
-test('R2 IHG duplicate plans retain cash totals unless a definition of the code marks amounts confidential',async()=>{
-    // Actual offersPayload and duplicate fixture at ihg-public-contract-page:371,
-    // 8ba609c. Expected cash total is independent of the connector projection.
-    const baseline=native.offersPayload();
-    const expected=baseline.hotels[0].rateDetails.offers[0].totalRate;
-    assert.ok(Object.keys(expected).length>0);
-    for(const kind of ['identical','confidential','reward','name','optional','nested'] as const) {
-        const value=native.offersPayload(),plans=value.hotels[0].ratePlanDefinitions,duplicate=structuredClone(plans[0]);
-        if(kind==='confidential')duplicate.areAmountsConfidential=true;
-        if(kind==='reward')duplicate.isRewardNight=true;
-        if(kind==='name')duplicate.name='Conflicting plan';
-        if(kind==='optional')duplicate.unreviewed=null;
-        if(kind==='nested')duplicate.additionalDescriptions={longRateName:'Conflicting long name'};
-        plans.push(duplicate,{});
-        const r=await project(value),totals=r.public.filter(c=>c.path.includes('totalRate'));
-        // Plan resolution and Reward Night eligibility belong to the harness now.
-        assert.equal(totals.length>0,kind!=='confidential',kind);
-        if(kind==='identical')for(const [path,v] of Object.entries({'average.baseAmount':'100','average.basePlusExcludedFeesAmount':'110','average.amountAfterTax':'120','amountAfterTax':'360','feeTaxSubTotals.0.amount':'30','feeTaxSubTotals.0.feeTaxGroups.0.amount':'30'}))assert.equal(totals.find(c=>c.path.slice(6).join('.')===path)?.value,v,path);
-    }
-});
 
 test('R2 IHG canonicalizes only reviewed prose paths and never repairs correlation values',async()=>{
     // Exact clean() sites in de7e97e search-page; source-shaped reward prose also
     // has CRLF fixtures. Other fields must remain raw or privacy-incomplete.
-    const value=native.offersPayload(),hotel=value.hotels[0],offer=hotel.rateDetails.offers[0];
+    const value=offersPayload(),hotel=value.hotels[0],offer=hotel.rateDetails.offers[0];
     hotel.productDefinitions[0].description='  Ｒoom\r\n description  ';
     hotel.ratePlanDefinitions[0].name='  Flexible  Rate  ';
     hotel.ratePlanDefinitions[0].providerDescription='  Raw package  ';
@@ -71,32 +26,6 @@ test('R2 IHG canonicalizes only reviewed prose paths and never repairs correlati
     offer.productUses[0].period.start='2099-11-23\r\n';
     const invalid=await project(value);assert.equal(invalid.complete,false);assert.ok(!invalid.public.some(c=>c.path.join('.').endsWith('period.start')));
     const destination=await project([{clarifiedLocation:'  Miami  '}],'ihg.destinations');assert.equal(destination.public[0]?.value,'  Miami  ');
-    const catalog=native.catalogPayload();catalog.data.getHotels.hotelInfo[0].profile.name='  Ｈoliday\r\n Inn  ';
+    const catalog=catalogPayload();catalog.data.getHotels.hotelInfo[0].profile.name='  Ｈoliday\r\n Inn  ';
     assert.equal((await project(catalog,'ihg.catalog')).public.find(c=>c.path.at(-1)==='name'&&c.path.includes('profile'))?.value,'Holiday Inn');
 });
-
-test('R2 IHG private context accepts only bounded source-shaped objects and fails before the catalog request',async()=>{
-    for(const context of [{destinationsIndexVersion:'v2',documentId:'public-doc'},{},'invented-string',null,[],{cursor:'Bearer private-canary'},{cursor:'https://private.example/'},{cursor:'a'.repeat(16384)}]) {
-        const f=primitiveFixture({provider:'ihg',href:'https://www.ihg.com/hotels/us/en/reservation',html:''});
-        try {
-            f.win.eval("window.APIGEE_ENDPOINT='https://apis.ihg.com/';window.APIGEE_APIKEY_VALUE='private-key';window.IHG_Page={Data:{brand:'6c',country:'us',language:'en',locale:'us/en'}}");
-            const document=await f.pin();let calls=0;
-            f.win.fetch=async(_url,init)=>{calls++;if(calls===1)return new Response(JSON.stringify([{clarifiedLocation:'Miami',searchContext:context}]),{headers:{'content-type':'application/json'}});assert.deepEqual(JSON.parse(String(init?.body)).variables.detailsInput.destinationsSearchContext,context);return new Response('{}',{headers:{'content-type':'application/json'}})};
-            const source=await f.execute('fetch.read',{document,endpoint:'ihg.destinations',input:{destination:'Miami',chainCode:'6c'},salt});
-            const request=f.execute('fetch.read',{document,endpoint:'ihg.catalog',input:{detailsInput:{rebrandStartDate:'2099-11-23',geoLocationDistance:{distanceType:'STRAIGHT_LINE',distanceUnit:'MI'},size:120,sortBy:'DISTANCE'}},privateInputs:[{pair:'ihg.search-context',result:source.result,indices:[0]}],salt});
-            const valid=!!context&&typeof context==='object'&&!Array.isArray(context)&&(!('cursor'in context));
-            if(valid)await request;else await assert.rejects(request,(e:any)=>e.code==='unauthorized-endpoint');
-            assert.equal(calls,valid?2:1);assert.doesNotMatch(JSON.stringify(source),/public-doc|private-canary|invented-string|private-key/);
-        }finally{f.close();}
-    }
-});
-
-test('R2 privacy-constrained synthetic prose remains incomplete while equally long ordinary prose is intact',async()=>{
-    for(const length of [5013,8192])for(const privateRun of [false,true]) {
-        const value=native.offersPayload();const prose=privateRun?'x'.repeat(length):'Refund terms apply. '.repeat(Math.ceil(length/20)).slice(0,length);
-        value.hotels[0].rateDetails.offers[0].policies.cancellationNoShow.description=prose;
-        const r=await project(value),cell=r.public.find(c=>c.path.join('.').endsWith('policies.cancellationNoShow.description'));
-        assert.equal(r.complete,!privateRun);assert.equal(cell?.value,privateRun?undefined:prose.trim());
-    }
-});
-

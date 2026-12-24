@@ -246,15 +246,11 @@ credential-worker and shared flight regression suites. The unchanged native
 accessor has its own component test script. Fixtures must not depend on a previously
 built local extension or access real saved credentials.
 
-Tests follow request validation, the layered dispatch, cache and names
-(`test/fixtures/layers.ts` is a synthetic provider), provider account/state,
-provider page reads, injected pages, owned tabs, host/protocol and packaging
-boundaries. `test/fixtures/host.ts` supplies private temporary connections and deny-by-default
-hosts on the neutral connection; `test/fixtures/connector-operation.ts` adds one
-provider profile per source.
-Extension page serialization lives in `../browser-extension/test/fixtures/hotel-page.ts`;
-page tests remain separate from Node account/state tests. Preserve named auth,
-uncertainty, cleanup, fee and price-arithmetic assertions when consolidating tests.
+The tests in `test/` call one component each with a known input and its expected
+output: request and profile-name validation, URL and request building, result, room
+and rate parsing on rows captured from or shaped like the live sites, error-step
+display, and the sign-in attempt record. Dispatch, cache, sign-in and page flows have
+no test here; real end-to-end runs exercise them.
 
 Real acceptance requires a fresh task agent to search, open hotels and read rooms
 and rates through the ordinary interface for supported chain sources, and search

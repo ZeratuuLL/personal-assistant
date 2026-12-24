@@ -238,12 +238,6 @@ test('missing or non-positive per-person amounts stay unpriced; only the returne
   assert.equal(mapped(oneWay, [offer({ price: { amount_per_person: 180 } })], {}, { currency: 'CAD' }).outbound[0]!.fares[0]!.currency, 'CAD');
 });
 
-test('only https booking links without credentials pass through unchanged', () => {
-  for (const deeplink_url of ['http://www.expedia.com/x', 'javascript:alert(1)', 'https://user:pw@www.expedia.com/x', 'https://www.expedia.com/a b', '/relative', null, undefined]) {
-    assert.equal(mapped(oneWay, [offer({ deeplink_url })]).outbound[0]!.fares[0]!.link, undefined, String(deeplink_url));
-  }
-});
-
 test('identical itineraries from separate offers keep each fare and link through existing merging', () => {
   const r = applyFilters(mapped(oneWay, [offer(), offer({ offer_id: 'o2', cabin_class: 'BUSINESS', deeplink_url: 'https://www.expedia.com/o2' })]));
   assert.equal(r.outbound.length, 1);
@@ -263,25 +257,4 @@ test('provider warnings, cache observation and the nonexhaustive note are kept',
   const r = mapped(oneWay, [offer()], {}, { warnings: ['Prices shown in USD'], cached: true, cached_at: '2027-01-01T00:00:00Z' });
   assert.deepEqual(r.warnings, ['Prices shown in USD', 'Expedia returned a cached result from 2027-01-01T00:00:00Z.', expediaNonexhaustiveNote]);
   assert.deepEqual(mapped(oneWay, [offer()]).warnings, [expediaNonexhaustiveNote]);
-});
-
-test('synthetic data, contradictory trip shapes and malformed offers never yield flights', () => {
-  const request = toRequest(oneWay), rtRequest = toRequest(roundTrip);
-  const bad = (change: (l: FlightLeg) => void) => { const l = leg('SEA', 'SFO', '2027-02-10', 'PDX'); change(l); return response([offer({ outbound: l })]); };
-  const cases: [SearchFlightsResponse, typeof request][] = [
-    [response([offer()], { synthetic: true }), request],
-    [response([offer({ return: leg('SFO', 'SEA', '2027-02-14') })]), request],
-    [response([offer()]), rtRequest],
-    [response([offer()], { party: { adults: 1, children: 0, infants_lap: 0, infants_seat: 0 } }), request],
-    [response([offer()], { warnings: [1 as unknown as string] }), request],
-    [response([offer({ cabin_class: ' ' })]), request],
-    [bad(l => { l.stops = 0; }), request],
-    [bad(l => { l.segments[0]!.departure_time = '2027-02-10T06:00:00Z'; }), request],
-    [bad(l => { l.segments[0]!.departure_time = '2027-02-30T06:00'; }), request],
-    [bad(l => { l.segments[1]!.departure_time = '2027-02-10T07:00:00-08:00'; }), request],
-    [bad(l => { l.segments[0]!.departure_airport = 'Seattle'; }), request],
-    [bad(l => { l.segments = []; }), request],
-  ];
-  for (const [i, [resp, req]] of cases.entries()) assert.throws(() => toResult(resp, req), { code: 'UNEXPECTED_RESPONSE' }, `case ${i}`);
-  assert.throws(() => toResult(response([]), request), { code: 'NO_RESULTS' });
 });

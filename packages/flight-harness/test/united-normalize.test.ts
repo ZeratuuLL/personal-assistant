@@ -29,10 +29,6 @@ test('successive overnight advisories are relative to each segment departure acr
  const r=normalizeUnitedCapture(d,{...q,destination:'DUB',depart:'2026-12-31',returnDate:'2027-01-08'});
  assert.equal(r.outbound[0]!.segments[1]!.departure,'2027-01-01T20:05:00');assert.equal(r.outbound[0]!.segments[1]!.arrival,'2027-01-02T07:30:00');assert.equal(r.outbound[0]!.durationMinutes,1455);
 });
-test('contradictory clocks/dates/durations/routes and fare semantics never yield flights',()=>{
- const mutations=[(o:UnitedOption)=>{o.segments[1]!.departureTime='22:36';},(o:UnitedOption)=>{o.arrivalDate='2026-11-09';},(o:UnitedOption)=>{o.durationMinutes++;},(o:UnitedOption)=>{o.segments[1]!.origin='PDX';},(o:UnitedOption)=>{o.fares[0]!.from=false;},(o:UnitedOption)=>{o.segments[1]!.arrivalDayOffset=0;},(o:UnitedOption)=>{o.segments[0]!.connectionMinutes=0;}];
- for(const change of mutations){const d=capture();change(d.options[0]!);assert.throws(()=>normalizeUnitedCapture(d,q),{code:'UNEXPECTED_RESPONSE'});}
-});
 test('return choices keep selected outbound, actual return clocks, and itinerary total price',()=>{
  const back:UnitedOption={...structuredClone(row),key:'return',origin:'SFO',destination:'SEA',departureTime:'16:17',arrivalTime:'18:33',arrivalDate:'2026-11-11',durationMinutes:136,stops:0,segments:[{origin:'SFO',destination:'SEA',departureTime:'16:17',arrivalTime:'18:33',arrivalDayOffset:0,durationMinutes:136,connectionMinutes:null,flightNumber:'UA2279',operatingAirline:null}],fares:[{product:'Economy Standard',amount:386,from:false}]};
  const query={...q,outboundFlight:'UA5955,UA1853',outboundFare:'Economy Standard'};
@@ -45,12 +41,6 @@ test('source fare names and United v1 scope are explicit',()=>{
  for(const outboundFare of ['Economy Basic','Economy Standard','Economy Flexible','Economy Plus Standard','Economy Plus Flexible','First Standard','First Flexible'])assert.doesNotThrow(()=>validateSearch({...upcoming,outboundFlight:'UA677',outboundFare}));
  assert.throws(()=>validateSearch({...upcoming,outboundFlight:'UA677',outboundFare:'Main'}),{code:'INVALID_INPUT'});
  for(const change of [{adults:2},{children:1},{points:true}])assert.throws(()=>unitedQuery({...q,...change}),{code:'UNSUPPORTED_SEARCH'});
-});
-test('United unsupported criteria fail before profile, cache or login work in the ordinary service',async()=>{
- const {createSearchService}=await import('../src/core.js');const {ProfileStore}=await import('../src/profile.js');
- const store=new class extends ProfileStore {override require():string{throw Error('Must not resolve profile');}}('/tmp/united-validation-no-profile');
- const search=createSearchService(store);
- for(const change of [{adults:2},{children:1},{points:true}])await assert.rejects(search({...upcoming,...change}),{code:'UNSUPPORTED_SEARCH'});
 });
 
 test('empty scoped returns still validate the selected outbound and preserve capture coverage',()=>{

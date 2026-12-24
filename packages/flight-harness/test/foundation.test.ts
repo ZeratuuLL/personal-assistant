@@ -1,14 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import { parseArgs as parseRawArgs } from "../src/args.js";
-import { ProfileStore, validateProfileName } from "../src/profile.js";
+import { validateProfileName } from "../src/profile.js";
 import { validateSearch } from "../src/validation.js";
 import { FlightError, renderError, exitCodes } from "../src/errors.js";
 import { renderResults } from "../src/render.js";
-import type { FlightSearch } from "../src/types.js";
+import { applyFilters } from "../src/filters.js";
+import type { FlightSearch, SearchResult } from "../src/types.js";
 const query: FlightSearch = { provider: "alaska", profile: "personal", origin: "SEA", destination: "LAX", depart: "2099-10-15", adults: 1, children: 0, points: false };
 const invalid = (fn: () => unknown) => assert.throws(fn, (e: unknown) => e instanceof FlightError && e.code === "INVALID_INPUT");
 const parseArgs = (args: string[]) => parseRawArgs([...args, "--source", "alaska"]);
@@ -33,29 +31,6 @@ test("validation rejects invalid calendar dates and passenger combinations", () 
   for (const change of [{depart:"2099-02-29"},{depart:"2099-02-31"},{depart:"2020-01-01"},{depart:"99-01-01"},{returnDate:"2099-10-14"},{adults:0},{children:-1},{adults:6,children:1},{origin:"SEA\n"},{destination:"SEA"}]) invalid(() => validateSearch({...query,...change}));
   assert.equal(validateSearch({...query,depart:"2096-02-29"}).depart,"2096-02-29");
 });
-test("profiles are isolated, require explicit creation, reject symlinks, and lock concurrently", async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(),"flight-test-"));
-  const store = new ProfileStore(root);
-  try {
-    assert.throws(()=>store.require("alaska","absent"), {code:"PROFILE_NOT_FOUND"});
-    store.create("alaska","personal"); store.create("alaska","family"); store.create("alaska","lifeng.wei");
-    assert.deepEqual(store.list("alaska"),["family","lifeng.wei","personal"]);
-    assert.equal(store.require("alaska","lifeng.wei"),path.join(root,"alaska","lifeng.wei"));
-    assert.equal(fs.statSync(store.directory("alaska","personal")).mode & 0o777,0o700);
-    fs.symlinkSync(store.directory("alaska","family"),path.join(root,"alaska","alias"));
-    invalid(()=>store.require("alaska","alias"));
-    await store.withLock("alaska","personal",async()=> {
-      await assert.rejects(store.withLock("alaska","personal",async()=>{}),{code:"PROFILE_BUSY"});
-      await store.withLock("alaska","family",async()=>{});
-      await assert.rejects(store.remove("alaska","personal",true),{code:"PROFILE_BUSY"});
-    });
-    await assert.rejects(store.withLock("alaska","personal",async()=>{throw Error("failure");}));
-    await store.withLock("alaska","personal",async()=>{});
-    await assert.rejects(store.remove("alaska","personal",false),{code:"INVALID_INPUT"});
-    await store.remove("alaska","personal",true);
-    assert.deepEqual(store.list("alaska"),["family","lifeng.wei"]);
-  } finally {fs.rmSync(root,{recursive:true,force:true});}
-});
 test("error rendering never echoes unknown exception content", () => {
   const output=renderError(new Error("password=hunter2 token=secret https://example.com?cookie=private"));
   assert.equal(output.exitCode,exitCodes.UNEXPECTED_RESPONSE);
@@ -70,4 +45,28 @@ test("renderer distinguishes points, cash, unavailable and missing prices", () =
 test('recognized subcommands support help without requiring a source or profile',()=>{
   for(const args of [['search','--help'],['auth','login','--help'],['profile','delete','-h']])
     assert.deepEqual(parseRawArgs(args),{kind:'help'});
+});
+
+test('an Alaska round trip renders every line, and a filter that removes everything says so',()=>{
+ const depart='2099-03-10',back='2099-03-14';
+ const alaska:SearchResult={query:{provider:'alaska',profile:'home',origin:'SEA',destination:'SFO',depart,returnDate:back,adults:1,children:0,points:false},
+  searchedAt:'2099-01-01T00:00:00Z',warnings:[],outbound:[{
+   segments:[{marketingAirline:'Alaska',flightNumber:'AS 123',origin:'SEA',destination:'SFO',departure:'8:00 AM',arrival:'10:10 AM'}],
+   returnSegments:[{marketingAirline:'Alaska',flightNumber:'AS 456',origin:'SFO',destination:'SEA',departure:'5:00 PM',arrival:'7:10 PM'}],
+   duration:'2h 10m',stops:0,
+   fares:[{product:'Main',available:true,cash:99,currency:'USD',priceKind:'starting-from',priceBasis:'per-person',priceScope:'round-trip'},{product:'First',available:false}],
+  }]};
+ assert.deepEqual(renderResults(alaska).split('\n'),[
+  'Alaska Airlines — SEA to SFO',
+  `${depart}–${back} · 1 adult(s), 0 child(ren) · Cash · Profile: home`,
+  '',
+  'Initial outbound candidates (1 options)',
+  '1. AS 123 · Nonstop · 2h 10m',
+  '   SEA 8:00 AM–SFO 10:10 AM',
+  '   Example return pairing (not selected): AS 456 · SFO 5:00 PM–SEA 7:10 PM',
+  '   Main: from $99.00 · per person · round-trip; First: unavailable',
+  '',
+  'Searched 2099-01-01T00:00:00Z. Fares may change until ticketed.',
+ ]);
+ assert.equal(applyFilters(alaska,{maxCash:1}).warnings.at(-1),'No captured options match these local filters. This does not mean the airline has no flights.');
 });

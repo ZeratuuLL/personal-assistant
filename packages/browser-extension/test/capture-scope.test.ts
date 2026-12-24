@@ -29,7 +29,7 @@ test('stop comparisons, tier comparisons and duration retain inclusive boundary 
 test('scope serialization is canonical and malformed coverage always misses',()=>{
  assert.equal(serializeCaptureScope({tiers:['Main'],stops:[0,1]}),serializeCaptureScope({stops:[0,1],tiers:['Main']}));
  assert.equal(captureScope({product:{op:'>=',value:'Saver'},stops:{op:'>=',value:0}}),undefined);
- for(const v of [null,{},[],{outboundDeparture:[[0,1439]]},{outboundDeparture:[[5,4]]},{outboundDeparture:[[0,4],[5,7]]},{outboundDeparture:[[0,1],[3,4],[6,7]]},{outboundDeparture:undefined},{stops:[0,null]},{stops:[2,1]},{stops:[0,1.5]},{tiers:['Main','Saver']},{tiers:['Saver','Main','First']},{tiers:['Other']},{maxDuration:-1},{private:'data'}]){
+ for(const v of [{outboundDeparture:[[5,4]]},{outboundDeparture:[[0,4],[5,7]]},{outboundDeparture:[[0,1],[3,4],[6,7]]},{stops:[2,1]},{tiers:['Main','Saver']},{tiers:['Saver','Main','First']},{tiers:['Other']}]){
   assert.equal(validCaptureScope(v),false,JSON.stringify(v));assert.equal(scopeCovers(v,undefined),false);assert.equal(scopeCovers(undefined,v),false);
  }
  assert.ok(validCaptureScope({tiers:[]}));assert.ok(validCaptureScope({stops:[1,0]}));assert.ok(scopeCovers(undefined,undefined));

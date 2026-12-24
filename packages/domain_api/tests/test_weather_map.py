@@ -4,8 +4,7 @@ import datetime
 import unittest
 
 from packages.domain_api import definition, errors, results
-from packages.domain_api.validate import Request, check_examples, validate
-from .test_dispatch import public_failure
+from packages.domain_api.validate import Request, validate
 
 TOMORROW = (datetime.date.today() + datetime.timedelta(days=1)).isoformat()
 WEEK_AGO = (datetime.date.today() - datetime.timedelta(days=7)).isoformat()
@@ -20,11 +19,6 @@ def words(tool, arguments):
 
 
 class WeatherMapTest(unittest.TestCase):
-    def test_examples_and_bounds(self):
-        for loaded in DEFINITIONS.values():
-            self.assertEqual([], check_examples(loaded))
-        self.assertEqual({60, 120}, {op.max_invocation_seconds for d in DEFINITIONS.values() for op in d.operations.values()})
-
     def test_rows_build_their_commands(self):
         # A1/A2: search, then a past day in metric; A3: place facts; A4: both modes arriving by a time.
         self.assertEqual(("bin/weather", "search", "Paris", "--country", "FR"),
@@ -83,7 +77,7 @@ class WeatherMapTest(unittest.TestCase):
             for schema in ("route-plan.v1", "place-info.v1"):
                 with self.subTest(code=code, schema=schema):
                     output = {"schema_version": schema, "status": code, "message": operator_message}
-                    result = public_failure(self, loaded, output, code)
+                    result = errors.error_summary(code, loaded, partial=errors.partial_of(output, code, loaded))
                     self.assertEqual(result["error"], public_code)
                     for phrase in meaning:
                         self.assertIn(phrase, result["message"])

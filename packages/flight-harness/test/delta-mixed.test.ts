@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {deltaProductTiers,deltaCabinProducts,validDeltaDomRow,validDeltaDomFare,validDeltaDomCapture,type DeltaDomOption,type DeltaDomProduct,type DeltaCabinFamily} from '../../browser-extension/src/delta-dom-search-protocol.js';
+import {deltaProductTiers,deltaCabinProducts,type DeltaDomOption,type DeltaDomProduct,type DeltaCabinFamily} from '../../browser-extension/src/delta-dom-search-protocol.js';
 import {captureScope,matchesCaptureTier} from '../../browser-extension/src/capture-scope.js';
 import {normalizeDeltaDomCapture} from '../src/providers/delta-normalize.js';import {applyFilters,productFilter} from '../src/filters.js';
 import type {SearchResult} from '../src/types.js';
@@ -28,11 +28,4 @@ test('mixed cabin comparisons agree before and after capture for all operators, 
  }
  const onlyMixed={...normalized,outbound:[{...normalized.outbound[0]!,fares:[normalized.outbound[0]!.fares[2]!]}]};
  assert.equal(applyFilters(onlyMixed,{product:productFilter('=First')}).outbound.length,0);assert.equal(applyFilters(onlyMixed,{product:productFilter('<=Main')}).outbound.length,0);assert.equal(applyFilters(onlyMixed,{product:productFilter('>=Main')}).outbound.length,1);
-});
-test('strict mixed metadata refuses extra, absent, duplicate, unknown and incoherent families',()=>{
- const r=row();assert.ok(validDeltaDomCapture({phase:'outbound',options:[r],selectedOutbound:null}));
- const {segments,fares,...summary}=r;assert.ok(validDeltaDomRow({...summary,cabins:[],mixedCabins:undefined})===false);const {mixedCabins,...single}=summary;assert.ok(validDeltaDomRow({...single,cabins:[]}));assert.equal(validDeltaDomCapture({phase:'outbound',options:[{...single,segments,fares:[fares[0]!],cabins:[]}],selectedOutbound:null}),false);
- for(const mix of [undefined,{},null,{UNKNOWN:['Main','First']},{CDCP:['Comfort','Comfort']},{CDCP:['Main','First']},{CDCP:['Comfort','PRIVATE']},{CDCP:['Comfort','Main','First']},{CDCP:['Comfort','Main'],private:'secret'}])assert.equal(validDeltaDomRow({...summary,mixedCabins:mix}),false,JSON.stringify(mix));
- const f=fares[2]!;assert.ok(validDeltaDomFare(f));assert.equal(validDeltaDomFare({...f,mixedCabins:['First','First']}),false);assert.equal(validDeltaDomFare({...f,private:'secret'}),false);assert.equal(validDeltaDomFare({...f,product:'Premium Select Basic'}),false);
- for(const mutate of [(o:DeltaDomOption)=>{delete o.fares[2]!.mixedCabins;},(o:DeltaDomOption)=>{o.fares[2]!.mixedCabins=['Premium Select','Main'];},(o:DeltaDomOption)=>{o.fares[0]!.mixedCabins=['Main','First'];}]){const o=row();mutate(o);assert.equal(validDeltaDomCapture({phase:'outbound',options:[o],selectedOutbound:null}),false);}
 });

@@ -1,6 +1,5 @@
 #!/bin/bash
 # Compile and run the pure/native tests. No Keychain access, UI, or browsers.
-# Synthetic bundles inside the tests are ad-hoc signed with codesign only.
 # Test binaries and scratch files live under /tmp/pa-keychain-native-tests
 # (override with PA_NATIVE_TEST_DIR).
 set -euo pipefail

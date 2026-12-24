@@ -2,15 +2,15 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {validMarriottPublicPricePage} from '../src/providers/marriott/protocol.js';
 import type {MarriottPublicQuery} from '../../browser-extension/src/hotel/providers/marriott/query.js';
-import {MarriottBrowser, type DocumentHandle} from '../src/providers/marriott/connector-browser.js';
+import {MarriottBrowser, type DocumentHandle, type MarriottTiming} from '../src/providers/marriott/connector-browser.js';
 import {snapshotMarriottResults} from '../src/providers/marriott/connector-results.js';
 import {cardSelector} from '../src/providers/marriott/results-dom.js';
-import {fastTiming} from './fixtures/marriott-connector.js';
 
 // Live 2026-10-19 (debug log marriott-20261019T170154.303Z, page-view-2026-10-19.json): Tampa, FL,
 // 11/04–11/06/2026, 2 adults. The built-in catalog/echo authorities returned nothing on this loaded
 // page; these are its real dom.read rows (card texts, name buttons, cash and View Rates links).
 const query: MarriottPublicQuery = {destination: 'Tampa, FL', checkIn: '2026-11-04', checkOut: '2026-11-06', adults: 2};
+const timing: MarriottTiming = {pollMs: 5, settleMs: 2000, accountGapMs: 5, hintPollMs: 20, shortShellMs: 120, ordinaryShellMs: 400, navigationMs: 2000, cashBudgetMs: 60000};
 const document: DocumentHandle = {kind: 'document', id: 'document#6'};
 const attrs = (o: Record<string, string>) => Object.entries(o).map(([name, value]) => ({name, value}));
 const cardRow = (text: string) => ({text, attributes: attrs({'data-testid': 'cardContainer-testid', class: 'px-0 property-card-container container'})});
@@ -42,7 +42,7 @@ function liveBrowser(): {b: MarriottBrowser; calls: string[]} {
         }
         throw new Error('unexpected ' + method);
     };
-    return {b: new MarriottBrowser({call, check: () => {}} as never, fastTiming), calls};
+    return {b: new MarriottBrowser({call, check: () => {}} as never, timing), calls};
 }
 
 test('live 2026-10-19: the dom.read card layout is a ready page with name, property code, nightly USD and distance', async () => {

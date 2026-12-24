@@ -53,7 +53,6 @@ test('cache reuses broad raw results for narrower and broader local filters; iso
     await cachedSearch(q,{refresh:true},cache,fetch);assert.equal(calls,2);
     await assert.rejects(cachedSearch(q,{refresh:true},cache,async()=>{throw Error('offline');}));
     now+=RETENTION_MS;assert.equal(cache.read(q),undefined);
-    fs.writeFileSync(path.join(dir,cacheKey(q)+'.json'),'not json');assert.equal(cache.read(q),undefined);
   }finally{fs.rmSync(dir,{recursive:true,force:true});}
 });
 

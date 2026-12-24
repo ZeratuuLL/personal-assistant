@@ -203,12 +203,5 @@ Integration points:
   required methods up front so incompatibility fails before browser admission. A saved
   result (`layers/cache.ts`) answers without any operation.
 
-Run the synthetic policy, locking, deadline, page-step and receipt tests with:
-
-```bash
-node --import tsx --test packages/hotel-harness/test/connector-operation.test.ts packages/hotel-harness/test/connector-recovery.test.ts packages/hotel-harness/test/connector-credential-admission.test.ts packages/hotel-harness/test/connector-page-budget.test.ts packages/hotel-harness/test/connector-page-authentication.test.ts packages/hotel-harness/test/connector-page-review.test.ts packages/hotel-harness/test/connector-page-review-2.test.ts
-```
-
-Fixtures use isolated private temporary state and synthetic browser/accessor
-boundaries, including real OS profile locks and admission endpoints held by independent processes. Signed-worker ABI execution, packaged
-Chrome lifecycle and live provider acceptance belong to later nodes.
+No test in this package runs the policy, locks, deadlines, page steps or receipts;
+real end-to-end runs exercise the ordinary flows.

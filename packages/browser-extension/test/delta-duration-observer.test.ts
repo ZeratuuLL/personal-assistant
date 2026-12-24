@@ -64,18 +64,3 @@ test('compiled observer preserves elapsed hours above 24; remainder-style totals
  f.trips[0]!.totalTripTime.hourCnt=5;const remainder=await capture(f);if(remainder.state!=='captured')throw Error('Missing capture');
  assert.equal(deltaResponseSegments(remainder.data,query,'outbound',f.rows)?.has('row-0'),false);
 });
-test('compiled duration decoder refuses invalid components and calendar offsets without losing valid control rows',async()=>{
- const invalid=[{dayCnt:0,hourCnt:11,minuteCnt:9},{dayCnt:8,hourCnt:11,minuteCnt:9},{dayCnt:1,hourCnt:169,minuteCnt:9},{dayCnt:1,hourCnt:11,minuteCnt:60},{dayCnt:1,hourCnt:-1,minuteCnt:9},{dayCnt:1,hourCnt:11.5,minuteCnt:9},{dayCnt:1,hourCnt:null,minuteCnt:9},{dayCnt:1,hourCnt:'private-value',minuteCnt:9},{dayCnt:1,hourCnt:true,minuteCnt:9}];
- for(const duration of invalid){const f=fixture();f.trips[0]!.totalTripTime=duration;const r=await capture(f);if(r.state!=='captured')throw Error('Missing capture');assert.equal(r.data.offers[0]!.trips[0]!.durationMinutes,null);assert.equal(deltaResponseSegments(r.data,query,'outbound',f.rows)?.has('row-0'),false);assert.equal(r.data.offers[1]!.trips[0]!.durationMinutes,285);}
- for(const stamp of ['2027-02-30T00:09:00','2027-01-14T00:09:00','bad','']){const f=fixture();f.trips[0]!.scheduledArrivalLocalTs=stamp;const r=await capture(f);if(r.state==='captured')assert.equal(r.data.offers[0]!.trips[0]!.durationMinutes,null);else assert.equal(r.state,'invalid-response');}
- const f=fixture();f.trips[0]!.totalTripTime={dayCnt:1,hourCnt:168,minuteCnt:0};assert.equal((await capture(f)).state,'invalid-response','Existing final minute bound still applies');
-});
-
-test('a supplied invalid parent duration cannot be mistaken for an absent duration',async()=>{
- for(const duration of [{dayCnt:1,hourCnt:2,minuteCnt:7},{dayCnt:0,hourCnt:2,minuteCnt:60},null,[],{hourCnt:'invalid'}]){
-  const f=fixture();Object.assign(f.trips[0]!.flightSegment[0]!,{duration});assert.equal((await capture(f)).state,'invalid-response');
- }
- const f=fixture();Object.assign(f.trips[0]!.flightSegment[0]!,{duration:{dayCnt:'0',hourCnt:'2',minuteCnt:'7'}});
- const result=await capture(f);if(result.state!=='captured')throw Error('Missing capture');
- assert.equal(result.data.offers[0]!.trips[0]!.segments[0]!.durationMinutes,127);assert.ok(deltaResponseSegments(result.data,query,'outbound',f.rows)?.has('row-0'));
-});

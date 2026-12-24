@@ -589,7 +589,7 @@ notice. Observed: London without a country gave NWS `out_of_coverage` then relay
   an over-cap body is `invalid_payload` for that attempt.
 - Claimed: the process exits within the deadline plus a small scheduling margin after
   startup, when stdout is being read, even with a blocked DNS lookup, TLS handshake
-  or stalled read (measured in `tests/test_deadline.py`). Not claimed: any provider
+  or stalled read. Not claimed: any provider
   success rate or latency percentile, the first run when `uv` must create the
   environment, or exit time when the stdout pipe is not read. The single-day live
   runs recorded during development took about 1 s wall time; that is an example,
@@ -670,8 +670,7 @@ Maintenance invariants:
   adapter module only. Document keys, statuses, reasons, units and exit codes are
   fixed by `models`; a missing adapter costs one `failed`/`provider_error` attempt,
   an empty chain gives `unavailable`/`provider_error` with `attempts: []`, and the
-  agent workflow never changes. Keep `tests/test_report.py`'s replacement-provider
-  tests passing.
+  agent workflow never changes.
 - Configuration never establishes a geographic fact: `out_of_coverage` and
   `none_active` come only from an official-role adapter's answer plus the query
   country. A usable but ineligible body (`usable_not_selected`) neither creates nor
@@ -697,7 +696,7 @@ bin/weather get --latitude 22.5726 --longitude 88.3639 --timezone Asia/Kolkata -
 bin/weather get --latitude 35.6762 --longitude 139.6503 --timezone Asia/Tokyo --date 1940-01-01 --country JP
 ```
 
-The suite runs on protocol fakes and needs no network; the live commands are spot
+The suite uses synthetic provider replies and needs no network; the live commands are spot
 checks of the real boundary, not acceptance evidence for provider behaviour. The
 Cambridge run should list the `23:00`–`00:00` closing period with
 `semantics.wind_gust.meaning` `maximum` and `semantics.uv_index.meaning` `mean`; the

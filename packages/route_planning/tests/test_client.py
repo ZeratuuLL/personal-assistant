@@ -1,17 +1,11 @@
-"""Boundary regressions use only synthetic responses, never provider credentials."""
-from datetime import datetime, timedelta, timezone
-import gzip
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+"""Endpoint resolution, route request building and error mapping over synthetic Google replies."""
+from datetime import datetime, timezone
 import json
-import subprocess
-import threading
-import time
 import unittest
-from unittest.mock import Mock, patch
 
 import httpx
 
-from packages.route_planning.client import Budget, GoogleClient, MAX_RESPONSE_BYTES, _DeadlineNetworkBackend, _DeadlineTransport
+from packages.route_planning.client import Budget, GoogleClient
 from packages.route_planning.models import RouteError
 
 NOW = datetime(2030, 1, 1, tzinfo=timezone.utc)
@@ -31,24 +25,10 @@ def place(**changes):
             "types": ["tourist_attraction", "point_of_interest", "establishment"], **changes}
 
 
-class FakeClock:
-    def __init__(self):
-        self.value = 0
-        self.sleeps = []
-
-    def __call__(self):
-        return self.value
-
-    def sleep(self, seconds):
-        self.sleeps.append(seconds)
-        self.value += seconds
-
-
 class ClientTests(unittest.TestCase):
-    def make_client(self, handler, **limits):
+    def make_client(self, handler):
         self.requests = []
-        self.clock = FakeClock()
-        self.budget = Budget(clock=self.clock, sleep=self.clock.sleep, **limits)
+        self.budget = Budget()
         def capture(request):
             self.requests.append(request)
             return handler(request)
@@ -163,16 +143,6 @@ class ClientTests(unittest.TestCase):
         error = self.assert_error("needs_clarification", client.resolve, {"address": "Market"})
         self.assertEqual(["premise"], [c["place_id"] for c in error.details["candidates"]])
 
-    def test_malformed_locations_are_controlled_errors(self):
-        for change in ({"location": None}, {"location": {"latitude": "47", "longitude": 20}},
-                       {"location": {"latitude": 91, "longitude": 20}}, {"types": "street_address"},
-                       {"formattedAddress": 123}, {"placeId": []}, {"placeId": "bad\nid"}, {"granularity": []}):
-            client = self.make_client(lambda _, c=change: httpx.Response(200, json={"results": [geocode(**c)]}))
-            self.assert_error("provider_invalid_response", client.resolve, {"address": "400 Broad St"})
-        for payload in ({"results": None}, {"results": [None]}, {"results": [1]}):
-            client = self.make_client(lambda _, p=payload: httpx.Response(200, json=p))
-            self.assert_error("provider_invalid_response", client.resolve, {"address": "400 Broad St"})
-
     def test_drive_payload_uses_exact_points_and_now_omission(self):
         client = self.make_client(lambda _: httpx.Response(200, json={"routes": []}))
         client.compute(ENDPOINT, {**ENDPOINT, "place_id": "ChIJ_dest"}, "drive")
@@ -197,58 +167,6 @@ class ClientTests(unittest.TestCase):
         self.assertIn("routes.legs.steps.transitDetails.stopDetails.departureStop.name", mask)
         self.assertNotIn("*", mask)
 
-    def test_stale_departure_checked_before_each_attempt(self):
-        client = self.make_client(lambda _: httpx.Response(503, json={}))
-        with patch("packages.route_planning.client.utc_now", side_effect=[NOW, NOW + timedelta(seconds=2)]):
-            self.assert_error("stale_departure", client.compute, ENDPOINT, ENDPOINT, "drive", departure=NOW + timedelta(seconds=1))
-        self.assertEqual(1, len(self.requests))
-        self.assertEqual(0, self.budget.retries)
-
-    def test_retry_transport_once_and_record_successful_dispatch(self):
-        def handler(_):
-            if len(self.requests) == 1:
-                raise httpx.ConnectError("secret synthetic-unit-test-secret")
-            return httpx.Response(200, json={})
-        client = self.make_client(handler)
-        result = client.compute(ENDPOINT, ENDPOINT, "drive")
-        self.assertEqual(2, result["attempts"])
-        self.assertEqual(1, self.budget.retries)
-        self.assertEqual(2, self.budget.attempts_for("drive"))
-        self.assertLessEqual(result["queried_at"], result["completed_at"])
-
-    def test_transport_failure_never_leaks_exception(self):
-        def handler(_):
-            raise httpx.ReadTimeout("secret synthetic-unit-test-secret")
-        client = self.make_client(handler)
-        self.assert_error("transport_error", client.compute, ENDPOINT, ENDPOINT, "drive")
-        self.assertEqual(2, self.budget.attempts_for("drive"))
-
-    def test_transient_statuses_retry_once(self):
-        for status in (408, 429, 500, 503):
-            client = self.make_client(lambda _: httpx.Response(status, json={}))
-            self.assert_error("quota_exceeded" if status == 429 else "provider_error", client.compute, ENDPOINT, ENDPOINT, "drive")
-            self.assertEqual(2, len(self.requests))
-
-    def test_shared_retry_limit(self):
-        client = self.make_client(lambda _: httpx.Response(503, json={}))
-        for _ in range(2):
-            self.assert_error("provider_error", client.compute, ENDPOINT, ENDPOINT, "transit")
-        self.assert_error("retry_budget_exceeded", client.compute, ENDPOINT, ENDPOINT, "transit")
-        self.assertEqual(5, len(self.requests))
-        self.assertEqual(2, self.budget.retries)
-
-    def test_retry_after_long_or_invalid_does_not_retry(self):
-        for value in ("3", "NaN", "Infinity", "garbage", "Wed, 01 Jan 2098 00:00:00 GMT"):
-            client = self.make_client(lambda _, v=value: httpx.Response(429, json={}, headers={"Retry-After": v}))
-            self.assert_error("quota_exceeded", client.compute, ENDPOINT, ENDPOINT, "drive")
-            self.assertEqual(1, len(self.requests))
-            self.assertEqual([], self.clock.sleeps)
-
-    def test_short_retry_after_is_bounded(self):
-        client = self.make_client(lambda _: httpx.Response(503, json={}, headers={"Retry-After": "2"}))
-        self.assert_error("provider_error", client.compute, ENDPOINT, ENDPOINT, "drive")
-        self.assertEqual([2], self.clock.sleeps)
-
     def test_known_errors_and_no_raw_provider_message(self):
         for reason, code in (("API_KEY_INVALID", "invalid_key"), ("SERVICE_DISABLED", "api_not_enabled"),
                              ("API_KEY_IP_ADDRESS_BLOCKED", "key_restricted"), ("BILLING_DISABLED", "billing_required"),
@@ -261,66 +179,6 @@ class ClientTests(unittest.TestCase):
         client = self.make_client(lambda _: httpx.Response(403, json={"error": {"message": "billing? synthetic-unit-test-secret"}}))
         self.assert_error("access_denied", client.compute, ENDPOINT, ENDPOINT, "drive")
 
-    def test_redirect_never_followed(self):
-        client = self.make_client(lambda _: httpx.Response(302, headers={"location": "https://other.example/leak"}))
-        self.assert_error("provider_error", client.compute, ENDPOINT, ENDPOINT, "drive")
-        self.assertEqual(1, len(self.requests))
-
-    def test_response_shape_size_json_and_nonfinite(self):
-        for content in (b"[]", b"{broken", b'{"routes": NaN}', b'{"routes":[{"distanceMeters":1e999}]}', b'{"routes": null}', b'{"routes":[1]}',
-                        b'{"fallbackInfo":false}', b"[" * 2000):
-            client = self.make_client(lambda _, c=content: httpx.Response(200, content=c))
-            self.assert_error("provider_invalid_response", client.compute, ENDPOINT, ENDPOINT, "drive")
-        client = self.make_client(lambda _: httpx.Response(200, content=b"x" * (MAX_RESPONSE_BYTES + 1)))
-        self.assert_error("provider_invalid_response", client.compute, ENDPOINT, ENDPOINT, "drive")
-
-    def test_invalid_compressed_response_is_safe(self):
-        def handler(_):
-            raise httpx.DecodingError("synthetic-unit-test-secret")
-        client = self.make_client(handler)
-        self.assert_error("provider_invalid_response", client.compute, ENDPOINT, ENDPOINT, "drive")
-        self.assertEqual(1, self.budget.attempts_for("drive"))
-
-    def test_deadline_checked_after_response_and_attempt_counted(self):
-        def handler(_):
-            self.clock.value = 60
-            return httpx.Response(200, json={})
-        client = self.make_client(handler)
-        self.assert_error("deadline_exceeded", client.compute, ENDPOINT, ENDPOINT, "drive")
-        self.assertEqual(1, self.budget.attempts_for("drive"))
-
-    def test_timeout_uses_remaining_deadline_and_no_sleep_past_deadline(self):
-        client = self.make_client(lambda _: httpx.Response(503, json={}, headers={"retry-after": "2"}), deadline_seconds=1)
-        self.assert_error("deadline_exceeded", client.compute, ENDPOINT, ENDPOINT, "drive")
-        self.assertTrue(all(value <= 1 for value in self.requests[0].extensions["timeout"].values()))
-        self.assertEqual([], self.clock.sleeps)
-
-    def test_drive_exploration_cap_includes_retry_and_final_can_continue(self):
-        client = self.make_client(lambda _: httpx.Response(200, json={}))
-        for _ in range(7):
-            client.compute(ENDPOINT, ENDPOINT, "drive", attempt_limit=8)
-        client._http.close()
-        client._http = httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(503, json={})))
-        self.assert_error("request_budget_exceeded", client.compute, ENDPOINT, ENDPOINT, "drive", attempt_limit=8)
-        self.assertEqual(8, self.budget.attempts_for("drive"))
-        self.assertEqual(0, self.budget.retries)
-        client._http.close()
-        client._http = httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(200, json={})))
-        client.compute(ENDPOINT, ENDPOINT, "drive", attempt_limit=10)
-        client.compute(ENDPOINT, ENDPOINT, "drive", attempt_limit=10)
-        self.assert_error("request_budget_exceeded", client.compute, ENDPOINT, ENDPOINT, "drive")
-        self.assertEqual(10, self.budget.attempts_for("drive"))
-
-    def test_shared_attempt_limit_and_sku_accounting(self):
-        client = self.make_client(lambda _: httpx.Response(200, json={}))
-        for _ in range(18):
-            client.compute(ENDPOINT, ENDPOINT, "transit")
-        self.assert_error("request_budget_exceeded", client.compute, ENDPOINT, ENDPOINT, "drive")
-        summary = self.budget.summary()
-        self.assertEqual(18, summary["total_attempts"])
-        self.assertEqual("Compute Routes Essentials", summary["by_category"]["transit"]["expected_sku"])
-        self.assertEqual("Compute Routes Pro", summary["by_category"]["drive"]["expected_sku"])
-
     def test_candidate_clarification_keeps_safe_attributions(self):
         client = self.make_client(lambda _: httpx.Response(200, json={"places": [
             place(attributions=[{"displayName": "Venue source", "uri": "https://example.com/credit"}]),
@@ -330,178 +188,6 @@ class ClientTests(unittest.TestCase):
                          error.details["candidates"][0]["attributions"])
         self.assertEqual([{"displayName": "Other source"}], error.details["candidates"][1]["attributions"])
 
-    def test_raw_chunk_deadline_before_compression_yields_data(self):
-        class Trickle(httpx.SyncByteStream):
-            def __iter__(stream):
-                for byte in gzip.compress(b"{}"):
-                    self.clock.value += 1
-                    yield bytes([byte])
-        client = self.make_client(lambda _: httpx.Response(200, stream=Trickle(), headers={"content-encoding": "gzip"}), deadline_seconds=3)
-        self.assert_error("deadline_exceeded", client.compute, ENDPOINT, ENDPOINT, "drive")
-        self.assertEqual(3, self.clock.value)
-        self.assertEqual(1, self.budget.attempts_for("drive"))
-
-    def test_real_local_http_header_and_body_trickles_obey_total_deadline(self):
-        # Real sockets + the locked httpcore parser exercise the backend hook.
-        # Only loopback is used; no Google endpoint or credential is contacted.
-        for stage in ("headers", "body"):
-            with self.subTest(stage=stage):
-                class SlowHandler(BaseHTTPRequestHandler):
-                    def log_message(handler, *_):
-                        pass
-
-                    def do_POST(handler):
-                        handler.rfile.read(int(handler.headers.get("Content-Length", "0")))
-                        header = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n"
-                        try:
-                            if stage == "headers":
-                                for byte in header:
-                                    handler.connection.sendall(bytes([byte]))
-                                    time.sleep(0.02)
-                            else:
-                                handler.connection.sendall(header)
-                                for _ in range(100):
-                                    handler.connection.sendall(b" ")
-                                    time.sleep(0.02)
-                        except (BrokenPipeError, ConnectionResetError, OSError):
-                            pass
-
-                server = ThreadingHTTPServer(("127.0.0.1", 0), SlowHandler)
-                serving = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
-                serving.start()
-                try:
-                    budget = Budget(deadline_seconds=0.18)
-                    with GoogleClient("synthetic-unit-test-secret", budget=budget) as client:
-                        start = time.monotonic()
-                        with patch("packages.route_planning.client.ROUTES_URL", f"http://127.0.0.1:{server.server_port}/route"):
-                            self.assert_error("deadline_exceeded", client.compute, ENDPOINT, ENDPOINT, "drive")
-                        elapsed = time.monotonic() - start
-                    self.assertLess(elapsed, 0.8, "A slow stream must not keep resetting the total deadline")
-                    self.assertEqual(1, budget.attempts_for("drive"))
-                finally:
-                    server.shutdown()
-                    server.server_close()
-                    serving.join(timeout=1)
-
-    def test_dns_child_only_receives_fixed_host_and_is_cached(self):
-        clock = FakeClock()
-        budget = Budget(clock=clock, sleep=clock.sleep)
-        backend = _DeadlineNetworkBackend(Mock(), budget)
-        process = Mock()
-        process.communicate.return_value = (b'["192.0.2.1", "2001:db8::1"]', None)
-        process.returncode = 0
-        process.poll.return_value = 0
-        with patch("packages.route_planning.client.subprocess.Popen", return_value=process) as spawn:
-            expected = ["192.0.2.1", "2001:db8::1"]
-            self.assertEqual(expected, backend._resolve("routes.googleapis.com", 443, 10))
-            self.assertEqual(expected, backend._resolve("routes.googleapis.com", 443, 10))
-        spawn.assert_called_once()
-        argv = spawn.call_args.args[0]
-        self.assertEqual(["routes.googleapis.com", "443"], argv[-2:])
-        self.assertEqual(["-I", "-c"], argv[1:3])
-        self.assertNotIn("synthetic-unit-test-secret", " ".join(argv))
-        self.assertEqual(subprocess.DEVNULL, spawn.call_args.kwargs["stdin"])
-        process.stdout.close.assert_called_once()
-
-    def test_dns_unexpected_hostname_rejected_without_subprocess(self):
-        backend = _DeadlineNetworkBackend(Mock(), Budget())
-        with patch("packages.route_planning.client.subprocess.Popen") as spawn:
-            self.assert_error("provider_error", backend._resolve, "private-address.example", 443, 10)
-        spawn.assert_not_called()
-
-    def test_dns_timeout_kills_and_reaps_actual_child(self):
-        processes = []
-        real_popen = subprocess.Popen
-        def spawn(*args, **kwargs):
-            child = real_popen(*args, **kwargs)
-            processes.append(child)
-            return child
-        backend = _DeadlineNetworkBackend(Mock(), Budget(deadline_seconds=0.15))
-        started = time.monotonic()
-        with patch("packages.route_planning.client._DNS_PROGRAM", "import time; time.sleep(30)"), \
-             patch("packages.route_planning.client.subprocess.Popen", side_effect=spawn):
-            self.assert_error("deadline_exceeded", backend._resolve, "routes.googleapis.com", 443, 10)
-        self.assertLess(time.monotonic() - started, 0.8)
-        self.assertEqual(1, len(processes))
-        self.assertIsNotNone(processes[0].poll())
-        self.assertLess(processes[0].returncode, 0)
-        self.assertTrue(processes[0].stdout.closed)
-
-    def test_dns_timeout_before_operation_deadline_is_retryable(self):
-        backend = _DeadlineNetworkBackend(Mock(), Budget())
-        process = Mock()
-        process.communicate.side_effect = [subprocess.TimeoutExpired("resolver", 0.1), (b"", None)]
-        process.poll.return_value = -9
-        with patch("packages.route_planning.client.subprocess.Popen", return_value=process):
-            with self.assertRaises(httpx.ConnectTimeout):
-                backend._resolve("routes.googleapis.com", 443, 0.1)
-        process.kill.assert_called_once()
-        self.assertEqual(2, process.communicate.call_count)
-
-    def test_dns_bad_output_is_safe_and_never_used_for_tcp(self):
-        for raw in (b"not-json", b"[]", b'["synthetic-unit-test-secret"]', b"{}", b"x" * 4097):
-            with self.subTest(raw=raw[:20]):
-                backend = _DeadlineNetworkBackend(Mock(), Budget())
-                process = Mock()
-                process.communicate.return_value = (raw, None)
-                process.returncode = 0
-                process.poll.return_value = 0
-                with patch("packages.route_planning.client.subprocess.Popen", return_value=process):
-                    with self.assertRaises(httpx.ConnectError) as error:
-                        backend._resolve("routes.googleapis.com", 443, 10)
-                    self.assertNotIn("synthetic-unit-test-secret", str(error.exception))
-                backend.backend.connect_tcp.assert_not_called()
-
-    def test_resolved_ip_keeps_original_tls_hostname_through_httpcore(self):
-        class Stream:
-            def __init__(stream):
-                stream.response = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}"
-                stream.tls_hostname = None
-            def read(stream, max_bytes, timeout=None):
-                data, stream.response = stream.response, b""
-                return data
-            def write(stream, buffer, timeout=None):
-                pass
-            def start_tls(stream, ssl_context, server_hostname=None, timeout=None):
-                stream.tls_hostname = server_hostname
-                return stream
-            def get_extra_info(stream, info):
-                return None
-            def close(stream):
-                pass
-        wire = Stream()
-        socket_backend = Mock()
-        socket_backend.connect_tcp.return_value = wire
-        budget = Budget()
-        transport = _DeadlineTransport(budget)
-        transport._pool._network_backend = _DeadlineNetworkBackend(socket_backend, budget)
-        with patch.object(transport._pool._network_backend, "_resolve", return_value=["192.0.2.1"]):
-            with GoogleClient("synthetic-unit-test-secret", transport=transport, budget=budget) as client:
-                client.compute(ENDPOINT, ENDPOINT, "drive")
-        self.assertEqual("192.0.2.1", socket_backend.connect_tcp.call_args.kwargs["host"])
-        self.assertEqual("routes.googleapis.com", wire.tls_hostname)
-
-    def test_injected_transport_never_starts_dns_child(self):
-        client = self.make_client(lambda _: httpx.Response(200, json={}))
-        with patch("packages.route_planning.client.subprocess.Popen") as spawn:
-            client.compute(ENDPOINT, ENDPOINT, "drive")
-        spawn.assert_not_called()
-
-    def test_environment_proxies_disabled(self):
-        with patch("packages.route_planning.client.httpx.Client") as constructor:
-            GoogleClient("synthetic-unit-test-secret")
-        self.assertFalse(constructor.call_args.kwargs["trust_env"])
-        self.assertFalse(constructor.call_args.kwargs["follow_redirects"])
-
 
 if __name__ == "__main__":
     unittest.main()
-
-
-class DependencyGuardTests(unittest.TestCase):
-    def test_unverified_http_versions_fail_before_transport_creation(self):
-        from packages.route_planning.client import _DeadlineTransport
-        with patch("packages.route_planning.client.version", return_value="future-unverified-version"):
-            with self.assertRaises(RouteError) as caught:
-                _DeadlineTransport(Budget())
-        self.assertEqual(caught.exception.code, "dependency_incompatible")

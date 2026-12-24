@@ -169,13 +169,11 @@ The local host is shared with the frozen United selected-tab compatibility wrapp
 The two modes retain distinct identities and result contracts.
 
 Run `npm run check`, `npm run build`, and `npm test`. Package tests also run with
-`node --import tsx --test packages/browser-extension/test/*.test.ts`. Source browser
-regressions run with `npm run test:united-search` and `npm run test:delta-search`.
-Other opt-in headless Chrome fixtures use `FLIGHT_BROWSER_TEST=1` with matching Playwright
-Chromium installed, or `FLIGHT_TEST_CHROME` pointing to Chrome for Testing; the
-fixture never uses a real profile. Live ordinary Chrome
-acceptance additionally needs the user's installation and a fresh consumer agent.
-Fixture success is never a substitute for live account/search acceptance.
+`node --import tsx --test packages/browser-extension/test/*.test.ts`. They call one
+parser, validator or URL builder each with a known input and its expected output.
+The extension in Chrome, connector sessions, installation, sign-in and page flows
+have no automated test; real end-to-end runs cover them, using the user's
+installation and a fresh consumer agent.
 
 The revision labels below identify historical implementation changes.
 
@@ -221,32 +219,11 @@ that command. Until cutover, ordinary checks use their exact legacy installation
 Delta homepage recovery (D11-R2a) uses the observed same-page login dialog when the
 account session cannot be verified, tries saved credentials once, and independently
 checks the result. It distinguishes an unconfirmed session from sign-out. Unknown
-forms and transport errors remain terminal. For a controlled consumer task covering
-session reuse, dialog recovery, a failed early observer, and ordinary-session form errors with safe diagnostic output, build the extension and run:
-
-```bash
-FLIGHT_BROWSER_TEST=1 node --import tsx --test packages/browser-extension/test/delta-session-browser.test.ts
-```
-
-Set `FLIGHT_TEST_CHROME` to a local Chrome for Testing binary if needed. This uses
-the normal session utility with a packaged extension and fully intercepted synthetic
-website; native Keychain delivery is replaced at the fixture boundary. It does not
-prove installed CLI, real credential acceptance or live airline support.
+forms and transport errors remain terminal.
 
 D12-R1 introduced an internal Delta response-capture prototype. Its live price and
 return joins were never verified, so it remains dormant; D16's observed DOM adapter
-now handles public searches. The historical controlled prototype fixture uses the
-packaged extension and internal capture utility:
-
-```bash
-npm run build:browser-extension
-FLIGHT_BROWSER_TEST=1 node --import tsx --test packages/browser-extension/test/delta-search-browser.test.ts
-```
-
-As above, `FLIGHT_TEST_CHROME` can select a local Chrome for Testing binary. The
-fixture substitutes airline responses and creates a synthetic account binding;
-it does not access Keychain or the user's Chrome profile. It covers request and
-response mismatches, account refusal, bounded data and inactive-tab cleanup.
+now handles public searches.
 
 Connection correction in D12: earlier account capability declarations were not
 used by the actual handshake, which still advertised an obsolete list. D12 uses
@@ -255,39 +232,7 @@ Earlier live login results stand; those earlier results did not prove capability
 version enforcement.
 
 D12-R1a verifies Delta identity on its homepage before search and after capture,
-using the same inactive owned tab. The controlled test also prints account-change
-refusal after capture and one synthetic recovery callback before resuming the
-original query. It verifies orchestration, not actual Keychain password delivery.
-Search and session utilities now share the same source-specific recovery allowlist.
-
-D13-R1a controlled consumer task: search synthetic United SEA–SFO November 9–11,
-2026, one adult, and finish the final human step when automatic login cannot finish.
-Run the documented task fixture through the normal session/search utility and the
-packaged extension; it prints each observed result:
-
-```bash
-npm run build:browser-extension
-FLIGHT_BROWSER_TEST=1 node --import tsx --test packages/browser-extension/test/human-login-browser.test.ts
-```
-
-Set `FLIGHT_TEST_CHROME` as described above if needed. No real credentials, airline
-requests or personal Chrome profiles are used. The fixture simulates human actions
-and native credential delivery; it does not prove live password or MFA acceptance.
-
-D14-R1a controlled cache task: “Search the fixture profile's SEA–SFO round trip
-with Delta and United, repeat it from cache, then confirm a changed account cannot
-reuse the old account's results.” Run:
-
-```bash
-node --import tsx --test packages/flight-harness/test/source-cache.test.ts
-```
-
-This uses the normal CLI parser, source-owned account validation, shared service,
-cache and renderer with isolated on-disk device/account bindings. Only provider
-flight retrieval is substituted. It prints synthetic results and verifies account
-changes, invalid state and failed-refresh refusals. No browser, personal profile,
-Keychain access or live airline request is involved; passing it does not enable
-or prove public Delta/United flight search.
+using the same inactive owned tab. Search and session utilities now share the same source-specific recovery allowlist.
 
 United search (D15-R1a, extension 0.6.10) uses the same account connection and
 background owned tab. It supports one-adult cash round trips, precise native fare
@@ -380,12 +325,6 @@ Rebuild and repeat setup for account-flow changes to reach the installed Chrome
 flight extension. Activate changed code as described under
 [Use and update](#use-and-update). Installed code keeps its previous behavior until
 activation.
-
-Run these synthetic lifecycle and property-cleanup tests from the root:
-
-```bash
-node --import tsx --test packages/browser-extension/test/hotel-connector-tab-lifecycle.test.ts packages/browser-extension/test/hotel-owned-tabs.test.ts packages/browser-extension/test/marriott-property-tab-close.test.ts
-```
 
 Packaged MV3 and
 live upgrade validation belong to the integrated connector acceptance gates.

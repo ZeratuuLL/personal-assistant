@@ -131,12 +131,7 @@ From the repository root:
 
 ```text
 npm run check
-node --import tsx --test packages/expedia/test/client.test.ts
-node --import tsx --test packages/expedia/test/credential-store.test.ts
-uv run python -m unittest packages.expedia.test_keychain_helper
-node --import tsx --test packages/expedia/test/prompt.test.ts
-node --import tsx --test --test-timeout=30000 packages/expedia/test/mail-code.test.ts
-uv run --frozen python -m unittest packages.google_workspace.test_expedia_code
+node --import tsx --test packages/expedia/test/*.test.ts
 ```
 
 The protocol checks do not contact Expedia or establish working access. Real

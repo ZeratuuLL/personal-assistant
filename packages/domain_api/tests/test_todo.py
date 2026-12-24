@@ -1,5 +1,7 @@
 """The ``todo`` definition: free text travels as data, the record rules are refused before any step,
 every backend failure has a line, and the real ``bin/todo`` runs against an isolated store."""
+import copy
+import json
 import os
 import re
 import subprocess
@@ -14,7 +16,6 @@ from packages.domain_api import definition, errors, results, trace
 from packages.domain_api.invoke import Registry
 from packages.domain_api.validate import Request, check_examples, validate
 from packages.todo.tests.kit import REPO, StoreCase
-from .test_dispatch import public_failure
 
 FIRST, SECOND = "5b0c8f6e-3d7a-4c19-9e52-a1f47d08b6c3", "c27e41d9-80b5-4f3a-b6d1-7e95f20c3a48"
 READS = {"list", "show", "values", "status"}
@@ -39,6 +40,18 @@ TODO = definition.load(definition.DEFAULT_DIRECTORY / "todo.json", require_bound
 
 def check(**arguments):
     return validate("todo", arguments, {"todo": TODO})
+
+
+def public_failure(test, loaded, output, code, **options):
+    original = copy.deepcopy(output)
+    test.assertEqual(errors.detect_code(loaded, output, ""), code)
+    result = errors.error_summary(code, loaded, partial=errors.partial_of(output, code, loaded), **options)
+    for word in ("keychain", "macos", "chrome", "browser", "extension", "device", "checkout", "environment",
+                 "client libraries", "file permissions", "/users/", "terminal", "npm", "docs/", "bin/",
+                 "--maps", "auth authorize"):
+        test.assertNotIn(word, json.dumps(result).lower(), (loaded.tool, code, options))
+    test.assertEqual(output, original)
+    return result
 
 
 class TodoDefinitionTest(unittest.TestCase):

@@ -173,12 +173,7 @@ retries. Only after N2 proves the uncertain tabs closed may the trusted composit
 hook `confirmClosedTabs` discard that state. It is not a wire operation and must
 never be called merely because cancellation or a deadline occurred.
 
-Synthetic regression tests are `hotel-connector-primitives.test.ts`,
-`hotel-connector-primitives-session.test.ts` and, composed through the host,
-sessions and executor, `hotel-connector-command-retirement.test.ts`. They execute the serialized injection
-functions with synthetic DOM/network data and exercise N1's actual buffer hooks.
-They do not establish packaged Chrome, installed-provider, booking or credential
-submission acceptance.
+Primitive execution and settlement have no automated test; live provider runs cover them.
 
 ## Tab observation and attachment
 
