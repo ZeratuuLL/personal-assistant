@@ -164,8 +164,12 @@ export async function frontTurn(b: Pick<MarriottBrowser, 'op'>, operation: Shown
     return b.op.hidden ? noTurn : frontTurns.take({source: 'marriott', operation, stage: 'read'}, {signal: b.op.signal});
 }
 /** Whether a hidden operation's tab no longer draws: Cancel on Chrome's debugging bar ends its focus emulation
- * while its reads still succeed, so what is missing from them may only be undrawn. Sampled after a read. */
-export const stoppedDrawing = async (b: Pick<MarriottBrowser, 'op' | 'visibility'>, tab: TabHandle): Promise<boolean> => b.op.hidden && await b.visibility(tab, 1000) === 'hidden';
+ * while its reads still succeed, so what is missing from them may only be undrawn. Sampled after a read, never
+ * past the page step's end: with no time left there is no call and the read's own outcome stands. */
+export async function stoppedDrawing(b: Pick<MarriottBrowser, 'op' | 'visibility' | 'stepEnd'>, tab: TabHandle): Promise<boolean> {
+    const ms = Math.min(1000, b.stepEnd! - Date.now());
+    return b.op.hidden && ms >= 1 && await b.visibility(tab, ms) === 'hidden';
+}
 /** One new paced tab on `href`, within one page step; the complete document read twice identically.
  * A page that `shown` names takes a front turn before its step clock and is shown first in it; the
  * caller releases the returned turn with the tab. */
@@ -457,6 +461,14 @@ export function modeNotes(payments: string[], modes: readonly ('cash' | 'points'
         return found.some(rate => rate.payment === mode) ? [] : [`no ${mode} rates listed`];
     });
 }
+/** A requested room no read mode listed. It is absent only when every mode was read, each from a room list
+ * read in full: a mode not read (`skipped`), a list cut short by time, or one with cards that showed no name
+ * (live 2026-12-22: 8 named, the first two missing), leaves the room not read. */
+export function unlistedRoom(listed: string[], late: boolean, partial: {named: number; cards: number; cut: boolean} | undefined, skipped: ReadonlyMap<'cash' | 'points', string>): RoomPageRead {
+    if (listed.length && !late && !partial && !skipped.size) return {status: 'no longer listed', listed};
+    const reason = late ? timedOutReason() : partial ? (partial.cut ? `the room page's room list was longer than one read (${partial.named} rooms read), and this room was not among them` : `the room page showed ${partial.named} of its ${partial.cards} room cards by name, and this room was not among them`) : [...skipped.values()][0] ?? 'the room page listed no room cards';
+    return {status: 'not read', reason, ...late ? {timedOut: true} : {}};
+}
 /** Level 3 for one hotel's named rooms on its room page: cash (taxes shown) and points as the query
  * asks, each mode one read of the named cards only, then each room's own details page. A verify pair
  * keeps its saved rates: only its rates' modes are read, to open their Rate Details. */
@@ -572,13 +584,7 @@ async function readHotelRooms(b: MarriottBrowser, tabs: Tabs, pairs: Pair[], que
         if (pair.listed) { pages.push({...pair.listed, verified: details.map(detail => detail.text), ...details.every(detail => detail.done) ? {} : {complete: false}, ...timedOut(details.some(detail => 'late' in detail && detail.late))}); continue; }
         // A requested mode whose cards the time did not let open.
         const lateMode = (['cash', 'points'] as const).some(mode => payments.includes(mode) && late.has(mode) && !opened.get(name)!.has(mode));
-        if (!listed.some(value => normalName(value) === name)) {
-            // Absence only from a room list read in full; a list cut short by time, or with cards that
-            // showed no name (live 2026-12-22: 8 named, the first two missing), is not read.
-            const reason = late.size ? timedOutReason() : partial ? (partial.cut ? `the room page's room list was longer than one read (${partial.named} rooms read), and this room was not among them` : `the room page showed ${partial.named} of its ${partial.cards} room cards by name, and this room was not among them`) : [...skipped.values()][0] ?? 'the room page listed no room cards';
-            pages.push(listed.length && !late.size && !partial ? {status: 'no longer listed', listed} : {status: 'not read', reason, ...timedOut(late.size > 0)});
-            continue;
-        }
+        if (!listed.some(value => normalName(value) === name)) { pages.push(unlistedRoom(listed, late.size > 0, partial, skipped)); continue; }
         const notes = modeNotes(payments, modes, skipped, opened.get(name)!, found, late);
         if (!found.length) { pages.push({status: 'not read', reason: [single.has(name) ? 'the room shows a single rate on its card, which could not be read' : 'the room card showed no rates', ...notes].join('; '), ...timedOut(lateMode)}); continue; }
         let room: {description?: string; features: string[]} = {features: []}, detailsLate = false, detailsUndrawn = false;
