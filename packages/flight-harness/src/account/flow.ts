@@ -222,6 +222,8 @@ export async function performPrimitiveAssociation(input: AssociationInput, clien
 /** A joint association's tab or grant cleanup was not confirmed: no proof is published. */
 export class AssociationCleanupUnconfirmed extends Error { constructor() { super('association-cleanup-unconfirmed'); } }
 
+/** How long a sign-in page may take to attach its submit handler: the flow's own page limit (`tab.ready`). */
+const submitReadyMs = 10_000;
 /** The state machine's driver over one adapter and one owned tab. */
 function primitiveDriver(request: PrimitiveAccountRequest, adapter: AirlineAccountAdapter, tab: PrimitiveAccountTab,
     channel: CredentialChannel | undefined, signal: AbortSignal, options: PrimitiveAccountOptions,
@@ -286,7 +288,7 @@ function primitiveDriver(request: PrimitiveAccountRequest, adapter: AirlineAccou
         // Held before the password leaves, so no later search repeats it when the answer is lost.
         if (step !== 'identifier') holdSavedLogin(directory(), 'unclear');
         let outcome: EntryOutcome | undefined;
-        try { outcome = await watched(page, () => entries.enter(page, {targets: (bound, at) => adapter.targets(bound, at, expected)}, step, signal)); }
+        try { outcome = await watched(page, () => entries.enter(page, {targets: (bound, at) => adapter.targets(bound, at, expected)}, step, signal, Math.min(Date.now() + submitReadyMs, noticeBy))); }
         finally {
             if (outcome === 'dispatched' && step !== 'identifier') passwordDispatched = true;
             // Nothing was sent (the page changed, a refusal before dispatch): the saved login stays usable.

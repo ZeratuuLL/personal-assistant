@@ -474,6 +474,8 @@ async function accountFlow(request:Exclude<AccountRequest,{action:'diagnose'}>,d
     // of network transmission or provider password acceptance.
     progress.passwordSubmission='unknown';
     const submitted=await driver.page('password',request.credential);
+    // An unusable field or form was refused before anything was sent.
+    if(submitted==='credential-field-unusable')progress.passwordSubmission=false;
     if(submitted!=='submitted')return await finish(stateFailure(submitted)??'contract-unobserved');
     progress.passwordSubmission=true;progress.passwordAttempted=passwordAttempted=true;
    } else if(state==='identifier'&&!identifierSubmitted){
