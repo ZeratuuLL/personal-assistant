@@ -471,9 +471,8 @@ async function accountFlow(request:Exclude<AccountRequest,{action:'diagnose'}>,d
      }
      await driver.wait();continue;
     }
-    // By United's own page script (a copy of 2026-09-06; this step was never seen live) the step after the
-    // number shows that number in full, in the same display in which the remembered page masks one. So a
-    // page that shows an account gets the password only when its full number is the saved one.
+    // A page that shows an account gets the password only when the full number it shows is the saved one, so
+    // the remembered page, which masks its number, never does. The step after the number was not seen live.
     if(request.source==='united'&&state==='password'){
      const seen=await driver.shownAccount?.()??'account-not-read',proven=seen==='none'||seen==='saved';
      flightTrace('sign-in','united-shown-account','point',{source:request.source,outcome:proven?'completed':'refused',cause:seen});
