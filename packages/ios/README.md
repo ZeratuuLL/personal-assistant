@@ -58,7 +58,8 @@ The address stays on the device. iOS refuses plain `http://` addresses here.
   the foreground, otherwise every 2 seconds. It shows the text so far, then the rest.
   The app never sends a message again by itself.
 - The chat list marks running chats, whichever device started them. It refreshes every
-  5 seconds while it is on screen.
+  5 seconds while the app is in front, and an open chat joins a reply that another
+  device started in it.
 - An older agent server stops a turn when its stream closes. The app notices such a
   server and keeps the screen on while a reply streams, but a long turn needs the app open.
 - Swipe a chat left in the list and tap Delete. There is no confirmation: the chat

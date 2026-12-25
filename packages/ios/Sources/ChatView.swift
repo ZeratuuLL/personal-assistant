@@ -48,9 +48,10 @@ struct ChatScreen: View {
             }
             if let chat {
                 @Bindable var chat = chat
+                let shown = chat.stoppable
                 Composer(text: $chat.draft, canSend: chat.canSend, running: chat.isRunning, stopping: chat.stopping,
-                         canStop: chat.canStop,
-                         send: { Task { await chat.send() } }, stop: { Task { await chat.stop() } })
+                         canStop: shown != nil,
+                         send: { Task { await chat.send() } }, stop: { if let shown { Task { await chat.stop(shown) } } })
             } else {
                 Composer(text: $new.draft, canSend: canCreate, running: new.creating, stopping: false, canStop: false,
                          send: create, stop: {})

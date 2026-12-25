@@ -222,7 +222,7 @@ struct AgentAPI {
     /// Stop that turn and no other. Older servers ignore the number.
     func cancel(_ id: String, turn: Int) async throws {
         struct Body: Decodable {}
-        _ = try await call("v1/conversations/\(id)/cancel", body: ["turn": turn], timeout: 20, as: Body.self)
+        _ = try await call("v1/conversations/\(id)/cancel", body: ["turn": turn], as: Body.self)
     }
 
     func delete(_ id: String) async throws {
