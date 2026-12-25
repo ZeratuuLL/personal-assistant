@@ -294,7 +294,8 @@ provider consumption or a complete vendor transcript.
 #### Events and settlement
 
 Task progress/sign-in readiness streams to the person, never model context;
-the model receives final results or terminal errors. Lost streams interrupt.
+the model receives final results or terminal errors. A closed or lost stream
+leaves the turn running.
 Accepted Stop cancels with no saved reply or late revival; after settlement it
 returns `not_running`. Owned API calls retain typed outcomes and uncertainty.
 Native cleanup gives the ordinary MCP process up to 35 seconds only while owned

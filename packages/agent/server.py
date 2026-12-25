@@ -68,10 +68,10 @@ reply as it arrives and are saved only if the turn completes; the final event
 carries the saved ``next_actor`` and, for a failed turn, ``error_code`` and
 ``reason``. While a task tool runs it also carries ``tool_progress``,
 ``tool_readiness`` and ``tool_result`` (see ``runner``). This stream is the turn's
-only delivery: there is no way to join it again. If it closes before the turn has
-settled, the turn is stopped through the cancellation path and saved as
-``interrupted``; nothing is resubmitted. A comment line is written every
-``KEEPALIVE_SECONDS`` so that a closed stream is noticed while a tool is silent.
+only delivery: there is no way to join it again. The turn does not depend on it: if
+the stream closes, the turn runs on until it ends by itself, is cancelled or the
+server stops. A comment line is written every ``KEEPALIVE_SECONDS`` so that either
+side notices a lost connection while a tool is silent.
 
 The listener binds 127.0.0.1 only. A request is served only when its ``Host`` names
 a loopback name or the one name given with ``serve --allow-host`` (any port), which
@@ -108,7 +108,6 @@ MAX_BODY_BYTES = 1 << 20
 SKILL_CHECKOUT = Path(__file__).resolve().parents[2]
 CONFIG_FIELDS = ("runtime", "model", "effort")
 KEEPALIVE_SECONDS = 2.0
-FINAL_EVENTS = ("turn_completed", "turn_failed", "turn_cancelled")
 # Sent with every response, whatever its status or type.
 RESPONSE_HEADERS = (("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'"),
                     ("X-Content-Type-Options", "nosniff"), ("Cache-Control", "no-store"))
@@ -368,10 +367,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 self.wfile.write(block.encode("utf-8"))
                 self.wfile.flush()
-            except OSError:
-                # The listener left. A turn that has not settled is stopped and saved as interrupted.
-                if not (event and event[0] in FINAL_EVENTS):
-                    self.server.turns.interrupt(conversation_id)
+            except OSError:  # this client left; the turn runs on
                 return
 
 

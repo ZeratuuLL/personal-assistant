@@ -261,10 +261,6 @@ class Turns:
         """Cancel the running turn and return once its final record is written; False when none runs."""
         return self._stop(conversation_id, "cancelled")
 
-    def interrupt(self, conversation_id: str) -> bool:
-        """Stop the running turn because its only listener left; it ends as interrupted, never as completed."""
-        return self._stop(conversation_id, "interrupted")
-
     def shutdown(self) -> None:
         """Close every running turn as interrupted before the server exits."""
         with self._guard:
