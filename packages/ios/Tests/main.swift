@@ -102,5 +102,37 @@ if case .table(let rows) = blocks[7].kind {
 check(blocks[8].kind == .rule, "rule")
 check(blocks.last.map(text)?.contains("<b>raw</b>") == true, "raw HTML shows as text")
 
+// Tool calls in a reply.
+func call(_ tool: String, _ outcome: String?, _ at: Int) -> ToolCall { ToolCall(tool: tool, outcome: outcome, at: at) }
+let rain = call("Weather", "completed", 4)
+check(replyParts("ab🙂cd", [rain]) == [.text("ab🙂"), .call(rain, count: 1), .text("cd")], "a call at its place, counted in UTF-16")
+check(replyParts("ab🙂cd", [rain, rain]) == [.text("ab🙂"), .call(rain, count: 2), .text("cd")], "equal neighbours share a bubble")
+check(replyParts("abcdef", [rain, call("Weather", "failed", 4), call("Weather", "failed", 5)]).count == 6, "another outcome or place is another bubble")
+check(replyParts(nil, [call("Maps", nil, 0), call("Maps", nil, 0)]).count == 2, "open calls never share one, and need no text")
+check(replyParts("ab", [rain]) == [.text("ab"), .call(rain, count: 1)], "a place past the end is the end")
+check(replyParts("ab", []) == [.text("ab")] && replyParts("", []).isEmpty, "a reply without calls")
+check([nil, "completed", "failed", "cancelled", "uncertain"].map { call("Maps", $0, 0).line() }
+      == ["Calling tool Maps…", "Tool Maps succeeded", "Tool Maps failed", "Tool Maps stopped", "Tool Maps interrupted, result unknown"], "every line")
+check(rain.line(count: 3) == "Tool Weather succeeded (3 calls)", "the number of calls")
+
+check(transcript.turns[0].calls == nil, "a turn from a server that does not report calls")
+let called = try AgentAPI.decoder.decode(TurnInfo.self, from: Data("""
+{"turn": 1, "model": "m", "effort": "e", "dismissed": false, "usage": null,
+ "calls": [{"tool": "Weather", "outcome": "completed", "at": 4}, {"tool": "Hotel search", "outcome": null, "at": 9}]}
+""".utf8))
+check(called.calls == [rain, call("Hotel search", nil, 9)], "a turn's saved calls")
+
+let callEvents = events("""
+event: call_started\ndata: {"turn": 1, "call_id": "a", "tool": "Weather"}\n
+event: call_started\ndata: {"turn": 1, "call_id": "b", "tool": "Maps"}\n
+event: call_ended\ndata: {"turn": 1, "call_id": "a", "outcome": "failed"}\n
+event: call_ended\ndata: {"turn": 1, "call_id": "unseen", "outcome": "completed"}\n\n
+""")
+check(callEvents.count == 4, "both call events")
+var bubbles: [ToolCall] = []
+for event in callEvents { bubbles.apply(event, at: 7) }
+check(bubbles == [ToolCall(id: "a", tool: "Weather", outcome: "failed", at: 7), ToolCall(id: "b", tool: "Maps", at: 7)],
+      "a live call gets its own outcome, and an unseen one is ignored")
+
 print(failures == 0 ? "All checks passed." : "\(failures) failed.")
 exit(failures == 0 ? 0 : 1)

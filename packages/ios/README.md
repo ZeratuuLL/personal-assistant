@@ -43,6 +43,11 @@ The address stays on the device. iOS refuses plain `http://` addresses here.
   change while the backend still lists it. Switching to another model asks first,
   because there is no way back.
 
+A tool call shows where it happened in the reply: "Calling tool Weather…" while it runs,
+then a small bubble with its outcome, which stays in the chat. Neighbouring calls of one
+tool with the same outcome share a bubble with their number. A call that was cut off says
+that its result is unknown. An older agent server does not report calls, so none show.
+
 ## Layout
 
 - `Sources/API.swift`: requests, event stream parsing and error wording

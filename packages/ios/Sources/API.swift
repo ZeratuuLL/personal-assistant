@@ -72,6 +72,7 @@ struct TurnInfo: Decodable, Equatable {
     let model: String?
     let effort: String?
     let dismissed: Bool
+    let calls: [ToolCall]?  // absent on older servers
 }
 
 struct Transcript: Decodable, Equatable {
@@ -88,6 +89,9 @@ enum TurnEvent: Equatable {
     /// What a task tool asks the person to do now, such as signing in.
     case readiness(call: String, message: String)
     case toolEnded(call: String)
+    /// A tool call as the reply records it. Its ID is not the one the three cases above use.
+    case callStarted(call: String, tool: String)
+    case callEnded(call: String, outcome: String)
     case finished
 }
 
@@ -138,7 +142,8 @@ struct SSEParser {
 
 extension TurnEvent {
     init?(name: String, data: String) {
-        struct Body: Decodable { let turn: Int?; let text: String?; let callId: String?; let message: String? }
+        struct Body: Decodable { let turn: Int?; let text: String?; let callId: String?; let message: String?
+                                let tool: String?; let outcome: String? }
         guard let body = try? AgentAPI.decoder.decode(Body.self, from: Data(data.utf8)) else { return nil }
         let call = body.callId ?? ""
         switch name {
@@ -147,10 +152,73 @@ extension TurnEvent {
         case "tool_progress": self = .toolStarted(call: call)
         case "tool_readiness": self = .readiness(call: call, message: body.message ?? "")
         case "tool_result": self = .toolEnded(call: call)
+        case "call_started": self = .callStarted(call: call, tool: body.tool ?? "")
+        case "call_ended": self = .callEnded(call: call, outcome: body.outcome ?? "uncertain")
         case "turn_completed", "turn_failed", "turn_cancelled": self = .finished
         default: return nil
         }
     }
+}
+
+/// One tool call of a reply, live or saved.
+struct ToolCall: Decodable, Equatable {
+    var id: String?  // only while live
+    let tool: String
+    var outcome: String?  // nil while it runs
+    let at: Int  // how many UTF-16 units of the reply's text came before it
+
+    func line(count: Int = 1) -> String {
+        let line: String
+        switch outcome {
+        case nil: line = "Calling tool \(tool)…"
+        case "completed": line = "Tool \(tool) succeeded"
+        case "failed": line = "Tool \(tool) failed"
+        case "cancelled": line = "Tool \(tool) stopped"
+        default: line = "Tool \(tool) interrupted, result unknown"
+        }
+        return count > 1 ? line + " (\(count) calls)" : line
+    }
+}
+
+extension [ToolCall] {
+    /// Follow a live turn. `at` is the length of all the text received so far.
+    mutating func apply(_ event: TurnEvent, at: Int) {
+        switch event {
+        case .callStarted(let call, let tool): append(ToolCall(id: call, tool: tool, at: at))
+        case .callEnded(let call, let outcome):
+            if let index = lastIndex(where: { $0.id == call }) { self[index].outcome = outcome }
+        default: break
+        }
+    }
+}
+
+enum ReplyPart: Equatable {
+    case text(String)
+    case call(ToolCall, count: Int)
+}
+
+/// A reply's text with its calls where they happened. Neighbouring calls of one tool with the same
+/// outcome share a bubble. An unfinished turn has calls but no text. Same rule as the web client.
+func replyParts(_ text: String?, _ calls: [ToolCall]) -> [ReplyPart] {
+    let units = Array((text ?? "").utf16)
+    var parts: [ReplyPart] = []
+    var done = 0
+    func upTo(_ end: Int) {
+        guard end > done else { return }
+        parts.append(.text(String(decoding: units[done..<end], as: UTF16.self)))
+        done = end
+    }
+    for call in calls {
+        upTo(min(call.at, units.count))
+        if case .call(let last, let count)? = parts.last, call.outcome != nil,
+           last.tool == call.tool, last.outcome == call.outcome, last.at == call.at {
+            parts[parts.count - 1] = .call(last, count: count + 1)
+        } else {
+            parts.append(.call(call, count: 1))
+        }
+    }
+    upTo(units.count)
+    return parts
 }
 
 struct AgentAPI {
