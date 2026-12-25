@@ -10,6 +10,8 @@ import {hiltonHomeURL, hiltonLoginURL} from './addresses.js';
 import {classifyLogin, classifyPage, credentialFactsProblem, hiltonCredentialMode, hiltonRouteClass, loginEvidence, loginPath, observeLogin, readLoginForm, samplePage, signInPoint, submitHandlerReady,
     type HiltonRouteClass, type LoginOutcome,
     type HiltonPageState, type LoginTargets, type PageSample} from './recognition.js';
+import {accountLocked} from '../marriott/page-facts.js';
+import {text} from './parse.js';
 import {hiltonClasses, HiltonTab, primitiveCode, primitiveFailure, type HiltonGrant} from './primitive-page.js';
 
 /** One command's grants: one per hotel operation (a rotated search opens another), all closed at the end. */
@@ -157,6 +159,9 @@ export class HiltonPrimitiveAccount implements AccountDriver {
                 if (state === 'signed-in') return undefined;
                 if (state === 'challenge') throw new HotelError('VERIFICATION_REQUIRED', 'hilton-prim-account-login-challenge');
                 if (state === 'access-denied') throw new HotelError('ACCESS_DENIED', 'hilton-prim-account');
+                // Answered, with no code known here: the page may say the account is locked.
+                if (outcome === 'request-observed' && !this.refused)
+                    this.refused = (await tab.read('[role="alert"], form [class*="error" i]:not(input)', {fields: ['text', 'visible'], limit: 20})).some(row => row.visible === true && accountLocked.test(text(row)));
             }
             await tab.pause(sampleMs);
         }

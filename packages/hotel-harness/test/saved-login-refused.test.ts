@@ -8,7 +8,7 @@ import {pricingFields, savedLoginRefused, signedIn, signInFailed} from '../src/p
 import {primitiveCredentials} from '../src/providers/connector-run.js';
 import {classifyLogin, digestOf} from '../src/providers/hilton/recognition.js';
 import {ihgLoginRefused} from '../src/providers/ihg/primitive/account.js';
-import {noticeClass} from '../src/providers/marriott/page-facts.js';
+import {noticeClass, savedLoginRefusals} from '../src/providers/marriott/page-facts.js';
 
 test('a refusal holds the saved login for a later command until the login is saved again', t => {
     const root = path.resolve(import.meta.dirname, '../../../.dev');
@@ -29,8 +29,9 @@ test('only the site saying the login is wrong is a refusal', () => {
     assert.equal(hilton(401, null), 'request-observed');
     assert.equal(noticeClass([{text: 'Your email or password is incorrect.', visible: true}], false), 'credential-rejected');
     assert.notEqual(noticeClass([{text: 'Something went wrong. Please try again.', visible: true}], false), 'credential-rejected');
+    assert.ok(savedLoginRefusals.includes(noticeClass([{text: 'Your account is locked.', visible: true}], false)));
     const cases: [string, boolean][] = [['Invalid login or password', true], ['The email/member number and password do not match our records.', true], ['We don’t recognize that email address', true],
-        ['This field is required', false], ['Please enter your password', false], ['Something went wrong. Enter your password again.', false], ['Sign In', false]];
+        ['This field is required', false], ['Please enter your password', false], ['Something went wrong. Enter your password again.', false], ['Sign In', false], ['Your account has been locked.', true]];
     for (const [text, refused] of cases) assert.equal(ihgLoginRefused([{text, visible: true}]), refused, text);
     assert.equal(ihgLoginRefused([{text: 'Invalid password', visible: false}]), false);
 });

@@ -97,7 +97,7 @@ export class InitialRecovery extends Error {
 }
 /** The sign-in ended without a proven session and the fallback is on (`InvocationAuth.fallback`): the
  * call closes this exclusive operation and reruns the work signed out in a fresh shared one, whose
- * deadline keeps the person's time (`humanMs`) outside the working time. Never an outcome itself. */
+ * deadline keeps the person's time and the evidence wait (`humanMs`) outside the working time. Never an outcome itself. */
 export class SignedOutRetry extends Error {
     constructor(readonly humanMs: number) { super('the work reruns signed out'); }
 }
@@ -254,13 +254,15 @@ export class HotelRecoveryPolicy {
     }
     /** The record of a sign-in that ended in `error`. The decision is made; the short wait only lets the
      * page be read before its tab is closed. The caller's cancellation and a tab the person closed leave
-     * no page to read. */
-    private async failed(error: unknown): Promise<void> {
+     * no page to read. Returns the time it took, which the signed-out rerun gets back. */
+    private async failed(error: unknown): Promise<number> {
+        const started = Date.now();
         const failure = failureOf(error, validatedStep);
         const recorded = this.evidence('sign-in-end', [failure.error, ...failure.steps].join('.').slice(0, 96), failure.outcome === 'cancelled' ? {page: false} : {});
         const wait = new AbortController();
         await Promise.race([recorded, delay(finalReadMs, wait.signal)]);
         wait.abort();
+        return Date.now() - started;
     }
     /** One page step of this policy, bounded by the operation as well. The step itself never
      * starts after the end. */
@@ -466,7 +468,9 @@ export class HotelRecoveryPolicy {
             this.saved(!this.credentials ? 'skipped-no-credentials' : `skipped-${this.invocation.savedClosedBy() ?? 'vetoed'}`);
             return this.human(salt, 'SIGNED_OUT');
         }
-        // Repeating a login the site refused could lock the account: the person is asked instead.
+        // Repeating a login the site refused could lock the account: the person is asked instead. An
+        // uncertain result holds nothing, unlike flights: in the traces since 2026-12-19, 7 of 57 saved
+        // sign-ins ended uncertain, never more than two in a row, and the saved login later worked again at every hotel.
         if (this.credentials.held?.()) { this.saved('skipped-refused'); return this.human(salt, 'SIGNED_OUT'); }
         // Credential preparation is one page step: worker and document preparation (nested human-tab
         // preparation included), delivery admission and its final prepared-context validation, all
@@ -584,8 +588,8 @@ export class HotelRecoveryPolicy {
                 if (cause) {
                     this.invocation.markSignInFailed(cause);
                     hotelTrace({source: this.operation.snapshot.source, stage: 'sign-in', step: 'pricing-session', phase: 'point', outcome: 'failed', cause: `sign-in-failed.${cause.replaceAll('_', '-')}`});
-                    await this.failed(error);
-                    throw new SignedOutRetry(this.operation.humanMs);
+                    const waited = await this.failed(error);
+                    throw new SignedOutRetry(this.operation.humanMs + waited);
                 }
                 if (!(error instanceof InitialRecovery) && !(error instanceof SignedOutRetry)) { this.invocation.fail(error); await this.failed(error); }
                 throw error;

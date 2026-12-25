@@ -14,7 +14,7 @@ import {marriottOperation} from './primitive-operation.js';
 import {PrimitiveError, type PrimitiveGrant} from '../../../../browser-extension/src/primitives/client.js';
 import type {HumanProofTrigger, HumanTabEvidence} from '../../connector/primitive-human.js';
 import {marriottAccountRead, type AccountCalls} from './account-reads.js';
-import {marriottCredentialTargets, readCoveredLoginShape, refusalNotices} from './page-facts.js';
+import {marriottCredentialTargets, readCoveredLoginShape, refusalNotices, savedLoginRefusals} from './page-facts.js';
 import {marriottRouteOf, type MarriottRoute} from './site.js';
 import {hotelTrace} from '../../connector/trace.js';
 import {traceIdentity, traceSettlement} from './sign-in-trace.js';
@@ -445,11 +445,11 @@ export class MarriottAccountDriver implements AccountDriver {
             throw error;
         }
         const value = (id: string) => facts.find(item => item.id === id)?.value;
+        // The site can answer the submission on a fresh sign-in page (the settlement read it as departed).
+        if (this.submittedAt !== undefined && savedLoginRefusals.includes(value('marriott.login-shape.notice-class'))) this.refused = true;
         // Restrictive notices are classified before form absence or independent negative evidence.
         const stop = noticeStop(value('marriott.login-shape.notice-class'));
         if (stop) throw stop;
-        // The site can answer the submission on a fresh sign-in page (the settlement read it as departed).
-        if (this.submittedAt !== undefined && value('marriott.login-shape.notice-class') === 'credential-rejected') this.refused = true;
         const form = value('marriott.login-shape.forms') === 'one' && value('marriott.login-shape.passwords') === 'one' && value('marriott.login-shape.notice-class') === 'none';
         return form ? {document: state.document as DocumentHandle, href: state.href} : null;
     }
@@ -556,7 +556,7 @@ export class MarriottAccountDriver implements AccountDriver {
                 if (state.route !== null && state.route !== 'marriott.login' && state.document) { outcome = 'departed'; route = state.route; break; }
                 const current = state.route === 'marriott.login' && state.document?.id === credential.document.id;
                 const notice = current ? await this.probe(browser, credential.document, ['marriott.login-shape.notice-class'], true) : null;
-                if (notice && notice['notice-class'] !== 'none') { this.refused ||= notice['notice-class'] === 'credential-rejected'; outcome = 'notice'; break; }
+                if (notice && notice['notice-class'] !== 'none') { this.refused ||= savedLoginRefusals.includes(notice['notice-class']); outcome = 'notice'; break; }
                 // The probe raced a navigation. Its old-document observer is gone too, but the
                 // refusal is not itself a landing fact: poll tab.state again for positive departure.
                 if (current && !notice) { gone = true; delete credential.observer; await browser.pause(this.timing.pollMs); continue; }

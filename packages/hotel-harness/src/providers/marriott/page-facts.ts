@@ -40,10 +40,14 @@ export function resultsState(rows: readonly ReadRow[]): 'denied' | 'challenge' |
 }
 export const resultsStateRead: Omit<CommandParams['dom.read'], 'document'> = {path: [{css: 'h1,h2,h3,[role="alert"]'}], fields: ['text', 'attributes'], attributes: ['aria-label', 'title'], limit: 50, maxText: 400};
 
+/** A site's message that the account is locked (every hotel chain): the saved login is not sent again. */
+export const accountLocked = /\baccount (?:is |has been )?(?:locked|suspended|disabled|deactivated)\b|\blocked out\b/i;
+/** The notice classes after a submission that hold the saved login (flight-harness saved-login.ts). */
+export const savedLoginRefusals: readonly unknown[] = ['credential-rejected', 'locked'];
 /** Sign-in notices, highest precedence first (document/marriott.ts `noticeClass`). */
 const noticeClasses: [string, RegExp][] = [['access-denied', /^(?:access denied|forbidden|request (?:was )?(?:blocked|rejected))(?:[.!:]|$)/i],
     ['challenge', /^(?:enter (?:your |the )?(?:verification|security) code|verify your identity|security check|verify (?:that )?you are (?:a )?human|checking your browser)(?:[.!:]|$)/i],
-    ['locked', /\baccount (?:is |has been )?(?:locked|suspended|disabled|deactivated)\b|\blocked out\b/i],
+    ['locked', accountLocked],
     ['rate-limited', /too many (?:requests|attempts|tries)|rate limit|try again (?:later|in \d)/i],
     ['credential-rejected', /(?:incorrect|invalid).*(?:email|member number|password)|(?:email|member number|password).*(?:incorrect|invalid)|we (?:don.t|do not) recognize/i],
     ['cannot-sign-in', /\b(?:can(?:no|.)?t|can not|unable to|could(?:n.t| not))\b.{0,40}\b(?:log|sign)(?:\s+(?:you|me))?\s*(?:in|on)\b/i],
