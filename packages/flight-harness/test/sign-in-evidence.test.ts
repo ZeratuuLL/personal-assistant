@@ -86,6 +86,24 @@ test('a greeting hides the name after it whatever separates them, and keeps the 
   assert.equal(redactPageText(text),text);
 });
 
+test('after an account label two words are hidden whatever they are, and an initial takes the next word with it',()=>{
+ const rows:[string,string][]=[
+  ['Continue as an nguyen','Continue as [word] [word]'],
+  ['Account holder: an nguyen','Account holder: [word] [word]'],
+  ['Signed in as can yilmaz','Signed in as [word] [word]'],
+  ['Logged in as nguyen, an','Logged in as [word], [word]'],
+  ['Name: can yilmaz. Please sign in.','Name: [word] [word]. Please sign in.'],
+  ['Signed in as robin. Please sign in.','Signed in as [word]. Please sign in.'],
+  ['Hi, A. Gold! Please verify your account.','Hi, [word]. [word]! Please verify your account.'],
+  ['Hello! A. Gold','Hello! [word]. [word]'],
+  ['Welcome J. R. Gold','Welcome [word]. [word]. [word]'],
+  ['Your username is incorrect','Your username is incorrect'],
+  ['The name or password is wrong','The name or password is wrong'],
+  ['Welcome back! An error occurred.','Welcome back! An error occurred.'],
+ ];
+ for(const [given,expected] of rows)assert.equal(redactPageText(given),expected);
+});
+
 test('a page address keeps its path and query names, never a query value, fragment or number',()=>{
  assert.equal(redactPageUrl('https://signin.example.com/u/login?state=abc&error=denied#token=x'),'https://signin.example.com/u/login?state=&error=');
  assert.equal(redactPageUrl('https://www.example.com/en/us/member/123456789'),'https://www.example.com/en/us/member/[redacted]');

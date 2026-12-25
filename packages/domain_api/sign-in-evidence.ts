@@ -10,8 +10,9 @@
  * Callers pass visible alerts, headings and button labels only: never an input's value, a whole
  * page's text or a list of saved accounts. Writing never throws into the caller.
  *
- * What can still remain: a name, or a code of letters only, written in lower case outside a greeting
- * or a label ("robin, try again"), and a name that is itself one of the ordinary words below. An
+ * What can still remain: names outside greetings ("Hi, x") and account labels ("Continue as x", "Name: x")
+ * are not covered. There a name, or a code of letters only, stays when it is in lower case ("robin, try
+ * again") or is itself one of the ordinary words below. That is the boundary of these rules. An
  * ordinary word after "code is" stays too ("your code is travel"): real codes are digits or mixed
  * tokens, and hiding words there would erase "your code is invalid". */
 import fs from 'node:fs';
@@ -61,16 +62,20 @@ const digits = (text: string): number => (text.match(/\d/g) ?? []).length;
 /** Words that end a personal value: what follows a greeting or a label is hidden up to one of these. */
 const plainWords = new Set(`a an and another are back by can could enter for forgot from has have if in is it let log must not on or our please reset sign that the there this to
  try was we were with you your`.split(/\s+/));
-/** The words of a personal value, hidden whatever they are, up to a sentence's end or a plain word. */
-function hide(words: string): string {
-    let open = true;
+/** The words of a personal value, hidden whatever they are, up to a sentence's end, a comma or a plain word.
+ * The first `always` words of a sentence are hidden even when they are plain ones ("an nguyen"), and so are an
+ * initial ("A.") and the word after it. */
+function hide(words: string, always = 0): string {
+    let open = true, comma = false;
     return words.replace(/[^ ]+/g, token => {
-        open &&= !plainWords.has(base(token.replace(/[^\p{L}'’]/gu, '')));
+        const initial = /^\p{L}\.$/u.test(token);
+        open &&= always > 0 || !comma && (initial || !plainWords.has(base(token.replace(/[^\p{L}'’]/gu, ''))));
         if (!open) return token;
+        always = initial ? Math.max(1, always - 1) : always - 1;
         // Hidden already: the value goes on after it.
         if (/^\[\w+\]$/.test(token)) return token;
-        // An initial ("J.") does not end the value.
-        if (/[.!?,;]$/.test(token) && token.length > 2) open = false;
+        if (/[.!?;]$/.test(token) && !initial) open = false;
+        comma ||= token.endsWith(',');
         return token.replace(/[\p{L}\p{M}][\p{L}\p{M}'’-]*/gu, '[word]');
     });
 }
@@ -84,7 +89,7 @@ const greeting = new RegExp(String.raw`(?<![\p{L}\p{M}\d])(${greetings})((?: ?${
 const alsoNames = new Set('alaska case chase delta diamond gold guest hilton marriott may miles page platinum silver sky star titanium'.split(' '));
 const startsSentence = (gap: string, text: string): boolean => {
     const first = /[\p{L}\p{M}'’]+/u.exec(text)?.[0] ?? '';
-    return /[^,: ]/.test(gap) && known(first) && !alsoNames.has(base(first));
+    return /[^,: ]/.test(gap) && !/^\p{L}\./u.test(text) && known(first) && !alsoNames.has(base(first));
 };
 /** Greetings with the spaces a page left out: after an address or a word ("united.comWelcome"), before what
  * follows ("Welcomerobin", "HiRobin"), and after a separator ("Hi,robin"). "hirobin" cannot be told from a word. */
@@ -136,9 +141,9 @@ export function redactPageText(value: string): string {
         .replace(/^.*$/, spacedGreetings)
         .replace(joined, (token: string, at: number, text: string) => username(token) && !afterError(text, at) ? '[word]' : token)
         .replace(/[\p{L}\p{M}]*\p{Ll}\p{Lu}[\p{L}\p{M}]*/gu, apart)
-        .replace(greeting, (_all, words: string, gap: string, person: string) => words + gap + (startsSentence(gap, person) ? person : hide(person)))
+        .replace(greeting, (_all, words: string, gap: string, person: string) => words + gap + (/ as$/i.test(words) ? hide(person, 2) : startsSentence(gap, person) ? person : hide(person)))
         .replace(/((?:^|[.!?] )not )([^.!?]{1,80})(?=\?)/gi, (_all, not: string, person: string) => not + hide(person))
-        .replace(personLabel, (_all, label: string, person: string) => label + hide(person))
+        .replace(personLabel, (_all, label: string, person: string) => label + hide(person, /[:=#] ?$/.test(label) ? 2 : 0))
         .replace(secretLabel, (_all, label: string, secret: string) => {
             const bare = secret.replace(/^[^\p{L}\p{M}\d[]+|[^\p{L}\p{M}\d\]]+$/gu, '');
             return label + (!bare || bare.startsWith('[') || (/ is $/i.test(label) ? known(bare) : plainWords.has(base(bare))) ? secret : secret.replace(bare, () => '[value]'));
