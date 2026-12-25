@@ -36,6 +36,7 @@ export function lanePrimitiveChrome(chrome: ChromeApi): PrimitiveChrome {
     },
     windows: chrome.windows as unknown as PrimitiveChrome['windows'],
     scripting: chrome.scripting as unknown as PrimitiveChrome['scripting'],
+    debugger: chrome.debugger,
   };
 }
 

@@ -75,6 +75,12 @@ export function sharedChrome(api: ChromeApi): ChromeApi {
             create: options => api.windows.create(options),
         },
         scripting: {executeScript: options => api.scripting.executeScript(options)},
+        debugger: {
+            attach: (target, version) => api.debugger.attach(target, version),
+            sendCommand: (target, method, params) => api.debugger.sendCommand(target, method, params),
+            detach: target => api.debugger.detach(target),
+            onDetach: hubEvent(() => api.debugger.onDetach),
+        },
         permissions: {
             contains: options => api.permissions.contains(options),
             request: options => api.permissions.request(options),

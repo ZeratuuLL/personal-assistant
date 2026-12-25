@@ -16,8 +16,9 @@ import {browsingWindow, inactiveTabWindow} from './browsing-window.js';
 import type {Placement} from '../primitives/wire.js';
 import type {TabPlacement} from '../../../domain_api/request-trace.js';
 
-/** A primitive tab as the executor's `openTab` returns it. */
-export type PlacedTab = {tabId: number; windowId?: number; ownWindow: boolean};
+/** A primitive tab as the executor's `openTab` returns it. `active`: Chrome's own flag on the
+ * tab it just created in an existing window. */
+export type PlacedTab = {tabId: number; windowId?: number; ownWindow: boolean; active?: boolean};
 /** One value-free placement fact for a lane (the trace's `TabPlacement`). */
 export type PlacementRecord = {lane: string} & TabPlacement;
 
@@ -106,23 +107,25 @@ export class ChromeTabScopes {
     /** The primitive executor's `openTab` for one source lane. Placement is mechanical: no
      * source knowledge, and neither placement focuses a window or activates the user's tab.
      * - `inactive-tab`: an inactive tab in an existing user window (`inactiveTabWindow`). With
-     *   no normal window at all, the tab opens in the lane's own window instead.
+     *   no normal window at all, the tab opens in the lane's own window instead, unless
+     *   `existingOnly`: then nothing is created and the result is undefined.
      * - `own-window`: the lane's one unfocused window, created for its first tab and reused by
      *   its later tabs; Chrome closes it with the lane's last tab. Lanes never share a window,
      *   and only this lane's own-window openings wait for each other (one window per lane).
      * `observe` receives one value-free record per placed tab, after Chrome returned it, naming
      * the placement the tab actually got. */
-    placement(lane: string, observe?: (record: PlacementRecord) => void): (placement: Placement, url: string) => Promise<PlacedTab> {
+    placement(lane: string, observe?: (record: PlacementRecord) => void): (placement: Placement, url: string, existingOnly?: boolean) => Promise<PlacedTab | undefined> {
         const record = (placed: TabPlacement) => { try { observe?.({lane, ...placed}); } catch { /* Observation never changes placement. */ } };
-        return async (placement, url) => {
+        return async (placement, url, existingOnly) => {
             if (placement === 'inactive-tab') {
                 const windowId = await inactiveTabWindow(this.api, id => [...this.ownWindows.values()].some(owned => owned.id === id));
                 if (windowId !== undefined) {
-                    const id = tabId(await this.api.tabs.create({windowId, url, active: false}));
+                    const tab = await this.api.tabs.create({windowId, url, active: false}), id = tabId(tab);
                     if (id === undefined) throw new Error('tab-unavailable');
                     record({placement: 'inactive-tab', window: 'existing'});
-                    return {tabId: id, windowId, ownWindow: false};
+                    return {tabId: id, windowId, ownWindow: false, ...typeof tab.active === 'boolean' ? {active: tab.active} : {}};
                 }
+                if (existingOnly) return undefined;
             }
             const run = (this.placing.get(lane) ?? Promise.resolve()).then(() => this.openOwnWindow(lane, url, window => record({placement: 'own-window', window})));
             this.placing.set(lane, run.catch(() => {}));
