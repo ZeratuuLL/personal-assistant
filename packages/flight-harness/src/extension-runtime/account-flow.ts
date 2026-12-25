@@ -46,6 +46,8 @@ export interface AccountDriver {
  beforePassword():Promise<void|'handoff'>;
  rememberedAccount?(proof:AccountProof):Promise<'bound-match'|'no-match'|'not-recognized'>;
  rememberedPassword?(proof:AccountProof,password:string):Promise<PageState>;
+ /** After the account switch (United): whether the form now shown has a number field proven empty. */
+ numberFieldEmpty?():Promise<boolean>;
  /** `alreadySignedIn`: the first poll after the show already matched, so no poll saw the account
   * signed out or another account (waitForHumanVerification): nobody had to act. */
  verifyWithHuman?(expected?:AccountProof|null,onReady?:()=>void):Promise<{state:'authenticated';identity:Id;alreadySignedIn?:boolean}>;
@@ -73,6 +75,12 @@ const signInEvidence:readonly PageState[]=['login-entry','identifier','password'
 export const firstLookSettleMs=2000;
 /** The shortest spacing of recovery's account re-reads on an unrecognized or signed-in page (live C1). */
 export const restoreReadMs=3000;
+/** How long the page may take after the account switch to show the ordinary form (`afterSwitch`). */
+export const accountSwitchMs=8000;
+/** What the first pages after the one press of the account switch mean: the ordinary form, the page still
+ * changing, or anything else, which ends the automatic part. */
+export const afterSwitch=(state:PageState,elapsedMs:number):'form'|'wait'|'stop'=>
+ state==='identifier'||state==='credentials'?'form':(state==='password'||state==='unknown')&&elapsedMs<accountSwitchMs?'wait':'stop';
 /** The pages on which the flow would start a saved attempt (an identifier or a password entry). */
 const savedAttemptPages:readonly PageState[]=['identifier','password','credentials'];
 /** `alreadySignedIn`: trace only; the human wait matched without any poll seeing the account not signed in. */
@@ -395,7 +403,7 @@ async function accountFlow(request:Exclude<AccountRequest,{action:'diagnose'}>,d
   }
   let identifierSubmitted=false,opened=false,openAttempted=false,accountSelectionAttempted=false,rememberedAttempted=false,identityReadAt=0;
   let firstUnknownAt:number|undefined;
-  let passwordPageSince:number|undefined;
+  let passwordPageSince:number|undefined,switchedAt:number|undefined;
   // r35 (option (a) and the 30 s notice): a sign-in context is positively established once this
   // flow has seen a recognized sign-in page, opened the provider's login (its control or its login
   // address), or submitted. In it, under the binding, the tab goes to the person once when an
@@ -408,6 +416,15 @@ async function accountFlow(request:Exclude<AccountRequest,{action:'diagnose'}>,d
   let signInSeen=unknownOpenClosed||signInEvidence.includes(state),leftLogin=false,unknownSince:number|undefined;
   while(Date.now()<deadline){
    state=await observe();
+   if(switchedAt!==undefined){
+    // The press is never repeated: only the ordinary form with an empty number field goes on.
+    const next=afterSwitch(state,Date.now()-switchedAt);
+    if(next==='wait'){await driver.wait();continue;}
+    const cause=next==='stop'?`page-${state}`:driver.numberFieldEmpty&&!await driver.numberFieldEmpty()?'number-not-empty':'form-ready';
+    flightTrace('sign-in','after-account-switch','point',{source:request.source,outcome:cause==='form-ready'?'completed':'refused',cause,dur:Date.now()-switchedAt});
+    if(cause!=='form-ready')return canHandoff()?await handoff(`account-switch-${cause}`):fail(stateFailure(state)??'contract-unobserved');
+    switchedAt=undefined;
+   }
    if(stateFailure(state))return await finish(stateFailure(state)!);
    if(passwordAttempted){
     stage='identity';const after=await read();
@@ -464,6 +481,7 @@ async function accountFlow(request:Exclude<AccountRequest,{action:'diagnose'}>,d
        if(selected==='password'&&request.expected&&canHandoff())return await handoff('account-selection-password');
        return await finish(stateFailure(selected)??'contract-unobserved');
       }
+      switchedAt=Date.now();
      }
      await driver.wait();continue;
     }

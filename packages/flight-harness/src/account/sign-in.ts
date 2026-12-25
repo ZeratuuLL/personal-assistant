@@ -88,6 +88,8 @@ export interface AirlineAccountAdapter<S extends 'alaska' | 'delta' | 'united' =
     /** United: the password step's targets, only while the account a password-only form shows is the
      * saved one. The flow asks once to decide and once more for the entry itself. */
     rememberedTargets?(page: BoundPage, proof: AccountProof): Promise<SignInTargets | {refused: 'no-match' | 'not-recognized'}>;
+    /** United, after the account switch: whether the form's number field is proven empty. Read-only. */
+    numberFieldEmpty?(page: BoundPage): Promise<boolean>;
     /** The visible texts of the page's sign-in part, added to the ones recognition noted. For the evidence
      * only (account/evidence.ts): read when a record is about to be written, bounded there. */
     signInTexts?(page: BoundPage, shown: ShownFacts): Promise<ShownFacts>;

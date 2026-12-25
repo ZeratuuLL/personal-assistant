@@ -4,7 +4,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {evidenceRead,worthKeepingAfterPassword} from '../src/account/evidence.js';
 import {deltaAlertClass} from '../src/providers/delta/account.js';
-import {UnitedAccountPage,displayTextKind,provenNumber,switchRefusal} from '../src/providers/united/account.js';
+import {accountSwitchMs,afterSwitch} from '../src/extension-runtime/account-flow.js';
+import {UnitedAccountPage,displayTextKind,emptyInput,pressSwitch,provenNumber,switchRefusal} from '../src/providers/united/account.js';
 
 test('Delta: an alert that matches no known kind is named as such, not as no alert',()=>{
  assert.equal(deltaAlertClass(''),'none');
@@ -23,15 +24,30 @@ test('a page after the password is kept while it is a sign-in page or shows an a
  assert.equal(worthKeepingAfterPassword('signed-in',undefined),false);
 });
 
-test('United: the account switch is pressed where it submits nothing',()=>{
+test('United: the account switch is pressed only as itself and where it is known',()=>{
  const button={text:'Switch accounts',type:'button',disabled:false,inSignInForm:false,inAnyForm:false,besideSignInForm:true};
  assert.equal(switchRefusal(button),null);
  assert.equal(switchRefusal({...button,text:'Switch Accounts',type:'submit'}),null);
  assert.equal(switchRefusal({...button,inSignInForm:true,inAnyForm:true,besideSignInForm:false}),null);
- assert.equal(switchRefusal({...button,type:'submit',inSignInForm:true,inAnyForm:true}),'switch-submits-form');
+ assert.equal(switchRefusal({...button,type:'submit',inSignInForm:true,inAnyForm:true}),null);
+ assert.equal(switchRefusal({...button,type:'submit',inAnyForm:true}),'switch-placement');
  assert.equal(switchRefusal({...button,disabled:true}),'switch-disabled');
  assert.equal(switchRefusal({...button,text:'Sign out'}),'switch-label');
  assert.equal(switchRefusal({...button,besideSignInForm:false}),'switch-placement');
+});
+
+test('United: the switch is the only control pressed, after the password is proven empty in the same step',()=>{
+ const steps=pressSwitch('button','form'),press=steps.findIndex(step=>step.op==='act'),empty=steps.findIndex(step=>step.op==='expect'&&step.label==='password-not-proven-empty');
+ assert.equal(steps.filter(step=>step.op==='act').length,1);
+ assert.equal(press,steps.length-1);
+ assert.ok(empty>=0&&empty<press);
+ assert.ok(emptyInput('input').split(',input').every(css=>css.includes(':autofill')));
+});
+
+test('after the account switch only the ordinary form goes on',()=>{
+ for(const state of ['identifier','credentials'] as const)assert.equal(afterSwitch(state,0),'form');
+ for(const state of ['password','unknown'] as const){assert.equal(afterSwitch(state,1000),'wait');assert.equal(afterSwitch(state,accountSwitchMs),'stop');}
+ for(const state of ['signed-in','login-entry','site-error','credential-rejected','verification-required'] as const)assert.equal(afterSwitch(state,0),'stop');
 });
 
 test('United: the account display is proven by one part of it, and by nothing else that could be a number',()=>{

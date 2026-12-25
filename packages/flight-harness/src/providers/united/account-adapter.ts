@@ -6,7 +6,7 @@
 import type {CredentialTargets} from '../../../../browser-extension/src/primitives/wire.js';
 import {AccountTabError} from '../../extension-runtime/account-tabs.js';
 import type {AccountControl,AirlineAccountAdapter,BoundPage,CredentialStep,IdentityObservation,SignInPage,SignInTargets,SubmissionOutcome,TargetRefusal} from '../../account/sign-in.js';
-import {noteShownPage,noteStructure} from '../../account/evidence.js';
+import {noteShownPage,noteStructure,structureOf} from '../../account/evidence.js';
 import {UnitedAccountPage} from './account.js';
 import {UnitedStaleError,UnitedTab,UnitedTabError,pause} from './page.js';
 
@@ -16,7 +16,7 @@ export const unitedAccountUrls={entry:'https://www.united.com/en/us/myunited',lo
 const pageOf=(page:BoundPage)=>new UnitedAccountPage(UnitedTab.attach(page));
 /** Recognition of the bound page; its visible texts are noted for the sign-in evidence. */
 async function inspect(account:UnitedAccountPage,page:BoundPage){
- try{return await account.inspect();}finally{noteShownPage(page,account.shown);}
+ try{return await account.inspect();}finally{noteShownPage(page,account.shown);noteStructure(page,account.why?[`page not known: ${account.why}`]:[]);}
 }
 /** A replaced document is the flow's cue to bind again; other failures keep their cause. */
 async function settle<T>(work:()=>Promise<T>):Promise<T>{
@@ -36,7 +36,13 @@ export const unitedAccountAdapter:AirlineAccountAdapter<'united'>={
  // inspect() never reports `submitted`: that is an action's answer, not a page state.
  recognize:page=>settle(async()=>{const state=await inspect(pageOf(page),page);return state==='submitted'?'unknown':state;}),
 
- signInTexts:(page,shown)=>pageOf(page).signInTexts(shown),
+ signInTexts:async(page,shown)=>{
+  const account=pageOf(page);
+  noteStructure(page,[...new Set([...structureOf(page),...await account.fieldTexts()])]);
+  return account.signInTexts(shown);
+ },
+
+ numberFieldEmpty:page=>settle(()=>pageOf(page).numberFieldEmpty()),
 
  // Saved United proofs hash only the MyUnited account number's own text node; the
  // page digests it with `ownText` and the full-number `require` shape.
