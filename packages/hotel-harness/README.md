@@ -302,8 +302,8 @@ first. None of these signs in; the next command does that by itself.
 
 ### After a refused saved login
 
-When the site refuses the saved login, the command writes `.saved-login-hold.json`
-in the provider's profile directory. No later command sends that password: the
+When the site says the saved login is wrong or the account is locked, the command
+writes `.saved-login-hold.json` in the provider's profile directory. No later command sends that password: the
 person is asked instead, and without them the read continues signed out. Every live
 result says so in `pricing_note`, also after the person signed in, and names the
 command that lifts the hold:
@@ -312,8 +312,8 @@ command that lifts the hold:
 npm run hotel -- auth enroll --source <hotel> --profile <name>
 ```
 
-Nothing else lifts it, not even a sign-in by the person. An unclear answer writes
-no hold. The file is shared with
+Nothing else lifts it, not even a sign-in by the person. An unclear answer, a site
+error or a site block such as "Access Denied" writes no hold. The file is shared with
 [flights](../../docs/flight-accounts.md#after-a-refused-or-unanswered-saved-login).
 
 ## Maintained boundaries

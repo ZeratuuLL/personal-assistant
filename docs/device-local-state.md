@@ -218,18 +218,25 @@ A flight or hotel sign-in that did not succeed writes
 `runs/trace/<call-id>.sign-in.jsonl`, under the call ID of its request trace.
 Unlike the trace, it holds page text, so a person can read why the sign-in failed.
 Each line is one page: the time, source, step and reason, the page's alerts,
-headings and button labels, its address, the HTTP status when known, and the
-sign-in steps since the line before.
+headings and button labels, its address, the HTTP status when known, facts about
+a form the tool could not read, and the sign-in steps since the line before. A
+sign-in that succeeded in the end can leave lines too.
 
-- Limits: 16 KB per line and 60 lines per process. The file is 0600.
+- Limits: 16 KB per line and 60 lines per process. A longer line first loses its
+  oldest steps, then buttons, form facts and headings; the first alert goes last.
+  The file is 0600.
 - Retention: seven days, removed together with the trace.
 - Never collected: field values, cookies, headers or a whole page's text.
-- Redacted: email addresses, masked values, long tokens, numbers of four or more
-  digits, balances, card endings, and capitalized words that are not ordinary
-  sign-in words. The address keeps its path and query names, without query values
-  or fragment.
-- Can remain: a name or username that looks like an ordinary word, such as one
-  written in lower case. Treat the file as private and never paste it into a chat.
+- Redacted: email addresses, masked values, `name=value` pairs, long or mixed-case
+  tokens, names after a greeting or a label such as "account holder:", values
+  after a label such as "code is", and capitalized words that are not ordinary
+  sign-in words. Every number goes, except one that explains a limit
+  ("15 minutes") and a short error code.
+- The address keeps only the path parts and query names that are ordinary sign-in
+  address words. Query values and the fragment go.
+- Can remain: a name, or a code of letters only, written in lower case outside a
+  greeting or label, and a name that is itself an ordinary word. Treat the file as
+  private and never paste it into a chat.
 
 `packages/domain_api/sign-in-evidence.ts` is its only writer and states the exact
 rules.
@@ -310,8 +317,8 @@ ticket.
 
 An airline or hotel profile directory may hold `.saved-login-hold.json`
 (`{version: 1, state, at}`, 0600). While it is there, the saved password is not
-sent. `state` is `rejected` when the site refused the login; airlines also use
-`unclear` when the answer is unknown. It holds no login, account or page text. The
+sent. `state` is `rejected` when the site refused the login or said the account is
+locked; airlines also use `unclear` when the answer is unknown. It holds no login, account or page text. The
 [flight account guide](flight-accounts.md#after-a-refused-or-unanswered-saved-login)
 says what clears each state.
 

@@ -67,8 +67,9 @@ the credential document and signed worker are prepared, then
 `LocalHotelOperation.reserveAttempt` atomically writes the record with the ticket ID
 and flushes it before dispatch. The record is never cleared, refunded or extended:
 not by success, cache hits, `--refresh`, setup or enrollment. A separate file stops a refused
-password: when the site refuses the saved login, `.saved-login-hold.json` is written in the
-provider's profile directory, and later commands skip the saved attempt and ask the person. Only
+password: when the site says the saved login is wrong or the account is locked,
+`.saved-login-hold.json` is written in the provider's profile directory, and later commands skip
+the saved attempt and ask the person. A site block such as "Access Denied" writes none. Only
 `npm run hotel -- auth enroll --source <hotel> --profile <name>` lifts it. Unknown or changed
 context is never credential eligibility; it sets the saved veto (except the ending session
 below) and, once completed, enters the human layer directly. Every

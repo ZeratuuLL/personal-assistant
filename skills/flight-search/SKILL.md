@@ -201,6 +201,10 @@ incorrect password. Unknown pages, identity mismatches, credential access failur
 and connection failures remain distinct. An authenticated session followed by
 a search failure is not a reason to request another login.
 
+A failed search's `partial` may say that the sign-in failed before it, and name
+the command that saves the login again. Pass both on to the user with the error;
+never run the command yourself.
+
 Do not investigate private backend state, loop retries, recreate
 profiles, bypass challenges or substitute stale results. An evidenced missing
 enrollment or setup-required error needs operator setup; preserve other returned

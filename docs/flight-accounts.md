@@ -175,8 +175,12 @@ as a visitor.
 
 | Hold | Meaning | Cleared by |
 | --- | --- | --- |
-| `unclear` | The password was sent and the answer is unknown | The next proven sign-in to the saved account, or saving the login again |
-| `rejected` | The site refused the login | Only saving the login again |
+| `unclear` | The password was sent and the answer is unknown | Any later check or sign-in that proves the saved account, or saving the login again |
+| `rejected` | The site said the login is wrong or the account is locked | Only saving the login again |
+
+A site error, such as "try again later", and a site block, such as "Access Denied",
+are not refusals. After the password was sent they leave `unclear`. So does a
+locked-account message from Alaska, whose wording the tool does not recognize yet.
 
 While `rejected` stands, every live result says so, also when the person then
 signed in, and names this command:
