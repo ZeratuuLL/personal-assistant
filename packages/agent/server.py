@@ -7,17 +7,20 @@ Routes (JSON bodies; errors are ``{"error": {"code", "message"}}``):
 - ``GET /v1/runtimes/{name}/models`` -> ``{runtime, status, reason, models}``
 - ``POST /v1/runtimes/{name}/models/refresh`` -> the same, asked of the runtime again
 - ``POST /v1/conversations`` ``{runtime, model, effort}`` -> 201 metadata
-- ``GET /v1/conversations`` -> ``{"conversations": [metadata plus preview]}``
+- ``GET /v1/conversations`` -> ``{"conversations": [metadata plus preview and running], "follow": true}``
 - ``GET /v1/conversations/{id}`` -> metadata plus ``next_actor``, ``messages`` and ``turns``
 - ``POST /v1/conversations/{id}/turns`` ``{text}`` -> ``text/event-stream``
+- ``GET /v1/conversations/{id}/events`` -> ``text/event-stream`` of the running turn
 - ``POST /v1/conversations/{id}/settings`` ``{model, effort, runtime?}`` -> 200 metadata
 - ``POST /v1/conversations/{id}/dismiss`` ``{turn}`` -> 200 ``{turn, dismissed}``
 - ``POST /v1/conversations/{id}/delete`` ``{}`` -> 200 ``{id, deleted}``
-- ``POST /v1/conversations/{id}/cancel`` -> 200 once the final record is written
+- ``POST /v1/conversations/{id}/cancel`` ``{turn?}`` -> 200 once the final record is written
 
 Metadata is ``{id, runtime, model, effort, created_at}``; ``model`` and ``effort``
 are the conversation's current settings, and ``preview`` is the start of its first
 user message on one line, ending in "…" at a word boundary when text was left out.
+``running`` says whether the chat has a turn in progress now, and ``follow`` that this
+server has the ``events`` request.
 A read returns the saved messages in order and ``next_actor``, the saved owner of the
 next turn: ``user`` or ``agent``. Each user message carries its
 turn's ``status`` and, when the turn did not complete, the ``error_code`` and
@@ -67,11 +70,18 @@ A turn stream carries ``turn_started``, ``text`` events, then one of
 reply as it arrives and are saved only if the turn completes; the final event
 carries the saved ``next_actor`` and, for a failed turn, ``error_code`` and
 ``reason``. While a task tool runs it also carries ``tool_progress``,
-``tool_readiness`` and ``tool_result`` (see ``runner``). This stream is the turn's
-only delivery: there is no way to join it again. If it closes before the turn has
-settled, the turn is stopped through the cancellation path and saved as
-``interrupted``; nothing is resubmitted. A comment line is written every
-``KEEPALIVE_SECONDS`` so that a closed stream is noticed while a tool is silent.
+``tool_readiness`` and ``tool_result`` (see ``runner``). A turn does not depend on
+its streams: when they close it runs on until it ends by itself, is cancelled or the
+server stops. A server stop ends them without a final event. A comment line is written
+every ``KEEPALIVE_SECONDS`` so that either side notices a lost connection while a tool
+is silent.
+
+``events`` joins the running turn, for any number of clients at once. It starts with
+``turn_started``, one ``text`` with the whole reply so far, and each open tool call's
+start and latest readiness sentence, then continues with the live events. Without a
+turn in progress it is 409 ``not_running``; the saved chat then has the outcome.
+Cancel with a ``turn`` stops only that turn: 409 ``not_running`` when another one, or
+none, is in progress.
 
 The listener binds 127.0.0.1 only. A request is served only when its ``Host`` names
 a loopback name or the one name given with ``serve --allow-host`` (any port), which
@@ -82,7 +92,6 @@ refused, no response carries a cross-origin grant, and a POST is accepted only a
 from it. Every response forbids caching, framing and content loaded from elsewhere.
 """
 import json
-import queue
 import re
 import shutil
 import signal
@@ -98,7 +107,7 @@ from ..app import WEB_DIR
 from . import runtimes, store as storage
 from .model_catalog import Catalogs
 from .api.usage import summarize
-from .runner import Busy, Turns, recover
+from .runner import Busy, Events, Turns, recover
 
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8377
@@ -108,7 +117,6 @@ MAX_BODY_BYTES = 1 << 20
 SKILL_CHECKOUT = Path(__file__).resolve().parents[2]
 CONFIG_FIELDS = ("runtime", "model", "effort")
 KEEPALIVE_SECONDS = 2.0
-FINAL_EVENTS = ("turn_completed", "turn_failed", "turn_cancelled")
 # Sent with every response, whatever its status or type.
 RESPONSE_HEADERS = (("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'"),
                     ("X-Content-Type-Options", "nosniff"), ("Cache-Control", "no-store"))
@@ -125,6 +133,10 @@ class _Reply(Exception):
     def __init__(self, status: int, code: str, message: str):
         super().__init__(message)
         self.status, self.code, self.message = status, code, message
+
+
+def _not_running() -> _Reply:
+    return _Reply(409, "not_running", "This conversation has no turn in progress.")
 
 
 def _public(meta: dict) -> dict:
@@ -251,10 +263,11 @@ class Handler(BaseHTTPRequestHandler):
             listed = []
             for meta in store.all():
                 try:
-                    listed.append({**_public(meta), "preview": store.preview(meta["id"])})
+                    listed.append({**_public(meta), "preview": store.preview(meta["id"]),
+                                   "running": turns.events(meta["id"]) is not None})
                 except storage.Missing:  # deleted while listing
                     pass
-            return self._json(200, {"conversations": listed})
+            return self._json(200, {"conversations": listed, "follow": True})
         if (method, parts) == ("POST", ["v1", "conversations"]):
             return self._create(self._body())
         if parts[:2] == ["v1", "conversations"] and len(parts) in (3, 4):
@@ -270,6 +283,12 @@ class Handler(BaseHTTPRequestHandler):
                                                   for turn in saved_turns]})
             if method == "POST" and parts[3:] == ["turns"]:
                 return self._turn(meta["id"], self._body())
+            if method == "GET" and parts[3:] == ["events"]:
+                events = turns.events(meta["id"])
+                joined = events and events.join()
+                if joined is None:
+                    raise _not_running()
+                return self._stream(events, *joined)
             if method == "POST" and parts[3:] == ["settings"]:
                 return self._settings(meta, self._body())
             if method == "POST" and parts[3:] == ["dismiss"]:
@@ -283,8 +302,12 @@ class Handler(BaseHTTPRequestHandler):
                                  "A chat cannot be deleted while it has a turn in progress.") from None
                 return self._json(200, {"id": meta["id"], "deleted": True})
             if method == "POST" and parts[3:] == ["cancel"]:
-                if not turns.cancel(meta["id"]):
-                    raise _Reply(409, "not_running", "This conversation has no turn in progress.")
+                body = self._body()
+                number = body.get("turn")
+                if "turn" in body and (type(number) is not int or number < 1):
+                    raise _Reply(400, "invalid_request", "A turn number must be a positive integer.")
+                if not turns.cancel(meta["id"], number):
+                    raise _not_running()
                 return self._json(200, {"cancelled": True})
         raise _Reply(404, "not_found", "No such route.")
 
@@ -354,25 +377,27 @@ class Handler(BaseHTTPRequestHandler):
             events = self.server.turns.start(conversation_id, body["text"])
         except Busy:
             raise _Reply(409, "turn_in_progress", "This conversation already has a turn in progress.") from None
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream")
-        self.end_headers()
-        while True:
-            try:
-                event = events.get(timeout=KEEPALIVE_SECONDS)
-            except queue.Empty:
-                event = ()
-            if event is None:
-                return
-            block = f"event: {event[0]}\ndata: {json.dumps(event[1])}\n\n" if event else ": keepalive\n\n"
-            try:
-                self.wfile.write(block.encode("utf-8"))
+        self._stream(events)
+
+    def _stream(self, events: Events, opening=(), position: int = 0) -> None:
+        """Write ``opening``, then the turn's events from ``position`` until it ends or this client leaves."""
+        new, ended = list(opening), False
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            while True:
+                self.wfile.write("".join(f"event: {name}\ndata: {json.dumps(data)}\n\n"
+                                         for name, data in new).encode("utf-8"))
                 self.wfile.flush()
-            except OSError:
-                # The listener left. A turn that has not settled is stopped and saved as interrupted.
-                if not (event and event[0] in FINAL_EVENTS):
-                    self.server.turns.interrupt(conversation_id)
-                return
+                if ended:
+                    return
+                new, ended = events.after(position, KEEPALIVE_SECONDS)
+                position += len(new)
+                if not new and not ended:
+                    self.wfile.write(b": keepalive\n\n")
+        except OSError:  # this client left; the turn runs on
+            pass
 
 
 class Server(ThreadingHTTPServer):
