@@ -1040,6 +1040,7 @@ if (typeof document !== 'undefined') (() => {
       if (viewing(id)) giveBack(text);
       showBanner(error.code !== 'network' ? error.message
         : 'The agent server did not answer, so your message may or may not have arrived. Check this chat before sending it again.');
+      if (viewing(id)) renderMain();  // no longer sending, even if the read below fails
       renderList();
       if (viewing(id)) loadConversation(id);
       else updateComposer();
