@@ -9,9 +9,12 @@ export const defaultPlacement: Placement = 'inactive-tab';
  * new browser window the user did not expect; Hilton opened in the window in use). */
 export const tabPlacement = (_source: string): Placement => defaultPlacement;
 
+/** The sources whose reads are hidden in ordinary calls. The installed extension must be 1.0.5 or later
+ * (an older one refuses an emulated `tab.create`): empty this list before going back to an older one. */
+const hiddenSources: readonly string[] = [];
 let everySource = false;
 /** This process reads every source hidden (a shadow, hotel-harness/src/shadow.ts). */
 export const hideEveryTab = (): void => { everySource = true; };
 /** Whether a source's reads keep their tabs hidden: created with Chrome's focus emulation, so the page
  * draws in the background, and never shown. */
-export const hiddenTabs = (_source: string): boolean => everySource;
+export const hiddenTabs = (source: string): boolean => everySource || hiddenSources.includes(source);
