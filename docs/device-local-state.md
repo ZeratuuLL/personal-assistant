@@ -212,9 +212,11 @@ identity.
 ## Front-tab turns
 
 Chrome draws only the selected tab of a window, and all sources share one window.
-A source that must show its tab takes a turn: the IHG hotel list and points, the
-Marriott pages it reads visibly, and any sign-in that needs the person. All other
-work stays parallel. The rules and timings live in `packages/domain_api/front-turn.ts`:
+A source that must show its tab takes a turn. IHG and Marriott read in
+[hidden tabs](../packages/hotel-harness/README.md#hidden-reading) and take no
+reading turn, so turns serve any sign-in that needs the person, and a hotel source
+switched back to visible reading. All other work stays parallel. The rules and
+timings live in `packages/domain_api/front-turn.ts`:
 
 - An ordinary turn waits up to 18 seconds and holds the front for up to 20 seconds.
   Without a turn, the source reads its hidden tab and reports partial coverage.

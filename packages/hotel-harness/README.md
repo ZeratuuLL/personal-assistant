@@ -143,6 +143,27 @@ operation. It does not launch a dedicated
 browser profile or silently fall back to public prices. Session proof, login
 completion and successful price retrieval are separate claims.
 
+### Hidden reading
+
+IHG and Marriott read their pages in tabs that draw while they stay behind the
+user's tab ([how the extension does it](../browser-extension/README.md#hidden-hotel-reading)).
+`hiddenSources` in `packages/domain_api/tab-placement.ts` lists these sources.
+Hilton is not on the list: its ordinary reads already use inactive tabs.
+
+- Account checks and sign-in use ordinary tabs, and a sign-in that needs the
+  person is still shown. The read then opens fresh hidden tabs, takes no front
+  turn and never shows a tab.
+- A hidden read needs an open normal Chrome window. It does not open its own.
+- If the person presses Cancel on Chrome's debugging bar, the tab stops drawing.
+  IHG points and Marriott room and hotel pages read that way are reported as not
+  read. IHG's room list has no such check: no Cancel has been seen to cut it short.
+- Each hidden operation writes a `hidden-tabs` step to its request trace. The tabs
+  stayed hidden only when `complete` and `cleanup-confirmed` are 1, `requested`,
+  `created` and `removed` are equal and above 0, and `front`, `presented`,
+  `detached`, `replaced` and `child-front` are 0. A missing step proves nothing.
+- To return a source to visible reading, remove it from `hiddenSources`. Do this
+  for every source before installing an extension older than 1.0.5.
+
 The [shared accessor](../credential-accessor/README.md) owns Keychain access and
 passes credentials to the worker over a private pipe. Keep its signed identity
 stable across normal worker updates. Never print credentials, cookies, raw account

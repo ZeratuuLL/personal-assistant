@@ -50,14 +50,6 @@ Mostly left over from the unified Chrome extension (#62).
   once, but a crash can hold that one site for 10 to 13 minutes. The extension
   should wait briefly for a reconnect, then free the site. Needs a new
   extension release.
-- **Read hotel pages without bringing their tab to the front.** Start only from
-  the working visible path, and compare against it before switching.
-  - Consider [Faster Mac Use](https://github.com/lifan-builds/faster-mac-use)
-    for this path. It says it drives signed-in Chrome in the background through
-    its own extension. First check that IHG's full hotel list and Marriott's
-    rooms and points load there while the tab is not visible, since those pages
-    only draw when shown. Also check what its extension can access, how it would
-    fit with our saved-login rules, and its AGPL-3.0 license.
 
 ### Cleanup
 

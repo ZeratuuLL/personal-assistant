@@ -109,10 +109,10 @@ connection verifies its capability handshake. Do not delete connection state to
 repair an error or create a different profile silently.
 
 The package includes its own update page:
-`chrome-extension://EXTENSION_ID/reload.html?version=TARGET_VERSION`, using that
-installation's public extension ID and the version in its updated disk manifest.
-The page reloads only when the requested disk version matches and Chrome tears down
-only its own tab. Each explicit activation restarts the worker because an update
+`chrome-extension://EXTENSION_ID/reload.html?build=BUILD_DIGEST`, using that
+installation's public extension ID and the digest of the updated build, as the
+upgrade command does. The page reloads only when the files on disk carry that
+digest, and Chrome tears down only its own tab. Each explicit activation restarts the worker because an update
 can replace code without changing the semantic version.
 
 ## Another device and private storage
@@ -140,7 +140,8 @@ migrate its cached results.
 
 The extension requests alarms, scripting, storage and offscreen access.
 Host permissions cover the supported airline and hotel sites and loopback.
-It does not request cookie, debugger or native-messaging permissions. Tab
+It does not request cookie or native-messaging permissions. The `debugger`
+permission has one use: [hidden hotel reading](#hidden-hotel-reading). Tab
 placement and presentation follow the rules at the top of this guide. A human
 sign-in or verification step presents its owned tab once, selecting it and
 focusing its window. Later human waits leave selection to the user
@@ -180,6 +181,29 @@ the policy cases check source-policy acceptance with the packaged policies. The
 extension in Chrome, sign-in and page flows have no end-to-end automated test;
 real end-to-end runs cover them, using the user's installation and a fresh
 consumer agent.
+
+### Hidden hotel reading
+
+Chrome does not draw a tab that is behind another one, and some hotel pages load
+their results only while drawn. For those reads the extension opens an inactive
+tab, attaches Chrome's debugger and turns on focus emulation, so the page draws in
+the background. It sends no other debugger command
+(`src/primitives/executor.ts`). The debugger is attached only to tabs the
+extension opened, and it detaches when a tab leaves the source's own pages.
+The harness chooses the sources; see the
+[hotel guide](../hotel-harness/README.md#hidden-reading).
+
+- Chrome shows a "started debugging this browser" bar in every window during a
+  hidden read and for about five seconds after. Cancel ends the emulation, so
+  the page stops drawing.
+- A hidden tab opens only in an existing normal window. With none open, the
+  request is refused and no window is created.
+- Under emulation the page reports itself visible and focused, so page state
+  cannot show that a tab stayed hidden. `src/primitives/hidden-life.ts` records
+  Chrome's own tab events instead, and `grant.close` returns their summary.
+- An extension older than 1.0.5 refuses these tabs. Before going back to one,
+  empty `hiddenSources` in `packages/domain_api/tab-placement.ts`, then install the
+  older build.
 
 ### Account checks and troubleshooting
 
