@@ -51,6 +51,12 @@ Mostly left over from the unified Chrome extension (#62).
   should wait briefly for a reconnect, then free the site. Needs a new
   extension release.
 
+- **Report a leftover ordinary tab as not closed.** When a search ends, cleanup
+  can report an ordinary (not hidden) tab as closed while it is still open: after
+  a failed tab lookup, a failed removal, a tab still being created, or two
+  overlapping closes. Hidden tabs already handle this. Needs a new extension
+  release.
+
 ### Cleanup
 
 - **Remove the old airline code from the password helper's source.** About
