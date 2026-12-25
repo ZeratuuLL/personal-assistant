@@ -86,7 +86,6 @@ export const deltaAccountAdapter: AirlineAccountAdapter<'delta'> & {readonly cla
         return outcomes[shown];
     },
     async control(page, control) {
-        if (control === 'select-account') return 'absent';
         const dom = pageDom(page);
         return (control === 'open-login' ? await openDeltaLogin(dom) : await signOutDelta(dom)) === 'submitted' ? 'performed' : 'absent';
     },
