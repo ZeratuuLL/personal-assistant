@@ -10,8 +10,8 @@
  * Callers pass visible alerts, headings and button labels only: never an input's value, a whole
  * page's text or a list of saved accounts. Writing never throws into the caller.
  *
- * What can still remain: a name, or a username without digits, written in lower case outside a
- * greeting, and a name that is itself one of the ordinary words below. */
+ * What can still remain: a name, or a code of letters only, written in lower case outside a greeting
+ * or a label ("robin, try again"), and a name that is itself one of the ordinary words below. */
 import fs from 'node:fs';
 import path from 'node:path';
 import {callId, takeSignInSteps, traceDirectory} from './request-trace.js';
@@ -34,14 +34,14 @@ export const EVIDENCE_BYTES = 16_384, EVIDENCE_RECORDS = 60;
 
 /** Words of sign-in pages kept when capitalized. Any other capitalized word may be a name. */
 const ordinary = new Set(`a about accept access account accounts activity after again agree all allow already also always an and another any app apple apply are as at
- attempt attempts available avoid back because been before below blocked book booking browser but by call can cancel cannot captcha card care case challenge change check
- choose clear click close code complete confirm contact continue cookies could create credentials current customer date denied details device did different disabled dismiss
+ attempt attempts available avoid back balance because been before below blocked book booking browser but by call can cancel cannot captcha card care case challenge change check
+ choose clear click close code complete confirm contact continue cookies cookie could create credentials current customer date denied details device did different disabled dismiss
  do does done down each edit either email enable enroll enter entered error errors expired failed field fields find finish first flight flights follow for forgot found from get
  go google had has have having hello help here hey hi hide home hotel hotels however human if in incorrect info information invalid is issue issues it join just keep last later learn
  leave let link loading locked log logged logging login logout longer make many match matches may maximum me member members membership menu message method miles minute minutes
  missing mobile more must my name need network new next no not note notice now number of off offline ok okay on once one online only open or other our out page partner
  passkey password passwords phone please points policy press previous privacy problem proceed profile protect provide provided re-enter ready reason recognize recognized
- records refresh register remember remembered request required resend reservation reservations reset retry return reward rewards robot save saved search secure security
+ records reference refresh register remember remembered request required resend reservation reservations reset retry return reward rewards robot save saved search secure security
  select send sent service session settings show sign signed signing signup site skip some something sorry start status stay step still submit success successful support
  switch system temporarily terms text thank thanks that the their then there these they this though time to too travel trip trips trouble try trying turn two
  unable unavailable unexpected unknown unlock unusual up update us use used user username valid verification verify via view visit wait warning was we website welcome went were
@@ -49,37 +49,74 @@ const ordinary = new Set(`a about accept access account accounts activity after 
  advantage airlines air alaska american bonvoy business chase club connections credit delta diamond elite expedia express friends gold group hilton honors ihg intercontinental
  marriott mastercard mileage mileageplus myunited pass platinum plus silver sky skymiles star studio titanium united visa world atmos
  january february march july september october november december monday tuesday wednesday thursday friday saturday sunday am pm`.split(/\s+/));
-const known = (word: string): boolean => ordinary.has(word.toLowerCase().replace(/[’']/g, "'").replace(/n't$|'(?:s|re|ve|ll|d|m)$/, '')) || /^(?:don|won|can|isn|doesn|didn|couldn|aren|haven|hasn|wasn)['’]t$/i.test(word);
+const base = (word: string): string => word.toLowerCase().replace(/[’']/g, "'").replace(/n't$|'(?:s|re|ve|ll|d|m)$/, '');
+const known = (word: string): boolean => ordinary.has(base(word)) || /^(?:don|won|can|isn|doesn|didn|couldn|aren|haven|hasn|wasn)['’]t$/i.test(word);
 const afterError = (text: string, at: number): boolean => /\berror(?: code)?[\s:#(-]*$/i.test(text.slice(0, at));
 const digits = (text: string): number => (text.match(/\d/g) ?? []).length;
 
-/** One page text without personal values: emails, masked values, long tokens, numbers of four or
- * more digits, balances and card endings, and every capitalized or non-Latin word that is not an
- * ordinary word of a sign-in page. A short code after the word "error" stays. */
+/** Words that end a personal value: what follows a greeting or a label is hidden up to one of these. */
+const plainWords = new Set(`a an and another are back by can could enter for forgot from has have if in is it let log must not on or our please reset sign that the there this to
+ try was we were with you your`.split(/\s+/));
+/** The words of a personal value, hidden whatever they are, up to a sentence's end or a plain word. */
+function hide(words: string): string {
+    let open = true;
+    return words.replace(/[^ ]+/g, token => {
+        open &&= !plainWords.has(base(token.replace(/[^\p{L}'’]/gu, '')));
+        if (!open) return token;
+        // An initial ("J.") does not end the value.
+        if (/[.!?,;]$/.test(token) && token.length > 2) open = false;
+        return token.replace(/[\p{L}\p{M}][\p{L}\p{M}'’-]*/gu, '[word]');
+    });
+}
+const words = String.raw`((?:[\p{L}\p{M}'’.-]+[,;!?]? ?){1,6})`;
+const greeting = new RegExp(String.raw`\b(welcome(?: back)?|hi|hello|hey|good (?:morning|afternoon|evening)|(?:signed|logged|sign|log) in as|continue as)([,:]? )` + words, 'giu');
+const personLabel = new RegExp(String.raw`\b((?:holder|name|owner|guest|travell?er|passenger|member|customer|user|(?:user|login|account) id|profile|username)(?: ?[:=#] ?)|holder )` + words, 'giu');
+const secretLabel = /(?<!\b(?:error|status) )\b((?:cookies?|session|token|bearer|password|passcode|passphrase|pin|otp|code|name)(?: ?[:=] ?| is ))([^ ]+)/giu;
+/** A small number that explains: "15 minutes", "3 attempts", "8 to 20 characters". */
+const explains = /^(?: ?(?:to|or|and|-|–) ?\d{1,2})?[ -]?(?:more )?(?:minutes?|hours?|days?|seconds?|attempts?|tries|times?|characters?|digits?|letters?)\b/i;
+
+/** One page text without personal values: emails, masked values, name=value pairs, long or mixed-case
+ * tokens, every number but one that explains a limit or follows the word "error", what follows a
+ * greeting or a label such as "account holder:" or "code is", and every capitalized or non-Latin word
+ * that is not an ordinary word of a sign-in page. */
 export function redactPageText(value: string): string {
     return value.replace(/\s+/g, ' ').trim()
         .replace(/\S*@\S*/g, '[email]')
         .replace(/\S*[*•●∗＊]\S*/gu, token => token.length === 1 ? token : '[masked]')
+        .replace(/[^\s=]+=\S+/g, '[value]')
         .replace(/\S{32,}/g, '[token]')
-        .replace(/\b(ending|ends)( in| with)? \S*\d\S*/gi, '$1$2 [number]')
+        .replace(greeting, (_all, words: string, gap: string, person: string) => words + gap + hide(person))
+        .replace(/((?:^|[.!?] )not )([^.!?]{1,80})(?=\?)/gi, (_all, not: string, person: string) => not + hide(person))
+        .replace(personLabel, (_all, label: string, person: string) => label + hide(person))
+        .replace(secretLabel, (_all, label: string, secret: string) => {
+            const bare = secret.replace(/^[^\p{L}\p{M}\d[]+|[^\p{L}\p{M}\d\]]+$/gu, '');
+            return label + (!bare || bare.startsWith('[') || (/ is $/i.test(label) ? known(bare) : plainWords.has(base(bare))) ? secret : secret.replace(bare, () => '[value]'));
+        })
         .replace(/[\p{L}\d]*\d[\p{L}\d]*(?:[ .,()/+-]{1,3}[\p{L}\d]*\d[\p{L}\d]*)*/gu, (number: string, at: number, text: string) =>
-            afterError(text, at) && /^[A-Z]{0,8}\d{1,5}$/.test(number) ? number
-                : digits(number) >= 4 || /[$€£¥]\s?$/.test(text.slice(0, at)) || /^\s*(?:award |bonus )?(?:miles|points|pts|nights|credits|usd|dollars)\b/i.test(text.slice(at + number.length)) ? '[number]' : number)
-        .replace(/\b(welcome(?: back)?|hi|hello|hey|good (?:morning|afternoon|evening)|(?:signed|logged|sign|log) in as|continue as|not)([,:]? )((?:[\p{L}'’-]+ ?){1,4})/giu,
-            (_all, greeting: string, gap: string, words: string) => greeting + gap + words.replace(/[\p{L}'’-]+/gu, word => known(word) ? word : '[word]'))
+            afterError(text, at) && /^[A-Z]{0,8}\d{1,5}$/.test(number) || /^\d{1,3}(?:[ -]\d{1,2})?$/.test(number) && explains.test(text.slice(at + number.length)) ? number : '[number]')
         // Placeholders are lower case, so only page words are looked at.
         .replace(/[\p{L}\p{M}][\p{L}\p{M}'’]*/gu, (word: string, at: number, text: string) =>
-            /^\p{Ll}/u.test(word) || known(word) || afterError(text, at) && /^\d/.test(text.slice(at + word.length)) ? word : '[word]');
+            known(word) || afterError(text, at) && /^\d/.test(text.slice(at + word.length)) ? word
+                : word.length >= 20 || /\p{Ll}\p{Lu}/u.test(word) ? '[token]' : /^\p{Ll}/u.test(word) ? word : '[word]');
 }
 
-/** A page address as origin and path. Query names stay without their values; the fragment goes. */
+/** Words of a sign-in address, beside the ordinary ones. Any other part of a path or query name may be
+ * a name or a token. */
+const addressWords = new Set(`api as aspx auth auth2 authenticate authentication authn authorization authorize brd callback cb challenge client consent csrf dash data default do en
+ expired flightsearch flow fsr gb graphql guest htm html id identity idp index init jsp lang locale locales loyalty main mfa mi myaccount myunited nonce oauth oauth2 oidc otp
+ portal redirect response resume results room rooms saml scope signin source sso state success travel type u ui uk uri url us v1 v2 v3 web www`.split(/\s+/));
+const addressPart = (part: string): boolean => part.length <= 40 &&
+    part.replace(/([a-z])([A-Z])/g, '$1 $2').split(/[^\p{L}\p{M}\d%]+/u).every(piece => /^[A-Za-z]{0,2}$/.test(piece) || addressWords.has(piece.toLowerCase()) || known(piece));
+
+/** A page address as origin and path. Query names stay without their values; the fragment goes, and
+ * so does every part that is not a word of sign-in addresses. */
 export function redactPageUrl(value: string): string | undefined {
     let url: URL;
     try { url = new URL(value); } catch { return undefined; }
     if (url.protocol !== 'https:' && url.protocol !== 'http:') return undefined;
-    const segments = url.pathname.split('/').map(part => !part || /^[A-Za-z][A-Za-z0-9._-]{0,39}$/.test(part) && digits(part) < 4 ? part : '[redacted]');
-    const names = [...new Set(url.searchParams.keys())].filter(name => /^[A-Za-z][A-Za-z_.-]{0,29}$/.test(name)).slice(0, 12);
-    return url.origin + segments.join('/') + (names.length ? '?' + names.map(name => name + '=').join('&') : '');
+    const path = url.pathname.split('/'), segments = path.slice(0, 12).map(part => addressPart(part) ? part : '[redacted]');
+    const names = [...new Set(url.searchParams.keys())].filter(name => name && addressPart(name)).slice(0, 12);
+    return url.origin + segments.join('/') + (path.length > 12 ? '/...' : '') + (names.length ? '?' + names.map(name => name + '=').join('&') : '');
 }
 
 const label = (value: unknown): string => typeof value === 'string' && /^[a-z][a-z0-9._-]{0,95}$/i.test(value) && digits(value) < 4 ? value : 'unrecognized';
@@ -100,13 +137,18 @@ export function writeSignInEvidence(event: SignInEvidence): void {
         const seen = {source, step: label(event.step), reason: label(event.reason), ...event.state !== undefined ? {state: label(event.state)} : {}, ...url ? {url} : {},
             ...typeof httpStatus === 'number' && httpStatus >= 100 && httpStatus <= 599 ? {httpStatus} : {},
             alerts: texts(page.alerts, 8, 600), headings: texts(page.headings, 8, 160), buttons: texts(page.buttons, 24, 80),
-            ...event.details?.length ? {details: texts(event.details, 24, 200)} : {}};
+            details: event.details?.length ? texts(event.details, 24, 200) : undefined};
         const key = JSON.stringify(seen);
         if (key === lastSeen) return;
         const id = callId(), steps = takeSignInSteps(source);
-        const line = () => JSON.stringify({at: new Date().toISOString(), call: id, ...seen, steps}) + '\n';
+        // Over the size: the least telling entries go first, the first alert last.
+        const {buttons, details = [], headings, alerts} = seen, line = () => JSON.stringify({at: new Date().toISOString(), call: id, ...seen, steps}) + '\n';
         let text = line();
-        while (Buffer.byteLength(text) > EVIDENCE_BYTES && steps.length) { steps.shift(); text = line(); }
+        while (Buffer.byteLength(text) > EVIDENCE_BYTES) {
+            if (steps.length > 20) steps.shift();
+            else if (![buttons, details, headings, steps, alerts].find(list => list.length)?.pop()) return;
+            text = line();
+        }
         const directory = traceDirectory();
         fs.mkdirSync(directory, {recursive: true, mode: 0o700});
         fs.appendFileSync(path.join(directory, id + '.sign-in.jsonl'), text, {mode: 0o600});

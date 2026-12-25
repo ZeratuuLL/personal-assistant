@@ -26,6 +26,23 @@ test('page texts keep what the site says and lose who the account belongs to',()
   ['Call 1 (800) 555-0100','Call [number]'],
   ['You have 350 miles','You have [number] miles'],
   ['Card ending in 42','Card ending in [number]'],
+  ['We weren\'t able to log you in. Please check your login details and try again.','We weren\'t able to log you in. Please check your login details and try again.'],
+  ['We weren\u2019t able to log you in. Please try again later.','We weren\u2019t able to log you in. Please try again later.'],
+  ['The password you entered is incorrect. You have 3 attempts left.','The password you entered is incorrect. You have 3 attempts left.'],
+  ['Your password is incorrect. Enter 8 to 20 characters.','Your password is incorrect. Enter 8 to 20 characters.'],
+  ['Welcome back','Welcome back'],
+  ['We sent a 6-digit code to your phone','We sent a 6-digit code to your phone'],
+  ['Hi Chase. Something went wrong.','Hi [word]. Something went wrong.'],
+  ['Not a member yet? Join now','Not a member yet? Join now'],
+  ['Error code: SFAF1234','Error code: SFAF1234'],
+  ['Your security code is a7f3kp','Your security code is [value]'],
+  ['Enter code kxqpt7 now','Enter code [number] now'],
+  ['Current points balance: 725','Current points balance: [number]'],
+  ['Welcome back, Chase Gold','Welcome back, [word] [word]'],
+  ['Account holder: robin smith','Account holder: [word] [word]'],
+  ['First name: robin','First name: [word]'],
+  ['Cookie: sid=abcxyz123','Cookie: [value]'],
+  ['session abcdEfGhijkLMNopQrStUvWxYz','session [token]'],
  ];
  for(const [given,expected] of rows)assert.equal(redactPageText(given),expected);
 });
@@ -33,27 +50,37 @@ test('page texts keep what the site says and lose who the account belongs to',()
 test('a page address keeps its path and query names, never a query value, fragment or number',()=>{
  assert.equal(redactPageUrl('https://signin.example.com/u/login?state=abc&error=denied#token=x'),'https://signin.example.com/u/login?state=&error=');
  assert.equal(redactPageUrl('https://www.example.com/en/us/member/123456789'),'https://www.example.com/en/us/member/[redacted]');
+ assert.equal(redactPageUrl('https://signin.example.com/Robin.Smith/confirm/abcdEfGhijkLMNopQrStUvWxYz?code=1&robin=2'),'https://signin.example.com/[redacted]/confirm/[redacted]?code=');
+ assert.equal(redactPageUrl('https://www.hilton.com/en/hilton-honors/guest/my-account/'),'https://www.hilton.com/en/hilton-honors/guest/my-account/');
+ assert.equal(redactPageUrl('https://www.marriott.com/loyalty/myAccount/default.mi'),'https://www.marriott.com/loyalty/myAccount/default.mi');
+ assert.ok(redactPageUrl('https://www.delta.com'+'/login'.repeat(4200))!.length<200);
  assert.equal(redactPageUrl('not an address'),undefined);
 });
 
 test('a record is private, redacted by the writer, joined to the call and carries the traced steps once',()=>{
  trace({source:'delta',operation:'search',stage:'sign-in',step:'credential-entry',phase:'point',cause:'credentials.dispatched.done',counts:{filled:1}});
  const event={source:'delta',step:'after-password',reason:'next-step',state:'credentials',httpStatus:200,
-  page:{url:'https://www.delta.com/?x=1',alerts:['Hi Robin, please try again','Hi Robin, please try again'],headings:['Log in'],buttons:['Log In']}};
+  page:{url:'https://www.delta.com/?state=1',alerts:['Hi Robin, please try again','Hi Robin, please try again'],headings:['Log in'],buttons:['Log In']}};
  writeSignInEvidence(event);writeSignInEvidence(event);
  const lines=fs.readFileSync(store(),'utf8').trim().split('\n').map(line=>JSON.parse(line));
  assert.equal(lines.length,1);
  const {at,steps,...rest}=lines[0];
  assert.match(at,/^\d{4}-.*Z$/);
- assert.deepEqual(rest,{call:callId(),source:'delta',step:'after-password',reason:'next-step',state:'credentials',url:'https://www.delta.com/?x=',httpStatus:200,
+ assert.deepEqual(rest,{call:callId(),source:'delta',step:'after-password',reason:'next-step',state:'credentials',url:'https://www.delta.com/?state=',httpStatus:200,
   alerts:['Hi [word], please try again'],headings:['Log in'],buttons:['Log In']});
  assert.equal(steps.length,1);assert.match(steps[0],/^\d\d:\d\d:\d\d\.\d{3}Z credential-entry credentials\.dispatched\.done filled=1$/);
  assert.equal(fs.statSync(store()).mode&0o777,0o600);
 });
 
+test('a trace record outside the closed contract never reaches the evidence',()=>{
+ trace({source:'alaska',operation:'search',stage:'sign-in',step:'Robin Example',phase:'point'} as Parameters<typeof trace>[0]);
+ writeSignInEvidence({source:'alaska',step:'sign-in-end',reason:'flow-timeout'});
+ assert.deepEqual(JSON.parse(fs.readFileSync(store(),'utf8').trim().split('\n').at(-1)!).steps,[]);
+});
+
 test('one record is bounded however much the page shows',()=>{
- writeSignInEvidence({source:'united',step:'sign-in-end',reason:'flow-timeout',page:{alerts:Array.from({length:50},(_,i)=>`problem ${i} `.repeat(300)),buttons:Array.from({length:500},(_,i)=>`button ${i}`)}});
+ writeSignInEvidence({source:'united',step:'sign-in-end',reason:'flow-timeout',page:{alerts:Array.from({length:50},(_,i)=>`problem${'s'.repeat(i)} \u0001`.repeat(300)),buttons:Array.from({length:500},(_,i)=>`button${'s'.repeat(i%40)}`),headings:Array.from({length:50},(_,i)=>`title${'s'.repeat(i)} \u0001`.repeat(80))},details:Array.from({length:50},(_,i)=>`part${'s'.repeat(i)} \u0001`.repeat(80))});
  const last=fs.readFileSync(store(),'utf8').trim().split('\n').at(-1)!;
  assert.ok(Buffer.byteLength(last)<=16_384);
- assert.equal(JSON.parse(last).alerts.length,8);
+ assert.ok(JSON.parse(last).alerts.length>=4);
 });

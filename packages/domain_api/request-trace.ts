@@ -121,6 +121,7 @@ export function trace(r: TraceRecord): void {
 function append(r: TraceRecord): void {
     const id = callId();
     let text = line(r, id);
+    const checked = text !== undefined;
     if (text === undefined) {
         const raw: Record<string, unknown> = plain(r) ? r : {};
         text = line({source: slug(raw.source) ? raw.source : 'unknown', operation: slug(raw.operation) ? raw.operation : 'unknown',
@@ -134,7 +135,8 @@ function append(r: TraceRecord): void {
     if (!ready) { fs.mkdirSync(directory, {recursive: true, mode: 0o700}); ready = true; }
     fs.appendFileSync(path.join(directory, id + '.jsonl'), text, {mode: 0o600});
     sequence++; written++;
-    noteSignInStep(r);
+    // Only a record of the closed contract reaches the evidence file.
+    if (checked) noteSignInStep(r);
 }
 
 /* The sign-in steps this process traced, for the evidence record (sign-in-evidence.ts). Single page
