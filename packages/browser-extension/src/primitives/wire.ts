@@ -34,6 +34,28 @@ export const commandClasses = ['tab', 'read', 'act', 'observe', 'request', 'cred
 export type CommandClass = typeof commandClasses[number];
 export const placements = ['inactive-tab', 'own-window'] as const;
 export type Placement = typeof placements[number];
+/** The whole life of every `focus: 'emulated'` tab of one grant, from before Chrome creates it to
+ * its confirmed removal. Counts are tabs, except `childFront`. A tab was never in front only when
+ * `complete` is true, `created` equals `removed` and the other five are 0. */
+export interface HiddenSummary {
+    /** Tabs Chrome created, including one whose emulation then failed. */
+    created: number;
+    /** Tabs whose removal was confirmed. */
+    removed: number;
+    /** Tabs that were their window's active tab at any time. */
+    front: number;
+    /** Tabs shown with `tab.present`. */
+    presented: number;
+    /** Tabs whose debugger ended for any reason but the tab closing (Cancel on Chrome's bar). */
+    detached: number;
+    /** Tabs Chrome swapped for another tab ID. */
+    replaced: number;
+    /** Tabs opened by an emulated tab that were active at creation or later. */
+    childFront: number;
+    /** False when the record has a hole: a creation that returned no tab, no creation-time `active`
+     * flag, or a tab opened by an emulated tab still open as the grant ends. */
+    complete: boolean;
+}
 
 export const errorCodes = ['invalid-input', 'unauthorized-origin', 'unauthorized-action', 'wrong-lane', 'document-changed', 'stale-handle',
     'replay-refused', 'effect-unknown', 'oversized', 'timeout', 'cancelled', 'policy-invalid', 'tab-gone', 'redirect-refused',
@@ -155,7 +177,9 @@ type Id = string;
 export interface CommandParams {
     'grant.open': {classes: CommandClass[]; ttlMs: number};
     'grant.close': Record<string, never>;
-    'tab.create': {url: string; placement: Placement};
+    /** `focus: 'emulated'` (needs `inactive-tab`): the tab opens on about:blank, gets Chrome's focus
+     * emulation, then navigates, so it draws while hidden. It never falls back to a new window. */
+    'tab.create': {url: string; placement: Placement; focus?: 'emulated'};
     'tab.navigate': {tab: Id; url: string};
     'tab.state': {tab: Id};
     'tab.present': {tab: Id};
@@ -188,7 +212,8 @@ export interface CommandParams {
 }
 export interface CommandResults {
     'grant.open': {grant: Id; deadline: number; policyDigest: string; epoch: string};
-    'grant.close': {cleanup: 'confirmed' | 'unconfirmed'};
+    /** `hidden` is present when the grant asked for an emulated tab. */
+    'grant.close': {cleanup: 'confirmed' | 'unconfirmed'; hidden?: HiddenSummary};
     'tab.create': {tab: Id};
     'tab.navigate': Record<string, never>;
     /** `visibilityState` is the top document's own value, read through the bind probe on a policy page;
@@ -293,7 +318,8 @@ const credentialTargets = s.object({username: s.optional(id), password: s.option
 export const paramSchemas: {[C in CommandName]: s.Schema<unknown>} = {
     'grant.open': s.object({classes: s.array(s.enumeration(commandClasses), commandClasses.length, 1), ttlMs: s.integer(1, primitiveLimits.grantMaxMs)}),
     'grant.close': s.object({}),
-    'tab.create': s.object({url: https, placement: s.enumeration(placements)}),
+    'tab.create': s.union(s.object({url: https, placement: s.enumeration(placements)}),
+        s.object({url: https, placement: s.literal('inactive-tab'), focus: s.literal('emulated')})),
     'tab.navigate': s.object({tab: id, url: https}),
     'tab.state': s.object({tab: id}), 'tab.present': s.object({tab: id}), 'tab.close': s.object({tab: id}), 'document.bind': s.object({tab: id}),
     'tab.retain': s.object({tab: id, purpose, profile: id}), 'tab.adopt': s.object({resource: id, purpose, profile: id}),
