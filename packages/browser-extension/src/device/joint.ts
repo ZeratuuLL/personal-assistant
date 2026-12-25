@@ -242,6 +242,8 @@ export async function beginJointDeviceUpdate(input: JointDeviceUpdate): Promise<
       }
       return result(root, finishWrite(root, saved), false, saved.phase === 'writing');
     }
+    // A device already complete on this build is written again: `completeJointDevice` accepts only the transaction recorded
+    // here. That is an update turned back before its first file write; repeating a finished upgrade never comes here.
     if (input.expectedCompletion === undefined || !turnedBack && (saved.phase !== 'complete' ||
         completedJointDeviceStamp({kind:'joint',extensionId:input.expectedExtensionId}) !== input.expectedCompletion)) fail();
     const hotel: HotelMirror = {owner:input.owner,expectedOwner:input.owner,configuration:new Map(saved.intended

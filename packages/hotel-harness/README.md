@@ -93,11 +93,9 @@ first file write. The error names the stage it stopped at and the next command:
   `chrome://extensions`, turn on **Developer mode** at the top right and the switch on
   **Personal Assistant Joint**, then run the same command again.
 
-An interrupted update retains its transaction and blocks ordinary joint calls.
-Preserve that state and resolve the reported failure before rerunning the same
-command with the same target artifact. Do not reset the installation or select a
-different target to bypass an unfinished transaction. A completed same-target
-retry verifies the loaded build without rewriting, pairing or reloading.
+Do not reset the installation or edit its records to get past an unfinished update.
+Repeating a finished update only verifies the loaded build: it writes nothing and
+does not pair or reload.
 
 This updates only the joint extension and its hotel staging files. It does not
 copy or replace either incumbent installation, deploy the shared signed helper,
