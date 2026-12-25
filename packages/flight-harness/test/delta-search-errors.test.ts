@@ -4,7 +4,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {deltaFormUnrecognized,deltaSearchFailure} from '../src/providers/delta-dom-search.js';
 import {deltaDomSearchFailures} from '../src/providers/delta/dom-protocol.js';
-import {labelWord,oneWayCell} from '../src/providers/delta/results-page.js';
+import type {El} from '../src/providers/delta/dom.js';
+import {emptyCellWords,labelWord} from '../src/providers/delta/results-page.js';
+import {deltaOutsideCabins} from '../src/providers/delta/search.js';
 import {RouteSearchError,classifyRouteError,pageSearchError} from '../src/route-errors.js';
 import {signedOutFailure} from '../src/route-search.js';
 import {PageRefusalError} from '../src/errors.js';
@@ -42,13 +44,21 @@ test('a failed visitor search keeps its detail and the sign-in that failed befor
  assert.equal(classifyRouteError(new PageRefusalError('RESULTS_UNREADABLE'),true).detail,'RESULTS_UNREADABLE');
 });
 
-test('a one-way fare cell is refused only when it names a round trip; other labels are traced as words',()=>{
- assert.deepEqual(oneWayCell('One-Way',''),{refused:false});
- assert.deepEqual(oneWayCell('One-Way','From'),{refused:false,unusual:'trip-one-way.from-from'});
- assert.deepEqual(oneWayCell('One Way',''),{refused:false,unusual:'trip-one.way.from-absent'});
- assert.deepEqual(oneWayCell('Round Trip','From'),{refused:true,unusual:'trip-round.trip.from-from'});
- assert.deepEqual(oneWayCell('',''),{refused:false,unusual:'trip-absent.from-absent'});
- // Every cause fits a trace slug.
- assert.match(oneWayCell('x'.repeat(90),'\u00e9 '.repeat(40)).unusual!,/^[a-z][a-z0-9.-]{0,63}$/);
+// Live c-8ab1511e (2026-12-24): a one-way fare cell showed none of its known fields, and nothing said what it held.
+test('an empty fare cell is described by its labels, tags and classes, never by an amount',()=>{
+ const el=(tag:string,className:string|null):El=>({node:'',tag,text:'',visible:true,attrs:{class:className},props:{}});
+ assert.deepEqual(emptyCellWords('Not Available',[el('div','fare-cell-na text-disabled'),el('idp-skeleton',null)]),
+  {text:'not.available',children:['div.fare-cell-na.text-disabled','idp-skeleton']});
+ assert.equal(emptyCellWords('$1,234 One Way',[]).text,'-n-nnn.one.way');
+ assert.equal(emptyCellWords('',[]).text,'absent');
+ const long=emptyCellWords('x '.repeat(90),Array(9).fill(el('div','\u00e9_a '.repeat(40))));
+ assert.equal(long.children.length,6);
+ for(const cause of [`cfirst.text-${long.text}`,...long.children])assert.match(cause,/^[a-z][a-z0-9.-]{0,63}$/);
  assert.equal(labelWord('Delta One\u00ae'),'delta.one-');
+});
+
+test('a one-way search skips only the columns outside the cabins it asked for',()=>{
+ assert.deepEqual(deltaOutsideCabins(),[]);
+ assert.deepEqual(deltaOutsideCabins({tiers:['Saver','Main']}).sort(),['BFIRST','CD1','CFIRST','EFIRST']);
+ assert.ok(!deltaOutsideCabins({tiers:['First']}).includes('CD1'));
 });

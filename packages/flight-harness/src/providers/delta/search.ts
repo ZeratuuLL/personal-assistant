@@ -4,16 +4,16 @@
  * final identity comparison are injected by the shared account flow (M-account); this file
  * never signs in. Selected only for installations with the primitive capability; the legacy
  * path is unchanged. */
-import {matchesCaptureLeg, matchesCaptureTier} from '../../capture-scope.js';
+import {matchesCaptureLeg, matchesCaptureTier, type CaptureScope} from '../../capture-scope.js';
 import type {AccountCheck} from '../../../../flight-transport/src/account-protocol.js';
 import {deltaFormActOutcome, deltaFormBudgetMs, deltaFormPauseMs, deltaFormSubmit, nextDeltaFormStep} from '../../page-policy/delta-form.js';
 import {deltaCurrencyIdentities} from './currency-proof.js';
 import {deltaResponseSegments} from './response-segments.js';
 import {deltaCaptureMatches, deltaSearchUrl, validDeltaCapture, type DeltaSearchQuery} from './search-protocol.js';
-import {deltaCabinProducts, deltaDomNativeCatalog, deltaDomProducts, deltaExecutionCauses, deltaFamilyTiers, deltaProductTiers, validDeltaDomSearchRequest,
-    type DeltaCurrencyDiagnostic, type DeltaDomCabin, type DeltaDomOption, type DeltaDomPageAction, type DeltaDomPageInput, type DeltaDomPageResult, type DeltaDomProduct, type DeltaDomRow,
+import {deltaCabinProducts, deltaDomCabins, deltaDomNativeCatalog, deltaDomProducts, deltaExecutionCauses, deltaFamilyTiers, deltaProductTiers, validDeltaDomSearchRequest,
+    type DeltaCabinFamily, type DeltaCurrencyDiagnostic, type DeltaDomCabin, type DeltaDomOption, type DeltaDomPageAction, type DeltaDomPageInput, type DeltaDomPageResult, type DeltaDomProduct, type DeltaDomRow,
     type DeltaDomSearchFailure, type DeltaDomSearchRequest, type DeltaDomSearchResult, type DeltaExecutionFailure, type DeltaFarePanelDiagnostic, type deltaExecutionStages,
-    type DeltaLayoutDiagnostic, type DeltaListDiagnostic, type DeltaQueryDiagnostic} from './dom-protocol.js';
+    type DeltaEmptyCells, type DeltaLayoutDiagnostic, type DeltaListDiagnostic, type DeltaQueryDiagnostic} from './dom-protocol.js';
 import {DomLimitError, primitiveFailure, type DeltaDom, type PrimitiveGrantLike} from './dom.js';
 import {deltaFormStep, deltaSearchFormDiagnostic, DeltaFormMarks, type DeltaFormActResult, type DeltaFormState} from './form.js';
 import {deltaHomeUrl} from './account.js';
@@ -22,6 +22,7 @@ import {deltaResultsPage, deltaRowsMatchProof} from './results-page.js';
 import {flightTrace} from '../../flight-trace.js';
 import {DeltaTab, DeltaTabError, pause} from './session.js';
 import type {VisitorOutcome} from '../visitor-sample.js';
+import {frontTurns, type FrontTurn} from '../../../../domain_api/front-turn.js';
 
 class SearchFailure extends Error { constructor(readonly reason: DeltaDomSearchFailure, readonly currency?: DeltaCurrencyDiagnostic, readonly list?: DeltaListDiagnostic, readonly query?: DeltaQueryDiagnostic, readonly layout?: DeltaLayoutDiagnostic) { super(reason); } }
 type Refusal = Exclude<AccountCheck, {status: 'authenticated'}>;
@@ -34,6 +35,17 @@ export interface DeltaAccountChecks {
     /** Signed out (route-search.ts): the one page sample, in place of both checks. */
     visitor?(tab: DeltaTab): Promise<VisitorOutcome>;
 }
+const cabinAsked = (scope: CaptureScope | undefined, cabin: DeltaDomCabin, phase: 'outbound' | 'return', mixed?: DeltaCabinFamily[]): boolean => {
+    const native = deltaDomNativeCatalog[cabin];
+    return native.product === null ? deltaFamilyTiers(native.family, mixed).every(tier => matchesCaptureTier(scope, tier)) :
+        deltaCabinProducts(cabin, phase).some(product => deltaProductTiers(product, mixed).every(tier => matchesCaptureTier(scope, tier)));
+};
+/** The columns of a one-way search outside the cabins it asked for: not read (a mixed cell only adds tiers,
+ * so it stays outside too), as an empty cell there says nothing about the fares the search is for. */
+export const deltaOutsideCabins = (scope?: CaptureScope): DeltaDomCabin[] => deltaDomCabins.filter(cabin => !cabinAsked(scope, cabin, 'outbound'));
+/** Empty fare cells: how long the hidden tab may take to fill them before the tab is shown, and the time
+ * kept for reading it shown. */
+const emptyCellsHiddenMs = 3000, emptyCellsShownMs = 8000;
 /** Waiting polls back off from the incumbent's 150 ms to at most 1 s while the page shows the
  * same state, and return to 150 ms when it changes. Budgets are unchanged. */
 export const deltaPollDelays = [150, 300, 600, 1000] as const;
@@ -83,11 +95,8 @@ export async function submitDeltaForm(ready: () => Promise<DeltaDom>, marks: Del
 export async function performDeltaPrimitiveSearch(request: DeltaDomSearchRequest, grant: PrimitiveGrantLike, account: DeltaAccountChecks, signal: AbortSignal, timeout = 120000): Promise<DeltaDomSearchResult> {
     if (!validDeltaDomSearchRequest(request)) return {status: 'search-error', reason: 'query-mismatch'};
     const scope = request.captureFilters;
-    const allowedCabin = (cabin: DeltaDomCabin, phase: 'outbound' | 'return', row: DeltaDomRow) => {
-        const native = deltaDomNativeCatalog[cabin], mixed = row.mixedCabins?.[cabin];
-        return native.product === null ? deltaFamilyTiers(native.family, mixed).every(tier => matchesCaptureTier(scope, tier)) :
-            deltaCabinProducts(cabin, phase).some(product => deltaProductTiers(product, mixed).every(tier => matchesCaptureTier(scope, tier)));
-    };
+    const allowedCabin = (cabin: DeltaDomCabin, phase: 'outbound' | 'return', row: DeltaDomRow) => cabinAsked(scope, cabin, phase, row.mixedCabins?.[cabin]);
+    const outsideCabins = request.query.returnDate === null ? deltaOutsideCabins(scope) : [];
     const controller = new AbortController(), cancel = () => controller.abort(); signal.addEventListener('abort', cancel, {once: true}); if (signal.aborted) cancel();
     let timedOut = false; const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeout);
     let farePanel: DeltaFarePanelDiagnostic | undefined, panelKey: string | undefined; const panelRows = new Map<string, {rowIndex: number; rowCount: number}>();
@@ -124,7 +133,7 @@ export async function performDeltaPrimitiveSearch(request: DeltaDomSearchRequest
         const summaryGuards = new Map<'outbound' | 'return', Pick<DeltaDomPageInput, 'expectedSummaryKeys' | 'cabinSummaryKeys'>>();
         const once = async (action: DeltaDomPageAction, input: DeltaDomPageInput, at: {page: boolean}, until?: number): Promise<DeltaDomPageResult> => {
             executionStage = action;
-            input = {...input, ...summaryGuards.get(input.phase)};
+            input = {...input, ...summaryGuards.get(input.phase), ...(outsideCabins.length ? {outsideCabins} : {})};
             // Row reads and drawer actions target the row's recorded index (key checked every poll).
             const recorded = input.key !== undefined && ['open-details', 'read-details', 'close-details', 'open-fares', 'read-fares'].includes(action) ? panelRows.get(input.phase + ':' + input.key) : undefined;
             if (recorded) input = {...input, rowIndex: recorded.rowIndex};
@@ -158,6 +167,13 @@ export async function performDeltaPrimitiveSearch(request: DeltaDomSearchRequest
             if (action === 'read-fares' && farePanel && result.state === 'waiting' && result.farePanel) farePanel.last = result.farePanel;
             return result;
         };
+        // Rows shown before "See More Results" (0: not used), then what the empty cells hold (labels, tags, classes).
+        let firstRows = 0;
+        const noteEmptyCells = (e: DeltaEmptyCells) => {
+            flightTrace('search', 'delta-fare-cell-empty', 'point', {source: 'delta', cause: `${e.code.toLowerCase()}.text-${e.text}`,
+                counts: {row: e.row, rows: e.rows, 'first-rows': firstRows, asked: e.asked, empty: e.empty, cells: e.cells, headers: e.headers, 'hidden-fields': e.hiddenFields}});
+            e.children.forEach((cause, at) => flightTrace('search', 'delta-fare-cell-child', 'point', {source: 'delta', cause, counts: {at}}));
+        };
         // Observed live (r3f): Delta's results navigation committed between a document bind and
         // the observer's read, which G0 refused as document-changed. In a polling read before its
         // deadline that one refusal is retried once, only where nothing was dispatched: while
@@ -184,7 +200,10 @@ export async function performDeltaPrimitiveSearch(request: DeltaDomSearchRequest
             }
         };
         const read = async (action: DeltaDomPageAction, input: DeltaDomPageInput, expected: 'rows' | 'details' | 'fares', loading = false): Promise<DeltaDomPageResult> => {
-            const started = Date.now(), end = started + (loading || expected === 'fares' ? 20000 : 5000); let last = new SearchFailure('timed-out');
+            const started = Date.now(); let end = started + (loading || expected === 'fares' ? 20000 : 5000), last = new SearchFailure('timed-out');
+            // Fare cells without content (live c-8ab1511e): the page's own time to fill them, then once with
+            // the tab in front and the cell scrolled into view, all within the results page's 20 s.
+            let emptySince = 0, emptyKey = '', turn: FrontTurn | undefined;
             const paginationCounts = new Set<number>(); let previousPageCount = 0, previousState = '', unchanged = 0;
             if (action === 'read-fares') {
                 const key = input.phase + ':' + input.key + ':' + input.cabin, row = panelRows.get(input.phase + ':' + input.key);
@@ -195,7 +214,22 @@ export async function performDeltaPrimitiveSearch(request: DeltaDomSearchRequest
                 while (Date.now() < end) {
                     if (action === 'read-fares' && farePanel) farePanel.pollAttempts++;
                     const result = await call(action, input, end);
-                    if (result.state === expected) return result;
+                    if ('emptyCells' in result && result.emptyCells) {
+                        const key = JSON.stringify(result.emptyCells);
+                        if (key !== emptyKey) { emptyKey = key; noteEmptyCells(result.emptyCells); }
+                    }
+                    if (result.state === expected) {
+                        if (emptySince) flightTrace('search', 'delta-fare-cells-filled', 'point', {source: 'delta', cause: turn?.got ? 'shown' : 'waited', counts: {ms: Date.now() - emptySince}});
+                        return result;
+                    }
+                    if (result.state === 'waiting' && result.reason === 'fare-cell-missing') {
+                        if (!emptySince) { emptySince = Date.now(); end = started + 20000; }
+                        else if (!turn && Date.now() - emptySince >= emptyCellsHiddenMs) {
+                            turn = await frontTurns.take({source: 'delta', operation: 'search', stage: 'read'}, {waitMs: Math.max(0, end - Date.now() - emptyCellsShownMs), signal: controller.signal});
+                            if (turn.got) await grant.call('tab.present', {tab: tab!.tab}, {step: 'delta.tab.present'});
+                        }
+                        const {reveal: _reveal, ...rest} = input; input = turn?.held() ? {...rest, reveal: true} : rest;
+                    }
                     const state = result.state + ':' + ('reason' in result ? result.reason ?? '' : '');
                     unchanged = state === previousState ? unchanged + 1 : 0; previousState = state;
                     if (result.state === 'error') {
@@ -208,7 +242,7 @@ export async function performDeltaPrimitiveSearch(request: DeltaDomSearchRequest
                         if (loading && action === 'state' && expected === 'rows' && result.reason === 'row-count-mismatch' && list && !list.truncated && list.visibleGrids > previousPageCount && list.visibleGrids < list.total &&
                             list.allGrids === list.visibleGrids && list.indexedGrids === list.visibleGrids && list.otherGrids === 0 && list.indices.length === list.visibleGrids && list.indices.every((n, i) => n === i) &&
                             list.controls.filter(c => c.label === 'see-more').length === 1 && list.controls.some(c => c.label === 'see-more' && c.enabled) && paginationCounts.size < 2 && !paginationCounts.has(list.visibleGrids)) {
-                            paginationCounts.add(list.visibleGrids); previousPageCount = list.visibleGrids; // Mark before acting; never replay a lost click.
+                            paginationCounts.add(list.visibleGrids); previousPageCount = firstRows = list.visibleGrids; // Mark before acting; never replay a lost click.
                             const more = await call('show-more-results', {...input, expectedRows: list.visibleGrids});
                             if (more.state !== 'acted') throw new SearchFailure(more.state === 'error' ? more.reason : more.state === 'waiting' && more.reason ? more.reason : 'invalid-response', more.state === 'error' ? more.currency : undefined, more.state === 'waiting' ? more.list : undefined, more.state === 'error' ? more.query : undefined, more.state === 'error' ? more.layout : undefined);
                         }
@@ -216,7 +250,7 @@ export async function performDeltaPrimitiveSearch(request: DeltaDomSearchRequest
                     await pause(pollDelay(unchanged), controller.signal);
                 }
                 throw loading ? resultsUnloaded(last) : last;
-            } finally { if (action === 'read-fares' && farePanel) farePanel.elapsedMs = Math.max(0, Date.now() - started); }
+            } finally { await turn?.release(); if (action === 'read-fares' && farePanel) farePanel.elapsedMs = Math.max(0, Date.now() - started); }
         };
         const act = async (action: DeltaDomPageAction, input: DeltaDomPageInput) => {
             const result = await call(action, input);
