@@ -17,7 +17,7 @@ from subprocess import TimeoutExpired
 from . import assistant_mode, procs
 from .api.usage import summarize
 from .context import NativeHistoryUnavailable, owned_clocks, public_history
-from .model_catalog import MODEL_FAMILIES
+from .model_catalog import family as model_family
 from .runtimes.base import (RUNTIME_ERROR_CODES, AssistantMessage, Cancellation, Continuation, Final,
                             Launch, ManagedCallbacks, ManagedRequest, Native, Text, ToolCall, ToolResult,
                             TurnContext, Usage)
@@ -365,7 +365,7 @@ class Turns:
             family = meta.get("model_family")
             if family is not None:
                 model = meta.get("model_identity")
-                if not isinstance(model, str) or MODEL_FAMILIES.get(model) != family:
+                if not isinstance(model, str) or model_family(model) != family:
                     return "failed", "model_or_effort_rejected"
             if turn.native and not _valid_session(turn.native, name):
                 raise NativeHistoryUnavailable()

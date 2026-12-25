@@ -90,7 +90,7 @@ class APIRuntime:
             while True:
                 check_cancel(cancel)
                 payload = wire.payload(self.provider, request.model, request.effort, native, bootstrap, allowance,
-                                       tools=wire.visible_tools(self.provider, public))
+                                       tools=wire.request_tools(self.provider, public))
                 emit(Continuation(self.provider, copy.deepcopy(state)))
                 check_cancel(cancel)
                 parser = OpenAIStream(emit) if self.provider == "openai" else AnthropicStream(emit)
@@ -153,6 +153,7 @@ class APIRuntime:
                 wire.append_output(self.provider, native, parser.output, results)
                 if not results:
                     return Final(True)
+                wire.offer_loaded_tools(self.provider, native, public)
         except credentials.CredentialError as error:
             code = error.code if error.code in ("api_key_required", "api_key_rejected") else "runtime_failed"
             return Final(False, code)

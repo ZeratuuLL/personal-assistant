@@ -1,0 +1,304 @@
+import SwiftUI
+
+/// One chat, or the choices for a new one until its first message is sent.
+struct ChatScreen: View {
+    @Environment(AppModel.self) private var app
+    @Environment(\.scenePhase) private var phase
+    @State var chat: Chat?
+    @State private var setup = NewChatChoice()
+    @State private var new = NewChat()
+    @State private var showSettings = false
+
+    var body: some View {
+        Group {
+            if chat?.gone == true {
+                ContentUnavailableView("This chat was deleted", systemImage: "trash",
+                                       description: Text("It is no longer on the agent server."))
+            } else if let chat { TranscriptView(chat: chat) } else { NewChatForm(setup: $setup) }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if chat?.gone != true { bottomBar }
+        }
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if let chat, !chat.gone {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Model and effort", systemImage: "slider.horizontal.3") { showSettings = true }
+                        .popover(isPresented: $showSettings) {
+                            ChatSettings(chat: chat).frame(minWidth: 340, minHeight: 420).environment(app)
+                        }
+                }
+            }
+        }
+        .task(id: chat?.id) {
+            guard let chat else { return }
+            await chat.watch()
+        }
+        .task(id: chat?.id) { if let chat { await app.loadCatalog(chat.runtime) } }
+        .onChange(of: phase) {
+            // Back from the background: show what the server saved. A turn still streaming here
+            // finds out by itself whether its connection survived.
+            if phase == .active, let chat, chat.live == nil { Task { await chat.load() } }
+        }
+    }
+
+    private var bottomBar: some View {
+        VStack(spacing: 0) {
+            if let text = chat?.notice ?? new.problem {
+                Banner(text: text) { chat?.notice = nil; new.problem = nil }
+            }
+            if let chat {
+                @Bindable var chat = chat
+                Composer(text: $chat.draft, canSend: chat.canSend, running: chat.isRunning, stopping: chat.stopping,
+                         canStop: chat.isRunning && chat.live?.ended != true && (chat.live == nil || chat.live?.turn != nil),
+                         send: { Task { await chat.send() } }, stop: { Task { await chat.stop() } })
+            } else {
+                Composer(text: $new.draft, canSend: canCreate, running: new.creating, stopping: false, canStop: false,
+                         send: create, stop: {})
+            }
+        }
+        .background(.bar)
+    }
+
+    private var title: String {
+        guard let chat else { return "New chat" }
+        let first = chat.info.preview.flatMap { $0.isEmpty ? nil : $0 } ?? chat.exchanges.first?.user
+        // The bar shortens it to the width there is, with an ellipsis.
+        return first.map { $0.split(whereSeparator: \.isNewline).joined(separator: " ") } ?? Runtime.label(chat.runtime)
+    }
+
+    private var canCreate: Bool {
+        !new.creating && !new.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && app.runtimes.contains { $0.name == setup.runtime && $0.installed }
+            && app.catalogs[setup.runtime]?.model(setup.choice.model)?.efforts?.contains(setup.choice.effort) == true
+    }
+
+    private func create() {
+        Task { await new.send(runtime: setup.runtime, choice: setup.choice, app: app) { chat = $0 } }
+    }
+}
+
+private struct Banner: View {
+    let text: String
+    let close: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top) {
+            Label(text, systemImage: "exclamationmark.triangle.fill").font(.footnote).foregroundStyle(.orange)
+            Spacer(minLength: 8)
+            Button("Close", systemImage: "xmark", action: close).labelStyle(.iconOnly).foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 16).padding(.top, 10)
+        .frame(maxWidth: 760)
+    }
+}
+
+private struct Composer: View {
+    @Binding var text: String
+    let canSend: Bool
+    let running: Bool
+    let stopping: Bool
+    let canStop: Bool
+    let send: () -> Void
+    let stop: () -> Void
+
+    var body: some View {
+        HStack(alignment: .bottom, spacing: 8) {
+            TextField(running ? "Wait for the reply to finish…" : "Message", text: $text, axis: .vertical)
+                .lineLimit(1...7)
+                .padding(.horizontal, 14).padding(.vertical, 9)
+                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 20))
+                .overlay(RoundedRectangle(cornerRadius: 20).stroke(Color(.separator), lineWidth: 0.5))
+            if running {
+                Button(action: stop) {
+                    if stopping || !canStop { ProgressView().frame(width: 36, height: 36) } else {
+                        Image(systemName: "stop.circle.fill").font(.system(size: 34))
+                    }
+                }
+                .disabled(stopping || !canStop)
+                .accessibilityLabel(stopping ? "Stopping" : "Stop")
+            } else {
+                Button(action: send) { Image(systemName: "arrow.up.circle.fill").font(.system(size: 34)) }
+                    .disabled(!canSend)
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .accessibilityLabel("Send")
+            }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .frame(maxWidth: 760)
+    }
+}
+
+private struct TranscriptView: View {
+    let chat: Chat
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    ForEach(chat.exchanges) { ExchangeView(chat: chat, exchange: $0) }
+                    if let error = chat.loadError {
+                        Label(error, systemImage: "wifi.exclamationmark").font(.footnote).foregroundStyle(.orange)
+                        Button("Reload") { Task { await chat.load() } }.buttonStyle(.bordered)
+                    }
+                    Color.clear.frame(height: 1).id("end")
+                }
+                .padding(16)
+                .frame(maxWidth: 760)
+                .frame(maxWidth: .infinity)
+            }
+            .defaultScrollAnchor(.bottom)
+            .scrollDismissesKeyboard(.interactively)
+            .overlay {
+                if chat.exchanges.isEmpty, chat.loadError == nil {
+                    if chat.saved == nil { ProgressView() } else {
+                        ContentUnavailableView("No messages yet", systemImage: "bubble.left")
+                    }
+                }
+            }
+            .onChange(of: chat.live == nil) { if chat.live != nil { toEnd(proxy) } }
+            // Opening a chat, and a turn ending with a notice, end at the newest line. A finished
+            // reply does not move, so a person who scrolled up to read stays there.
+            .onChange(of: chat.exchanges.last?.status, initial: true) { old, new in
+                if old == nil || old == new || new != "completed" { toEnd(proxy) }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in toEnd(proxy) }
+        }
+    }
+
+    private func toEnd(_ proxy: ScrollViewProxy) {
+        withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("end", anchor: .bottom) }
+    }
+}
+
+private struct ExchangeView: View {
+    let chat: Chat
+    let exchange: Exchange
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if exchange.showsSettings, let model = exchange.model {
+                Text([model, exchange.effort].compactMap { $0 }.joined(separator: " · "))
+                    .font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity)
+            }
+            HStack {
+                Spacer(minLength: 48)
+                Text(exchange.user)
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14).padding(.vertical, 9)
+                    .background(Color.userBubble, in: RoundedRectangle(cornerRadius: 18))
+                    .contextMenu { Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = exchange.user } }
+                    .accessibilityLabel("You: \(exchange.user)")
+            }
+            if let reply = exchange.reply ?? exchange.live?.text, !reply.isEmpty {
+                MarkdownView(source: reply)
+                if exchange.reply != nil {
+                    Button("Copy reply", systemImage: "doc.on.doc") { UIPasteboard.general.string = reply }
+                        .labelStyle(.iconOnly).font(.footnote).foregroundStyle(.secondary)
+                        .frame(minWidth: 44, minHeight: 32, alignment: .leading).contentShape(Rectangle())
+                }
+            }
+            if exchange.status == "running" {
+                if let live = exchange.live, !live.ended, let ready = live.ready {
+                    Label(ready.message, systemImage: "person.badge.key.fill")
+                        .font(.callout).padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                        .background(.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 12))
+                }
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(progress).font(.footnote).foregroundStyle(.secondary)
+                }
+            } else if exchange.status != "completed" {
+                ended
+            }
+        }
+    }
+
+    private var progress: String {
+        guard let live = exchange.live else { return "Running, but its live reply is not shown here…" }
+        if live.ended { return live.finished ? "Reading the saved reply…" : "Connection lost. Checking what the server saved…" }
+        if live.turn == nil { return "Sending…" }
+        if live.ready != nil { return "Waiting for you, then continues by itself…" }
+        return live.tools.isEmpty ? "Working on a reply…" : "Running a task tool…"
+    }
+
+    private var ended: some View {
+        let name = exchange.status.capitalized
+        let reason = exchange.reason.flatMap { $0.lowercased() == "turn \(exchange.status)" ? nil : $0 }
+        return VStack(alignment: .leading, spacing: 6) {
+            Label(reason.map { "\(name): \($0)" } ?? name,
+                  systemImage: exchange.status == "failed" ? "xmark.octagon.fill" : "stop.circle.fill")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(exchange.status == "failed" ? .red : .orange)
+            Text(exchange.status == "interrupted"
+                 ? "The connection closed or the server stopped before the reply finished. No reply was saved, and nothing is sent again by itself. If it was changing something for you, check that before asking again."
+                 : "No reply was saved, and nothing is sent again by itself.")
+                .font(.footnote).foregroundStyle(.secondary)
+            if let turn = exchange.turn {
+                Button("Dismiss") { Task { await chat.dismiss(turn) } }
+                    .font(.footnote).buttonStyle(.bordered)
+                    .accessibilityHint("Hides this message here. The saved record is kept.")
+            }
+        }
+        .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+    }
+}
+
+struct MarkdownView: View {
+    let source: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(MarkdownBlock.parse(source)) { block in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    if block.depth > 0 {
+                        Text(block.marker ?? "").foregroundStyle(.secondary).monospacedDigit()
+                            .frame(minWidth: 18, alignment: .trailing)
+                    }
+                    content(block).foregroundStyle(block.quoted ? .secondary : .primary)
+                }
+                .padding(.leading, CGFloat(max(block.depth - 1, 0)) * 22)
+                .padding(.leading, block.quoted ? 12 : 0)
+                .overlay(alignment: .leading) {
+                    if block.quoted { Capsule().fill(Color(.separator)).frame(width: 3) }
+                }
+            }
+        }
+        .textSelection(.enabled)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder private func content(_ block: MarkdownBlock) -> some View {
+        switch block.kind {
+        case .paragraph: Text(block.text)
+        case .heading(let level):
+            Text(block.text).font(level == 1 ? .title2.bold() : level == 2 ? .title3.bold() : .headline)
+                .padding(.top, 4).accessibilityAddTraits(.isHeader)
+        case .rule: Divider()
+        case .code:
+            ScrollView(.horizontal) {
+                Text(block.text).font(.system(.footnote, design: .monospaced)).padding(12)
+            }
+            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
+        case .table(let rows):
+            ScrollView(.horizontal) {
+                Grid(alignment: .topLeading, horizontalSpacing: 16, verticalSpacing: 8) {
+                    ForEach(rows.indices, id: \.self) { row in
+                        GridRow {
+                            ForEach(rows[row].indices, id: \.self) { column in
+                                Text(rows[row][column]).fontWeight(row == 0 ? .semibold : .regular)
+                                    .frame(maxWidth: 220, alignment: .leading)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        if row < rows.count - 1 { Divider().gridCellUnsizedAxes(.horizontal) }
+                    }
+                }
+                .font(.subheadline).padding(12)
+            }
+            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
+        }
+    }
+}

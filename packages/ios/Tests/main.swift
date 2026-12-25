@@ -1,0 +1,106 @@
+// Checks of the pieces that need no device: event parsing, decoding, addresses, model
+// ranking and Markdown blocks. Run by test.sh as a plain macOS program.
+import Foundation
+
+var failures = 0
+func check(_ passed: Bool, _ what: String, line: Int = #line) {
+    if !passed { failures += 1; print("FAILED line \(line): \(what)") }
+}
+
+func events(_ stream: String) -> [TurnEvent] {
+    var parser = SSEParser()
+    return Array(stream.utf8).compactMap { parser.feed($0) }.compactMap { TurnEvent(name: $0.name, data: $0.data) }
+}
+
+check(events("""
+event: turn_started\ndata: {"seq": 1, "turn": 3}\n
+: keepalive\n
+event: text\ndata: {"turn": 3, "text": "caf\\u00e9 你好: a\\n\\nb"}\n
+event: tool_progress\ndata: {"turn": 3, "call_id": "c1"}\n
+event: tool_readiness\ndata: {"turn": 3, "call_id": "c1", "message": "Sign in."}\n
+event: tool_result\ndata: {"turn": 3, "call_id": "c1", "status": "ok"}\n
+event: turn_failed\ndata: {"turn": 3, "error_code": "runtime_failed", "reason": "runtime failed"}\n
+event: text\ndata: {"text": "cut off
+""") == [.started(turn: 3), .text("café 你好: a\n\nb"), .toolStarted(call: "c1"),
+         .readiness(call: "c1", message: "Sign in."), .toolEnded(call: "c1"), .finished],
+      "a turn's events, with comments skipped and an unfinished event dropped")
+
+let transcript = try AgentAPI.decoder.decode(Transcript.self, from: Data("""
+{"id": "x", "runtime": "codex-local", "model": "m", "effort": "high", "created_at": "2026-01-02T03:04:05.123456+00:00",
+ "next_actor": "user", "messages": [{"turn": 1, "role": "user", "text": "hi", "status": "failed",
+ "error_code": "runtime_not_logged_in", "reason": "login required"}],
+ "turns": [{"turn": 1, "model": null, "effort": null, "dismissed": true, "usage": null}]}
+""".utf8))
+check(transcript.messages[0].reason == "login required" && transcript.messages[0].errorCode == "runtime_not_logged_in"
+      && transcript.turns[0].dismissed, "a failed, dismissed turn")
+let listed = try AgentAPI.decoder.decode(Conversation.self, from: Data("""
+{"id": "x", "runtime": "r", "model": "m", "effort": "e", "created_at": "2026-01-02T03:04:05.123456+00:00", "preview": "p"}
+""".utf8))
+check(listed.date.map { Int($0.timeIntervalSince1970) } == 1767323045, "the server's microsecond timestamps")
+
+func catalog(_ extra: String) throws -> Catalog {
+    try AgentAPI.decoder.decode(Catalog.self, from: Data(#"{"runtime": "r", "status": "ok", "reason": null, "models": []\#(extra)}"#.utf8))
+}
+check(try catalog("").older == nil, "a server without older models")
+check(try catalog(#", "older": [{"id": "old", "label": "Old", "resolved_id": null, "family": null, "efforts": ["low"], "default_effort": null}]"#)
+    .older?.first?.efforts == ["low"], "a model that is no longer offered")
+
+for (typed, expected) in [("my-mac.example.ts.net:8443", "https://my-mac.example.ts.net:8443/"),
+                          (" https://my-mac.example.ts.net/#/c/12 ", "https://my-mac.example.ts.net/"),
+                          ("", nil), ("ftp://x", nil), ("two words", nil)] {
+    check(AgentAPI.address(typed)?.absoluteString == expected, "address \(typed)")
+}
+let refusal = AgentAPI(server: AgentAPI.address("my-mac.example.ts.net")!)
+    .refusal(403, Data(#"{"error": {"code": "host_not_allowed", "message": "no"}}"#.utf8))
+check(refusal.refused && refusal.message.contains("--allow-host my-mac.example.ts.net"), "a refused host name says how to allow it")
+
+func model(_ id: String, _ label: String) -> CatalogModel {
+    CatalogModel(id: id, label: label, resolvedId: nil, efforts: ["low", "high"], defaultEffort: "high")
+}
+let models = [model("a-opus", "Opus"), model("a-sonnet", "Sonnet"), model("opus", "Old")]
+check(rankModels(models, "opus").map(\.id) == ["a-opus", "opus"], "exact matches in catalog order")
+check(rankModels(models, "snt").map(\.id) == ["a-sonnet"], "letters in order")
+check(models[0].effort(for: "max") == "high" && models[0].effort(for: "low") == "low", "effort fitting")
+
+let blocks = MarkdownBlock.parse("""
+# Title
+One **bold**
+line https://example.com/a?b=1 and `https://code.example`
+
+3. three
+   - nested
+4. four
+
+> quoted
+
+```swift
+let x = 1
+
+let y = 2
+```
+
+| A | B |
+|---|---|
+| 1 |   |
+| 3 | [four](javascript:x) |
+
+---
+<b>raw</b>
+""")
+func text(_ block: MarkdownBlock) -> String { String(block.text.characters) }
+check(blocks.map(\.id) == Array(blocks.indices), "stable block ids")
+check(blocks[0].kind == .heading(1) && text(blocks[0]) == "Title", "heading")
+check(text(blocks[1]) == "One bold\nline https://example.com/a?b=1 and https://code.example", "a line break is kept")
+check(blocks[1].text.runs.compactMap(\.link).map(\.absoluteString) == ["https://example.com/a?b=1"], "a bare address is tappable, code is not")
+check(blocks[2...4].map(\.marker) == ["3.", "•", "4."] && blocks[2...4].map(\.depth) == [1, 2, 1], "nested lists")
+check(blocks[5].quoted, "quote")
+check(blocks[6].kind == .code && text(blocks[6]) == "let x = 1\n\nlet y = 2", "code block")
+if case .table(let rows) = blocks[7].kind {
+    check(rows.map { $0.map { String($0.characters) } } == [["A", "B"], ["1", ""], ["3", "four"]], "table with an empty cell")
+    check(rows[2][1].runs.allSatisfy { $0.link == nil }, "an unsafe link is not tappable")
+} else { check(false, "table") }
+check(blocks[8].kind == .rule, "rule")
+check(blocks.last.map(text)?.contains("<b>raw</b>") == true, "raw HTML shows as text")
+
+print(failures == 0 ? "All checks passed." : "\(failures) failed.")
+exit(failures == 0 ? 0 : 1)

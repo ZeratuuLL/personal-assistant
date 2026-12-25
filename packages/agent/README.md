@@ -102,11 +102,11 @@ browse, or type part of a name or ID to see the closest matches. Select a result
 to use its exact model ID; typing a search alone does not select an arbitrary
 model. Effort choices follow the selected model's supported levels.
 Native catalogs come from their installed CLIs; API catalogs list the supported
-public API models independently of key enrollment. Catalogs load automatically. If loading
+public API models independently of key enrollment. Every backend offers only
+Claude 5 or newer and GPT 6.2 or newer. Catalogs load automatically. If loading
 fails, use Retry. A catalog failure blocks new model selections, but an
 existing session can continue with its unchanged saved settings. A saved model
-outside the current catalog remains visible; choose a listed model before
-changing its effort.
+older than the offered versions remains visible and can still change its effort.
 Send a message to see the reply as it arrives. Use the session list to open saved
 history or continue a conversation. Between
 turns, change its model and effort in the session controls; those choices apply
@@ -164,11 +164,11 @@ for each runtime you want to try:
 
 ```bash
 bin/agent chat --runtime claude-code-local --model sonnet --effort high
-bin/agent chat --runtime codex-local --model gpt-6.2-sol --effort high
+bin/agent chat --runtime codex-local --model gpt-6.3-astra --effort high
 ```
 
 Claude Code takes a plain name such as `sonnet` or `opus`. Codex needs a full
-model ID such as `gpt-6.2-sol`.
+model ID such as `gpt-6.3-astra`.
 Substitute a model your own CLI supports if these names are not available to you.
 
 - **Runtime:** `codex-local`, `claude-code-local`, `openai-api` or `anthropic-api`.
@@ -200,11 +200,65 @@ saved chat ID when you need it.
 Send `POST /v1/conversations/{id}/settings` with `model` and `effort` from the
 runtime's catalog. Any `runtime` field is refused. Changes apply to the next
 turn without rewriting history; busy/invalid requests save nothing. A different
-model requires the same known family; `family` may be null. Unknown transitions
-refuse, and legacy unchanged-model resume does not invent historical family data.
+model requires the same family, which is read from the canonical model ID, such as
+`gpt-6.4-example` or `claude-opus-5-6`. A chat saved without its family gets it
+from its saved canonical ID at the next settings change. A chat that never
+recorded what its model name stood for keeps that model.
 Creation resolves canonical aliases; known-family native launches pin that
 identity on fresh and resumed turns rather than using a vendor default.
-Current API catalogs each contain one model ID. `/turns` rejects settings fields.
+A plain name such as `sonnet` is resolved again to what Claude Code currently means
+by it whenever settings are saved, including an effort-only change; between changes
+the chat stays on the version it was saved with.
+`/turns` rejects settings fields.
+
+A saved chat on a model older than the offered versions still opens and continues
+with its saved model and effort. It can change its effort while keeping that model,
+or change to an offered model of the same family. It cannot change to a different
+older model, and after leaving its older model it cannot return to it. If the
+backend itself no longer lists the model, an effort change is refused with
+`model_not_in_catalog`.
+
+An API chat can change to any other model its backend lists. The new model gets
+the full history. Reasoning saved from an earlier model is sent back unchanged,
+and the provider ignores what the new model cannot read. Claude also loses its
+earlier reasoning, but no messages or tool results, when an update changes a tool
+that the chat already uses.
+
+### API models
+
+`openai-api` offers `gpt-6.3-astra`, `gpt-6.2-astra` and `gpt-6.2-sol`.
+`anthropic-api` offers `claude-fable-5-2`, `claude-opus-5-6`, `claude-sonnet-5-6`,
+`claude-haiku-5-5` and the earlier `claude-sonnet-5-5`.
+[`api/models.py`](api/models.py) holds each model's efforts, preselected effort,
+output limit and prices, with the official source pages and the date they were
+checked. To add a model, add its entry there from those pages. Keep the entry of a
+model that is no longer offered: saved chats use it. Costs include the higher prices some models charge for long prompts: above 272,000
+input tokens for the OpenAI models and above 100,000 for Claude Haiku 5.5.
+
+### Oldest offered version
+
+`MINIMUM_VERSIONS` in [`model_catalog.py`](model_catalog.py) sets the oldest
+version for all four backends. A newer model that Codex or Claude Code lists
+appears without an edit. A plain name such as `opus` counts as the model it
+currently resolves to. An entry whose ID states no version is not offered. The catalog answer
+(`GET /v1/runtimes/{name}/models`) gives the offered entries as `models` and the
+backend's other entries, in the same shape, as `older`. If no
+listed model is new enough, the list is empty and new chats cannot start on that
+backend.
+
+### Conversation list and delete API
+
+`GET /v1/conversations` gives each chat a `preview` of its first message. When
+the message is longer than the preview, the preview ends at a word boundary with
+an ellipsis; a single word longer than half the preview is cut, also with an
+ellipsis.
+
+`POST /v1/conversations/{id}/delete` with the JSON body `{}` returns 200
+`{id, deleted: true}`. While a turn is running it is refused with 409
+`turn_in_progress`. Deleting moves the chat's folder to `trash/<id>` in the same
+storage folder: the chat leaves the list but stays on disk, and nothing removes it
+from the trash automatically. Session data the native CLI or its vendor keeps for
+that chat is not touched.
 
 ### Runtime task integration (developers)
 
@@ -260,6 +314,7 @@ The server saves each conversation under its storage folder, shown in the
     chat-id/       one folder per chat, named by its id
       meta.json    fixed runtime/family, current model/effort, native SID, dismissed turns
       turns.jsonl  visible messages/status/settings; owned API calls/results/usage
+  trash/           deleted chats, one folder each, kept until you remove them
   turns/           private per-turn launch configuration
 ```
 
@@ -400,7 +455,7 @@ folder says so and exits.
 | Start it on another port | A | `bin/agent serve --port 8400` |
 | Start it with a separate private folder | A | `PA_AGENT_HOME="$HOME/Library/Application Support/Personal Assistant/agent-test" bin/agent serve` |
 | New Claude Code chat | B | `bin/agent chat --runtime claude-code-local --model sonnet --effort high` |
-| New Codex chat | B | `bin/agent chat --runtime codex-local --model gpt-6.2-sol --effort high` |
+| New Codex chat | B | `bin/agent chat --runtime codex-local --model gpt-6.3-astra --effort high` |
 | Choose a new API chat | B | `bin/agent chat`, then select `openai-api` or `anthropic-api` |
 | Enroll an API key privately | Interactive terminal | `bin/agent auth enroll openai` (or `anthropic`) |
 | Check API enrollment | Interactive terminal | `bin/agent auth status` |

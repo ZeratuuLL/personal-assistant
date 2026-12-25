@@ -11,6 +11,10 @@ lives wherever that runtime keeps it and is never touched here. A conversation
 exists for readers once its ``meta.json`` does; a new one gets its turn log first,
 so a folder without ``meta.json`` is not a conversation and is never listed.
 
+Deleting a conversation (``delete``) moves its whole folder to ``trash/<id>`` under the
+same root, with the same permissions. Nothing here reads, restores or empties the trash,
+and the runtime's own session data stays where it is.
+
 A turn's records, in order: ``user`` (``text``, ``next_actor``), ``launch`` when a
 runtime was started, and ``end`` (``status``, ``next_actor``, the ``error_code`` and
 ``reason`` of a turn that did not complete, the ``reply`` of one that did). Reply
@@ -37,13 +41,34 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .model_catalog import family as stated_family
+
 HOME_SETTING = "PA_AGENT_HOME"
 DEFAULT_HOME = Path.home() / "Library" / "Application Support" / "Personal Assistant" / "agent"
 PREVIEW_CHARS = 80
+# A word cut by the preview's end. Chinese and Japanese are written without spaces, so their
+# characters are not part of one and the preview may end between any two of them.
+_CUT_WORD = re.compile(r"(?:[^\W\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]|['\u2019-])+$")
 # A turn that ended this way can be dismissed; a completed or running one cannot.
 DISMISSIBLE = ("failed", "cancelled", "interrupted")
 
 _ID = re.compile(r"[0-9a-f]{32}")
+
+
+class Missing(KeyError):
+    """There is no such conversation: a wrong id, or one that was deleted."""
+
+
+def shorten(text: str, limit: int = PREVIEW_CHARS) -> str:
+    """``text`` on one line, ending in "…" at a word boundary when it is longer than ``limit``."""
+    line = " ".join(text.split())
+    if len(line) <= limit:
+        return line
+    cut, word = limit, _CUT_WORD.search(line[:limit])
+    # A word longer than half the preview, such as a web address, is cut rather than dropped.
+    if word and word.start() > limit // 2 and _CUT_WORD.match(line[limit]):
+        cut = word.start()
+    return line[:cut].rstrip(" ,;:\uff0c\u3001\uff1b\uff1a") + "\u2026"
 
 
 def home() -> Path:
@@ -73,6 +98,7 @@ class Store:
     def __init__(self, root: Path):
         self.root = Path(root)
         self.conversations = self.root / "conversations"
+        self.trash = self.root / "trash"
         self.lock_path = self.root / "server.lock"
         _private_dir(self.root)
         _private_dir(self.conversations)
@@ -80,7 +106,7 @@ class Store:
 
     def _dir(self, conversation_id: str) -> Path:
         if not isinstance(conversation_id, str) or not _ID.fullmatch(conversation_id):
-            raise KeyError(conversation_id)
+            raise Missing(conversation_id)
         return self.conversations / conversation_id
 
     def create(self, runtime: str, model: str, effort: str, *,
@@ -99,15 +125,19 @@ class Store:
         return meta
 
     def meta(self, conversation_id: str) -> dict:
-        """Saved metadata; ``KeyError`` when there is no such conversation."""
+        """Saved metadata; ``Missing`` when there is no such conversation."""
         try:
             return json.loads((self._dir(conversation_id) / "meta.json").read_text(encoding="utf-8"))
         except FileNotFoundError:
-            raise KeyError(conversation_id) from None
+            raise Missing(conversation_id) from None
 
     def all(self) -> list[dict]:
-        found = [self.meta(entry.name) for entry in self.conversations.iterdir()
-                 if _ID.fullmatch(entry.name) and (entry / "meta.json").exists()]
+        found = []
+        for entry in self.conversations.iterdir():
+            try:
+                found.append(self.meta(entry.name))
+            except Missing:  # not a conversation, or deleted while listing
+                pass
         return sorted(found, key=lambda meta: (meta["created_at"], meta["id"]))
 
     def _change(self, conversation_id: str, change) -> dict:
@@ -135,6 +165,8 @@ class Store:
         """Save next-turn settings without rewriting earlier turns."""
         def change(meta: dict) -> None:
             family, identity = meta.get("model_family"), meta.get("model_identity")
+            if family is None and identity is not None:
+                family = stated_family(identity)  # saved before this model's family was known
             if family is not None and model_family is not None and model_family != family:
                 raise ValueError("model_family_fixed")
             if identity is None:
@@ -145,7 +177,7 @@ class Store:
                 if model_identity is None or (model_identity != identity and
                                               (family is None or model_family != family)):
                     raise ValueError("model_family_unknown")
-                meta["model_identity"] = model_identity
+                meta.update(model_identity=model_identity, model_family=family)
             meta.update(model=model, effort=effort)
         return self._change(conversation_id, change)
 
@@ -156,10 +188,17 @@ class Store:
                 meta["dismissed"].append(turn)
         return self._change(conversation_id, change)
 
+    def delete(self, conversation_id: str) -> None:
+        """Move an idle conversation's folder to the trash; ``Missing`` when there is none."""
+        with self._guard:
+            self.meta(conversation_id)
+            _private_dir(self.trash)
+            os.rename(self._dir(conversation_id), self.trash / conversation_id)
+
     def preview(self, conversation_id: str) -> str:
-        """The start of the first committed user message; empty before any message."""
+        """The start of the first committed user message on one line; empty before any message."""
         records = self.records(conversation_id)
-        return records[0]["text"][:PREVIEW_CHARS] if records else ""
+        return shorten(records[0]["text"]) if records else ""
 
     @contextmanager
     def _log(self, conversation_id: str):
@@ -171,7 +210,7 @@ class Store:
         try:
             log = (self._dir(conversation_id) / "turns.jsonl").open("r+b")
         except FileNotFoundError:
-            raise KeyError(conversation_id) from None
+            raise Missing(conversation_id) from None
         with log:
             fcntl.flock(log.fileno(), fcntl.LOCK_EX)
             try:

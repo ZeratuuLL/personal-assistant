@@ -12,12 +12,14 @@ Routes (JSON bodies; errors are ``{"error": {"code", "message"}}``):
 - ``POST /v1/conversations/{id}/turns`` ``{text}`` -> ``text/event-stream``
 - ``POST /v1/conversations/{id}/settings`` ``{model, effort, runtime?}`` -> 200 metadata
 - ``POST /v1/conversations/{id}/dismiss`` ``{turn}`` -> 200 ``{turn, dismissed}``
+- ``POST /v1/conversations/{id}/delete`` ``{}`` -> 200 ``{id, deleted}``
 - ``POST /v1/conversations/{id}/cancel`` -> 200 once the final record is written
 
 Metadata is ``{id, runtime, model, effort, created_at}``; ``model`` and ``effort``
 are the conversation's current settings, and ``preview`` is the start of its first
-user message. A read returns the saved messages in order and ``next_actor``, the
-saved owner of the next turn: ``user`` or ``agent``. Each user message carries its
+user message on one line, ending in "…" at a word boundary when text was left out.
+A read returns the saved messages in order and ``next_actor``, the saved owner of the
+next turn: ``user`` or ``agent``. Each user message carries its
 turn's ``status`` and, when the turn did not complete, the ``error_code`` and
 ``reason``; an assistant message exists only for a completed turn (see
 ``store.messages``). ``turns`` lists, per turn, the model and effort that turn was
@@ -34,8 +36,9 @@ unknown runtime name is 404 ``not_found``.
 
 A model and effort are selected when a conversation is created and when its
 settings change, and every selection is checked against the catalog
-(``_selection``): the model must be exactly a listed id and the effort one that
-model lists. Nothing in a request turns this off and no runtime-wide effort list
+(``_selection``): the model must be exactly an id in ``models`` and the effort one that
+model lists. A settings change may also keep the conversation's current model while the
+catalog has it in ``older``, the listed models too old for a new selection. Nothing in a request turns this off and no runtime-wide effort list
 stands in for a model's own. Refusals: 400 ``invalid_request`` for a blank model,
 503 ``catalog_unavailable`` when the catalog is not ``ok``, 400
 ``model_not_in_catalog``, and 400 ``effort_invalid`` for an effort the model does
@@ -53,6 +56,11 @@ when a later catalog does not list them. Native continuations keep their saved s
 
 Dismiss marks a failed, cancelled or interrupted turn as hidden for the browser
 UI. Nothing is removed: the turn's records and its place in ``messages`` stay.
+
+Delete moves an idle conversation's folder to the storage root's ``trash`` folder, so it
+leaves the list for every client; a running turn refuses it with 409 ``turn_in_progress``.
+No route restores it or empties the trash, and the runtime's own session data stays. A
+request that was waiting on it, like any later one, gets 404 ``not_found``.
 
 A turn stream carries ``turn_started``, ``text`` events, then one of
 ``turn_completed``, ``turn_failed`` or ``turn_cancelled``. ``text`` events are the
@@ -131,12 +139,13 @@ def _hostname(url: str) -> str | None:
         return None
 
 
-def _selection(catalogs: Catalogs, runtime, body: dict) -> dict:
+def _selection(catalogs: Catalogs, runtime, body: dict, current: str | None = None) -> dict:
     """The model and effort a request newly selects, checked against the runtime's catalog.
 
     Every create and every settings change passes through here and nothing in a
-    request can skip it. The model must be exactly an id the catalog lists and the
-    effort one that model lists; a catalog that cannot be read, or a model whose
+    request can skip it. The model must be exactly an id the catalog offers, or the
+    ``current`` model of the chat being changed when the catalog lists it as older, and
+    the effort one that model lists; a catalog that cannot be read, or a model whose
     efforts are unknown, refuses the selection rather than being guessed around.
     """
     model, effort = body.get("model"), body.get("effort")
@@ -147,7 +156,8 @@ def _selection(catalogs: Catalogs, runtime, body: dict) -> dict:
         why = (catalog or {}).get("reason") or "this runtime lists no models"
         raise _Reply(503, "catalog_unavailable",
                      f"The runtime's model catalog is not available ({why}), so no model can be selected.")
-    listed = next((entry for entry in catalog["models"] if entry["id"] == model), None)
+    choices = catalog["models"] + (catalog["older"] if model == current else [])
+    listed = next((entry for entry in choices if entry["id"] == model), None)
     if listed is None:
         raise _Reply(400, "model_not_in_catalog", "The model is not in the runtime's catalog.")
     efforts = listed["efforts"]
@@ -181,6 +191,8 @@ class Handler(BaseHTTPRequestHandler):
             self._route(method)
         except _Reply as reply:
             self._json(reply.status, {"error": {"code": reply.code, "message": reply.message}})
+        except storage.Missing:  # never there, or deleted while this request waited
+            self._json(404, {"error": {"code": "not_found", "message": "No such conversation."}})
 
     def _json(self, status: int, body) -> None:
         data = json.dumps(body).encode("utf-8")
@@ -236,15 +248,17 @@ class Handler(BaseHTTPRequestHandler):
                 raise _Reply(404, "not_found", "No such runtime.")
             return self._json(200, catalog)
         if (method, parts) == ("GET", ["v1", "conversations"]):
-            return self._json(200, {"conversations": [
-                {**_public(meta), "preview": store.preview(meta["id"])} for meta in store.all()]})
+            listed = []
+            for meta in store.all():
+                try:
+                    listed.append({**_public(meta), "preview": store.preview(meta["id"])})
+                except storage.Missing:  # deleted while listing
+                    pass
+            return self._json(200, {"conversations": listed})
         if (method, parts) == ("POST", ["v1", "conversations"]):
             return self._create(self._body())
         if parts[:2] == ["v1", "conversations"] and len(parts) in (3, 4):
-            try:
-                meta = store.meta(parts[2])
-            except KeyError:
-                raise _Reply(404, "not_found", "No such conversation.") from None
+            meta = store.meta(parts[2])
             if method == "GET" and len(parts) == 3:
                 records = store.records(meta["id"])
                 usage = summarize(records)
@@ -260,6 +274,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self._settings(meta, self._body())
             if method == "POST" and parts[3:] == ["dismiss"]:
                 return self._dismiss(meta["id"], self._body())
+            if method == "POST" and parts[3:] == ["delete"]:
+                self._body()
+                try:
+                    turns.when_idle(meta["id"], lambda: store.delete(meta["id"]))
+                except Busy:
+                    raise _Reply(409, "turn_in_progress",
+                                 "A chat cannot be deleted while it has a turn in progress.") from None
+                return self._json(200, {"id": meta["id"], "deleted": True})
             if method == "POST" and parts[3:] == ["cancel"]:
                 if not turns.cancel(meta["id"]):
                     raise _Reply(409, "not_running", "This conversation has no turn in progress.")
@@ -296,7 +318,7 @@ class Handler(BaseHTTPRequestHandler):
             runtime = runtimes.get(name) if isinstance(name, str) else None
             if runtime is None:
                 raise _Reply(400, "runtime_unknown", "Unknown runtime; see GET /v1/runtimes.")
-            selection = _selection(self.server.catalogs, runtime, body)
+            selection = _selection(self.server.catalogs, runtime, body, current["model"])
             return store.set_settings(conversation_id, **selection)
 
         try:

@@ -88,7 +88,7 @@ if (typeof document !== 'undefined') (() => {
   const $ = (id) => document.getElementById(id);
   const ui = {
     app: $('app'), main: $('main'), sessionList: $('session-list'), sessionEmpty: $('session-empty'),
-    newChat: $('new-chat'), title: $('main-title'), sub: $('main-sub'),
+    newChat: $('new-chat'), title: $('main-title'), sub: $('main-sub'), remove: $('delete'),
     setup: $('setup'), runtime: $('runtime-select'), model: $('model-input'), effort: $('effort-select'),
     modelBrowse: $('model-browse'), modelList: $('model-list'), setupNotes: $('setup-notes'),
     settings: $('settings'), backend: $('settings-backend'), settingsModel: $('settings-model'),
@@ -143,7 +143,15 @@ if (typeof document !== 'undefined') (() => {
         const edit = state.edit;
         if (!base || !edit) return;
         // Choosing the saved model again is not a change, even if its saved effort is unlisted.
-        if (model.id !== base.model) applyModel(edit, model);
+        if (model.id !== base.model) {
+          const final = oneWay(state.conv.runtime, base.model);
+          if (final && !window.confirm(`Switch to ${model.label}? This cannot be undone. ${final}, `
+            + 'so you will not be able to switch back.')) {
+            renderSettings();
+            return;
+          }
+          applyModel(edit, model);
+        }
         persistSettings();
       },
       onEnter: (event) => {
@@ -243,6 +251,23 @@ if (typeof document !== 'undefined') (() => {
   function findModel(runtime, id) {
     const models = listedModels(runtime);
     return (models && id && models.find((model) => model.id === id)) || null;
+  }
+
+  // A model that is known but no longer offered. It is never a choice: only a chat already
+  // saved on it can keep it and change its effort.
+  function olderModel(runtime, id) {
+    const catalog = catalogOf(runtime);
+    if (!id || !catalog || catalog.status !== 'ok' || findModel(runtime, id)) return null;
+    return (catalog.older || []).find((model) => model.id === id) || null;
+  }
+
+  // Why switching away from a chat's saved model is final: the server accepts only an offered
+  // model as a new choice. Empty for an offered model, and while the list is not known.
+  function oneWay(runtime, id) {
+    if (!id || !listedModels(runtime) || findModel(runtime, id)) return '';
+    const older = olderModel(runtime, id);
+    return older ? `This chat uses ${older.label}, which is no longer offered`
+      : `This chat uses “${id}”, which is not in the current model list`;
   }
 
   // A model can be chosen only when the catalog says which efforts it takes.
@@ -408,6 +433,7 @@ if (typeof document !== 'undefined') (() => {
           status: body.status,
           reason: typeof body.reason === 'string' ? body.reason : null,
           models: body.status === 'ok' ? normalizeModels(body.models) : [],
+          older: body.status === 'ok' ? normalizeModels(body.older) : [],
         };
       } else {
         result = { status: 'unavailable', reason: 'catalog_failed', models: [] };
@@ -418,7 +444,7 @@ if (typeof document !== 'undefined') (() => {
     const current = catalogOf(runtime);
     if (!current || current.seq !== seq) return;
     state.catalogs.set(runtime, { ...result, seq, busy: false });
-    const same = kept && result.status === 'ok' && JSON.stringify(result.models) === JSON.stringify(previous.models);
+    const same = kept && result.status === 'ok' && JSON.stringify([result.models, result.older]) === JSON.stringify([previous.models, previous.older]);
     if (!same) catalogChanged(runtime);
   }
 
@@ -480,7 +506,7 @@ if (typeof document !== 'undefined') (() => {
     };
     retry.addEventListener('click', () => loadCatalog(notes.runtime, { refresh: true }));
     notes.clear = () => box.replaceChildren();
-    notes.render = ({ runtime, context, legacyId, note }) => {
+    notes.render = ({ runtime, context, legacyId, older, note }) => {
       const catalog = catalogOf(runtime);
       let state_ = !runtime ? 'none' : catalog ? catalog.status : 'loading';
       if (state_ === 'ok' && !catalog.models.length) state_ = 'empty';
@@ -490,8 +516,10 @@ if (typeof document !== 'undefined') (() => {
       status.dataset.status = state_;
       if (catalog && catalog.reason) status.dataset.reason = catalog.reason;
       else delete status.dataset.reason;
-      legacy.textContent = legacyId
-        ? `“${legacyId}” is not in the current model list. It stays as saved and you can keep sending with it. Choose a listed model to change the model or effort.`
+      legacy.textContent = older
+        ? `${older.label} is no longer offered. You can keep using it here${selectable(older) ? ' and change its effort' : ''}. If you switch to another model, you cannot switch back.`
+        : legacyId
+        ? `“${legacyId}” is not in the current model list. It stays as saved and you can keep sending with it. Its effort cannot be changed. If you switch to another model, you cannot switch back.`
         : '';
       if (legacyId) legacy.dataset.value = legacyId;
       adjusted.textContent = note || '';
@@ -796,7 +824,10 @@ if (typeof document !== 'undefined') (() => {
   async function submit() {
     if (!canSend()) return;
     hideBanner();
+    // Taken now: anything typed while a new chat is created stays as the next draft.
     const text = ui.composer.value;
+    ui.composer.value = '';
+    autoGrow();
     if (state.route.name === 'conv') {
       startTurn(state.conv.id, text);
       return;
@@ -809,6 +840,7 @@ if (typeof document !== 'undefined') (() => {
     try {
       meta = await api('v1/conversations', { runtime, model, effort });
     } catch (error) {
+      giveBack(text);
       showBanner(error.message);
       if (CATALOG_REFUSALS.includes(error.code)) loadCatalog(runtime);
       return;
@@ -826,6 +858,12 @@ if (typeof document !== 'undefined') (() => {
     location.hash = `#/c/${meta.id}`;
   }
 
+  // Text that was not sent goes back in front of anything typed since.
+  function giveBack(text) {
+    ui.composer.value = ui.composer.value ? `${text}\n\n${ui.composer.value}` : text;
+    autoGrow();
+  }
+
   async function startTurn(id, text) {
     const conv = state.conv && state.conv.id === id ? state.conv : null;
     const stream = {
@@ -835,8 +873,6 @@ if (typeof document !== 'undefined') (() => {
     state.streams.set(id, stream);
     stopPoll();
     if (state.saved.id === id) state.saved = { id: '', state: 'idle', message: '' };
-    ui.composer.value = '';
-    autoGrow();
     if (viewing(id)) renderMain({ scroll: true });
     renderList();
 
@@ -845,13 +881,11 @@ if (typeof document !== 'undefined') (() => {
       response = await request(`v1/conversations/${id}/turns`, { text });
       if (!response.ok) throw await errorFrom(response);
     } catch (error) {
-      // Nothing started, so the text goes back to the composer for the user to decide.
+      // Refused, or no answer at all: the text goes back to the composer for the user to decide.
       state.streams.delete(id);
-      if (viewing(id) && !ui.composer.value) {
-        ui.composer.value = text;
-        autoGrow();
-      }
-      showBanner(error.message);
+      if (viewing(id)) giveBack(text);
+      showBanner(error.code !== 'network' ? error.message
+        : 'The agent server did not answer, so your message may or may not have arrived. Check this chat before sending it again.');
       finishStream(id);
       return;
     }
@@ -924,6 +958,30 @@ if (typeof document !== 'undefined') (() => {
       return;
     }
     if (viewing(id)) loadConversation(id);
+  }
+
+  // Delete the open chat. The server moves its files to a trash folder on the Mac.
+  async function deleteChat() {
+    const conv = state.conv;
+    if (!conv || isRunning(conv)) return;
+    if (!window.confirm('Delete this chat? It will leave the list on all your devices. '
+      + 'Its files move to a trash folder on the Mac. This page cannot restore it.')) return;
+    const { id } = conv;
+    ui.remove.disabled = true;
+    try {
+      await api(`v1/conversations/${id}/delete`, {});
+    } catch (error) {
+      // A chat already deleted elsewhere is gone all the same.
+      if (error.status !== 404) {
+        showBanner(error.status ? error.message : `The server did not confirm the delete. ${error.message}`);
+        if (viewing(id)) loadConversation(id, state.token, { quiet: true });
+        return;
+      }
+    } finally {
+      ui.remove.disabled = false;
+    }
+    if (viewing(id)) location.hash = '#/';  // which reads the list again
+    else refreshList();
   }
 
   // ---------- settings ----------
@@ -1017,17 +1075,18 @@ if (typeof document !== 'undefined') (() => {
     const attempt = state.unknown.get(conv.id);
     const edit = attempt ? { model: attempt.model, effort: attempt.effort, note: '' } : state.edit;
     const models = listedModels(conv.runtime);
-    const model = findModel(conv.runtime, edit.model);
-    const legacy = !!models && !model;
+    const older = olderModel(conv.runtime, edit.model);
+    const model = findModel(conv.runtime, edit.model) || older;
+    const legacy = !!models && (!model || !!older);
     const saving = state.saving.has(conv.id);
     const locked = isRunning(conv) || saving;
     pickers.settings.setModels(models || []);
     pickers.settings.set(edit.model, model ? model.label : edit.model, legacy);
     pickers.settings.setDisabled(locked || !models);
     ui.settingsModel.placeholder = models ? 'Search models' : '';
-    // Effort follows the chosen catalog model, so a saved model outside the catalog fixes it.
+    // Effort follows the chosen model, so a saved model the server does not know fixes it.
     renderEffort(ui.settingsEffort, { model, value: edit.effort, disabled: locked, empty: 'Unknown' });
-    notes.settings.render({ runtime: conv.runtime, context: 'settings', legacyId: legacy ? edit.model : '', note: edit.note });
+    notes.settings.render({ runtime: conv.runtime, context: 'settings', legacyId: legacy ? edit.model : '', older, note: edit.note });
     const saved = state.saved.id === conv.id ? state.saved : { state: 'idle', message: '' };
     let phase = 'idle';
     if (attempt) phase = saved.state === 'unresolved' ? 'unresolved' : 'checking';
@@ -1140,6 +1199,7 @@ if (typeof document !== 'undefined') (() => {
     const isNew = route === 'home' || route === 'new';
     ui.setup.hidden = !isNew;
     ui.settings.hidden = isNew || !state.conv;
+    ui.remove.hidden = isNew || !state.conv || isRunning(state.conv);
     ui.newChat.setAttribute('aria-pressed', String(route === 'new'));
     if (isNew) {
       notes.settings.clear();
@@ -1519,6 +1579,7 @@ if (typeof document !== 'undefined') (() => {
       state.edit.note = '';
       persistSettings();
     });
+    ui.remove.addEventListener('click', deleteChat);
     ui.bannerClose.addEventListener('click', hideBanner);
     window.addEventListener('hashchange', onRoute);
     document.addEventListener('visibilitychange', () => {
