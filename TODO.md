@@ -73,3 +73,5 @@ Mostly left over from the unified Chrome extension (#62).
   sign-in tab, or the two-minute wait.
 - Expedia renewing its Google sign-in and reading a fresh email code.
 - Marriott using the saved login after its first account check is redirected.
+- Hidden IHG and Marriott reads right after a sign-in, signed out, and with the
+  display asleep.

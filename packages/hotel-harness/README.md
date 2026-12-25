@@ -131,7 +131,8 @@ The shared Personal Assistant extension runs in the user's existing Chrome profi
 On a browser-primitives installation the harness chooses each source's tab
 placement (`packages/domain_api/tab-placement.ts`). IHG, Hilton and Marriott
 open an inactive tab in an existing normal window. When no normal window
-exists, an inactive-tab request also opens in the lane's own window. Opening a
+exists, an inactive-tab request also opens in the lane's own window, except a
+[hidden read](#hidden-reading). Opening a
 tab never focuses a window or selects a user tab. Human sign-in presents the owned
 tab once per tab with `tab.present`, which selects that tab and focuses its
 window. The wait then follows the tab without taking selection back. An operation keeps a tab
@@ -160,7 +161,8 @@ Hilton is not on the list: its ordinary reads already use inactive tabs.
 - Each hidden operation writes a `hidden-tabs` step to its request trace. The tabs
   stayed hidden only when `complete` and `cleanup-confirmed` are 1, `requested`,
   `created` and `removed` are equal and above 0, and `front`, `presented`,
-  `detached`, `replaced` and `child-front` are 0. A missing step proves nothing.
+  `detached`, `replaced` and `child-front` are 0. `requested: 0` means no hidden tab
+  was opened, for example in a sign-in step. A missing step proves nothing.
 - To return a source to visible reading, remove it from `hiddenSources`. Do this
   for every source before installing an extension older than 1.0.5.
 
