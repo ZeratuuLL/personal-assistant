@@ -47,11 +47,18 @@ export function displayTextKind(text:string):'empty'|'number'|'masked'|'words'|'
  if(/^[a-z0-9]{8,11}$/i.test(text)&&/\d/.test(text))return 'number';
  return /\p{N}/u.test(text)?'words-and-number':'words';
 }
-/** Whose account the display's visible texts show. Only a full number counts, a word of 8 to 11 letters
- * and digits with at least one digit: `other-account` when one of them is not the saved number. A masked
- * number, or none, is `unreadable` and says nothing about whose account it is. */
+/** The words of a text that have the shape of a full account number: 8 to 11 letters and digits with at
+ * least one digit, whatever stands around them. Two or more masking characters in a row, or `XXX`, belong
+ * to the number they touch, so what a mask leaves visible is never a full one. */
+const fullNumbers=(text:string):string[]=>{
+ const mask='*•●∙⦁﹡∗＊…';
+ return text.replace(new RegExp(`(?<![${mask}])[${mask}](?![${mask}])`,'gu'),' ').split(new RegExp(`[^\\p{L}\\p{N}${mask}]+`,'u'))
+  .filter(word=>/^[a-z0-9]{8,11}$/i.test(word)&&/\d/.test(word)&&!/x{3}/i.test(word));
+};
+/** Whose account the display's texts show: `other-account` when any full number in them is not the saved
+ * one. A masked or partial number, or none, is `unreadable` and says nothing about whose account it is. */
 export function shownNumber(texts:readonly string[],proof:AccountProof):'saved'|'other-account'|'unreadable'{
- const numbers=texts.flatMap(text=>text.split(/\s+/)).filter(word=>displayTextKind(word)==='number');
+ const numbers=texts.flatMap(fullNumbers);
  if(!numbers.length)return 'unreadable';
  return numbers.every(number=>equalDigest(createHash('sha256').update(`${proof.salt}\0${number}`).digest('hex'),proof.identityDigest))?'saved':'other-account';
 }
@@ -227,11 +234,14 @@ export class UnitedAccountPage {
  structure:string[]=[];
  /** Whose account the password step shows. The texts are judged here and go nowhere. */
  async shownAccount(proof:AccountProof|undefined):Promise<ShownAccount>{
-  const [parts]=await this.tab.query([{css:`${S.display}:not(:has(*)),${S.display} :not(:has(*))`,fields:['tag','visible','text']}]) as [QueryResult];
-  const texts=parts.rows.filter(r=>clean(r.text));
-  this.structure=texts.slice(0,20).map(r=>`display ${r.tag} ${r.visible?'visible':'hidden'} ${displayTextKind(clean(r.text))}`);
-  if(!shown(texts).length)return 'none';
-  return proof?shownNumber(shown(texts).map(r=>clean(r.text)),proof):'account-unbound';
+  // The whole display with a space between all its text nodes, so text beside a button counts and stays
+  // apart from it; and each innermost part on its own, where one number may be several text nodes.
+  const [displays,parts]=await this.tab.query([{css:S.display,fields:['visible','text'],text:'slotted'},
+   {css:`${S.display}:not(:has(*)),${S.display} :not(:has(*))`,fields:['tag','visible','text']}]) as [QueryResult,QueryResult];
+  this.structure=parts.rows.filter(r=>clean(r.text)).slice(0,20).map(r=>`display ${r.tag} ${r.visible?'visible':'hidden'} ${displayTextKind(clean(r.text))}`);
+  const texts=[...shown(displays.rows),...shown(parts.rows)].map(r=>clean(r.text)).filter(Boolean);
+  if(!texts.length)return 'none';
+  return proof?shownNumber(texts,proof):'account-unbound';
  }
 
  /** The targets of United's current sign-in step, for credential entry by the shared
