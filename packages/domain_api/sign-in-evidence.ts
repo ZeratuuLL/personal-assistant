@@ -94,13 +94,15 @@ const header = /\b((?:[\w-]*authorization|set-cookie|x-[a-z-]+) ?: ?)[^ ].*/gi, 
 const joined = /[\p{L}\p{M}\d]+(?:[._-][\p{L}\p{M}\d]+)+/gu, siteDomain = /^(?:[a-z][a-z\d-]*\.)+(?:com|net|org|gov|edu)$/i;
 const username = (token: string): boolean => /\p{L}/u.test(token) && !siteDomain.test(token) && !token.split(/[._-]/).every(part => /^(?:\d+|[a-z])$/i.test(part) || known(part));
 
-/** A word with a capital inside: words run together where the page has no space between two elements, or a
- * product name ("ScreenShare", "agentWelcome"). Its ordinary words stay and any other long enough to be a
- * word is hidden; with none, or with a piece too short to be one, it may be a code and is hidden whole. */
-function glued(word: string): string {
+/** A greeting's last word run together with what follows it, where the page has no space between two elements. */
+const greetingEnd = /(?<![\p{L}\p{M}\d])([Ww]elcome|[Bb]ack|[Hh]i|[Hh]ello|[Hh]ey|[Mm]orning|[Aa]fternoon|[Ee]vening|[Aa]s)(?=\p{Lu})/gu;
+/** Words run together ("agentWelcome", "ScreenShare") with their spaces back, so that the rules for greetings,
+ * labels and names see each one; a piece that is no ordinary word gets a capital, so it is hidden like a name.
+ * With no ordinary word among them, or with a piece too short to be one, it may be a code and stays whole. */
+function apart(word: string): string {
     const pieces = word.split(/(?<=\p{Ll})(?=\p{Lu})/u);
-    if (pieces.length > 4 || !pieces.some(piece => piece.length > 2 && known(piece)) || pieces.some(piece => piece.length < 3 && !known(piece))) return '[token]';
-    return pieces.map(piece => known(piece) ? piece : '[word]').join('');
+    if (known(word) || pieces.length > 4 || !pieces.some(piece => piece.length > 2 && known(piece)) || pieces.some(piece => piece.length < 3 && !known(piece))) return word;
+    return pieces.map(piece => known(piece) ? piece : piece[0]!.toUpperCase() + piece.slice(1)).join(' ');
 }
 
 /** One page text without personal values: emails, masked values, name=value pairs, long or mixed-case
@@ -115,6 +117,7 @@ export function redactPageText(value: string): string {
         .replace(/[^\s=]+=\S+/g, '[value]')
         .replace(/\S{32,}/g, '[token]')
         .replace(joined, (token: string, at: number, text: string) => username(token) && !afterError(text, at) ? '[word]' : token)
+        .replace(greetingEnd, '$1 ').replace(/[\p{L}\p{M}]*\p{Ll}\p{Lu}[\p{L}\p{M}]*/gu, apart)
         .replace(greeting, (_all, words: string, gap: string, person: string) => words + gap + hide(person))
         .replace(/((?:^|[.!?] )not )([^.!?]{1,80})(?=\?)/gi, (_all, not: string, person: string) => not + hide(person))
         .replace(personLabel, (_all, label: string, person: string) => label + hide(person))
@@ -127,7 +130,7 @@ export function redactPageText(value: string): string {
         // Placeholders are lower case, so only page words are looked at.
         .replace(/[\p{L}\p{M}][\p{L}\p{M}'’]*/gu, (word: string, at: number, text: string) =>
             known(word) || afterError(text, at) && /^\d/.test(text.slice(at + word.length)) ? word
-                : /\p{Ll}\p{Lu}/u.test(word) ? glued(word) : word.length >= 20 ? '[token]' : /^\p{Ll}/u.test(word) ? word : '[word]');
+                : /\p{Ll}\p{Lu}/u.test(word) || word.length >= 20 ? '[token]' : /^\p{Ll}/u.test(word) ? word : '[word]');
 }
 
 /** Words of a sign-in address, beside the ordinary ones. Any other part of a path or query name may be

@@ -57,8 +57,14 @@ test('page texts keep what the site says and lose who the account belongs to',()
   ['robin_smith and robin-smith','[word] and [word]'],
   ['Sign in at united.com with your one-time code','Sign in at united.com with your one-time code'],
   ['Your code is invalid.','Your code is invalid.'],
-  ['ScreenShareWelcome to ScreenShare on united.com!During a phone conversation with an agent','ScreenShareWelcome to ScreenShare on united.com!During a phone conversation with an agent'],
-  ['WelcomeRobin and robinSmith','Welcome[word] and [token]'],
+  ['ScreenShareWelcome to ScreenShare on united.com!During a phone conversation with an agent','Screen Share Welcome to ScreenShare on united.com!During a phone conversation with an agent'],
+  ['WelcomeRobin and robinSmith','Welcome [word] and [token]'],
+  ['WelcomeChaseGold. Please sign in.','Welcome [word] [word]. Please sign in.'],
+  ['WelcomeChase Gold. Please sign in.','Welcome [word] [word]. Please sign in.'],
+  ['Welcome backChase Gold. Please sign in.','Welcome back [word] [word]. Please sign in.'],
+  ['HiMcDonald Gold, sign in','Hi [word] [word], sign in'],
+  ['Account holderChase Gold','Account [word] [word] [word]'],
+  ['robinChase','[word] Chase'],
   ['use abSignCd or aBcDeFgH or signKqWvTz','use [token] or [token] or [token]'],
  ];
  for(const [given,expected] of rows)assert.equal(redactPageText(given),expected);
