@@ -195,6 +195,12 @@ its reason, such as `[turn 1: login required]`, and waits for a new message from
 you. Press Ctrl-D to leave; the printed `Resume with:` command includes the
 saved chat ID when you need it.
 
+Press Ctrl-C while a reply runs to stop it. The chat shows `[turn 1: cancelled]` and
+returns to `you> `. If the stop cannot be confirmed, the chat says so and sends
+nothing again. At the prompt, Ctrl-C leaves like Ctrl-D. Closing the terminal does not
+stop a reply: the server finishes it, and the `Resume with:` command shows it later.
+Resuming a chat whose reply is still running says so; it does not show the reply live.
+
 ### Per-turn settings API
 
 Send `POST /v1/conversations/{id}/settings` with `model` and `effort` from the

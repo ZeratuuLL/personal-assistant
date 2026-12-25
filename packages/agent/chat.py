@@ -17,8 +17,10 @@ as a reply. Saved turns show messages in order and reasons for incomplete turns.
 The server still saves who owns the next turn, but that internal status is not
 printed in the chat. Nothing is sent automatically after an incomplete turn.
 
-Ctrl-D exits. Ctrl-C exits as well; closing the active stream interrupts
-unfinished work. Its recorded outcome can be read later with ``--resume``.
+Ctrl-C while a reply runs stops that turn, shows its saved outcome and returns to the
+prompt; when the stop cannot be confirmed, the chat says so. At the prompt, Ctrl-C
+and Ctrl-D exit. Closing the terminal stops nothing: the server finishes the reply,
+and ``--resume`` shows it, or says that it is still running.
 """
 import argparse
 import json
@@ -26,6 +28,7 @@ import os
 import readline  # noqa: F401  line editing for input(); a plain terminal line stops at 1024 bytes
 import shlex
 import sys
+import time
 import unicodedata
 from functools import cache
 from pathlib import Path
@@ -171,6 +174,9 @@ def _show_saved(messages: list[dict], turns=()) -> None:
     for message in messages:
         if message["role"] == "user":
             print(PROMPT + message["text"])
+            if message["status"] == "running":
+                print(f"[turn {message['turn']}: still running on the server; resume this chat later to see the reply]")
+                continue
             if message["status"] != "completed":  # no reply was saved for this turn
                 print(outcome_line(message["turn"], message["status"], message.get("reason")))
         else:
@@ -192,12 +198,45 @@ def _events(response: httpx.Response):
             yield name, json.loads(line[len("data: "):])
 
 
-def _turn(client: httpx.Client, conversation_id: str, text: str) -> bool:
-    """Send one message; stream the reply and show a reason if it fails.
+def _stop(client: httpx.Client, conversation_id: str, text: str, turn: int | None, seen: int) -> int | None:
+    """Stop the turn this terminal sent and show how it was saved; nothing is sent again.
 
-    Returns False when Ctrl-C ended the wait for the outcome.
+    Without ``turn``, Ctrl-C came before the server named it: it is the turn after ``seen`` with this text.
     """
-    activity = _Activity()
+    path = f"/v1/conversations/{conversation_id}"
+    try:
+        for _ in range(5):  # the message may still be on its way to the server
+            if turn is not None:
+                break
+            time.sleep(0.2)
+            turn = next((message["turn"] for message in _body(client.get(path))["messages"]
+                         if message["role"] == "user" and message["turn"] > seen and message["text"] == text), None)
+        if turn is None:
+            print("[stop not confirmed: the server shows no turn for this message]")
+            return None
+        response = client.post(f"{path}/cancel", json={"turn": turn})
+        if response.status_code != 200 and response.json()["error"]["code"] != "not_running":
+            raise _Refused(_refusal(response))
+        saved = _body(client.get(path))
+    except (httpx.HTTPError, _Refused, KeyboardInterrupt) as error:
+        why = f" ({error})" if str(error) else ""
+        print(f"[stop not confirmed{why}; the reply may still be running on the server]")
+        return turn
+    message = next(message for message in saved["messages"] if message["turn"] == turn)
+    if message["status"] == "completed":
+        print(f"[turn {turn}: completed before the stop; resume this chat to see the whole reply]")
+    else:
+        print(outcome_line(turn, message["status"], message.get("reason")))
+    print(_usage_line(f"turn {turn}", next(entry["usage"] for entry in saved["turns"] if entry["turn"] == turn)))
+    return turn
+
+
+def _turn(client: httpx.Client, conversation_id: str, text: str, seen: int) -> int | None:
+    """Send one message; stream the reply and show a reason if it fails. Ctrl-C stops the turn.
+
+    ``seen`` is the last turn this terminal knows of. Returns the new turn's number, None when it is not known.
+    """
+    activity, reply, turn = _Activity(), _Reply(), None
     activity.show()
     try:
         with client.stream("POST", f"/v1/conversations/{conversation_id}/turns", json={"text": text}) as response:
@@ -205,56 +244,53 @@ def _turn(client: httpx.Client, conversation_id: str, text: str) -> bool:
                 response.read()
                 activity.clear()
                 print(f"[not sent: {_refusal(response)}]")
-                return True
-            reply = _Reply()
-            turn = None
+                return None
             settled: set[str] = set()
-            try:
-                for name, data in _events(response):
-                    if name == "turn_started":
-                        if turn is None and isinstance(data, dict) and type(data.get("turn")) is int and data["turn"] > 0:
-                            turn = data["turn"]
-                    elif name in ("tool_readiness", "tool_result"):
-                        if not isinstance(data, dict) or type(data.get("turn")) is not int or data["turn"] != turn:
-                            continue
-                        call = data.get("call_id")
-                        if not is_call_id(call) or not call.isprintable():
-                            continue
-                        if name == "tool_result":
-                            if data.get("status") in ("completed", "cancelled", "failed", "lost"):
-                                settled.add(call)
-                            continue
-                        message = data.get("message")
-                        # Each readiness event prints, a repeat included: a command repeats its
-                        # notice only when the person must act again (e.g. a covered sign-in tab).
-                        if (call in settled or not isinstance(message, str) or
-                                message not in _readiness_messages()):
-                            continue
-                        activity.clear()
-                        reply.end()
-                        reply.mid_line = False
-                        print(message, flush=True)
-                        activity.column = 0
-                        activity.show()
-                    elif name == "text" and data["text"]:
-                        activity.clear()
-                        reply.text(data["text"])
-                        activity.advance(data["text"])
-                        activity.show()
-                    elif name in FINALS:
-                        activity.clear()
-                        reply.end(None if name == "turn_completed" else
-                                  outcome_line(data["turn"], FINALS[name], data.get("reason")))
-                        if "usage" in data:
-                            print(_usage_line("turn " + str(data["turn"]), data["usage"]))
-                        return True
-            except KeyboardInterrupt:
-                activity.clear()
-                reply.end("[left before the outcome; closing the stream interrupts unfinished work]")
-                return False
+            for name, data in _events(response):
+                if name == "turn_started":
+                    if turn is None and isinstance(data, dict) and type(data.get("turn")) is int and data["turn"] > 0:
+                        turn = data["turn"]
+                elif name in ("tool_readiness", "tool_result"):
+                    if not isinstance(data, dict) or type(data.get("turn")) is not int or data["turn"] != turn:
+                        continue
+                    call = data.get("call_id")
+                    if not is_call_id(call) or not call.isprintable():
+                        continue
+                    if name == "tool_result":
+                        if data.get("status") in ("completed", "cancelled", "failed", "lost"):
+                            settled.add(call)
+                        continue
+                    message = data.get("message")
+                    # Each readiness event prints, a repeat included: a command repeats its
+                    # notice only when the person must act again (e.g. a covered sign-in tab).
+                    if (call in settled or not isinstance(message, str) or
+                            message not in _readiness_messages()):
+                        continue
+                    activity.clear()
+                    reply.end()
+                    reply.mid_line = False
+                    print(message, flush=True)
+                    activity.column = 0
+                    activity.show()
+                elif name == "text" and data["text"]:
+                    activity.clear()
+                    reply.text(data["text"])
+                    activity.advance(data["text"])
+                    activity.show()
+                elif name in FINALS:
+                    activity.clear()
+                    reply.end(None if name == "turn_completed" else
+                              outcome_line(data["turn"], FINALS[name], data.get("reason")))
+                    if "usage" in data:
+                        print(_usage_line("turn " + str(data["turn"]), data["usage"]))
+                    return turn
             activity.clear()
             reply.end("[no outcome: the server ended the stream before the turn finished]")
-            return True
+            return turn
+    except KeyboardInterrupt:
+        activity.clear()
+        print("\n[stopping...]")
+        return _stop(client, conversation_id, text, turn, seen)
     finally:
         activity.clear()
 
@@ -268,13 +304,13 @@ def _chat(client: httpx.Client, args) -> int:
     conversation = _body(client.get(f"/v1/conversations/{conversation_id}"))
     print("New chat started." if args.resume is None else "Chat resumed.")
     _show_saved(conversation["messages"], conversation.get("turns", ()))
+    seen = max((message["turn"] for message in conversation["messages"]), default=0)
     code = 0
     try:
         while True:
             text = input(PROMPT)
-            if text.strip() and not _turn(client, conversation["id"], text):
-                code = 130
-                break
+            if text.strip():
+                seen = _turn(client, conversation["id"], text, seen) or seen
     except EOFError:
         print()
     except KeyboardInterrupt:
