@@ -20,6 +20,8 @@ import {loadSourcePolicy} from '../../../browser-policy/load.js';
 import {traceCall} from './trace.js';
 import {traceChildTab} from '../../../domain_api/request-trace.js';
 import {frontTurns} from '../../../domain_api/front-turn.js';
+import {hiddenTabs} from '../../../domain_api/tab-placement.js';
+import {hiddenGrant, isShadow} from '../shadow.js';
 import type {HumanProofTrigger} from './primitive-human.js';
 
 /** The pseudo-method every hotel run requires: the connector's `primitive` method
@@ -189,7 +191,8 @@ export class LocalHotelOperation {
                 const call = traceCall(options.state.source);
                 const client = await marked(op.bounded(() => op.raw!.primitive!(options.state.source, call.operation)), {at: 'admission'});
                 const {classes} = (await loadSourcePolicy(options.state.source)).policy;
-                op.primitiveValue = await marked(op.bounded(() => client.open({classes, ttlMs: Math.max(1, Math.min(primitiveLimits.grantMaxMs, op.referenceValue.deadline - Date.now()))})), {at: 'admission'});
+                const grant = await marked(op.bounded(() => client.open({classes, ttlMs: Math.max(1, Math.min(primitiveLimits.grantMaxMs, op.referenceValue.deadline - Date.now()))})), {at: 'admission'});
+                op.primitiveValue = op.hidden ? hiddenGrant(grant, options.state.source) : grant;
                 // The grant's child-tab ancestry, for the whole grant (until its close): evidence for the
                 // request trace's child-tab check, never a decision here.
                 op.primitiveValue.onEvent(event => traceChildTab(call, event));
@@ -231,6 +234,11 @@ export class LocalHotelOperation {
     }
     get installationId(): string { return this.discovery.installationId; }
     get purpose(): LocalOperationOptions['purpose'] { return this.options.purpose; }
+    /** This operation's tabs stay hidden: its grant creates them emulated and refuses to show them, so a
+     * provider takes no front turn. A sign-in's operation is never hidden. */
+    get hidden(): boolean { return this.purpose === 'search' && hiddenTabs(this.options.state.source); }
+    /** The process is a shadow (shadow.ts): besides reading hidden, it does nothing toward a sign-in. */
+    get isShadow(): boolean { return isShadow(); }
     /** The attempt ID this operation reserved before its one credential dispatch. */
     get reservedAttempt(): string | undefined { return this.reserved; }
     /** The installation pin (the connection file and each profile's joint proof) is still the one this

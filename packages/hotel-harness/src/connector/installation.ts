@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
+import {installationInstance,selectTestInstance,type InstallationInstance} from '../../../browser-extension/src/installation-instance.mjs';
 import {assertInstallationTarget,readInstallationConnection,type InstallationTarget} from '../../../browser-extension/src/installation-target.js';
 import {assertCompletedJointDevice} from '../../../browser-extension/src/device/writer.js';
 import {directory,privateRead,type Connection} from '../../../browser-extension/src/install.js';
@@ -18,7 +19,8 @@ import {readConnectorDiscovery,connectorSidecarName} from './client-discovery.js
 import {HotelError} from '../errors.js';
 
 export type JointHotelTarget=Extract<InstallationTarget,{kind:'joint'}>;
-export function hotelInstallationArguments(argv:readonly string[]):{args:string[];target?:JointHotelTarget}{
+/** `--installation test` moves this process to the test installation, which keeps the joint kind. */
+export function hotelInstallationArguments(argv:readonly string[]):{args:string[];target?:JointHotelTarget;instance:InstallationInstance}{
     const selected=new Map<string,string>(),args:string[]=[];
     for(let index=0;index<argv.length;index++){
         const flag=argv[index]!;
@@ -27,11 +29,13 @@ export function hotelInstallationArguments(argv:readonly string[]):{args:string[
         if(selected.has(flag)||value===undefined||value.startsWith('--'))throw new HotelError('INVALID_INPUT');
         selected.set(flag,value);
     }
-    if(!selected.size)return {args};
-    if(selected.size!==2||selected.get('--installation')!=='joint')throw new HotelError('INVALID_INPUT');
+    if(!selected.size)return {args,instance:installationInstance()};
+    const installation=selected.get('--installation');
+    if(selected.size!==2||installation!=='joint'&&installation!=='test')throw new HotelError('INVALID_INPUT');
     const target={kind:'joint' as const,extensionId:selected.get('--extension-id')!};
     try{assertInstallationTarget(target);}catch{throw new HotelError('INVALID_INPUT');}
-    return {args,target:Object.freeze(target)};
+    if(installation==='test')selectTestInstance();
+    return {args,target:Object.freeze(target),instance:installationInstance()};
 }
 
 /** Private immutable continuity proof, never a tool result or log. Only public

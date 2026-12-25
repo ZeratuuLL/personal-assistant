@@ -8,3 +8,10 @@ export const defaultPlacement: Placement = 'inactive-tab';
 /** Every source, Marriott included, opens at the default (live C3: Marriott in its own window was a
  * new browser window the user did not expect; Hilton opened in the window in use). */
 export const tabPlacement = (_source: string): Placement => defaultPlacement;
+
+let everySource = false;
+/** This process reads every source hidden (a shadow, hotel-harness/src/shadow.ts). */
+export const hideEveryTab = (): void => { everySource = true; };
+/** Whether a source's reads keep their tabs hidden: created with Chrome's focus emulation, so the page
+ * draws in the background, and never shown. */
+export const hiddenTabs = (_source: string): boolean => everySource;
