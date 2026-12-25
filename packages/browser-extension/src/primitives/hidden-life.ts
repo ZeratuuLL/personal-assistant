@@ -39,6 +39,8 @@ export class HiddenLives {
             return tab;
         } finally { if (!--this.creating) this.early.clear(); }
     }
+    /** Whether an emulated tab's removal is confirmed; `undefined` for any other tab. */
+    removal(id: number): boolean | undefined { return this.life(id)?.removed; }
     activated(id: number): void {
         if (this.creating) this.early.add(id);
         const tab = this.life(id) ?? this.child(id);

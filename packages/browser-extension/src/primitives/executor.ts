@@ -203,10 +203,15 @@ export function createPrimitiveExecutor(options: ExecutorOptions): PrimitiveExec
         return {cleanup: confirmed ? 'confirmed' : 'unconfirmed', ...hidden ? {hidden} : {}};
     }
     const closed = (tab: OwnedTab) => { tab.state = 'closed'; byChrome.delete(tab.chromeId); emulated.delete(tab); lives.removed(tab.chromeId); };
-    /** Removes one owned tab; `false` when it may still be open. */
+    /** Removes one owned tab; `false` when it may still be open. A failed lookup is enough to call an
+     * ordinary tab gone; an emulated tab's removal is proof, so there only a removal
+     * Chrome confirmed or reported (`onRemoved`) counts, and grant close tries again. */
     async function removeTab(tab: OwnedTab): Promise<boolean> {
         try { await chrome.tabs.remove(tab.chromeId); }
-        catch { if (await chrome.tabs.get(tab.chromeId).catch(() => undefined)) { tab.state = 'uncertain'; return false; } }
+        catch {
+            const gone = lives.removal(tab.chromeId) ?? !await chrome.tabs.get(tab.chromeId).catch(() => undefined);
+            if (!gone) { tab.state = 'uncertain'; return false; }
+        }
         closed(tab);
         return true;
     }
