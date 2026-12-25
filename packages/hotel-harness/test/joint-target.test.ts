@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import test from 'node:test';
 import {extensionId} from '../../browser-extension/src/install.js';
 import {installationInstances} from '../../browser-extension/src/installation-instance.mjs';
+import {installationArguments,installationRoot} from '../../browser-extension/src/installation-target.js';
+import {hotelBridgeRoot} from '../../hotel-state/src/bridge.js';
 import {runAccessor} from '../../credential-client/src/client.js';
 import {hotelInstallationArguments} from '../src/connector/installation.js';
 
@@ -24,6 +26,9 @@ test('hotel CLI pair is opt-in, exact and never carried by legacy argument vecto
   const selected=hotelInstallationArguments([...args,'--installation','joint','--extension-id',id]);
   assert.deepEqual(selected,{args,target:{kind:'joint',extensionId:id},instance:installationInstances.installed});
   assert.ok(Object.isFrozen(selected.target));
+  assert.ok(installationRoot('joint').endsWith('/Personal Assistant/browser-bridge-joint'));
+  assert.equal(hotelBridgeRoot('/profiles','fixture',selected.target),'/profiles/hotels/fixture/.hotel-browser-bridge-joint');
+  assert.deepEqual(installationArguments(selected.target!),['--installation','joint','--extension-id',id]);
   for(const extra of [['--installation','joint'],['--extension-id',id],['--installation','legacy','--extension-id',id],['--installation','joint','--extension-id','q'.repeat(32)],['--installation','joint','--extension-id',id,'--installation','joint']])
     assert.throws(()=>hotelInstallationArguments([...args,...extra]),{code:'INVALID_INPUT'});
 });

@@ -2,9 +2,8 @@ export interface InstallationInstance {
   readonly id: 'installed' | 'test';
   /** Name in the built manifest and in chrome://extensions. */
   readonly extensionName: string;
-  /** Folder names under the Application Support folder of Personal Assistant. */
+  /** Folder name under the Application Support folder of Personal Assistant. */
   readonly deviceFolder: string;
-  readonly pinFolder: string;
   /** Folder name inside `hotels/<profile>/`. */
   readonly hotelFolder: string;
 }

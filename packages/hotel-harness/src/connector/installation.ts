@@ -5,7 +5,7 @@ import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import {installationInstance,selectTestInstance,type InstallationInstance} from '../../../browser-extension/src/installation-instance.mjs';
-import {assertInstallationTarget,readInstallationConnection,type InstallationTarget} from '../../../browser-extension/src/installation-target.js';
+import {assertInstallationTarget,readInstallationConnection,testPinDirectory,type InstallationTarget} from '../../../browser-extension/src/installation-target.js';
 import {assertCompletedJointDevice} from '../../../browser-extension/src/device/writer.js';
 import {directory,privateRead,type Connection} from '../../../browser-extension/src/install.js';
 import {pinSchema,validIdentity} from '../../../browser-extension/src/hotel/connector/credentials/crypto.js';
@@ -52,7 +52,7 @@ export interface JointHotelProof {
 const hash=(bytes:string)=>createHash('sha256').update(bytes).digest('hex');
 function invalid():never{throw new HotelError('HOTEL_BROWSER_STATE_INVALID');}
 function publicPin(target:JointHotelTarget,installationId:string):unknown{
-    const root=workerIdentityDirectory(target,installationId);
+    const root=installationInstance().id==='test'?testPinDirectory(installationId):workerIdentityDirectory(target,installationId);
     if(fs.realpathSync(root)!==root)invalid();
     for(const item of [path.dirname(path.dirname(root)),path.dirname(root),root])directory(item);
     return JSON.parse(privateRead(path.join(root,'pin.json'),65536));

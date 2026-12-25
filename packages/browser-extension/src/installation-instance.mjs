@@ -9,14 +9,12 @@ export const installationInstances = Object.freeze({
     extensionName: jointExtensionName,
     deviceFolder: 'browser-bridge-joint',
     hotelFolder: '.hotel-browser-bridge-joint',
-    pinFolder: 'hotel-credential-worker/joint',
   }),
   test: Object.freeze({
     id: 'test',
     extensionName: 'Personal Assistant Hidden Test',
     deviceFolder: 'browser-bridge-test',
     hotelFolder: '.hotel-browser-bridge-test',
-    pinFolder: 'hidden-test/pin',
   }),
 });
 

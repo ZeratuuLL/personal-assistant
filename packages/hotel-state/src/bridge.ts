@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { privateRead, readDeviceConnection, type Connection } from '../../browser-extension/src/install.js';
 import { exactKeys } from '../../browser-extension/src/protocol.js';
+import {installationInstance} from '../../browser-extension/src/installation-instance.mjs';
 import {assertInstallationTarget, readInstallationConnection, type InstallationTarget} from '../../browser-extension/src/installation-target.js';
 import { writePrivate, stateError, type StateErrorFactory } from './private-file.js';
 // Device-only state readers are shared with the installed credential worker.
@@ -20,7 +21,7 @@ export type HotelBridgeSettings = { version: 2; source: typeof hotelBridgeNamesp
 export const hotelBridgeDirectory = (profilesRoot: string, profile: string) => path.join(profilesRoot, hotelBridgeNamespace, profile);
 export const hotelBridgeRoot = (profilesRoot: string, profile: string, target: InstallationTarget = {kind:'legacy'}) => {
     assertInstallationTarget(target);
-    return path.join(hotelBridgeDirectory(profilesRoot, profile), target.kind === 'joint' ? '.hotel-browser-bridge-joint' : bridgeName);
+    return path.join(hotelBridgeDirectory(profilesRoot, profile), target.kind === 'joint' ? installationInstance().hotelFolder : bridgeName);
 };
 /** The profiles root above a provider profile directory `<profiles-root>/<source>/<profile>`. */
 export const profilesRootOf = (providerDirectory: string) => path.dirname(path.dirname(providerDirectory));
