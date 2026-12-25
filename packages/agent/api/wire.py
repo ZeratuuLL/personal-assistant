@@ -61,9 +61,12 @@ def loaded_skills(public):
 
 
 def visible_tools(provider, public):
-    """Project shared normal definitions without modifying their schemas."""
-    from ...domain_api.invoke import visible_definitions
-    definitions = visible_definitions(loaded_skills(public))
+    """Project shared normal definitions without modifying their schemas.
+
+    They are the ones calls run against, loaded once per process: a replay asks for them often.
+    """
+    from ...domain_api.invoke import Registry, visible_definitions
+    definitions = visible_definitions(loaded_skills(public), definitions=Registry().definitions)
     if provider == "openai":
         return [{"type": "function", "name": item["name"], "description": item["description"],
                  "parameters": copy.deepcopy(item["input_schema"]), "strict": False} for item in definitions]
@@ -85,11 +88,12 @@ def offer_loaded_tools(provider, wire, public):
     """
     if provider == "openai":
         return
-    offered = {tool["name"] for tool in request_tools(provider, public)}
-    offered.update(block["tool"]["definition"]["name"] for message in wire
-                   if message["role"] == "system" and isinstance(message["content"], list)
-                   for block in message["content"])
-    added = [tool for tool in visible_tools(provider, public) if tool["name"] not in offered]
+    from ...domain_api.generate import SKILL_TOOLS
+    new = {name for skill in loaded_skills(public) for name in SKILL_TOOLS[skill]}
+    new.difference_update(block["tool"]["definition"]["name"] for message in wire
+                          if message["role"] == "system" and isinstance(message["content"], list)
+                          for block in message["content"])
+    added = [tool for tool in visible_tools(provider, public) if tool["name"] in new] if new else []
     if added:
         wire.append({"role": "system", "content": [
             {"type": "tool_addition", "tool": {"type": "tool_definition", "definition": tool}} for tool in added]})

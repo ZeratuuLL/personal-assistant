@@ -33,8 +33,9 @@ execution model.
 
 ## Models no longer offered
 
-A chat saved on such a model keeps working, and its effort can change. Switching it to
-an offered model asks first, because the server does not allow switching back.
+A chat saved on such a model keeps working, and its effort can change while the backend
+still lists the model. Switching to an offered model asks first, because the server does
+not allow switching back.
 
 ## Deleting a chat
 

@@ -144,9 +144,9 @@ if (typeof document !== 'undefined') (() => {
         if (!base || !edit) return;
         // Choosing the saved model again is not a change, even if its saved effort is unlisted.
         if (model.id !== base.model) {
-          const older = olderModel(state.conv.runtime, base.model);
-          if (older && !window.confirm(`Switch to ${model.label}? This cannot be undone. This chat uses ${older.label}, `
-            + 'which is no longer offered, so you will not be able to switch back.')) {
+          const final = oneWay(state.conv.runtime, base.model);
+          if (final && !window.confirm(`Switch to ${model.label}? This cannot be undone. ${final}, `
+            + 'so you will not be able to switch back.')) {
             renderSettings();
             return;
           }
@@ -259,6 +259,15 @@ if (typeof document !== 'undefined') (() => {
     const catalog = catalogOf(runtime);
     if (!id || !catalog || catalog.status !== 'ok' || findModel(runtime, id)) return null;
     return (catalog.older || []).find((model) => model.id === id) || null;
+  }
+
+  // Why switching away from a chat's saved model is final: the server accepts only an offered
+  // model as a new choice. Empty for an offered model, and while the list is not known.
+  function oneWay(runtime, id) {
+    if (!id || !listedModels(runtime) || findModel(runtime, id)) return '';
+    const older = olderModel(runtime, id);
+    return older ? `This chat uses ${older.label}, which is no longer offered`
+      : `This chat uses “${id}”, which is not in the current model list`;
   }
 
   // A model can be chosen only when the catalog says which efforts it takes.
@@ -510,7 +519,7 @@ if (typeof document !== 'undefined') (() => {
       legacy.textContent = older
         ? `${older.label} is no longer offered. You can keep using it here${selectable(older) ? ' and change its effort' : ''}. If you switch to another model, you cannot switch back.`
         : legacyId
-        ? `“${legacyId}” is not in the current model list. It stays as saved and you can keep sending with it. Choose a listed model to change the model or effort.`
+        ? `“${legacyId}” is not in the current model list. It stays as saved and you can keep sending with it. Its effort cannot be changed. If you switch to another model, you cannot switch back.`
         : '';
       if (legacyId) legacy.dataset.value = legacyId;
       adjusted.textContent = note || '';
@@ -815,7 +824,10 @@ if (typeof document !== 'undefined') (() => {
   async function submit() {
     if (!canSend()) return;
     hideBanner();
+    // Taken now: anything typed while a new chat is created stays as the next draft.
     const text = ui.composer.value;
+    ui.composer.value = '';
+    autoGrow();
     if (state.route.name === 'conv') {
       startTurn(state.conv.id, text);
       return;
@@ -828,6 +840,7 @@ if (typeof document !== 'undefined') (() => {
     try {
       meta = await api('v1/conversations', { runtime, model, effort });
     } catch (error) {
+      giveBack(text);
       showBanner(error.message);
       if (CATALOG_REFUSALS.includes(error.code)) loadCatalog(runtime);
       return;
@@ -845,6 +858,12 @@ if (typeof document !== 'undefined') (() => {
     location.hash = `#/c/${meta.id}`;
   }
 
+  // Text that was not sent goes back in front of anything typed since.
+  function giveBack(text) {
+    ui.composer.value = ui.composer.value ? `${text}\n\n${ui.composer.value}` : text;
+    autoGrow();
+  }
+
   async function startTurn(id, text) {
     const conv = state.conv && state.conv.id === id ? state.conv : null;
     const stream = {
@@ -854,8 +873,6 @@ if (typeof document !== 'undefined') (() => {
     state.streams.set(id, stream);
     stopPoll();
     if (state.saved.id === id) state.saved = { id: '', state: 'idle', message: '' };
-    ui.composer.value = '';
-    autoGrow();
     if (viewing(id)) renderMain({ scroll: true });
     renderList();
 
@@ -864,13 +881,11 @@ if (typeof document !== 'undefined') (() => {
       response = await request(`v1/conversations/${id}/turns`, { text });
       if (!response.ok) throw await errorFrom(response);
     } catch (error) {
-      // Nothing started, so the text goes back to the composer for the user to decide.
+      // Refused, or no answer at all: the text goes back to the composer for the user to decide.
       state.streams.delete(id);
-      if (viewing(id) && !ui.composer.value) {
-        ui.composer.value = text;
-        autoGrow();
-      }
-      showBanner(error.message);
+      if (viewing(id)) giveBack(text);
+      showBanner(error.code !== 'network' ? error.message
+        : 'The agent server did not answer, so your message may or may not have arrived. Check this chat before sending it again.');
       finishStream(id);
       return;
     }

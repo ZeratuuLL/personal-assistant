@@ -17,6 +17,14 @@ struct CatalogState: Equatable {
     func model(_ id: String) -> CatalogModel? { listed?.first { $0.id == id } }
     func olderModel(_ id: String) -> CatalogModel? { model(id) == nil ? older.first { $0.id == id } : nil }
 
+    /// Why switching away from a chat's saved model is final: the server accepts only an offered
+    /// model as a new choice. Nil for an offered model, and while the list is not known.
+    func oneWay(_ id: String) -> String? {
+        guard listed != nil, !id.isEmpty, model(id) == nil else { return nil }
+        if let older = olderModel(id) { return "This chat uses \(older.title), which is no longer offered" }
+        return "This chat uses “\(id)”, which is not in the current model list"
+    }
+
     /// Why models cannot be chosen now; nil when the list is usable.
     func problem(_ runtime: String) -> String? {
         let name = Runtime.label(runtime)
@@ -221,6 +229,7 @@ struct ListNotice: Equatable {
 
 /// The turn this device is streaming, or has just stopped streaming and not yet read back.
 struct LiveTurn {
+    let id = UUID()
     var turn: Int?
     let userText: String
     var text = ""
@@ -263,6 +272,8 @@ struct Exchange: Identifiable {
     var draft = ""
     @ObservationIgnored private weak var app: AppModel?
     @ObservationIgnored private var settingsEpoch = 0
+    @ObservationIgnored private var reads = 0       // transcript reads started
+    @ObservationIgnored private var newestRead = 0  // the latest started one that `saved` shows
     @ObservationIgnored private var pendingText = ""
     @ObservationIgnored private var flush: Task<Void, Never>?
 
@@ -277,9 +288,8 @@ struct Exchange: Identifiable {
     var isRunning: Bool { live != nil || savedRunning }
     /// Running according to the server, but not streaming to this device.
     var savedRunning: Bool { saved?.messages.contains { $0.role == "user" && $0.status == "running" } ?? false }
-    var canSend: Bool {
-        !gone && !isRunning && !savingSettings && saved != nil && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
+    private var ready: Bool { !gone && !isRunning && !savingSettings && saved != nil }
+    var canSend: Bool { ready && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     func update(_ item: Conversation) {
         if !savingSettings { info = item }
@@ -288,9 +298,11 @@ struct Exchange: Identifiable {
     // MARK: reading
 
     func load(trustSettings: Bool = false) async {
-        let ended = live?.ended == true
+        let ended = live?.ended == true ? live?.id : nil
         let epoch = settingsEpoch
-        let read: Transcript
+        reads += 1
+        let number = reads
+        var read: Transcript
         do {
             read = try await api.transcript(id)
         } catch let error as APIError where error.status == 404 && error.code == "not_found" {
@@ -301,21 +313,28 @@ struct Exchange: Identifiable {
             app?.streamsChanged()
             return
         } catch {
-            if !Task.isCancelled { loadError = (error as? APIError)?.message }
+            if !Task.isCancelled, number > newestRead { loadError = (error as? APIError)?.message }
             return
         }
-        loadError = nil
-        saved = read
+        // Reads can overlap, and one that started earlier must not undo a later one.
+        if number > newestRead {
+            newestRead = number
+            saved = read
+            loadError = nil
+        } else if trustSettings, let saved {
+            read = saved
+        } else { return }
         // A read that overlapped a settings change may carry either side of it.
         if trustSettings || (epoch == settingsEpoch && !savingSettings) {
             info.model = read.model
             info.effort = read.effort
         }
-        guard ended, let live else { return }
-        // The stream is over and the saved record is known, so it replaces the live turn.
+        // The stream was over before this read, so the saved record replaces that live turn. A turn
+        // sent since then stays.
+        guard let live, live.id == ended else { return }
         if live.turn == nil, !read.messages.contains(where: { $0.role == "user" && $0.turn > live.after && $0.text == live.userText }) {
-            if draft.isEmpty { draft = live.userText }
-            notice = "Your message did not reach the agent server. It is back in the text box."
+            draft = Chat.giveBack(live.userText, to: draft)
+            notice = Chat.unseen
         }
         self.live = nil
         stopping = false
@@ -328,16 +347,32 @@ struct Exchange: Identifiable {
         while !Task.isCancelled {
             try? await Task.sleep(for: .seconds(2))
             if Task.isCancelled || gone { return }
-            if (live == nil && savedRunning) || live?.ended == true || loadError != nil { await load() }
+            if (live == nil && savedRunning) || notice == Chat.unseen || live?.ended == true || loadError != nil { await load() }
         }
     }
 
     // MARK: sending
 
+    /// One read cannot prove that a message never arrives, so the chat is read on while this shows.
+    static let unseen = "The connection was lost and the agent server did not show your message, so it is back in the text box. It may still arrive: check this chat before sending it again."
+
+    /// Text that was not sent goes back in front of anything typed since.
+    static func giveBack(_ text: String, to draft: String) -> String {
+        draft.isEmpty ? text : text + "\n\n" + draft
+    }
+
     func send() async {
         guard canSend else { return }
         let text = draft
         draft = ""
+        await send(text)
+    }
+
+    func send(_ text: String) async {
+        guard ready else {
+            draft = Chat.giveBack(text, to: draft)
+            return
+        }
         notice = nil
         settingsNote = nil
         live = LiveTurn(userText: text, model: info.model, effort: info.effort, after: saved?.messages.last?.turn ?? 0)
@@ -358,7 +393,7 @@ struct Exchange: Identifiable {
             if failure?.refused == true || failure?.neverSent == true {
                 // Nothing started, so the text goes back for the person to decide.
                 live = nil
-                if draft.isEmpty { draft = text }
+                draft = Chat.giveBack(text, to: draft)
                 notice = failure?.message
             }
         }
@@ -481,5 +516,32 @@ struct Exchange: Identifiable {
             previous = list[at]
         }
         return list
+    }
+}
+
+/// A chat that exists only on this screen until its first message is sent.
+@MainActor @Observable final class NewChat {
+    var draft = ""
+    var problem: String?
+    private(set) var creating = false
+
+    /// Send what is written now. Anything typed while the chat is created becomes its next draft.
+    func send(runtime: String, choice: Choice, app: AppModel, opened: (Chat) -> Void) async {
+        guard !creating else { return }
+        let text = draft
+        draft = ""
+        problem = nil
+        creating = true
+        defer { creating = false }
+        do {
+            let chat = try await app.create(runtime: runtime, choice: choice)
+            await chat.load()
+            chat.draft = draft
+            opened(chat)
+            await chat.send(text)
+        } catch {
+            draft = Chat.giveBack(text, to: draft)
+            problem = (error as? APIError)?.message ?? error.localizedDescription
+        }
     }
 }

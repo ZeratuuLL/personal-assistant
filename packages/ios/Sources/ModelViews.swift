@@ -91,7 +91,7 @@ struct ModelAndEffort: View {
         .foregroundStyle(.primary)
         .disabled(catalog.listed?.isEmpty != false)
         .sheet(isPresented: $picking) {
-            ModelPicker(models: catalog.listed ?? [], current: choice.model, leaving: older) { picked in
+            ModelPicker(models: catalog.listed ?? [], current: choice.model, leaving: catalog.oneWay(choice.model)) { picked in
                 var next = choice
                 next.apply(picked)
                 change(next)
@@ -119,7 +119,7 @@ struct ModelAndEffort: View {
             Text("\(older.title) is no longer offered. You can keep using it here\(older.selectable ? " and change its effort" : ""). If you switch to another model, you cannot switch back.")
                 .font(.footnote).foregroundStyle(.secondary)
         } else if model == nil, !choice.model.isEmpty {
-            Text("“\(choice.model)” is not in the current model list. You can keep sending with it. Choose a listed model to change the model or effort.")
+            Text("“\(choice.model)” is not in the current model list. You can keep sending with it. Its effort cannot be changed. If you switch to another model, you cannot switch back.")
                 .font(.footnote).foregroundStyle(.secondary)
         }
     }
@@ -128,7 +128,7 @@ struct ModelAndEffort: View {
 private struct ModelPicker: View {
     let models: [CatalogModel]
     let current: String
-    let leaving: CatalogModel?  // the current model when it is no longer offered
+    let leaving: String?  // why there is no way back to the current model, when there is none
     let pick: (CatalogModel) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
@@ -162,7 +162,7 @@ private struct ModelPicker: View {
                 Button("Switch", role: .destructive) { choose(model) }
                 Button("Cancel", role: .cancel) {}
             } message: { _ in
-                Text("This cannot be undone. This chat uses \(leaving?.title ?? current), which is no longer offered, so you will not be able to switch back.")
+                Text("This cannot be undone. \(leaving ?? ""), so you will not be able to switch back.")
             }
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search models")
             .textInputAutocapitalization(.never).autocorrectionDisabled()

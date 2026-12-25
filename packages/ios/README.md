@@ -40,7 +40,8 @@ The address stays on the device. iOS refuses plain `http://` addresses here.
   the chat is replying, or does not confirm, the chat comes back with the reason.
 - The backend is fixed per chat. Model and effort changes apply to the next message.
 - A chat saved on a model that is no longer offered keeps working, and its effort can
-  change. Switching it to another model asks first, because there is no way back.
+  change while the backend still lists it. Switching to another model asks first,
+  because there is no way back.
 
 ## Layout
 

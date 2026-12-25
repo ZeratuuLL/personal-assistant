@@ -6,9 +6,7 @@ struct ChatScreen: View {
     @Environment(\.scenePhase) private var phase
     @State var chat: Chat?
     @State private var setup = NewChatChoice()
-    @State private var draft = ""
-    @State private var creating = false
-    @State private var problem: String?
+    @State private var new = NewChat()
     @State private var showSettings = false
 
     var body: some View {
@@ -47,8 +45,8 @@ struct ChatScreen: View {
 
     private var bottomBar: some View {
         VStack(spacing: 0) {
-            if let text = chat?.notice ?? problem {
-                Banner(text: text) { chat?.notice = nil; problem = nil }
+            if let text = chat?.notice ?? new.problem {
+                Banner(text: text) { chat?.notice = nil; new.problem = nil }
             }
             if let chat {
                 @Bindable var chat = chat
@@ -56,7 +54,7 @@ struct ChatScreen: View {
                          canStop: chat.isRunning && chat.live?.ended != true && (chat.live == nil || chat.live?.turn != nil),
                          send: { Task { await chat.send() } }, stop: { Task { await chat.stop() } })
             } else {
-                Composer(text: $draft, canSend: canCreate, running: creating, stopping: false, canStop: false,
+                Composer(text: $new.draft, canSend: canCreate, running: new.creating, stopping: false, canStop: false,
                          send: create, stop: {})
             }
         }
@@ -71,26 +69,13 @@ struct ChatScreen: View {
     }
 
     private var canCreate: Bool {
-        !creating && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !new.creating && !new.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && app.runtimes.contains { $0.name == setup.runtime && $0.installed }
             && app.catalogs[setup.runtime]?.model(setup.choice.model)?.efforts?.contains(setup.choice.effort) == true
     }
 
     private func create() {
-        creating = true
-        problem = nil
-        Task {
-            defer { creating = false }
-            do {
-                let made = try await app.create(runtime: setup.runtime, choice: setup.choice)
-                await made.load()
-                made.draft = draft
-                chat = made
-                await made.send()
-            } catch {
-                problem = (error as? APIError)?.message ?? error.localizedDescription
-            }
-        }
+        Task { await new.send(runtime: setup.runtime, choice: setup.choice, app: app) { chat = $0 } }
     }
 }
 

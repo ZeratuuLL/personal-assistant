@@ -206,6 +206,9 @@ from its saved canonical ID at the next settings change. A chat that never
 recorded what its model name stood for keeps that model.
 Creation resolves canonical aliases; known-family native launches pin that
 identity on fresh and resumed turns rather than using a vendor default.
+A plain name such as `sonnet` is resolved again to what Claude Code currently means
+by it whenever settings are saved, including an effort-only change; between changes
+the chat stays on the version it was saved with.
 `/turns` rejects settings fields.
 
 A saved chat on a model older than the offered versions still opens and continues
@@ -247,7 +250,8 @@ backend.
 
 `GET /v1/conversations` gives each chat a `preview` of its first message. When
 the message is longer than the preview, the preview ends at a word boundary with
-an ellipsis.
+an ellipsis; a single word longer than half the preview is cut, also with an
+ellipsis.
 
 `POST /v1/conversations/{id}/delete` with the JSON body `{}` returns 200
 `{id, deleted: true}`. While a turn is running it is refused with 409

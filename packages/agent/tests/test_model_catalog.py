@@ -1,6 +1,7 @@
 """Model families, the price of a request, and changing model within one saved API chat."""
-import tempfile
+import shutil
 import unittest
+import uuid
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,8 +15,7 @@ from packages.agent.server import _Reply, _selection
 from packages.agent.store import Store
 
 
-# Synthetic folders live in the checkout's ignored .dev/, never in the system temp folder.
-SCRATCH = Path(__file__).resolve().parents[3] / ".dev" / "test-work"
+WORK = Path(__file__).resolve().parents[3] / ".dev" / "test-model-catalog"
 
 
 class FamilyTests(unittest.TestCase):
@@ -38,21 +38,21 @@ class FamilyTests(unittest.TestCase):
             self.assertEqual(family(model), expected)
 
     def test_a_chat_saved_without_its_family_can_change_model_only_within_it(self):
-        SCRATCH.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=SCRATCH) as private:
-            store = Store(Path(private))
-            chat = store.create("codex-local", "gpt-6-sol", "medium", model_identity="gpt-6-sol")["id"]
-            with self.assertRaisesRegex(ValueError, "model_family_fixed"):
-                store.set_settings(chat, "opus", "high", model_family="claude", model_identity="claude-opus-5-5")
-            self.assertEqual(store.meta(chat)["model"], "gpt-6-sol")
-            store.set_settings(chat, "gpt-6.3-astra", "high", model_family="gpt", model_identity="gpt-6.3-astra")
-            saved = store.meta(chat)
-            self.assertEqual((saved["model"], saved["model_identity"], saved["model_family"]),
-                             ("gpt-6.3-astra", "gpt-6.3-astra", "gpt"))
-            # What a plain name stood for was never recorded here, so its family stays unknown.
-            old = store.create("claude-code-local", "opus", "medium")["id"]
-            with self.assertRaisesRegex(ValueError, "model_family_unknown"):
-                store.set_settings(old, "sonnet", "high", model_family="claude", model_identity="claude-sonnet-5-5")
+        root = WORK / uuid.uuid4().hex
+        self.addCleanup(shutil.rmtree, root)
+        store = Store(root)
+        chat = store.create("codex-local", "gpt-6-sol", "medium", model_identity="gpt-6-sol")["id"]
+        with self.assertRaisesRegex(ValueError, "model_family_fixed"):
+            store.set_settings(chat, "opus", "high", model_family="claude", model_identity="claude-opus-5-5")
+        self.assertEqual(store.meta(chat)["model"], "gpt-6-sol")
+        store.set_settings(chat, "gpt-6.3-astra", "high", model_family="gpt", model_identity="gpt-6.3-astra")
+        saved = store.meta(chat)
+        self.assertEqual((saved["model"], saved["model_identity"], saved["model_family"]),
+                         ("gpt-6.3-astra", "gpt-6.3-astra", "gpt"))
+        # What a plain name stood for was never recorded here, so its family stays unknown.
+        old = store.create("claude-code-local", "opus", "medium")["id"]
+        with self.assertRaisesRegex(ValueError, "model_family_unknown"):
+            store.set_settings(old, "sonnet", "high", model_family="claude", model_identity="claude-sonnet-5-5")
 
 
 class OfferTests(unittest.TestCase):
