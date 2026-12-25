@@ -2,6 +2,8 @@
 // Reads a hotel's general-information page text and answers a question about it.
 // `method` selects the backend; a new backend is one more case in extractHotelInfo.
 import {spawn} from 'node:child_process';
+import {createHash} from 'node:crypto';
+import {elapsedSince, hotelTrace} from '../connector/trace.js';
 
 export type HotelInfoMethod = 'cli-prompt';
 export type HotelInfoSource = {text?: string; capturedAt: string};
@@ -39,7 +41,12 @@ export async function extractHotelInfo(source: HotelInfoSource, options: HotelIn
   switch (options.method ?? 'cli-prompt') {
     case 'cli-prompt': {
       const prompt = `${options.question ?? defaultHotelInfoQuestion}\nAnswer only from the page text below; say what the page does not state.\n\n${source.text}`;
+      // The page text's digest and the time its extraction took: two reads of one page can be compared by
+      // what was read, not by how the model worded it.
+      const page = `sha256.${createHash('sha256').update(source.text).digest('hex').slice(0, 32)}`, started = performance.now();
+      hotelTrace({stage: 'read', step: 'hotel-info', phase: 'start', cause: page, counts: {chars: source.text.length}});
       const ended = await runClaude(prompt, options);
+      hotelTrace({stage: 'read', step: 'hotel-info', phase: 'end', cause: page, outcome: 'text' in ended ? 'completed' : ended.kind === 'timeout' ? 'timeout' : 'failed', dur: elapsedSince(started)});
       if ('text' in ended) return {status: 'ok', text: ended.text, capturedAt: source.capturedAt};
       console.error(`hotel-info: extraction ${ended.kind}${ended.detail ? ': ' + ended.detail : ''}`);
       return {status: 'failed', reason: hotelInfoFailures[ended.kind]};
