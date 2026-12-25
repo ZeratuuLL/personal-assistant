@@ -56,8 +56,9 @@ connection the page shows `Reconnecting`, reads the chat and follows the reply a
 way. Rejoining only reads: no message is sent again. Only the open chat is followed.
 
 Stop ends the reply shown and no later one. A server stop is shown as `Interrupted`, and an
-outstanding write then remains uncertain. The chat list marks running replies; while it is
-on screen it is read every 5 seconds.
+outstanding write then remains uncertain. The chat list marks running replies. It is read
+every 5 seconds while it, or an idle chat, is on screen, so a reply started on another
+device appears in both.
 
 The human-login sentence of each tool call waiting for a sign-in appears above the running
 indicator, also after rejoining. It is

@@ -775,9 +775,12 @@ if (typeof document !== 'undefined') (() => {
       && state.conversations.some((item) => item.id === conv.id && item.running)) recover(conv.id);
   }
 
-  // The list follows replies started elsewhere while it is on screen; on a phone an open chat hides it.
+  // The list tells of replies started elsewhere. It is read while it is on screen, and on a
+  // narrow page, where an open chat hides it, while that chat is idle.
   function pollList() {
-    if (document.visibilityState !== 'visible' || ui.sessionList.offsetParent === null) return;
+    const { conv } = state;
+    const idle = conv && viewing(conv.id) && !isRunning(conv);
+    if (document.visibilityState !== 'visible' || (ui.sessionList.offsetParent === null && !idle)) return;
     if (!reads.has('v1/conversations')) refreshList({ quiet: true });
   }
 
