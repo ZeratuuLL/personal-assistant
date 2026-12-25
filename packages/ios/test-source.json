@@ -1,0 +1,22 @@
+{
+  "name": "Assistant Test",
+  "website": "https://github.com/ZeratuuLL/personal-assistant",
+  "apps": [
+    {
+      "name": "Assistant Test",
+      "bundleIdentifier": "app.personalassistant.ios.test",
+      "developerName": "Personal Assistant",
+      "versions": [
+        {
+          "version": "1.0",
+          "buildVersion": "261225.211831",
+          "date": "2026-12-25",
+          "minOSVersion": "17.4",
+          "size": 742574,
+          "sha256": "bd1abaedd1c8e806cf3ad88f7a2cd95e0cd01cf8480e6b2b72a875ca1498e8f0",
+          "downloadURL": "https://github.com/ZeratuuLL/personal-assistant/releases/download/ios-test-261225.211831/AssistantTest.ipa"
+        }
+      ]
+    }
+  ]
+}
