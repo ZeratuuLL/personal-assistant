@@ -13,7 +13,7 @@ import {HotelError} from '../../../errors.js';
 import type {LayerContext} from '../../../layers/reader.js';
 import {commandSignal, runWork} from '../../connector-run.js';
 import {hotelTrace, outcomeOfCode} from '../../../connector/trace.js';
-import {ihgCredentialFactsAccepted, ihgHomeURL, interpretIhgPage, readIhgCredentialTargets, readIhgLoginRefused, readIhgPageFacts, readIhgSignInEntry, type IhgDomInspection, type IhgPageFacts} from './account.js';
+import {ihgCredentialFactsAccepted, ihgHomeURL, ihgSignInConflict, interpretIhgPage, readIhgCredentialTargets, readIhgLoginRefused, readIhgPageFacts, readIhgSignInEntry, type IhgDomInspection, type IhgPageFacts} from './account.js';
 import {IhgPage, IhgTab, primitiveCode, type IhgSession} from './session.js';
 import type {HumanProofTrigger, HumanTabEvidence} from '../../../connector/primitive-human.js';
 import {tabPlacement} from '../../../../../domain_api/tab-placement.js';
@@ -23,7 +23,7 @@ import {tabPlacement} from '../../../../../domain_api/tab-placement.js';
 const pairGapMs = 1500;
 const homePath = new URL(ihgHomeURL).pathname;
 const atHome = (href: string | null) => { try { return href !== null && new URL(href).pathname === homePath; } catch { return false; } };
-type Settled = {state: 'authenticated'} | {state: 'signed-out'; document: string};
+type Settled = {state: 'authenticated'} | {state: 'signed-out' | 'conflict'; document: string};
 
 
 export class IhgPrimitiveAccount implements AccountDriver {
@@ -38,7 +38,7 @@ export class IhgPrimitiveAccount implements AccountDriver {
     /** The document last looked at (evidence only). */
     private lastDocument?: string;
     /** Where the proof's confirmed restore click left the tab (value-free, for its end record). */
-    private restore?: 'in-place' | 'left-home' | 'unresolved';
+    private restore?: 'in-place' | 'in-place-conflict' | 'left-home' | 'unresolved';
     /** Looks taken by this driver, and the in-place reading after a restore click: from the click
      * (time and look count) to its settled result. */
     private lookCount = 0;
@@ -67,16 +67,18 @@ export class IhgPrimitiveAccount implements AccountDriver {
         throw new HotelError('SITE_CHANGED', `ihg-account-${state.state}`);
     }
     /** Looks at the tab where it is until the page decides: authenticated, or the same signed-out
-     * reading twice on one document `pairGapMs` apart. A refusal or challenge stops. */
-    private async settled(page: IhgPage, tab: IhgTab): Promise<Settled> {
+     * reading twice on one document `pairGapMs` apart. A refusal or challenge stops. Only with
+     * `conflictEnds` does the same pair of conflicting looks end the wait too. */
+    private async settled(page: IhgPage, tab: IhgTab, conflictEnds = false): Promise<Settled> {
+        const pairOf = (look: IhgDomInspection) => look.state === 'signed-out' ? 'signed-out' : conflictEnds && ihgSignInConflict(look) ? 'conflict' : undefined;
         for (;;) {
             const document = await tab.ready(page);
-            const state = interpretIhgPage(await this.look(page, document));
+            const state = interpretIhgPage(await this.look(page, document)), pair = pairOf(state);
             if (state.state === 'authenticated') return {state: 'authenticated'};
-            if (state.state === 'signed-out') {
+            if (pair) {
                 await page.pause(pairGapMs);
                 const again = await tab.ready(page);
-                if (again === document && interpretIhgPage(await this.look(page, document)).state === 'signed-out') return {state: 'signed-out', document};
+                if (again === document && pairOf(interpretIhgPage(await this.look(page, document))) === pair) return {state: pair, document};
                 continue;
             }
             if (state.state !== 'pending') this.stop(page, state);
@@ -154,15 +156,16 @@ export class IhgPrimitiveAccount implements AccountDriver {
             // left it; a tab still home is read in place (one signed-out pair, as the incumbent), and a
             // session restored in place is read once more on a fresh home page before it counts. Live r5e
             // (2026-12-20): the home page was opened again about 350 ms after the click whatever the tab
-            // showed, and the proof read signed out.
+            // showed, and the proof read signed out. Live 2026-12-24: the click came before the header had
+            // finished loading, which then showed Sign Out behind the sign-in form the click had opened, for as
+            // long as the proof looked. The fresh home page decides that too, without another click.
             let restored = !first, inPlace = false;
             for (;;) {
-                const settled = await this.settled(page, tab);
+                const settled = await this.settled(page, tab, inPlace);
                 if (inPlace && this.inPlace) this.inPlace.end ??= {mono: pageSeams.clock.mono(), looks: this.lookCount};
-                if (settled.state === 'authenticated') {
-                    if (inPlace) { inPlace = false; await tab.open(page, ihgHomeURL); continue; }
-                    page.guard.complete(); return this.authenticatedAt(op);
-                }
+                if (settled.state === 'conflict') this.restore = 'in-place-conflict';
+                if (settled.state === 'conflict' || settled.state === 'authenticated' && inPlace) { inPlace = false; await tab.open(page, ihgHomeURL); continue; }
+                if (settled.state === 'authenticated') { page.guard.complete(); return this.authenticatedAt(op); }
                 if (restored) { page.guard.complete(); return {status: 'signed-out'}; }
                 restored = true;
                 const entry = await readIhgSignInEntry(page, settled.document);
@@ -254,6 +257,8 @@ export class IhgPrimitiveAccount implements AccountDriver {
                     if ((targets = await readIhgCredentialTargets(page, document))) break;
                 }
             }
+            // The Sign In click above can meet the same late header: no password goes in beside a sign-out control.
+            if (ihgSignInConflict(interpretIhgPage(await this.look(page, document)))) throw new HotelError('CREDENTIAL_RECOVERY_UNAVAILABLE', 'ihg-account-ihg-signin-signout-conflict');
             const prepared = await page.call('credential.prepare', {document, targets, mode: 'native-set', submit: 'click', world: 'MAIN'});
             if (!ihgCredentialFactsAccepted(prepared.facts)) throw new HotelError('CREDENTIAL_RECOVERY_UNAVAILABLE', 'ihg-account-form-facts');
             return {document, targets: prepared.targets, facts: prepared.facts, factsDigest: prepared.factsDigest};

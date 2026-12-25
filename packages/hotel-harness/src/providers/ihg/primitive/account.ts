@@ -93,6 +93,8 @@ export function interpretIhgPage(facts: IhgPageFacts): IhgDomInspection {
     if (facts.header === 'sign-in' || facts.header === 'fallback') return {state: 'signed-out', stage: 'ihg-sdk-site-inactive'};
     return {state: 'pending', stage: 'ihg-site-session-unverified'};
 }
+/** The header's sign-out control beside an open sign-in form (or a sign-in control): neither signed in nor signed out. */
+export const ihgSignInConflict = (look: IhgDomInspection): boolean => look.state === 'pending' && look.stage === 'ihg-signin-signout-conflict';
 
 /** The site's own header Sign In control (the former `ihg.sign-in-entry` authority): a visible,
  * enabled `a.login-signin` in the header, outside any form, targeting this tab, linking to the
