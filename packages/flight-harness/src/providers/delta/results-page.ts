@@ -7,7 +7,7 @@ import {dateLabel, dateText, deltaOrigin, deltaPaths, providerErrorShown} from '
 import {flightTrace} from '../../flight-trace.js';
 import {deltaDomNativeCatalog, type DeltaCabinFamily, type DeltaCurrencyDiagnostic, type DeltaCurrencyNode, type DeltaDomCabin, type DeltaDomFare,
     type DeltaDomPageAction, type DeltaDomPageInput, type DeltaDomPageResult, type DeltaDomProduct, type DeltaDomRow, type DeltaDomSearchFailure, type DeltaDomSegment,
-    type DeltaFarePanelState, type DeltaLayoutDiagnostic, type DeltaLayoutFamily, type DeltaListDiagnostic, type DeltaQueryDiagnostic} from './dom-protocol.js';
+    type DeltaEmptyCells, type DeltaFarePanelState, type DeltaLayoutDiagnostic, type DeltaLayoutFamily, type DeltaListDiagnostic, type DeltaQueryDiagnostic} from './dom-protocol.js';
 
 const thrown = ['results-count-label', 'results-active-filters', 'results-limit', 'row-index', 'row-flight-numbers', 'row-cabins', 'row-duplicates', 'details-segment-count',
     'fare-cell-missing', 'results-changed', 'provider-error', 'query-mismatch', 'date-unrecognized', 'page-unrecognized', 'incomplete-results', 'unsupported-products',
@@ -43,13 +43,11 @@ const shownAmount = (v: string): number | null => !v || v.startsWith('$') && !/^
 /** A fixed label of the page (never an amount) as a trace word: lower case, a space as `.`, any other
  * mark as `-`, so `One-Way` and `One Way` stay apart; `absent` when nothing is shown. */
 export const labelWord = (v: string, most = 24): string => v.toLowerCase().replace(/ /g, '.').replace(/[^a-z0-9.]/g, '-').slice(0, most) || 'absent';
-/** The trip-type and "From" labels of a one-way search's fare cell. The cell's amount is never read:
- * every one-way price comes from the fare drawer, whose card must itself say exactly `One-Way`. So the
- * cell is refused only when it names a round trip, and a "From" on it changes no price.
- * `unusual`: the labels as trace words, when not those first seen (Sep 2026: `One-Way`, no "From"). */
-export const oneWayCell = (tripType: string, from: string): {refused: boolean; unusual?: string} => ({
-    refused: /round/i.test(tripType),
-    ...(tripType === 'One-Way' && !from ? {} : {unusual: `trip-${labelWord(tripType)}.from-${labelWord(from)}`}),
+/** Trace words for a fare cell that shows none of its known fields (live c-8ab1511e): its own text with
+ * every digit as `n`, so no amount is kept, and each child's tag and classes. */
+export const emptyCellWords = (text: string, children: readonly El[]): {text: string; children: string[]} => ({
+    text: labelWord(text.replace(/\d/g, 'n'), 40),
+    children: children.slice(0, 6).map(e => labelWord([e.tag, ...classes(e)].join(' '), 60)),
 });
 const resolveDate = (v: string, base: string): string => {
     const clean = v.replace(/^Arrives on /, ''), matches: string[] = [];
@@ -202,7 +200,9 @@ export async function deltaResultsPage(dom: DeltaDom, action: DeltaDomPageAction
         // response that says another currency. Until a row shows, the missing tabs are still loading.
         const fromPage = currencyFailure?.state === 'error' && ['fare-currency-widget-absent', 'fare-currency-widget-hidden', 'fare-currency-tabs-absent'].includes(currencyFailure.reason);
         if (currencyFailure && (!fromPage || !currency?.flightRows)) return currencyFailure;
-        if (fromPage && input.responseNotUsd) return error('fare-currency');
+        // Also with $USD selected: in every traced search that captured its response (20, Dec 2026) that
+        // response was all USD, so one in another currency contradicts the page.
+        if (input.responseNotUsd) return error('fare-currency');
         const milesShown = async (root: El, selector = '*:not(:has(*))') => /miles/i.test(root.text) && (await s.allFacts(selector, root)).some(e => /miles/i.test(e.text));
         if (phase === 'return') {
             const selected = input.selected, bar = await s.one('[data-testid="selected-flight-bar"]');
@@ -294,7 +294,8 @@ export async function deltaResultsPage(dom: DeltaDom, action: DeltaDomPageAction
         if (guarded && !targeted && JSON.stringify(summaryKeys) !== JSON.stringify(expected)) return error('results-changed');
         if (guarded && targeted && expected![input.rowIndex!] !== summaryKeys[0]) return error('results-changed');
         const headers = (await s.allFacts('[id^="mach-cabin-header-desktop-"]')).length;
-        const rows: DeltaDomRow[] = [];
+        const rows: DeltaDomRow[] = [], empty: {row: number; code: DeltaDomCabin; cell: El; asked: boolean}[] = [];
+        let cellCount = 0, emptyCells: DeltaEmptyCells | undefined;
         const cellRead = (summary: DeltaDomRow) => !(input.summaryOnly || guarded && !allowed!.includes(summary.key));
         const cellGroups: {selectors: typeof cellSelectors; root: El}[] = [];
         for (const [at, summary] of summaries.entries()) if (cellRead(summary)) for (const root of await s.all('.fare-cell-desktop', grid[indexes[at]!]!)) cellGroups.push({selectors: cellSelectors, root});
@@ -333,10 +334,17 @@ export async function deltaResultsPage(dom: DeltaDom, action: DeltaDomPageAction
             const codes = cells.map(c => { if (!id(c).startsWith(codePrefix)) reject('row-cabins'); const code = id(c).slice(codePrefix.length); if (!Object.hasOwn(nativeCatalog, code) && !skipped.has(code)) reject('unsupported-products'); return code as DeltaDomCabin; });
             if (!codes.length || new Set(codes).size !== codes.length || codes.length !== headers) reject('row-cabins');
             const cabins: DeltaDomCabin[] = [];
+            cellCount += cells.length;
             for (const [i, code] of codes.entries()) {
                 // A valid row whose only inventory is the skipped column contributes no cabin.
                 if (skipped.has(code)) continue;
                 const c = cells[i]!;
+                if (!(await Promise.all(cellSelectors.map(f => s.allFacts(f.facts, c)))).flat().some(e => e.text)) {
+                    empty.push({row: index, code, cell: c, asked: !input.outsideCabins?.includes(code)});
+                    continue;
+                }
+                // Never read for a one-way search that did not ask for this cabin (search.ts).
+                if (input.outsideCabins?.includes(code)) continue;
                 if (fromPage && await milesShown(c)) { milesLabel('cell'); continue; }
                 const names = (await s.allFacts('.brand-name', c)).map(x => x.text), sold = await s.allFacts('.sold-out-fare-cell', c);
                 if (names.length <= 1 && !names.some(Boolean) && sold.length === 1 && sold[0]!.text === 'Sold Out' && !(await s.allFacts('.rounded-amount', c)).length) {
@@ -346,9 +354,8 @@ export async function deltaResultsPage(dom: DeltaDom, action: DeltaDomPageAction
                 const unknownBrand = (): never => { noteLabel('delta-fare-brand', `names-${names.length}.sold-${sold.length}.first-${labelWord(names[0] ?? '')}`); return reject('fare-brand-name'); };
                 if (sold.length) unknownBrand();
                 if (oneWay) {
-                    const {refused, unusual} = oneWayCell(await s.field('.fare-cell-trip-type', c), await s.field('.from-label', c));
-                    if (unusual && (refused || action === 'state')) noteLabel('delta-fare-cell', unusual);
-                    if (refused) reject('fare-price-disclaimer');
+                    const tripType = await s.field('.fare-cell-trip-type', c), from = await s.field('.from-label', c);
+                    if (tripType !== 'One-Way' || from) { noteLabel('delta-fare-cell', `trip-${labelWord(tripType)}.from-${labelWord(from)}`); reject('fare-price-disclaimer'); }
                 }
                 const native = nativeCatalog[code], family = native.family;
                 const familyName = (name: string, f: DeltaCabinFamily, suffix = '') => name === 'Delta ' + f + suffix || f === 'One' && name === 'Delta One®' + suffix;
@@ -367,6 +374,17 @@ export async function deltaResultsPage(dom: DeltaDom, action: DeltaDomPageAction
             const row = {...rowFields, cabins, ...(Object.keys(mixedCabins).length ? {mixedCabins} : {})};
             rows.push({key: JSON.stringify(row), ...row});
         }
+        // A cell with none of its known fields is not read as "no fare": a 'state' read waits for it (the
+        // caller bounds the wait) and every other action refuses. What it holds is described for the trace.
+        const missing = empty.filter(e => e.asked), first = missing[0] ?? empty[0];
+        if (first) emptyCells = {row: first.row, rows: rows.length, code: first.code, asked: missing.length, empty: empty.length, cells: cellCount, headers,
+            hiddenFields: (await Promise.all(cellSelectors.map(f => s.rawFacts(f.facts, first.cell)))).flat().filter(e => !e.visible).length,
+            ...emptyCellWords(first.cell.text, await s.rawFacts(':scope > *', first.cell))};
+        if (missing.length) {
+            if (action !== 'state') return error('fare-cell-missing');
+            if (input.reveal) await dom.act(missing[0]!.cell, {kind: 'scroll', block: 'center'});
+            return {state: 'waiting', reason: 'fare-cell-missing', emptyCells: emptyCells!};
+        }
         if (new Set(rows.map(r => r.key)).size !== rows.length) return error('row-duplicates');
         if (action === 'open-filter') return {state: 'acted'};
         if (action === 'close-filter') { await click(await s.one('button[aria-label="Close Sort & Filter"]', filter)); return {state: 'acted'}; }
@@ -376,7 +394,7 @@ export async function deltaResultsPage(dom: DeltaDom, action: DeltaDomPageAction
             if (buttons.length !== 1 || !enabled(buttons[0]!)) return {state: 'waiting', reason: 'row-count-mismatch', list: partialList};
             await click(buttons[0]!); return {state: 'acted'};
         }
-        if (action === 'state') return {state: 'rows', rows};
+        if (action === 'state') return {state: 'rows', rows, ...(emptyCells ? {emptyCells} : {})};
         const at = rows.findIndex(r => r.key === input.key), idx = indexes[at] ?? -1, row = rows[at], element = grid[idx];
         // The recorded row no longer holds this key: the list changed under the action.
         if (targeted && !row) return error('results-changed');
