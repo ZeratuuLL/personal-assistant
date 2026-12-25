@@ -16,6 +16,7 @@ import { codeFailure,hotelTrace,slug,traceFailure } from './connector/trace.js';
 import { layerJSON,renderLayer } from './layers/render.js';
 import { layerArgs } from './layers/request.js';
 import { HotelError,Sessions,profilesRoot,validate } from './session.js';
+import { isShadow,shadowArguments } from './shadow.js';
 import { renderedHotelMessage } from './rendered-message.js';
 import { hotelCapabilities,hotelSourceCatalog,isChainSource,isHotelSource,type HotelSource } from './sources.js';
 
@@ -98,8 +99,10 @@ function diagnosticDirectory():string{
 /** UTC, filename-safe, millisecond resolution. */
 const runStamp=(date=new Date()):string=>date.toISOString().replace(/[-:]/g,'').replace(/\.(\d{3})Z$/,'.$1Z');
 async function main(): Promise<void> {
-  const installation=hotelInstallationArguments(process.argv.slice(2));
-  const {values:parsed, positionals} = parseArgs({args:installation.args,allowPositionals: true, options: {
+  const installation=hotelInstallationArguments(process.argv.slice(2)),argv=shadowArguments(installation);
+  // Wake on connect failure (connector/wake.ts): only this entry opens Chrome, never under the test runner and never in a shadow.
+  if(!process.env.NODE_TEST_CONTEXT&&!isShadow())configureExtensionWake({open:openInChrome,note:line=>console.error(line)});
+  const {values:parsed, positionals} = parseArgs({args:argv,allowPositionals: true, options: {
     currency:{type:'string'},payments:{type:'string'},'max-distance':{type:'string'},'distance-unit':{type:'string'},'arrival-from':{type:'string'},'arrival-through':{type:'string'},nights:{type:'string'},'weekdays-only':{type:'boolean'},
     destination: {type:'string'}, 'check-in':{type:'string'}, 'check-out':{type:'string'}, adults:{type:'string'}, name:{type:'string'}, brand:{type:'string'}, refresh:{type:'boolean'}, json:{type:'boolean'},
     source: {type: 'string',multiple:true}, profile: {type: 'string',multiple:true}, help: {type: 'boolean'}, 'verify-access':{type:'boolean'},
@@ -119,6 +122,8 @@ async function main(): Promise<void> {
   if(installation.target&&!['search','open','rooms','points'].includes(command))throw new HotelError('INVALID_INPUT');
   if(['search','open','rooms','points'].includes(command)){
     const sources=parsed.source??[];
+    // Expedia has no tab to hide, and its verification code asks in a dialog on this Mac.
+    if(isShadow()&&!sources.every(source=>isHotelSource(source)&&isChainSource(source)))throw new HotelError('INVALID_INPUT');
     traced={source:sources.length===1&&isHotelSource(sources[0])?sources[0]:'hotel',operation:traceOperations[command as keyof typeof traceOperations]};
     hotelTrace({...traced,stage:'result',step:'command',phase:'start',counts:{sources:sources.length}});
     const args=layerArgs(command,parsed);
@@ -149,8 +154,6 @@ async function main(): Promise<void> {
   }
   console.log(await hotelCredentials(command.split(' ')[1] as 'status'|'enroll'|'migrate',source,values.profile,{verifyAccess:values['verify-access']}));
 }
-// Wake on connect failure (connector/wake.ts): only this entry opens Chrome, and never under the test runner.
-if(!process.env.NODE_TEST_CONTEXT)configureExtensionWake({open:openInChrome,note:line=>console.error(line)});
 main().catch(error => {
   const safe = withConnectorStep(error instanceof HotelError ? error : new HotelError(typeof error?.code==='string'&&error.code.startsWith('ERR_PARSE_ARGS')?'INVALID_INPUT':'BROWSER_ERROR'));
   let log = '';

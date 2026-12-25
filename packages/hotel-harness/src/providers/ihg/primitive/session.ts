@@ -14,8 +14,9 @@ export interface IhgGrant {
 }
 /** One proved IHG run as the runner lends it: the grant, the command's cancellation and end, and the
  * proved account tab the work navigates. */
-/** `visitor`: the command runs signed out (the signed-out fallback); its pages are a visitor's. */
-export interface IhgSession {grant: IhgGrant; signal: AbortSignal; deadline: number; tab: string; visitor?: boolean}
+/** `visitor`: the command runs signed out (the signed-out fallback); its pages are a visitor's.
+ * `hidden`: the tab draws while hidden (`LocalHotelOperation.hidden`), so it is never shown and no step takes a front turn. */
+export interface IhgSession {grant: IhgGrant; signal: AbortSignal; deadline: number; tab: string; visitor?: boolean; hidden?: boolean}
 const remaining = (session: Pick<IhgSession, 'signal' | 'deadline'>) => { if (session.signal.aborted) throw new HotelError('UNEXPECTED_RESPONSE'); return session.deadline - Date.now(); };
 /** A primitive failure's code, read structurally (`PrimitiveError`). */
 export const primitiveCode = (error: unknown): string | undefined => typeof (error as {code?: unknown} | null)?.code === 'string' && (error as {effect?: unknown}).effect !== undefined ? (error as {code: string}).code : undefined;
