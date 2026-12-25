@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
 import {extensionId} from '../../browser-extension/src/install.js';
+import {installationInstances} from '../../browser-extension/src/installation-instance.mjs';
 import {runAccessor} from '../../credential-client/src/client.js';
 import {hotelInstallationArguments} from '../src/connector/installation.js';
 
@@ -19,9 +20,9 @@ test('native client rejects invalid or unsupported joint selectors before filesy
 
 test('hotel CLI pair is opt-in, exact and never carried by legacy argument vectors',()=>{
   const args=['search','--source','hilton','--profile','fixture'],id='a'.repeat(32);
-  assert.deepEqual(hotelInstallationArguments(args),{args});
+  assert.deepEqual(hotelInstallationArguments(args),{args,instance:installationInstances.installed});
   const selected=hotelInstallationArguments([...args,'--installation','joint','--extension-id',id]);
-  assert.deepEqual(selected,{args,target:{kind:'joint',extensionId:id}});
+  assert.deepEqual(selected,{args,target:{kind:'joint',extensionId:id},instance:installationInstances.installed});
   assert.ok(Object.isFrozen(selected.target));
   for(const extra of [['--installation','joint'],['--extension-id',id],['--installation','legacy','--extension-id',id],['--installation','joint','--extension-id','q'.repeat(32)],['--installation','joint','--extension-id',id,'--installation','joint']])
     assert.throws(()=>hotelInstallationArguments([...args,...extra]),{code:'INVALID_INPUT'});
