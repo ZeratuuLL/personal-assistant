@@ -6,7 +6,7 @@ import type {LayerQuery} from '../../../layers/request.js';
 import type {PaymentKind} from '../../../types.js';
 import {unlessSlow} from '../../connector-run.js';
 import {resultsUrl, roomUrl, type IhgStay} from '../home.js';
-import {attribute, clean, groupedCashRates, groupedRateButton, ihgBalance, ihgCard, ihgHotelInfo, ihgPairResults, ihgPointsRates, ihgRateDetails, ihgRoomIndex, unique,
+import {attribute, clean, groupedCashRates, groupedRateButton, ihgBalance, ihgCard, ihgHotelInfo, ihgPairResults, ihgPointsRates, ihgRateDetails, ihgRoomIndex, undrawnPoints, unique,
     type GroupObservation, type IhgHotelInfo, type IhgHotelRef, type IhgRateRef, type IhgRow} from '../parse.js';
 import {ihgHomeURL} from './account.js';
 import {ihgPrimitiveDestination} from './home.js';
@@ -373,8 +373,8 @@ export async function ihgPrimitiveHotelRates(session: IhgSession, document: stri
     // (kept, r30 review): in 19 local traces a completed Points step took 1.5 to 4.9 s; the three that
     // timed out ended at 17.1 to 17.3 s (the container wait keeps a 3 s reserve). Only a Points step that
     // runs to its own limit can outlast the hold, by the show's share: the accepted case of a read
-    // longer than its turn.
-    const turn = wantsPoints ? await frontTurns.take({source: 'ihg', operation: 'rooms', stage: 'read'}, {signal: session.signal}) : undefined;
+    // longer than its turn. A hidden session's tab draws the options unseen: no turn and no show.
+    const turn = wantsPoints && !session.hidden ? await frontTurns.take({source: 'ihg', operation: 'rooms', stage: 'read'}, {signal: session.signal}) : undefined;
     const skipped = new Map<number, string>();
     if (turn && !turn.got) for (const i of fresh) { late.add(i); skipped.set(i, 'points not read: their tab could not be brought to the front'); }
     try {
@@ -382,7 +382,7 @@ export async function ihgPrimitiveHotelRates(session: IhgSession, document: stri
             await primitivePage(session, 'rooms', page => page.call('tab.present', {tab: session.tab}));
             trace({source: 'ihg', operation: 'rooms', stage: 'read', step: 'rates-page-shown', phase: 'point', cause: 'before-points'});
         }
-        const pointsSlow = !!turn?.got && !!await unlessSlow(slow(session), () => primitivePage(session, 'pricing', async page => {
+        const pointsSlow = wantsPoints && (session.hidden || !!turn?.got) && !!await unlessSlow(slow(session), () => primitivePage(session, 'pricing', async page => {
             const {guard} = page;
             const traceEnd = (step: string, outcome: 'completed' | 'failed' | 'timeout', cause?: string, counts?: Record<string, number>) =>
                 trace({source: 'ihg', operation: 'rooms', stage: 'read', step, phase: 'end', outcome, ...cause ? {cause} : {}, dur: guard.elapsed(), ...counts ? {counts} : {}});
@@ -394,7 +394,13 @@ export async function ihgPrimitiveHotelRates(session: IhgSession, document: stri
             await page.click(document, mode);
             traceEnd('points-mode', 'completed');
             let round = 0, found = 0;
-            const ended = async () => roundVisibility('rooms', 'points-visibility', await visibilityNow(page), round, found, true);
+            /** The step's end sample; true when a hidden read's tab no longer draws, its points then not read. */
+            const ended = async () => {
+                const seen = await visibilityNow(page);
+                roundVisibility('rooms', 'points-visibility', seen, round, found, true);
+                return !!session.hidden && seen === 'hidden';
+            };
+            const undrawn = () => { undrawnPoints({points, late, skipped}, fresh); traceEnd('points-container', 'failed', 'stopped-drawing'); guard.usable(); };
             for (;;) {
                 found = await page.count(document, '[data-testid="roomRateContainer"] :is([data-testid="rewardNightsContainer"], [data-testid="noRewardNightText"])');
                 roundVisibility('rooms', 'points-visibility', await visibilityNow(page), ++round, found);
@@ -405,7 +411,7 @@ export async function ihgPrimitiveHotelRates(session: IhgSession, document: stri
             await page.pause(1000);
             if (!await page.count(document, '[data-testid="roomRateContainer"] [data-testid="rewardNightsContainer"]')) {
                 noReward = unique(await rows(page, '[data-testid="roomRateContainer"] [data-testid="noRewardNightText"]', 5)).join(' ').replace(/\s*Change Dates$/i, '') || 'no Reward Nights shown';
-                await ended();
+                if (await ended()) { noReward = undefined; return undrawn(); }
                 traceEnd('points-container', 'completed', 'no-reward-nights');
                 guard.usable();
                 return;
@@ -417,7 +423,7 @@ export async function ihgPrimitiveHotelRates(session: IhgSession, document: stri
                 const got = await page.rows(document, `${scope} :is([data-testid="roomNameTestId"], [data-testid="rewardNightRateName"], [data-testid="final_value"], [data-testid="tax-info"])`, [...fields], {attributes: ['data-testid'], limit: 200, maxText: 1500});
                 points.set(i, ihgPointsRates(got.rows, input.payments).get(name) ?? []);
             }
-            await ended();
+            if (await ended()) return undrawn();
             traceEnd('points-container', 'completed', 'reward-nights', {rooms: fresh.length, absent});
             guard.usable();
         }));
@@ -502,7 +508,8 @@ export function ihgPrimitiveLayers(run: Run): LayerReader {
             return run(input.profile, context, async session => {
                 const tab = new IhgTab(session.tab);
                 const resolved = await primitivePage(session, 'search', page => ihgPrimitiveDestination(page, tab, input.query));
-                // The results page draws its cards only in a shown tab (C3 render failures: a hidden page
+                if (session.hidden) return ihgFrontSearch(session, tab, input, resolved);
+                // Without emulation the results page draws its cards only in a shown tab (C3 render failures: a hidden page
                 // rendered none). Shown once per search, signed in, just before the list is read; the
                 // hotel and rooms pages render hidden (r6k) and are not shown.
                 return withResultsTurn(session, 'search', async () => {

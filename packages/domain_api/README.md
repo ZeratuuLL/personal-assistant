@@ -210,6 +210,7 @@ None of these files has a registered lookup tool.
 
 The browser extension carries no provider knowledge. Its executors place a tab
 exactly as asked. `tab-placement.ts` holds the one local choice of where each
-source's primitive tabs open: an inactive tab in an existing window by default,
-and Marriott in its own unfocused window. Flight and hotel providers read it for
+source's primitive tabs open: an inactive tab in an existing window. Its
+`hiddenSources` list picks the hotel sources read in
+[hidden tabs](../hotel-harness/README.md#hidden-reading). Flight and hotel providers read it for
 every primitive `tab.create`, so changing a placement needs no extension change.

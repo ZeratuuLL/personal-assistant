@@ -146,9 +146,10 @@ non-incognito Chrome window. When
 no ordinary window exists, the extension creates one. A sign-in that needs the
 person brings its tab forward and waits two minutes for the sign-in. If the person
 closes the tab or the time runs out, the search continues without signing in and
-says so in its result. IHG and Marriott also bring a tab forward for a few
-seconds while they read parts that Chrome draws only in a visible tab; sources take
-[turns](device-local-state.md#front-tab-turns) for this. Owned provider tabs close when proof and the
+says so in its result. IHG and Marriott read in
+[hidden tabs](../packages/hotel-harness/README.md#hidden-reading): Chrome shows a
+"started debugging this browser" bar meanwhile, and pressing Cancel on it interrupts
+the read. They need an ordinary window to be open. Owned provider tabs close when proof and the
 original request no longer need them; existing user tabs stay open.
 
 ### Maps

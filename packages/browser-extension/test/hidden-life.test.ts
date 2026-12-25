@@ -1,0 +1,145 @@
+/** The `hidden` summary of `grant.close`: known sequences of Chrome events around one emulated tab,
+ * and the exact summary the executor and its production placement return for each. */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import type {ChromeApi, ChromeTab} from '../src/chrome/api.js';
+import {tabScopes} from '../src/chrome/tab-scope.js';
+import {lanePrimitiveChrome} from '../src/flight/primitive-executor.js';
+import {createPrimitiveExecutor, type PrimitiveChrome} from '../src/primitives/executor.js';
+import {connectorSession} from '../src/primitives/handshake.js';
+import {acceptPolicy, policyDigest} from '../src/primitives/policy.js';
+import type {CommandName} from '../src/primitives/wire.js';
+import {hex, hiltonPolicy, hostPermissions} from './fixtures/primitives-lane.js';
+
+const url = 'https://www.hilton.com/en/', tabId = 7, childId = 8;
+const clean = {created: 1, removed: 1, front: 0, presented: 0, detached: 0, replaced: 0, childFront: 0, complete: true};
+
+function event<A extends unknown[]>() {
+    const listeners = new Set<(...args: A) => void>();
+    return {addListener: (l: (...args: A) => void) => { listeners.add(l); }, removeListener: (l: (...args: A) => void) => { listeners.delete(l); }, fire: (...args: A) => { for (const l of [...listeners]) l(...args); }};
+}
+interface Steps {active?: boolean | null; windows?: object[]; onCreate?(e: Events): void; onAttach?(e: Events): void | Promise<void>; onRemove?(e: Events): void; removeErrors?: number}
+type Events = ReturnType<typeof events>;
+const events = () => ({onCreated: event<[ChromeTab]>(), onUpdated: event<[number, object, ChromeTab]>(), onRemoved: event<[number]>(), onActivated: event<[{tabId: number; windowId: number}]>(),
+    onReplaced: event<[number, number]>(), onDetach: event<[{tabId?: number}, string]>()});
+
+/** `view`: how a connection hands Chrome to the executor; hotels pass it whole. */
+async function lane(steps: Steps = {}, view = (chrome: ChromeApi) => chrome as unknown as PrimitiveChrome) {
+    const e = events(), {onDetach, ...tabEvents} = e, calls: unknown[][] = [];
+    let failures = steps.removeErrors ?? 0;
+    const chrome = {
+        tabs: {...tabEvents,
+            create: async (o: object) => { calls.push(['create', o]); steps.onCreate?.(e); return {id: tabId, windowId: 1, ...steps.active === null ? {} : {active: steps.active ?? false}}; },
+            update: async (id: number, o: object) => { calls.push(['update', id, o]); return {id}; },
+            get: async () => { throw new Error('lookup failed'); },
+            remove: async (id: number) => { calls.push(['remove', id]); steps.onRemove?.(e); if (failures-- > 0) throw new Error('remove failed'); e.onDetach.fire({tabId: id}, 'target_closed'); e.onRemoved.fire(id); }},
+        windows: {getAll: async () => steps.windows ?? [{id: 1, type: 'normal', focused: true, incognito: false}], create: async (o: object) => { calls.push(['window', o]); return {}; }},
+        debugger: {onDetach,
+            attach: async (t: object) => { calls.push(['attach', t]); await steps.onAttach?.(e); },
+            sendCommand: async (_t: object, method: string, params: object) => { calls.push([method, params]); },
+            detach: async (t: object) => { calls.push(['detach', t]); }},
+    } as unknown as ChromeApi;
+    const session = connectorSession({installation: 'installation', epoch: 'epoch', session: hex(16), lane: 'hilton'}), policy = hiltonPolicy();
+    const accepted = await acceptPolicy({session, envelope: {type: 'policy', source: 'hilton', policy, digest: await policyDigest(policy)}, hostPermissions});
+    assert.ok(accepted.ok);
+    const executor = createPrimitiveExecutor({chrome: view(chrome), session, policy: accepted.policy, maxReplyBytes: 100_000, suppression: {async has() { return false; }, async add() {}},
+        emit() {}, openTab: tabScopes(chrome).placement('hilton')});
+    let grant: string | undefined;
+    const send = async (command: CommandName, params: object, acts = false): Promise<any> => {
+        const reply = await executor.execute({v: 1, id: hex(16), ...grant ? {grant} : {}, ...acts ? {actionId: hex(16)} : {}, command, params, timeoutMs: 5000});
+        return reply.ok ? reply.result : reply.error;
+    };
+    grant = (await send('grant.open', {classes: ['tab'], ttlMs: 60_000})).grant;
+    return {e, calls, send, create: (focus = true) => send('tab.create', {url, placement: 'inactive-tab', ...focus ? {focus: 'emulated'} : {}}, true), close: () => send('grant.close', {})};
+}
+
+test('an emulated tab opens blank and hidden, is emulated before it navigates, and a clean life is reported', async () => {
+    const l = await lane();
+    assert.equal(typeof (await l.create()).tab, 'string');
+    l.e.onUpdated.fire(tabId, {status: 'loading'}, {id: tabId, pendingUrl: url});
+    l.e.onUpdated.fire(tabId, {url, status: 'complete'}, {id: tabId, url});
+    l.e.onActivated.fire({tabId: 99, windowId: 1});
+    assert.deepEqual(l.calls, [['create', {windowId: 1, url: 'about:blank', active: false}], ['attach', {tabId}], ['Emulation.setFocusEmulationEnabled', {enabled: true}], ['update', tabId, {url}]]);
+    assert.deepEqual(await l.close(), {cleanup: 'confirmed', hidden: clean});
+});
+
+test('a flight lane opens an ordinary tab with the same single Chrome call, and can emulate one', async () => {
+    const ordinary = await lane({}, lanePrimitiveChrome), hidden = await lane({}, lanePrimitiveChrome);
+    await ordinary.create(false); await hidden.create();
+    assert.deepEqual(ordinary.calls, [['create', {windowId: 1, url, active: false}]]);
+    assert.deepEqual(await ordinary.close(), {cleanup: 'confirmed'});
+    assert.deepEqual(hidden.calls.map(c => c[0]), ['create', 'attach', 'Emulation.setFocusEmulationEnabled', 'update']);
+    assert.deepEqual(await hidden.close(), {cleanup: 'confirmed', hidden: clean});
+});
+
+test('an ordinary tab.create makes the same single Chrome call, and its grant reports nothing hidden', async () => {
+    const l = await lane();
+    await l.create(false);
+    assert.deepEqual(l.calls, [['create', {windowId: 1, url, active: false}]]);
+    assert.deepEqual(await l.close(), {cleanup: 'confirmed'});
+});
+
+const summaries: [string, Steps, (l: Awaited<ReturnType<typeof lane>>, tab: string) => unknown, object][] = [
+    ['activated before Chrome returned the tab', {onCreate: e => e.onActivated.fire({tabId, windowId: 1})}, () => {}, {front: 1}],
+    ['active when created', {active: true}, () => {}, {front: 1}],
+    ['no active flag from Chrome', {active: null}, () => {}, {complete: false}],
+    ['activated while its grant is closing', {onRemove: e => e.onActivated.fire({tabId, windowId: 1})}, () => {}, {front: 1}],
+    ['closed by its own command first', {}, (l, tab) => l.send('tab.close', {tab}), {}],
+    ['Cancel on Chrome\'s bar', {}, l => l.e.onDetach.fire({tabId}, 'canceled_by_user'), {detached: 1}],
+    ['swapped by Chrome, then activated', {}, l => { l.e.onReplaced.fire(70, tabId); l.e.onActivated.fire({tabId: 70, windowId: 1}); }, {replaced: 1, front: 1}],
+    ['left the lane\'s pages', {}, l => l.e.onUpdated.fire(tabId, {status: 'complete'}, {id: tabId}), {detached: 1}],
+    ['opened a tab in front that closed again', {}, l => { l.e.onCreated.fire({id: childId, openerTabId: tabId, active: true}); l.e.onRemoved.fire(childId); }, {childFront: 1}],
+    ['opened a tab that came to front after its opener closed', {}, async (l, tab) => {
+        l.e.onCreated.fire({id: childId, openerTabId: tabId, active: false}); await l.send('tab.close', {tab}); l.e.onActivated.fire({tabId: childId, windowId: 1}); l.e.onRemoved.fire(childId); }, {childFront: 1}],
+    ['opened a tab that is still open', {}, l => l.e.onCreated.fire({id: childId, openerTabId: tabId, active: false}), {complete: false}],
+];
+for (const [name, steps, act, expected] of summaries) test('hidden summary: ' + name, async () => {
+    const l = await lane(steps);
+    await act(l, (await l.create()).tab);
+    assert.deepEqual((await l.close()).hidden, {...clean, ...expected});
+});
+
+test('with no ordinary window an emulated create is refused and nothing is created', async () => {
+    const l = await lane({windows: [{id: 2, type: 'normal', focused: true, incognito: true}]});
+    assert.deepEqual(await l.create(), {code: 'tab-gone', effect: 'none'});
+    assert.deepEqual(l.calls, []);
+    assert.deepEqual((await l.close()).hidden, {...clean, created: 0, removed: 0});
+});
+
+test('a tab whose emulation failed is removed, never navigates, and is counted', async () => {
+    const l = await lane({onAttach: () => { throw new Error('refused'); }});
+    assert.deepEqual(await l.create(), {code: 'internal-error', effect: 'none'});
+    assert.deepEqual(l.calls.map(c => c[0]), ['create', 'attach', 'remove']);
+    assert.deepEqual((await l.close()).hidden, clean);
+});
+
+test('an attach that completes after the grant closed never navigates the tab', async () => {
+    let attached!: () => void, attaching!: () => void;
+    const reached = new Promise<void>(resolve => { attaching = resolve; });
+    const l = await lane({onAttach: () => { attaching(); return new Promise<void>(resolve => { attached = resolve; }); }});
+    const creating = l.create();
+    await reached;
+    assert.deepEqual((await l.close()).hidden, clean);
+    attached();
+    assert.equal((await creating).code, 'internal-error');
+    assert.equal(l.calls.some(c => c[0] === 'update'), false);
+});
+
+test('a failed removal is never counted for an emulated tab, and grant close may still confirm it', async () => {
+    const once = await lane({removeErrors: 1}), always = await lane({removeErrors: 9});
+    for (const l of [once, always]) assert.deepEqual(await l.send('tab.close', {tab: (await l.create()).tab}), {confirmed: false});
+    assert.deepEqual(await once.close(), {cleanup: 'confirmed', hidden: clean});
+    assert.deepEqual(await always.close(), {cleanup: 'unconfirmed', hidden: {...clean, removed: 0}});
+});
+
+test('a failed removal of a tab Chrome already reported removed is confirmed', async () => {
+    const l = await lane({removeErrors: 1, onRemove: e => e.onRemoved.fire(tabId)});
+    assert.deepEqual(await l.send('tab.close', {tab: (await l.create()).tab}), {confirmed: true});
+    assert.deepEqual(await l.close(), {cleanup: 'confirmed', hidden: clean});
+});
+
+test('an ordinary tab whose removal and lookup both fail is still taken as gone', async () => {
+    const l = await lane({removeErrors: 1});
+    assert.deepEqual(await l.send('tab.close', {tab: (await l.create(false)).tab}), {confirmed: true});
+    assert.deepEqual(await l.close(), {cleanup: 'confirmed'});
+});

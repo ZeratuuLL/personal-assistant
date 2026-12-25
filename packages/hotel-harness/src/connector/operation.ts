@@ -20,6 +20,8 @@ import {loadSourcePolicy} from '../../../browser-policy/load.js';
 import {traceCall} from './trace.js';
 import {traceChildTab} from '../../../domain_api/request-trace.js';
 import {frontTurns} from '../../../domain_api/front-turn.js';
+import {hiddenTabs} from '../../../domain_api/tab-placement.js';
+import {hiddenGrant} from './hidden-grant.js';
 import type {HumanProofTrigger} from './primitive-human.js';
 
 /** The pseudo-method every hotel run requires: the connector's `primitive` method
@@ -99,6 +101,8 @@ export class LocalHotelOperation {
     /** The listener's own client, before the trace wrapper (its `primitive` method). */
     private raw?: Partial<Pick<HotelConnectorClient, 'primitive'>>;
     private primitiveValue?: PrimitiveGrant;
+    /** The provider's own read is running (`read`), not an account check or a sign-in. */
+    private reading = false;
     private constructor(private readonly options: LocalOperationOptions) {
         const duration = options.durationMs ?? bounds.operationDefaultMs;
         if (!Number.isSafeInteger(duration) || duration < 1 || duration > bounds.operationMaxMs) throw new ConnectorError('invalid-input');
@@ -189,7 +193,8 @@ export class LocalHotelOperation {
                 const call = traceCall(options.state.source);
                 const client = await marked(op.bounded(() => op.raw!.primitive!(options.state.source, call.operation)), {at: 'admission'});
                 const {classes} = (await loadSourcePolicy(options.state.source)).policy;
-                op.primitiveValue = await marked(op.bounded(() => client.open({classes, ttlMs: Math.max(1, Math.min(primitiveLimits.grantMaxMs, op.referenceValue.deadline - Date.now()))})), {at: 'admission'});
+                const grant = await marked(op.bounded(() => client.open({classes, ttlMs: Math.max(1, Math.min(primitiveLimits.grantMaxMs, op.referenceValue.deadline - Date.now()))})), {at: 'admission'});
+                op.primitiveValue = op.hidden ? hiddenGrant(grant, options.state.source, () => op.reading) : grant;
                 // The grant's child-tab ancestry, for the whole grant (until its close): evidence for the
                 // request trace's child-tab check, never a decision here.
                 op.primitiveValue.onEvent(event => traceChildTab(call, event));
@@ -233,6 +238,14 @@ export class LocalHotelOperation {
     /** Whether the installed extension advertises `capability`. */
     offers(capability: string): boolean { return this.discovery.connector.capabilities.includes(capability); }
     get purpose(): LocalOperationOptions['purpose'] { return this.options.purpose; }
+    /** This operation reads in hidden tabs: during `read` its grant creates every tab emulated and refuses
+     * to show one, so a provider's read takes no front turn. Account checks and sign-in are as ever. */
+    get hidden(): boolean { return hiddenTabs(this.options.state.source); }
+    /** Runs the provider's read, the part of the operation a hidden source hides. */
+    async read<T>(work: () => Promise<T>): Promise<T> {
+        this.reading = true;
+        try { return await work(); } finally { this.reading = false; }
+    }
     /** The attempt ID this operation reserved before its one credential dispatch. */
     get reservedAttempt(): string | undefined { return this.reserved; }
     /** The installation pin (the connection file and each profile's joint proof) is still the one this

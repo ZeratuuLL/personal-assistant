@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {createPrimitiveExecutor, type PrimitiveChrome} from '../src/primitives/executor.js';
 import {acceptPolicy, policyDigest} from '../src/primitives/policy.js';
 import {connectorSession} from '../src/primitives/handshake.js';
+import {parseCommand} from '../src/primitives/wire.js';
 import {sourceIds} from '../src/primitives/source-origins.js';
 import {loadSourcePolicy} from '../../browser-policy/load.js';
 import {hex, hiltonPolicy, hostPermissions} from './fixtures/primitives-lane.js';
@@ -31,4 +32,11 @@ test('every packaged source policy loads and is accepted for its own lane only',
         const own = connectorSession({installation: 'installation', epoch: 'epoch', session: hex(16), lane: source});
         assert.ok((await acceptPolicy({session: own, envelope, hostPermissions})).ok, source);
     }
+});
+
+test('tab.create: focus emulation is accepted only for an inactive tab, and the ordinary frame is as before', () => {
+    const parse = (params: object) => parseCommand({v: 1, id: hex(16), grant: hex(16), actionId: hex(16), command: 'tab.create', params, timeoutMs: 1000})?.params;
+    const url = 'https://www.hilton.com/';
+    for (const params of [{url, placement: 'inactive-tab'}, {url, placement: 'own-window'}, {url, placement: 'inactive-tab', focus: 'emulated'}]) assert.deepEqual(parse(params), params);
+    for (const params of [{url, placement: 'own-window', focus: 'emulated'}, {url, placement: 'inactive-tab', focus: 'other'}, {url, focus: 'emulated'}]) assert.equal(parse(params), undefined);
 });

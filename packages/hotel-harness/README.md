@@ -139,7 +139,8 @@ The shared Personal Assistant extension runs in the user's existing Chrome profi
 On a browser-primitives installation the harness chooses each source's tab
 placement (`packages/domain_api/tab-placement.ts`). IHG, Hilton and Marriott
 open an inactive tab in an existing normal window. When no normal window
-exists, an inactive-tab request also opens in the lane's own window. Opening a
+exists, an inactive-tab request also opens in the lane's own window, except a
+[hidden read](#hidden-reading). Opening a
 tab never focuses a window or selects a user tab. Human sign-in presents the owned
 tab once per tab with `tab.present`, which selects that tab and focuses its
 window. The wait then follows the tab without taking selection back. An operation keeps a tab
@@ -150,6 +151,28 @@ anchor behaviour. The extension cleans up only tabs owned by the current
 operation. It does not launch a dedicated
 browser profile. A read that ends up signed out says so. Session proof, login
 completion and successful price retrieval are separate claims.
+
+### Hidden reading
+
+IHG and Marriott read their pages in tabs that draw while they stay behind the
+user's tab ([how the extension does it](../browser-extension/README.md#hidden-hotel-reading)).
+`hiddenSources` in `packages/domain_api/tab-placement.ts` lists these sources.
+Hilton is not on the list: its ordinary reads already use inactive tabs.
+
+- Account checks and sign-in use ordinary tabs, and a sign-in that needs the
+  person is still shown. The read then opens fresh hidden tabs, takes no front
+  turn and never shows a tab.
+- A hidden read needs an open normal Chrome window. It does not open its own.
+- If the person presses Cancel on Chrome's debugging bar, the tab stops drawing.
+  IHG points and Marriott room and hotel pages read that way are reported as not
+  read. IHG's room list has no such check: no Cancel has been seen to cut it short.
+- Each hidden operation writes a `hidden-tabs` step to its request trace. The tabs
+  stayed hidden only when `complete` and `cleanup-confirmed` are 1, `requested`,
+  `created` and `removed` are equal and above 0, and `front`, `presented`,
+  `detached`, `replaced` and `child-front` are 0. `requested: 0` means no hidden tab
+  was opened, for example in a sign-in step. A missing step proves nothing.
+- To return a source to visible reading, remove it from `hiddenSources`. Do this
+  for every source before installing an extension older than 1.0.5.
 
 The [shared accessor](../credential-accessor/README.md) owns Keychain access and
 passes credentials to the worker over a private pipe. Keep its signed identity
