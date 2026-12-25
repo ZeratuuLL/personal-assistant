@@ -136,8 +136,10 @@ automatically.
 Task progress and human sign-in prompts appear while the tool is running.
 Complete sign-in in the provider's browser page; the existing request verifies
 it and resumes automatically. There is no extra finished acknowledgement.
-Human sign-in has a 10-minute window. After a login timeout, make sure the person
-is available before starting another attempt; the app does not retry it.
+Hotel and airline sites wait two minutes for sign-in once the tab is shown, and at
+most three from the handoff. Other sign-in, such as Google, Slack or Notion, has a
+10-minute window. After a login timeout, make sure the person is available before
+starting another attempt; the app does not retry it.
 
 For phone access, follow [Private access through Tailscale](#private-access-through-tailscale).
 
@@ -195,6 +197,13 @@ its reason, such as `[turn 1: login required]`, and waits for a new message from
 you. Press Ctrl-D to leave; the printed `Resume with:` command includes the
 saved chat ID when you need it.
 
+Press Ctrl-C while a reply runs to stop it. The chat shows `[turn 1: cancelled]` and
+returns to `you> `. If the stop cannot be confirmed, for example because you pressed
+Ctrl-C before the server answered, the chat says so, tells you how to check, and
+neither stops nor sends anything else. At the prompt, Ctrl-C leaves like Ctrl-D. Closing the terminal does not
+stop a reply: the server finishes it, and the `Resume with:` command shows it later.
+Resuming a chat whose reply is still running says so; it does not show the reply live.
+
 ### Per-turn settings API
 
 Send `POST /v1/conversations/{id}/settings` with `model` and `effort` from the
@@ -246,12 +255,26 @@ backend's other entries, in the same shape, as `older`. If no
 listed model is new enough, the list is empty and new chats cannot start on that
 backend.
 
-### Conversation list and delete API
+### Conversation list, live events and delete API
 
 `GET /v1/conversations` gives each chat a `preview` of its first message. When
 the message is longer than the preview, the preview ends at a word boundary with
 an ellipsis; a single word longer than half the preview is cut, also with an
-ellipsis.
+ellipsis. `running` says whether the chat has a turn in progress now, and
+`follow: true` beside the list says that this server has the `events` request below.
+
+A turn runs on the server until it ends by itself, someone stops it or the server
+stops, whether or not a client is connected. `GET /v1/conversations/{id}/events`
+joins the turn in progress, and any number of clients can follow it at once. The
+stream starts with `turn_started`, one `text` event with the whole reply so far
+if there is any text yet, and each open tool call's `tool_progress` and latest `tool_readiness`; the live events
+follow, in the same form as the stream that answers `/turns`. Joining only reads. When
+no turn is in progress the answer is 409 `not_running`, and the saved chat has the
+outcome. A server stop ends the stream without a final event.
+
+`POST /v1/conversations/{id}/cancel` takes `{}` or `{"turn": N}`. With a turn number
+it stops only that turn, and answers 409 `not_running` when another turn, or none, is
+in progress.
 
 `POST /v1/conversations/{id}/delete` with the JSON body `{}` returns 200
 `{id, deleted: true}`. While a turn is running it is refused with 409
@@ -294,13 +317,15 @@ provider consumption or a complete vendor transcript.
 #### Events and settlement
 
 Task progress/sign-in readiness streams to the person, never model context;
-the model receives final results or terminal errors. Lost streams interrupt.
+the model receives final results or terminal errors. A closed or lost stream
+leaves the turn running.
 Accepted Stop cancels with no saved reply or late revival; after settlement it
 returns `not_running`. Owned API calls retain typed outcomes and uncertainty.
 Native cleanup gives the ordinary MCP process up to 35 seconds only while owned
 processes/output remain; clean stops finish promptly. It does not certify durable
 native effects or late vendor delivery. Never replay an uncertain action.
-Providers keep their own deadlines, including the 600-second human-login window.
+Providers keep their own deadlines, including the [sign-in waits](../domain_api/README.md):
+hotel and airline sites have shorter ones than the 600 seconds of other human logins.
 
 ## Where the transcript is saved
 
@@ -374,7 +399,8 @@ transcripts are separate.
 
 Saved chats are read from the storage folder when needed, so they survive the
 restart. A turn that was still running when the server stopped is closed as
-`turn interrupted` and is not run again.
+`server stopped` and is not run again. Chats saved by earlier versions show
+`turn interrupted`, which could also mean that the client's connection had closed.
 
 A reopened chat keeps its backend/family and saved settings. Terminal `--resume`
 rejects `--runtime`, `--model` and `--effort`; use the settings API for supported

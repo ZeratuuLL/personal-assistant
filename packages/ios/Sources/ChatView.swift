@@ -37,9 +37,7 @@ struct ChatScreen: View {
         }
         .task(id: chat?.id) { if let chat { await app.loadCatalog(chat.runtime) } }
         .onChange(of: phase) {
-            // Back from the background: show what the server saved. A turn still streaming here
-            // finds out by itself whether its connection survived.
-            if phase == .active, let chat, chat.live == nil { Task { await chat.load() } }
+            if phase == .active, let chat { Task { await chat.returned() } }
         }
     }
 
@@ -50,9 +48,10 @@ struct ChatScreen: View {
             }
             if let chat {
                 @Bindable var chat = chat
+                let shown = chat.stoppable
                 Composer(text: $chat.draft, canSend: chat.canSend, running: chat.isRunning, stopping: chat.stopping,
-                         canStop: chat.isRunning && chat.live?.ended != true && (chat.live == nil || chat.live?.turn != nil),
-                         send: { Task { await chat.send() } }, stop: { Task { await chat.stop() } })
+                         canStop: shown != nil,
+                         send: { Task { await chat.send() } }, stop: { if let shown { Task { await chat.stop(shown) } } })
             } else {
                 Composer(text: $new.draft, canSend: canCreate, running: new.creating, stopping: false, canStop: false,
                          send: create, stop: {})
@@ -140,7 +139,7 @@ private struct TranscriptView: View {
                     ForEach(chat.exchanges) { ExchangeView(chat: chat, exchange: $0) }
                     if let error = chat.loadError {
                         Label(error, systemImage: "wifi.exclamationmark").font(.footnote).foregroundStyle(.orange)
-                        Button("Reload") { Task { await chat.load() } }.buttonStyle(.bordered)
+                        Button("Reload") { Task { await chat.catchUp() } }.buttonStyle(.bordered)
                     }
                     Color.clear.frame(height: 1).id("end")
                 }
@@ -200,10 +199,12 @@ private struct ExchangeView: View {
                 }
             }
             if exchange.status == "running" {
-                if let live = exchange.live, !live.ended, let ready = live.ready {
-                    Label(ready.message, systemImage: "person.badge.key.fill")
-                        .font(.callout).padding(12).frame(maxWidth: .infinity, alignment: .leading)
-                        .background(.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 12))
+                if let live = exchange.live, !live.finished, !live.ended || chat.follows {
+                    ForEach(live.prompts) { call in
+                        Label(call.message ?? "", systemImage: "person.badge.key.fill")
+                            .font(.callout).padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                            .background(.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 12))
+                    }
                 }
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
@@ -217,10 +218,14 @@ private struct ExchangeView: View {
 
     private var progress: String {
         guard let live = exchange.live else { return "Running, but its live reply is not shown here…" }
-        if live.ended { return live.finished ? "Reading the saved reply…" : "Connection lost. Checking what the server saved…" }
+        if live.ended {
+            return live.finished ? "Reading the saved reply…"
+                : chat.follows ? "Connection lost. Reconnecting…" : "Connection lost. Checking what the server saved…"
+        }
         if live.turn == nil { return "Sending…" }
-        if live.ready != nil { return "Waiting for you, then continues by itself…" }
-        return live.tools.isEmpty ? "Working on a reply…" : "Running a task tool…"
+        if !live.started { return "Catching up…" }
+        if !live.prompts.isEmpty { return "Waiting for you, then continues by itself…" }
+        return live.calls.isEmpty ? "Working on a reply…" : "Running a task tool…"
     }
 
     private var ended: some View {
@@ -232,7 +237,7 @@ private struct ExchangeView: View {
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(exchange.status == "failed" ? .red : .orange)
             Text(exchange.status == "interrupted"
-                 ? "The connection closed or the server stopped before the reply finished. No reply was saved, and nothing is sent again by itself. If it was changing something for you, check that before asking again."
+                 ? "\(exchange.reason == "server stopped" ? "The server stopped before the reply finished." : "The reply was interrupted before it finished.") No reply was saved, and nothing is sent again by itself. If it was changing something for you, check that before asking again."
                  : "No reply was saved, and nothing is sent again by itself.")
                 .font(.footnote).foregroundStyle(.secondary)
             if let turn = exchange.turn {
