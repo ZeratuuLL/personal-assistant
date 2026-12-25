@@ -61,16 +61,21 @@ class HotelDefinition(unittest.TestCase):
             self.assertEqual(self.check(request), results.invalid_parameter("accounts"), request["view"])
         self.assertEqual(self.check({"view": "points", "accounts": THREE + THREE[:1]}), results.invalid_parameter("accounts"))
 
-    def test_the_browsing_views_may_leave_out_the_profile_but_points_needs_it(self):
-        # A source without a profile is read as a visitor who is not signed in: an empty --profile
-        # keeps each source paired with its own profile.
+    def test_every_view_may_leave_out_the_profile_or_ask_for_a_visitor(self):
+        # The utility settles a source without a profile: an empty --profile keeps each source paired
+        # with its own profile.
         bare = [{"source": "ihg"}, {"source": "hilton", "profile": "personal"}]
         words = self.words(hotels(accounts=bare))
         self.assertEqual(words[5:13], ["--source", "ihg", "--profile", "", "--source", "hilton", "--profile", "personal"])
         for request in ({"view": "details", "accounts": bare, "query": QUERY, "hotels": HOTELS[:2]},
                         {"view": "rates", "accounts": bare, "query": QUERY, "rooms": ROOMS[:2]}):
             self.assertIsInstance(self.check(request), Request, request["view"])
-        self.assertEqual(self.check({"view": "points", "accounts": bare}), results.invalid_parameter("accounts.profile"))
+        self.assertEqual(self.words({"view": "points", "accounts": bare[:1]}),
+                         ["npm", "run", "hotel", "--", "points", "--source", "ihg", "--profile", "", "--json"])
+        visitor = [{"source": "ihg", "profile": "@visitor"}, {"source": "hilton"}]
+        self.assertEqual(self.words(hotels(accounts=visitor))[5:13], ["--source", "ihg", "--profile", "@visitor", "--source", "hilton", "--profile", ""])
+        for profile in ("@visitors", "@home", " @visitor"):
+            self.assertEqual(self.check(hotels(accounts=[{"source": "ihg", "profile": profile}])), results.invalid_parameter("accounts.profile"), profile)
         self.assertEqual(self.check(hotels(accounts=[{"profile": "personal"}])), results.invalid_parameter("accounts.source"))
         for view in ("hotels", "details", "rates"):
             self.assertIn("`pricing_session`", self.hotel.operations[view].description, view)
