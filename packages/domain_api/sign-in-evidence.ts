@@ -86,8 +86,8 @@ const asciiDigits = (text: string): string => text.normalize('NFKC').replace(/\p
     while (/\p{Nd}/u.test(String.fromCodePoint(zero - 1))) zero--;
     return String((digit.codePointAt(0)! - zero) % 10);
 });
-/** A header line's value ("Authorization: Bearer x", "X-Auth-Token: x"), and a bearer token anywhere. */
-const header = /\b((?:[\w-]*authorization|set-cookie|x-[a-z-]+) ?: ?)(?:(?:bearer|basic|digest|token) )?[^ ]+/gi, bearer = /\b(bearer )(?!token\b)[^ ]+/gi;
+/** A header's value ("Authorization: Bearer x", "X-Auth-Token: x") up to the text's end, and a bearer token anywhere. */
+const header = /\b((?:[\w-]*authorization|set-cookie|x-[a-z-]+) ?: ?)[^ ].*/gi, bearer = /\b(bearer )(?!token\b)[^ ]+/gi;
 /** Words joined by a dot, an underscore or a hyphen: a username ("robin.smith"), unless every part is an
  * ordinary word ("one-time") or it is a site's address ("united.com"). */
 const joined = /[\p{L}\p{M}\d]+(?:[._-][\p{L}\p{M}\d]+)+/gu, siteDomain = /^(?:[a-z][a-z\d-]*\.)+(?:com|net|org|gov|edu)$/i;

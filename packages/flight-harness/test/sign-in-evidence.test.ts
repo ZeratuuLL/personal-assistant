@@ -50,6 +50,7 @@ test('page texts keep what the site says and lose who the account belongs to',()
   ['Member number: １２３４５６７８','Member number: [number]'],
   ['A code was sent to +١٨٠٠٥٥٥٠١٠٠','A code was sent to +[number]'],
   ['Authorization: Bearer abcdefghijk','Authorization: [value]'],
+  ['Authorization: Custom abcdef ghijkl','Authorization: [value]'],
   ['X-Auth-Token: abcdefghijk','[word]: [value]'],
   ['invalid bearer abcdefghijk','invalid bearer [value]'],
   ['Your username, robin.smith, is not recognized.','Your username, [word], is not recognized.'],
