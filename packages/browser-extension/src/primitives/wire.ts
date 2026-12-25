@@ -86,7 +86,8 @@ export const fieldEvents = ['input', 'change', 'blur', 'focusout'] as const;
 export type FieldEvent = typeof fieldEvents[number];
 /** The attributes no caller sets: they run script or name an address the page would load, open or send
  * to, which could take a credential elsewhere. A refusal list, so that another plain attribute needs no
- * new extension. */
+ * new extension. It covers HTML's own script and address attributes, not the SVG presentation attributes
+ * that may hold a `url(...)` (`fill`, `filter`, `mask`). */
 export const attributeRefused = (name: string): boolean =>
     /^on|action|href|src|^(?:background|cite|codebase|content|data|http-equiv|manifest|ping|poster|style)$/i.test(name);
 export type Action =
@@ -137,6 +138,7 @@ export interface CredentialTargets {username?: string; password?: string; submit
 export interface TargetFacts {tag: string; type: string; autocomplete: string; inForm: boolean}
 /** `password: null` marks an identifier-only step; the form-action origin and the username
  * field-type facts are then what the signed worker checks (R9). */
+export type FormMethod = 'get' | 'post' | 'dialog';
 export interface CredentialFacts {
     origin: string; top: boolean; world: 'ISOLATED' | 'MAIN'; mode: 'native-set' | 'keys'; submit: 'click' | 'none';
     username: TargetFacts | null; password: TargetFacts | null; submitTarget: (TargetFacts & {sameForm: boolean}) | null;
@@ -203,8 +205,9 @@ export interface CommandParams {
          * `keys` mode `input` follows every character instead. Not part of the facts. */
         events?: FieldEvent[];
         check?: {target: 'username' | 'password'; ownKeyPrefix: string; path: string[]}};
-    /** Empties fields named to an earlier `credential.prepare` of this document, silently, before or
-     * after the fill. The automatic clearing of an unsubmitted fill stays. */
+    /** Empties fields this grant named to `credential.prepare` on this very document handle, silently,
+     * before or after the fill. An action: it needs its own `actionId` and is refused after an unknown
+     * outcome. The automatic clearing of an unsubmitted fill stays. */
     'credential.clear': {document: Id; nodes: Id[]};
 }
 export interface CommandResults {
@@ -241,7 +244,11 @@ export interface CommandResults {
     'network.finalize': {count: number; complete: number; saturated: number; coverage: Coverage};
     /** `observer` reads later chunks (`network.read`) or digests (`network.digest`) of this response. */
     'request.send': NetworkRecord & {observer: Id; headers?: Record<string, string | null>};
-    'credential.prepare': {targets: Id; facts: CredentialFacts; factsDigest: string};
+    /** `submitMethod`: how the browser itself would send the submit target's form, by its own rule (the
+     * button's formmethod, else the form's method, else GET); null without such a form. The fill holds the
+     * page to it up to the click. Outside the facts, whose exact shape the signed worker checks; absent
+     * from an older extension. The caller judges it. */
+    'credential.prepare': {targets: Id; facts: CredentialFacts; factsDigest: string; submitMethod?: FormMethod | null};
     'credential.clear': {cleared: true};
 }
 export type CommandName = keyof CommandParams;
@@ -261,7 +268,7 @@ export const commandClass: Record<CommandName, CommandClass | null> = {
 export function commandActs(command: CommandName, params: unknown): boolean {
     if (command === 'dom.batch') return ((params as CommandParams['dom.batch']).steps ?? []).some(step => step.op === 'act');
     if (command === 'request.send') return (params as CommandParams['request.send']).method !== 'GET';
-    return command === 'tab.create' || command === 'tab.navigate' || command === 'tab.present' || command === 'dom.act' || command === 'tab.retain' || command === 'tab.adopt';
+    return command === 'tab.create' || command === 'tab.navigate' || command === 'tab.present' || command === 'dom.act' || command === 'credential.clear' || command === 'tab.retain' || command === 'tab.adopt';
 }
 
 export interface CommandFrame<C extends CommandName = CommandName> {v: 1; id: Id; grant?: Id; actionId?: Id; command: C; params: CommandParams[C]; timeoutMs: number}

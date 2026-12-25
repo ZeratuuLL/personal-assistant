@@ -67,8 +67,11 @@ per airline (`flight-lanes.json`, [lane protocol](../flight-transport/src/lane-w
 and runs the generic [browser primitives](src/primitives/) under each lane's
 verified policy: tabs it creates, bounded reads, guarded actions, network
 observation and credential fill. The harness also chooses an attribute to set on an
-element (never a script or address attribute, nor one on a credential field), the
-events a credential fill fires, and when prepared fields are cleared. Selectors, page
+element, the events a credential fill fires, and when the fields it prepared are cleared.
+The extension refuses HTML's script and address attributes and any attribute on a credential
+field; its list does not cover SVG presentation attributes that can hold a `url(...)`. It reports
+how the browser would send a prepared form and holds the page to it until the click; the
+harness decides whether that method will do. Selectors, page
 rules and parsers live in the harness, so a provider page change needs no extension
 change. If a page changes while a submission or fare selection is in progress, the outcome can be uncertain.
 Do not repeat the action to resolve that uncertainty.

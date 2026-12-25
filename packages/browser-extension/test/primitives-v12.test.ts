@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {runCredentialFill} from '../src/primitives/credential.js';
+import {admitCommand, type Grant} from '../src/primitives/grant.js';
 import {attributeRefused, parseCommand} from '../src/primitives/wire.js';
 
 const id = 'a'.repeat(32);
@@ -16,12 +17,34 @@ test('the new frames are read exactly; a refused attribute is no unknown frame',
     assert.equal(attribute({name: 'method', value: 'post'}), true);
     assert.equal(attribute({name: 'onclick', value: 'x'}), true);
     assert.equal(attribute({name: 'method'}), false);
-    assert.equal(accepted('credential.clear', {nodes: [id]}), true);
-    assert.equal(accepted('credential.clear', {nodes: []}), false);
+    assert.equal(accepted('credential.clear', {nodes: [id]}, true), true);
+    assert.equal(accepted('credential.clear', {nodes: []}, true), false);
     const prepare = (more: object) => accepted('credential.prepare', {targets: {password: id}, mode: 'native-set', submit: 'click', world: 'ISOLATED', ...more});
     assert.equal(prepare({}), true);
     assert.equal(prepare({events: ['input', 'blur']}), true);
     assert.equal(prepare({events: ['submit']}), false);
+});
+test('clearing is an action: it needs its own action ID and is refused after an unknown outcome', () => {
+    assert.equal(accepted('credential.clear', {nodes: [id]}), false);
+    const frame = parseCommand({v: 1, id, grant: id, actionId: id, command: 'credential.clear', params: {document: id, nodes: [id]}, timeoutMs: 1000})!;
+    const session = {}, admit = (uncertain: boolean) => admitCommand({session, classes: new Set(['credential']), deadline: 1, uncertain} as unknown as Grant, frame, session as Grant['session'], 0);
+    assert.equal(admit(false), null);
+    assert.equal(admit(true), 'effect-unknown');
+});
+test('every look at the page during a fill is held to the submit method seen at the preparation', async () => {
+    for (const world of ['ISOLATED', 'MAIN'] as const) {
+        const phases: string[] = [];
+        const isolated = async (request: Record<string, unknown>) => {
+            const phase = String(request.phase); phases.push(phase); assert.equal(request.submitMethod, 'post', phase);
+            return {tag: 'tagged', verify: 'verified', submit: 'changed', 'fill-submit': 'changed'}[phase];
+        };
+        const document = {handle: id, origin: '', chromeDocument: '', tab: {handle: id, chromeId: 1, ownWindow: false, state: 'open' as const}};
+        const result = await runCredentialFill({isolated, main: async () => 'filled', suppression: {has: async () => false, add: async () => {}}, lane: 'delta', now: () => 0, newId: () => id},
+            {handle: id, document, targets: {password: id}, facts: JSON.stringify({submit: 'click', check: null, mode: 'native-set'}), factsDigest: '', submitMethod: 'post', world},
+            {grant: id, targets: id, factsDigest: '', actionId: id, expiresAt: 1, secret: {password: 'made-up'}});
+        assert.equal(result.submitted, 'not-dispatched');
+        assert.deepEqual(phases, world === 'MAIN' ? ['tag', 'verify', 'submit', 'clear'] : ['fill-submit', 'clear']);
+    }
 });
 test('the chosen events reach the fill in both worlds; without them the fill is asked exactly as before', async () => {
     const fill = async (world: 'ISOLATED' | 'MAIN', events?: ('input' | 'blur')[]) => {
@@ -32,7 +55,7 @@ test('the chosen events reach the fill in both worlds; without them the fill is 
         const document = {handle: id, origin: '', chromeDocument: '', tab: {handle: id, chromeId: 1, ownWindow: false, state: 'open' as const}};
         const result = await runCredentialFill({isolated: run({'fill-submit': 'dispatched', tag: 'tagged', verify: 'verified', submit: 'dispatched'}), main: run({fill: 'filled'}),
             suppression: {has: async () => false, add: async () => {}}, lane: 'delta', now: () => 0, newId: () => id},
-        {handle: id, document, targets: {password: id}, facts: JSON.stringify({submit: 'click', check: null, mode: 'native-set'}), factsDigest: '', world, ...events ? {events} : {}},
+        {handle: id, document, targets: {password: id}, facts: JSON.stringify({submit: 'click', check: null, mode: 'native-set'}), factsDigest: '', submitMethod: null, world, ...events ? {events} : {}},
         {grant: id, targets: id, factsDigest: '', actionId: id, expiresAt: 1, secret: {password: 'made-up'}});
         assert.equal(result.submitted, 'dispatched');
         return seen[0];
@@ -58,7 +81,7 @@ test('every failed step after a value was written empties the fields; a possible
         };
         const document = {handle: id, origin: '', chromeDocument: '', tab: {handle: id, chromeId: 1, ownWindow: false, state: 'open' as const}};
         const result = await runCredentialFill({isolated: run, main: run, suppression: {has: async () => false, add: async () => {}}, lane: 'delta', now: () => 0, newId: () => id},
-            {handle: id, document, targets: {password: id}, facts: JSON.stringify({submit: 'click', check: null, mode: 'native-set', ...more}), factsDigest: '', world},
+            {handle: id, document, targets: {password: id}, facts: JSON.stringify({submit: 'click', check: null, mode: 'native-set', ...more}), factsDigest: '', submitMethod: null, world},
             {grant: id, targets: id, factsDigest: '', actionId: id, expiresAt: 1, secret: {password: 'made-up'}});
         return [result.submitted, result.stage, ...seen];
     };

@@ -8,7 +8,7 @@
  * redaction set die with the document. Every effect and its guards run synchronously in one
  * invocation. Values of password inputs, credential targets and filled nodes are never returned
  * and never compared. */
-import type {Action, BatchStep, CredentialFacts, FieldEvent, PathStep, ReadField, ReadRow, PropName} from './wire.js';
+import type {Action, BatchStep, CredentialFacts, FieldEvent, PathStep, ReadField, ReadRow, PropName, FormMethod} from './wire.js';
 
 export type PageRequest =
     | {op: 'bind'; origin: string}
@@ -17,12 +17,12 @@ export type PageRequest =
     | {op: 'batch'; origin: string; scope: string; params: {steps: BatchStep[]}}
     | {op: 'tag'; origin: string; scope: string; node: string; tag: string; compare: boolean}
     | {op: 'cred.prepare'; origin: string; scope: string; params: {targets: {username?: string; password?: string; submit?: string}; mode: 'native-set' | 'keys'; submit: 'click' | 'none'; world: 'ISOLATED' | 'MAIN'; check?: {target: 'username' | 'password'; ownKeyPrefix: string; path: string[]}}}
-    | {op: 'cred.fill'; origin: string; scope: string; targets: {username?: string; password?: string; submit?: string}; facts: string; secret: {username?: string; password?: string} | null; phase: 'fill' | 'fill-submit' | 'submit' | 'tag' | 'verify' | 'clear'; unsent?: true; tag?: string; events?: FieldEvent[]}
+    | {op: 'cred.fill'; origin: string; scope: string; targets: {username?: string; password?: string; submit?: string}; facts: string; submitMethod: FormMethod | null; secret: {username?: string; password?: string} | null; phase: 'fill' | 'fill-submit' | 'submit' | 'tag' | 'verify' | 'clear'; unsent?: true; tag?: string; events?: FieldEvent[]}
     | {op: 'cred.clear'; origin: string; scope: string; nodes: string[]};
 export type PageReply = {ok: true; result: unknown} | {ok: false; code: string; effects?: number};
 
 export function primitivePage(request: PageRequest): PageReply | Promise<PageReply> {
-    type Store = {scopes: Map<string, {nodes: Map<string, Element>; ids: WeakMap<Element, string>; marks: Map<string, {node: Element; value: string | null}>}>; redacted: WeakSet<Element>};
+    type Store = {scopes: Map<string, {nodes: Map<string, Element>; ids: WeakMap<Element, string>; marks: Map<string, {node: Element; value: string | null}>; prepared: WeakSet<Element>}>; redacted: WeakSet<Element>};
     const g = globalThis as typeof globalThis & {__paPrimitivesV1?: Store};
     const store = g.__paPrimitivesV1 ??= {scopes: new Map(), redacted: new WeakSet()};
     const fail = (code: string, effects = 0): PageReply => ({ok: false, code, ...effects ? {effects} : {}});
@@ -41,7 +41,7 @@ export function primitivePage(request: PageRequest): PageReply | Promise<PageRep
             visibilityState: visibility === 'visible' || visibility === 'hidden' || visibility === 'prerender' ? visibility : 'unknown'}};
     }
     let scope = store.scopes.get(request.scope);
-    if (!scope) { scope = {nodes: new Map(), ids: new WeakMap(), marks: new Map()}; store.scopes.set(request.scope, scope); }
+    if (!scope) { scope = {nodes: new Map(), ids: new WeakMap(), marks: new Map(), prepared: new WeakSet()}; store.scopes.set(request.scope, scope); }
     const own = scope;
     const randomId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
     const handleOf = (el: Element): string | null => {
@@ -347,6 +347,13 @@ export function primitivePage(request: PageRequest): PageReply | Promise<PageRep
             check,
         };
     };
+    /** The browser's own rule for a click on the submit target; an unknown value is GET. */
+    const submitMethodOf = (submitter: Element | undefined): FormMethod | null => {
+        const form = (submitter as HTMLInputElement | undefined)?.form;
+        if (!form) return null;
+        const method = (submitter!.getAttribute('formmethod') ?? form.getAttribute('method') ?? '').toLowerCase();
+        return method === 'post' || method === 'dialog' ? method : 'get';
+    };
     const canonical = (value: unknown): string => Array.isArray(value) ? '[' + value.map(canonical).join(',') + ']'
         : value && typeof value === 'object' ? '{' + Object.keys(value).sort().map(k => JSON.stringify(k) + ':' + canonical((value as Record<string, unknown>)[k])).join(',') + '}' : JSON.stringify(value);
     if (request.op === 'cred.prepare') {
@@ -354,21 +361,21 @@ export function primitivePage(request: PageRequest): PageReply | Promise<PageRep
         if (!t) return fail('stale-handle');
         if (t.password && (!isInput(t.password) || t.password.type !== 'password')) return fail('unauthorized-action');
         if (t.username && (!isInput(t.username) || t.username.type === 'password')) return fail('unauthorized-action');
-        for (const el of t.fields) store.redacted.add(el);
+        for (const el of t.fields) { store.redacted.add(el); own.prepared.add(el); }
         const facts = factsOf(t, p.mode, p.submit, p.world, p.check ?? null);
-        return {ok: true, result: {facts, canonical: canonical(facts)}};
+        return {ok: true, result: {facts, canonical: canonical(facts), submitMethod: submitMethodOf(t.submit)}};
     }
     if (request.op === 'cred.clear') {
         const fields = request.nodes.map(nodeOf);
         if (fields.some(el => !el)) return fail('stale-handle');
-        if (fields.some(el => !store.redacted.has(el!))) return fail('unauthorized-action');
+        if (fields.some(el => !own.prepared.has(el!))) return fail('unauthorized-action');
         for (const el of fields) setValue(el!, '');
         return {ok: true, result: {cleared: true}};
     }
     if (request.op === 'cred.fill') {
         const t = targetsOf(request.targets);
         const parsed = JSON.parse(request.facts) as CredentialFacts;
-        const same = () => !!t && t.fields.every(el => el.isConnected && !(el as HTMLInputElement).disabled && !(el as HTMLInputElement).readOnly) && (!t.submit || t.submit.isConnected) &&
+        const same = () => !!t && t.fields.every(el => el.isConnected && !(el as HTMLInputElement).disabled && !(el as HTMLInputElement).readOnly) && (!t.submit || t.submit.isConnected) && submitMethodOf(t.submit) === request.submitMethod &&
             canonical(factsOf(t, parsed.mode, parsed.submit, parsed.world, parsed.check)) === request.facts;
         const clear = () => { if (t) for (const el of t.fields) setValue(el, ''); };
         if (request.phase === 'clear') {

@@ -29,7 +29,7 @@ export async function runCredentialFill(deps: FillDeps, prepared: PreparedTarget
         await deps.suppression.add(key);
         const facts = JSON.parse(prepared.facts) as {submit: 'click' | 'none'; check: {target: 'username' | 'password'; ownKeyPrefix: string; path: string[]} | null; mode: 'native-set' | 'keys'};
         const events = prepared.events ? {events: prepared.events} : {};
-        const base = {op: 'cred.fill', targets: prepared.targets, facts: prepared.facts, ...events};
+        const base = {op: 'cred.fill', targets: prepared.targets, facts: prepared.facts, submitMethod: prepared.submitMethod, ...events};
         // `unsent`: the submit was certainly not clicked, so the fields are emptied even when the
         // button was replaced or the ticket has expired. After a possible click only what still fits is.
         const clear = async (unsent = true) => { try { await deps.isolated({...base, secret: null, phase: 'clear', ...unsent ? {unsent} : {}}, false); } catch { /* best effort, no credential */ } };

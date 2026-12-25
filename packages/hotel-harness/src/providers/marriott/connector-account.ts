@@ -7,8 +7,9 @@ import type {ConsumedReceipt} from '../../connector/receipts.js';
 import {HotelRecoveryPolicy, HumanTabUnavailable, type AccountDriver, type AccountObservation, type CredentialRecovery, type InvocationAuth} from '../../connector/recovery.js';
 import {currentPage, delay, inPage, type PageGuard, type PageKind} from '../../connector/page-budget.js';
 import {recordSignInPage, type SignInPageAt} from '../../connector/sign-in-page.js';
-import {requireSafeSubmit} from '../../connector/submit-guard.js';
+import {requirePreparedPost, requireSafeSubmit} from '../../connector/submit-guard.js';
 import {HotelError} from '../../errors.js';
+import type {SubmitMethod} from '../../../../flight-harness/src/account/submit-guard.js';
 import {MarriottAccountTrace} from './errors.js';
 import {MarriottBrowser, actionId, marriottTiming, type DocumentHandle, type MarriottTiming, type TabHandle} from './connector-browser.js';
 import {marriottOperation} from './primitive-operation.js';
@@ -119,7 +120,7 @@ export class MarriottAccountDriver implements AccountDriver {
     /** Why the last proof returned signed-out (diagnostics/tests only). */
     reason?: MarriottSignedOutReason;
     /** The owned document a saved credential is submitted into, and its account-auth observer. */
-    private credential?: {tab: TabHandle; document: DocumentHandle; observer?: ObserverHandle};
+    private credential?: {tab: TabHandle; document: DocumentHandle; method: SubmitMethod; observer?: ObserverHandle};
     private awaiting = false;
     private refused = false;
     /** When a saved credential was submitted (trace only), until the account tabs are settled. */
@@ -214,9 +215,9 @@ export class MarriottAccountDriver implements AccountDriver {
                 if (ready && previous === document.id) {
                     const grant = op.primitive!, params = await marriottCredentialTargets(read => grant.call('dom.read', read), document.id);
                     if (!params) throw new HotelError('CREDENTIAL_RECOVERY_UNAVAILABLE', 'marriott-account-form');
-                    await requireSafeSubmit(op, {document: document.id, grant}, params.targets, op.signal);
+                    const method = await requireSafeSubmit(op, {document: document.id, grant}, params.targets, op.signal);
                     const observer = (await browser.call('network.observe', {document, endpoint: 'marriott.login-observer', durationMs: 30000})).observer as ObserverHandle;
-                    this.credential = {tab, document, observer};
+                    this.credential = {tab, document, method, observer};
                     return params;
                 }
                 previous = ready ? document.id : undefined;
@@ -232,7 +233,9 @@ export class MarriottAccountDriver implements AccountDriver {
     /** The saved credential's targets prepared, on the document `credentialDocument` proved. */
     async prepareCredential(op: LocalHotelOperation, openTab: () => Promise<Params<'human.wait'>['tab']>): Promise<PreparedCredential> {
         const params = await this.credentialDocument(op, openTab);
-        return {document: params.document, ...await op.primitive!.call('credential.prepare', params)};
+        const prepared = await op.primitive!.call('credential.prepare', params);
+        requirePreparedPost('marriott', this.credential!.method, prepared);
+        return {document: params.document, targets: prepared.targets, facts: prepared.facts, factsDigest: prepared.factsDigest};
     }
     /** The signed receipt of the submission into `credentialDocument`. */
     receipt(value: ConsumedReceipt | undefined): void { this.submission = {receipt: value ?? 'missing'}; }

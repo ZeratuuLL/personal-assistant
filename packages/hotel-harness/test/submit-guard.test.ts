@@ -2,15 +2,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {inPage} from '../src/connector/page-budget.js';
-import {requireSafeSubmit} from '../src/connector/submit-guard.js';
+import {requirePreparedPost, requireSafeSubmit} from '../src/connector/submit-guard.js';
 
 /** A form whose handler is `handler`, on an extension that has the attribute action or not. */
-const check = async (method: string | null, options: {handler?: string; offers?: boolean; keeps?: boolean} = {}) => {
-    let current = method, sets = 0;
+const check = async (method: string | null, options: {handler?: string; offers?: boolean} = {}) => {
+    let sets = 0;
     const page = {document: 'd', grant: {call: async (command: string, p: {attributes?: string[]}) => {
-        if (command === 'dom.act') { sets++; if (!options.keeps) current = 'post'; return {performed: true}; }
+        if (command === 'dom.act') { sets++; return {performed: true}; }
         if (command !== 'dom.read') return {result: options.handler ?? 'absent'};
-        return {rows: [{node: 'form', attributes: [{name: p.attributes![0], value: p.attributes![0] === 'method' ? current : null}]}]};
+        return {rows: [{node: 'form', attributes: [{name: p.attributes![0], value: p.attributes![0] === 'method' ? method : null}]}]};
     }}} as unknown as Parameters<typeof requireSafeSubmit>[1];
     const operation = {snapshot: {source: 'ihg' as const}, offers: () => options.offers ?? true}, signal = new AbortController().signal;
     // Without a page step no time is left to wait for a handler.
@@ -26,5 +26,9 @@ test('a POST form goes on; one without POST or a seen handler ends in the code t
 test('a form with a handler is made POST; the action never reaches a connector that does not advertise it', async () => {
     assert.equal(await check(null, {handler: 'function'}), 1);
     assert.equal(await check(null, {handler: 'function', offers: false}), 0);
-    await assert.rejects(check(null, {handler: 'function', keeps: true}), {code: 'CREDENTIAL_RECOVERY_UNAVAILABLE', step: 'form-not-post'});
+});
+test('a prepared form that is not POST ends in the same code before any password is released', () => {
+    const prepared = (submitMethod: 'get' | 'post') => ({facts: {form: {present: true, method: 'post'}, submitTarget: {sameForm: true}}, submitMethod}) as unknown as Parameters<typeof requirePreparedPost>[2];
+    requirePreparedPost('ihg', 'post', prepared('post'));
+    assert.throws(() => requirePreparedPost('ihg', 'post', prepared('get')), {code: 'CREDENTIAL_RECOVERY_UNAVAILABLE', step: 'form-not-post'});
 });

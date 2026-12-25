@@ -10,6 +10,7 @@
  * that the handler stops the browser's own submission. So `submitByPost` then makes that form a POST form:
  * whatever the handler does, the browser has no way left to put a field in an address. */
 import {pause} from '../extension-runtime/account-tabs.js';
+import type {CommandResults} from '../../../browser-extension/src/primitives/wire.js';
 import type {BoundPage} from './sign-in.js';
 
 /** The framework's own mark of a submit handler on a form element, by type only (`props.probe`):
@@ -48,14 +49,12 @@ export async function submitGuard(page: Page, fields: {password: string; submit:
     }
 }
 
-/** `post`: the page's own form is one, left untouched. `no-form`: nothing to send. `set`: made one here and
- * read back. `unsupported`: this extension cannot set it, so the check above is all there is, as before.
- * `form-not-post`: it is not provably one now; nothing may be filled. */
-export type SubmitMethod = 'post' | 'no-form' | 'set' | 'unsupported' | 'form-not-post';
+/** `post`: the page's own form is one, left untouched. `no-form`: nothing to send. `set`: the extension was
+ * asked to make it one. `unsupported`: this extension cannot, so the check above is all there is, as before. */
+export type SubmitMethod = 'post' | 'no-form' | 'set' | 'unsupported';
 
 /** Makes the form of `field` a POST form, after `submitGuard` judged it as the page made it and before
- * `credential.prepare`, whose facts then hold the method: the extension compares them again after the fill
- * and right before the click, so a page that takes the method back gets no submission.
+ * `credential.prepare`, whose answer shows whether it holds (`preparedByPost`).
  *
  * `known`: whether the extension has the action. Undefined on a flight lane, which does not say: there an
  * older build answers `invalid-input`, and only that answer falls back. */
@@ -63,20 +62,25 @@ export async function submitByPost(page: Page, {field, submit}: {field: string; 
     const read = reader(page), form = await read(field, 'form', 'method');
     if (!form) return 'no-form';
     // The browser's own rule: the button's formmethod, else the form's; anything but `post` and `dialog` is GET.
-    const isPost = async () => ((await read(submit, 'button,input', 'formmethod'))?.value ?? (await read(field, 'form', 'method'))?.value)?.toLowerCase() === 'post';
-    if (await isPost()) return 'post';
+    if (((await read(submit, 'button,input', 'formmethod'))?.value ?? form.value)?.toLowerCase() === 'post') return 'post';
     if (known === false) return 'unsupported';
     try { await page.grant.call('dom.act', {document: page.document, node: form.node, action: {kind: 'attribute', name: 'method', value: 'post'}}); }
     catch (error) {
         const code = (error as {code?: unknown} | null)?.code;
         if (code === 'invalid-input' && known === undefined) return 'unsupported';
-        // Any other failure ends the entry as itself. A refusal leaves the form as it was, which the read below sees.
+        // Any other failure ends the entry as itself. A refusal leaves the form as it was, which `preparedByPost` sees.
         if (code !== 'unauthorized-action') throw error;
     }
     made.add(formKey(page.document, form.node));
-    // Field and button belong to this very form: no `form` attribute ties one to another.
-    const id = (await read(field, 'form', 'id'))?.value ?? null;
-    const [fieldForm, submitForm, around] = [(await read(field, 'input', 'form'))?.value ?? null, (await read(submit, 'button,input', 'form'))?.value ?? null, await read(submit, 'form', 'id')];
-    const owned = (fieldForm === null || fieldForm === id) && (submitForm === null ? around?.node === form.node : submitForm === id);
-    return owned && await isPost() ? 'set' : 'form-not-post';
+    return 'set';
+}
+
+/** The last word before a secret is released: what `credential.prepare` registered, whatever the reads before
+ * it said. The button belongs to the field's own form (`form` attributes included), and the browser would send
+ * that form by POST. The extension then holds the page to both, after the fill and right before the click.
+ * An older extension reports the form's method only, and holds the page to that; where it could not make the
+ * form POST, the page's own handler is all there is. */
+export function preparedByPost(method: SubmitMethod, {facts, submitMethod}: Pick<CommandResults['credential.prepare'], 'facts' | 'submitMethod'>): boolean {
+    if (!facts.form.present) return true;
+    return !!facts.submitTarget?.sameForm && (submitMethod === undefined ? method === 'unsupported' || facts.form.method === 'post' : submitMethod === 'post');
 }

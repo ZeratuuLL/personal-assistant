@@ -64,7 +64,9 @@ operation within the original deadline (an unconfirmed cleanup is terminal). Und
 authentication, positive signed-out evidence (for Marriott, D1 `page-login` is one)
 permits one saved-password attempt for the invocation:
 the credential document and signed worker are prepared (`submit-guard.ts` refuses a form that is
-neither POST nor seen with the page's submit handler, and the person signs in instead), then
+neither POST nor seen with the page's submit handler, makes one that is not POST a POST form where
+the installed extension can, and refuses again unless the form actually prepared holds field and
+button together and would be sent by POST; after a refusal the person signs in instead), then
 `LocalHotelOperation.reserveAttempt` atomically writes the record with the ticket ID
 and flushes it before dispatch. The record is never cleared, refunded or extended:
 not by success, cache hits, `--refresh`, setup or enrollment. A separate file stops a refused

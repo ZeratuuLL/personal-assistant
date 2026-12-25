@@ -9,7 +9,7 @@ import type {LocalHotelOperation} from '../../../connector/operation.js';
 import {inPage, pageSeams, type PageKind} from '../../../connector/page-budget.js';
 import {PreparedOutcome, type AccountDriver, type AccountObservation} from '../../../connector/recovery.js';
 import {recordSignInPage, type SignInPageAt} from '../../../connector/sign-in-page.js';
-import {requireSafeSubmit} from '../../../connector/submit-guard.js';
+import {requirePreparedPost, requireSafeSubmit} from '../../../connector/submit-guard.js';
 import {HotelError} from '../../../errors.js';
 import type {LayerContext} from '../../../layers/reader.js';
 import {commandSignal, runWork} from '../../connector-run.js';
@@ -258,7 +258,7 @@ export class IhgPrimitiveAccount implements AccountDriver {
                     if ((targets = await readIhgCredentialTargets(page, document))) break;
                 }
             }
-            await requireSafeSubmit(op, {document, grant: page}, targets, page.signal);
+            const method = await requireSafeSubmit(op, {document, grant: page}, targets, page.signal);
             // The page can change after the Sign In click above (a late Sign Out header, a refusal, a challenge), so
             // the last look decides. Only a partial look is taken again; anything but the form gets no password.
             let facts = await this.look(page, document);
@@ -267,6 +267,7 @@ export class IhgPrimitiveAccount implements AccountDriver {
             if (last.state === 'access-denied') this.stop(page, last);
             if (!ihgPasswordForm(last)) throw new HotelError('CREDENTIAL_RECOVERY_UNAVAILABLE', `ihg-account-${'stage' in last && last.stage || 'ihg-signed-out-unconfirmed'}`);
             const prepared = await page.call('credential.prepare', {document, targets, mode: 'native-set', submit: 'click', world: 'MAIN'});
+            requirePreparedPost('ihg', method, prepared);
             if (!ihgCredentialFactsAccepted(prepared.facts)) throw new HotelError('CREDENTIAL_RECOVERY_UNAVAILABLE', 'ihg-account-form-facts');
             return {document, targets: prepared.targets, facts: prepared.facts, factsDigest: prepared.factsDigest};
         }, true);

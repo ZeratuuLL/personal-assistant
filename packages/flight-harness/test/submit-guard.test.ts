@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {CredentialEntries} from '../src/account/credential-entry.js';
-import {submitByPost,submitGuard} from '../src/account/submit-guard.js';
+import {preparedByPost,submitByPost,submitGuard} from '../src/account/submit-guard.js';
 
 /** What the page answers: the form's method (undefined: no form), the button's formmethod, and one set of
  * framework marks per look, the last one repeated. */
@@ -49,38 +49,47 @@ test('a handler attached within the time allowed is found',async()=>{
  assert.equal(await judge(answers(null,{},[react],50),10),'none');
 });
 
-/** One form, its button and its field, by attribute; `set` is how the extension answers the attribute action. */
-type Shape={form:Record<string,string>;button?:Record<string,string>;field?:Record<string,string>;buttonIn?:string;handler?:string};
+/** One form and its button, by attribute; `set` is how the extension answers the attribute action. What
+ * `credential.prepare` reports is the form as it stands, or `prepared` where the page changed it or tied
+ * field and button elsewhere. */
+type Prepared=Parameters<typeof preparedByPost>[1];
+type Shape={form:Record<string,string>;button?:Record<string,string>;handler?:string;prepared?:Prepared};
+const seen=(method:string,submitMethod?:'get'|'post'|'dialog'|null,sameForm=true)=>({facts:{form:{present:true,method},submitTarget:{sameForm}},...submitMethod===undefined?{}:{submitMethod}}) as unknown as Prepared;
 const formPage=(shape:Shape,set:'known'|string='known')=>{
  const calls:string[]=[],form={...shape.form};
  const grant={id:'g',call:async(command:string,p:{root:string;path:[{closest:string}];attributes:[string];action:{name:string;value:string}})=>{
   if(command==='dom.act'){calls.push('set');if(set!=='known')throw Object.assign(new Error(set),{code:set});form[p.action.name]=p.action.value;return {performed:true};}
-  if(command==='credential.prepare'){calls.push('prepare');return {targets:'t',facts:{},factsDigest:'d'};}
+  if(command==='credential.prepare'){calls.push('prepare');return {targets:'t',factsDigest:'d',...shape.prepared??seen(form.method??'get',set==='known'?(shape.button?.formmethod??form.method??'get').toLowerCase() as 'get'|'post':undefined)};}
   if(command==='props.probe')return {result:shape.handler??'function'};
-  const closest=p.path[0].closest,at=closest==='form'?form:closest==='input'?shape.field??{}:shape.button??{};
-  const node=closest==='form'&&p.root==='s'?shape.buttonIn??'form':closest;
-  return {rows:node==='none'?[]:[{node,attributes:[{name:p.attributes[0],value:at[p.attributes[0]]??null}]}]};
+  const closest=p.path[0].closest,at=closest==='form'?form:closest==='input'?{}:shape.button??{};
+  return {rows:[{node:closest,attributes:[{name:p.attributes[0],value:at[p.attributes[0]]??null}]}]};
  }};
  return {page:{document:'d',grant} as unknown as Parameters<CredentialEntries['enter']>[0],calls,form};
 };
 const method=async(shape:Shape,set?:string,known?:boolean)=>{const {page,calls}=formPage(shape,set);return [await submitByPost(page,{field:'p',submit:'s'},new Set(),known),calls.length];};
 
-test('a form that is not POST is made one and read back; a POST form is left untouched',async()=>{
+test('a form that is not POST is made one; a POST form is left untouched',async()=>{
  assert.deepEqual(await method({form:{}}),['set',1]);
  assert.deepEqual(await method({form:{method:'POST'}}),['post',0]);
  assert.deepEqual(await method({form:{method:'get'},button:{formmethod:'post'}}),['post',0]);
 });
-test('a button that still sends GET, or belongs to another form, leaves nothing to fill',async()=>{
- assert.deepEqual(await method({form:{},button:{formmethod:'get'}}),['form-not-post',1]);
- assert.deepEqual(await method({form:{},button:{form:'other'}}),['form-not-post',1]);
- assert.deepEqual(await method({form:{},field:{form:'other'}}),['form-not-post',1]);
- assert.deepEqual(await method({form:{},buttonIn:'search'}),['form-not-post',1]);
- assert.deepEqual(await method({form:{id:'login'},button:{form:'login'},buttonIn:'none'}),['set',1]);
+test('the prepared form decides: POST by the browser\'s rule, with field and button in one form',()=>{
+ assert.equal(preparedByPost('post',seen('post','post')),true);
+ // The button's own method outranks the form's, either way.
+ assert.equal(preparedByPost('set',seen('post','get')),false);
+ assert.equal(preparedByPost('post',seen('get','post')),true);
+ assert.equal(preparedByPost('post',seen('post','post',false)),false);
+ // `unsupported` is an older extension's answer; one that reports the method is judged by it.
+ assert.equal(preparedByPost('unsupported',seen('get','get')),false);
+ // An older extension: the form's method, unless it could not be set.
+ assert.equal(preparedByPost('post',seen('post')),true);
+ assert.equal(preparedByPost('post',seen('get')),false);
+ assert.equal(preparedByPost('unsupported',seen('get')),true);
+ assert.equal(preparedByPost('no-form',{facts:{form:{present:false}},submitMethod:null} as unknown as Prepared),true);
 });
-test('only an extension that does not know the action falls back; a refusal fills nothing and a failure ends the entry',async()=>{
+test('only an extension that does not know the action falls back; any other failure but a refusal ends the entry',async()=>{
  assert.deepEqual(await method({form:{}},'invalid-input'),['unsupported',1]);
  assert.deepEqual(await method({form:{}},'known',false),['unsupported',0]);
- assert.deepEqual(await method({form:{}},'unauthorized-action'),['form-not-post',1]);
  for(const code of ['document-changed','timeout','internal-error'])await assert.rejects(method({form:{}},code),{code});
  await assert.rejects(method({form:{}},'invalid-input',true),{code:'invalid-input'});
 });
@@ -93,7 +102,11 @@ test('the method is set before the preparation, and a form not provably POST is 
  };
  assert.deepEqual(await enter({form:{}}),['dispatched','set,prepare,enter']);
  assert.deepEqual(await enter({form:{}},'invalid-input'),['dispatched','set,prepare,enter']);
- assert.deepEqual(await enter({form:{},button:{formmethod:'get'}}),['unusable','set']);
+ assert.deepEqual(await enter({form:{},button:{formmethod:'get'}}),['unusable','set,prepare']);
+ assert.deepEqual(await enter({form:{},prepared:seen('get')},'unauthorized-action'),['unusable','set,prepare']);
+ // A form read as POST, but field and button tied to a GET form elsewhere, or switched back before the preparation.
+ assert.deepEqual(await enter({form:{method:'post'},prepared:seen('get','get')}),['unusable','prepare']);
+ assert.deepEqual(await enter({form:{method:'post'},prepared:seen('get')}),['unusable','prepare']);
  assert.deepEqual(await enter({form:{},handler:'undefined'}),['unusable','']);
  // The form made POST for the identifier still needs the page's own handler before the password.
  assert.deepEqual(await enter({form:{},handler:'undefined'},'known',['identifier','password']),['dispatched,unusable','set,prepare,enter']);

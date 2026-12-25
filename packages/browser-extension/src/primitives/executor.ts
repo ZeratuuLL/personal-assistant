@@ -15,7 +15,7 @@ import {admitCommand, documentOriginAllowed, grantClasses, originOf, pageValueAl
 import {runCredentialFill, type FillRequest, type FillResult, type SuppressionStore} from './credential.js';
 import {primitivePage, type PageReply} from './page.js';
 import {primitiveMain, type MainReply} from './main-page.js';
-import {attributeRefused, type Action, type BatchStep, type FieldEvent} from './wire.js';
+import {attributeRefused, type Action, type BatchStep, type FieldEvent, type FormMethod} from './wire.js';
 
 type Listener<A extends unknown[]> = {addListener(l: (...args: A) => void): void; removeListener(l: (...args: A) => void): void};
 export interface PrimitiveChromeTab {id?: number; windowId?: number; openerTabId?: number; url?: string; pendingUrl?: string; status?: string; frozen?: boolean; discarded?: boolean}
@@ -459,12 +459,12 @@ export function createPrimitiveExecutor(options: ExecutorOptions): PrimitiveExec
         'credential.prepare': async (step, p: {document: string; targets: {username?: string; password?: string; submit?: string}; mode: string; submit: string; world: 'ISOLATED' | 'MAIN'; check?: unknown; events?: FieldEvent[]}) => {
             const doc = boundDocument(step.grant, p.document);
             const {document: _document, events, ...params} = p;
-            const prepared = await inject(step, doc, 'ISOLATED', {op: 'cred.prepare', params}, false) as {facts: unknown; canonical: string};
+            const prepared = await inject(step, doc, 'ISOLATED', {op: 'cred.prepare', params}, false) as {facts: unknown; canonical: string; submitMethod: FormMethod | null};
             const handle = newId(), factsDigest = await sha256Hex(prepared.canonical);
-            step.grant.prepared.set(handle, {handle, document: doc, targets: p.targets, facts: prepared.canonical, factsDigest, world: p.world, ...events ? {events} : {}});
-            return {targets: handle, facts: prepared.facts, factsDigest};
+            step.grant.prepared.set(handle, {handle, document: doc, targets: p.targets, facts: prepared.canonical, factsDigest, submitMethod: prepared.submitMethod, world: p.world, ...events ? {events} : {}});
+            return {targets: handle, facts: prepared.facts, factsDigest, submitMethod: prepared.submitMethod};
         },
-        'credential.clear': async (step, p: {document: string; nodes: string[]}) => inject(step, boundDocument(step.grant, p.document), 'ISOLATED', {op: 'cred.clear', nodes: p.nodes}, false),
+        'credential.clear': async (step, p: {document: string; nodes: string[]}) => inject(step, boundDocument(step.grant, p.document), 'ISOLATED', {op: 'cred.clear', nodes: p.nodes}, true),
     };
 
     async function slot(grant: Grant): Promise<void> {
