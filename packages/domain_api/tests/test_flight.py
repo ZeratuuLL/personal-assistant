@@ -2,7 +2,7 @@
 import unittest
 from pathlib import Path
 
-from packages.domain_api import definition, errors, results
+from packages.domain_api import definition, dispatch, errors, results
 from packages.domain_api.validate import Request, validate
 
 PACKAGE_DIR = Path(__file__).resolve().parents[1]
@@ -24,6 +24,14 @@ class FlightTest(unittest.TestCase):
         command = self.flight.command(request.operation, request.arguments)
         self.assertIsNone(command.payload)
         return list(command.words)
+
+    def test_an_airline_with_no_saved_account_still_searches_as_a_visitor(self):
+        def shown(source):
+            request = self.check({"operation": "list_profiles", "source": source})
+            return dispatch._public_output(request, f"No profiles configured for {source}. Use profile add --source {source} --profile NAME.\n")
+        self.assertEqual(shown("delta"), "No saved accounts are configured for delta. Searches show a visitor's prices; "
+                         "signed-in prices need the person to set up an account.")
+        self.assertIn("one-time email check", shown("expedia"))
 
     def test_each_operation_builds_its_fixed_command(self):
         launcher = ["npm", "run", "flight", "--"]

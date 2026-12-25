@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import {releaseSavedLogin} from '../../flight-harness/src/account/saved-login.js';
+import {loginRefused} from '../src/connector/login-refusal.js';
 import {pricingFields, savedLoginRefused, signedIn, signInFailed} from '../src/pricing-session.js';
 import {primitiveCredentials} from '../src/providers/connector-run.js';
 import {classifyLogin, digestOf} from '../src/providers/hilton/recognition.js';
@@ -34,6 +35,21 @@ test('only the site saying the login is wrong is a refusal', () => {
         ['This field is required', false], ['Please enter your password', false], ['Something went wrong. Enter your password again.', false], ['Sign In', false], ['Your account has been locked.', true]];
     for (const [text, refused] of cases) assert.equal(ihgLoginRefused([{text, visible: true}]), refused, text);
     assert.equal(ihgLoginRefused([{text: 'Invalid password', visible: false}]), false);
+});
+
+test('a locked account and a login called wrong are refusals; a site block or an unknown device never is, at every hotel', () => {
+    const cases: [string, boolean][] = [['Your account is temporarily locked.', true], ['Your account has been temporarily locked.', true], ['We don’t recognize this username or password.', true],
+        ['Access Denied. We do not recognize this device.', false], ['Access Denied — we do not recognize this device.', false], ['We don’t recognize this device.', false],
+        ['We don’t recognize the device you used to sign in.', false], ['Invalid request. Please enter your password again.', false], ['Access Denied. Your password is incorrect.', false]];
+    for (const [text, refused] of cases) {
+        // Hilton reads its notices through the same function.
+        assert.equal(loginRefused([text]), refused, text);
+        assert.equal(ihgLoginRefused([{text, visible: true}]), refused, text);
+        assert.equal(savedLoginRefusals.includes(noticeClass([{text, visible: true}], false)), refused, text);
+    }
+    const page = ['Access Denied', 'Your password is incorrect.'];
+    assert.equal(loginRefused(page), false);
+    assert.equal(noticeClass(page.map(text => ({text, visible: true})), false), 'access-denied');
 });
 
 test('the result names the command that saves the login again, however the person\'s turn ended', () => {

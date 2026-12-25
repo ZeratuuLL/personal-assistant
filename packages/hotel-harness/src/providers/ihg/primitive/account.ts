@@ -1,6 +1,6 @@
 import type {CredentialFacts} from '../../../../../browser-extension/src/primitives/wire.js';
 import type {HotelAccountStage} from '../../../connector/compat/account-stages.js';
-import {accountLocked} from '../../marriott/page-facts.js';
+import {loginRefused} from '../../../connector/login-refusal.js';
 import {attribute, clean, type IhgRow} from '../parse.js';
 import type {IhgPage} from './session.js';
 
@@ -120,13 +120,9 @@ export async function readIhgSignInEntry(page: IhgPage, document: string): Promi
     return ihgSignInEntry(rows);
 }
 
-/** Whether the page says the login just submitted is wrong: a visible notice or sign-in form error that
- * calls the email, member number or password incorrect, or the account locked. Anything else is no refusal. IHG's own wording
- * was not seen live yet (2026-12-24); the sign-in evidence file records it. */
-export const ihgLoginRefused = (rows: IhgRow[]): boolean => rows.some(row => {
-    const text = row.visible === false ? '' : clean(row), login = '(?:email|username|login|member number|password|pin|credentials)';
-    return new RegExp(`\\b(?:incorrect|invalid)\\b.*\\b${login}\\b|\\b${login}\\b.*(?:\\b(?:incorrect|invalid)\\b|not match|n.t match|not recognized)|\\bwe (?:do not|don.t) recognize`, 'i').test(text) || accountLocked.test(text);
-});
+/** Whether the page's visible notices refuse the login just submitted. IHG's own wording was not seen
+ * live yet (2026-12-24); the sign-in evidence file records it. */
+export const ihgLoginRefused = (rows: IhgRow[]): boolean => loginRefused(rows.filter(row => row.visible !== false).map(clean));
 export async function readIhgLoginRefused(page: IhgPage, document: string): Promise<boolean> {
     return ihgLoginRefused((await page.rows(document, `${notices}, form#gigya-login-form [class*="error" i]:not(input)`, ['text', 'visible'], {limit: 50, maxText: 512, text: headerText})).rows);
 }

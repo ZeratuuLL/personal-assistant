@@ -4,6 +4,7 @@
  * label or notice text leaves this module (only the closed classes below). */
 import type {CommandParams, CommandResults, ReadRow} from '../../../../browser-extension/src/primitives/wire.js';
 import {createHash, randomBytes} from 'node:crypto';
+import {accountLocked, loginRejected, siteBlocked} from '../../connector/login-refusal.js';
 import {marriottOrigin} from './site.js';
 
 /** One generic read on a bound document (a `PrimitiveGrant.call` narrowed to `dom.read`). */
@@ -40,16 +41,14 @@ export function resultsState(rows: readonly ReadRow[]): 'denied' | 'challenge' |
 }
 export const resultsStateRead: Omit<CommandParams['dom.read'], 'document'> = {path: [{css: 'h1,h2,h3,[role="alert"]'}], fields: ['text', 'attributes'], attributes: ['aria-label', 'title'], limit: 50, maxText: 400};
 
-/** A site's message that the account is locked (every hotel chain): the saved login is not sent again. */
-export const accountLocked = /\baccount (?:is |has been )?(?:locked|suspended|disabled|deactivated)\b|\blocked out\b/i;
 /** The notice classes after a submission that hold the saved login (flight-harness saved-login.ts). */
 export const savedLoginRefusals: readonly unknown[] = ['credential-rejected', 'locked'];
 /** Sign-in notices, highest precedence first (document/marriott.ts `noticeClass`). */
-const noticeClasses: [string, RegExp][] = [['access-denied', /^(?:access denied|forbidden|request (?:was )?(?:blocked|rejected))(?:[.!:]|$)/i],
+const noticeClasses: [string, Pick<RegExp, 'test'>][] = [['access-denied', siteBlocked],
     ['challenge', /^(?:enter (?:your |the )?(?:verification|security) code|verify your identity|security check|verify (?:that )?you are (?:a )?human|checking your browser)(?:[.!:]|$)/i],
     ['locked', accountLocked],
     ['rate-limited', /too many (?:requests|attempts|tries)|rate limit|try again (?:later|in \d)/i],
-    ['credential-rejected', /(?:incorrect|invalid).*(?:email|member number|password)|(?:email|member number|password).*(?:incorrect|invalid)|we (?:don.t|do not) recognize/i],
+    ['credential-rejected', loginRejected],
     ['cannot-sign-in', /\b(?:can(?:no|.)?t|can not|unable to|could(?:n.t| not))\b.{0,40}\b(?:log|sign)(?:\s+(?:you|me))?\s*(?:in|on)\b/i],
     ['validation', /\b(?:is required|are required|required field|please (?:enter|provide|fill)|enter a valid|must (?:be|contain|include))\b/i]];
 const alerting = (row: ReadRow) => attr(row, 'role') === 'alert' || attr(row, 'aria-live') === 'assertive' || /(?:^|[\s_-])(?:error|alert)(?:$|[\s_-])/i.test(attr(row, 'class') ?? '');
