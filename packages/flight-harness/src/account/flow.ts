@@ -19,6 +19,8 @@ import type {ProofOutcome} from '../extension-runtime/port.js';
 import {AssociationRefusal, observeAssociation, type AssociationInput, type AssociationProof} from '../extension-runtime/associate-account.js';
 import {CredentialEntries, preDispatchRefusal, type CredentialChannel, type EntryOutcome} from './credential-entry.js';
 import {SignInWatch} from './evidence.js';
+import {holdAfterSignIn, holdSavedLogin, releaseSavedLogin, savedLoginHold} from './saved-login.js';
+import {profiles} from '../profile.js';
 import {PrimitiveAccountTab} from './primitive-tab.js';
 import {flightTrace} from '../flight-trace.js';
 import {frontTurns, type FrontTurn} from '../../../domain_api/front-turn.js';
@@ -136,6 +138,10 @@ export async function performPrimitiveAccount(request: PrimitiveAccountRequest, 
             const flowRequest = request.action === 'recover' ? {...request, credential: {username: '', password: ''}} : request;
             result = await runAccountFlowTracked(flowRequest, driver, run.signal, 45000, false, progress, options.bind && request.action === 'recover' ? {bind: true} : {});
         }
+        if (request.action === 'recover' && 'status' in result && result.status === 'authenticated') {
+            const directory = profiles.directory(request.source, request.profile);
+            if (!holdAfterSignIn(savedLoginHold(directory), progress.passwordSubmission === true && progress.human === 'none')) releaseSavedLogin(directory);
+        }
         // A flow that ended on an unrecognized page leaves the adapter's value-free description of it.
         const last = tab.page();
         if (adapter.traceUnrecognized && 'lastPageState' in result && result.lastPageState === 'unknown' && last) await adapter.traceUnrecognized(last).catch(() => {});
@@ -239,8 +245,13 @@ function primitiveDriver(request: PrimitiveAccountRequest, adapter: AirlineAccou
     let submittedStep: CredentialStep | undefined, rememberedDocument: string | undefined;
     const entries = channel ? new CredentialEntries(channel, {source: request.source, profile: request.profile, operation: options.operation}) : undefined;
     const current = async (): Promise<BoundPage> => tab.page() ?? tab.ready(10000);
+    const directory = () => profiles.directory(request.source, request.profile);
     const watch = new SignInWatch(request.source);
-    const look = (page: BoundPage, state: PageState, after = passwordDispatched ? 'after-password' as const : undefined): PageState => { watch.seen(page, state, tab.shown, after); return lastState = state; };
+    const look = (page: BoundPage, state: PageState, after = passwordDispatched ? 'after-password' as const : undefined): PageState => {
+        watch.seen(page, state, tab.shown, after);
+        if (after === 'after-password' && state === 'credential-rejected') holdSavedLogin(directory(), 'rejected');
+        return lastState = state;
+    };
     // Delta's shown saved submit (r37): its front turn, and the call's sign-in notice deadline.
     const noticeBy = signInNoticeDeadline(Date.now());
     let submitTurn: FrontTurn | undefined;
@@ -274,8 +285,16 @@ function primitiveDriver(request: PrimitiveAccountRequest, adapter: AirlineAccou
     const enter = async (page: BoundPage, step: CredentialStep): Promise<PageState> => {
         if (!entries) throw new AccountTabError('contract-unobserved');
         tab.markSubmitted();
-        const outcome: EntryOutcome = await entries.enter(page, adapter, step, signal);
-        if (outcome === 'dispatched') { submittedStep = step; if (step !== 'identifier') passwordDispatched = true; return 'submitted'; }
+        // Held before the password leaves, so no later search repeats it when the answer is lost.
+        if (step !== 'identifier') holdSavedLogin(directory(), 'unclear');
+        let outcome: EntryOutcome | undefined;
+        try { outcome = await entries.enter(page, adapter, step, signal); }
+        finally {
+            if (outcome === 'dispatched' && step !== 'identifier') passwordDispatched = true;
+            // Nothing was sent (the page changed, a refusal before dispatch): the saved login stays usable.
+            if (step !== 'identifier' && !passwordDispatched && !entries.ambiguous) releaseSavedLogin(directory());
+        }
+        if (outcome === 'dispatched') { submittedStep = step; return 'submitted'; }
         if (outcome === 'unknown') throw new AccountTabError('injection-failed');
         return outcome === 'changed' ? 'unknown' : 'credential-field-unusable';
     };
@@ -380,6 +399,7 @@ function primitiveDriver(request: PrimitiveAccountRequest, adapter: AirlineAccou
             },
         } : {}),
         wait: async () => { await pause(400, signal); await tab.ready(10000); },
+        savedLoginHeld: () => request.action === 'recover' && !!savedLoginHold(directory()),
         evidence: (step, reason, details) => watch.write(step, reason, details),
     };
 }

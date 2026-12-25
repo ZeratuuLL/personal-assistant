@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import {FlightError} from './errors.js';
 import {diagnosticStep} from './diagnostics.js';
 import {validateProfileName, profiles} from './profile.js';
+import {releaseSavedLogin} from './account/saved-login.js';
 import type {AccountSource} from './provider-routes.js';
 import {flightInstallation,flightCacheDirectory} from './installation.js';
 import {resolveInstallationTarget,type InstallationTarget} from '../../browser-extension/src/installation-target.js';
@@ -48,7 +49,7 @@ export async function enrollCredentials(source:AccountSource,profile:string):Pro
   diagnosticStep('credential-enrollment');
   const result=await callCredentialAccessor('enroll',source,profile);
   if(result!=='enrolled')fail(result);
-  await profiles.withLock(source,profile,async directory=>{clearSavedResults(directory);});
+  await profiles.withLock(source,profile,async directory=>{clearSavedResults(directory);releaseSavedLogin(directory);});
 }
 const recordedJoint=()=>{try{return resolveInstallationTarget('joint');}catch{return undefined;}};
 /** The results this profile's searches saved on the recorded joint installation. Enrolment runs

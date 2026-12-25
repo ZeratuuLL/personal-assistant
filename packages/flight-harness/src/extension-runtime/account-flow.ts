@@ -48,6 +48,9 @@ export interface AccountDriver {
   * signed out or another account (waitForHumanVerification): nobody had to act. */
  verifyWithHuman?(expected?:AccountProof|null,onReady?:()=>void):Promise<{state:'authenticated';identity:Id;alreadySignedIn?:boolean}>;
  wait():Promise<void>;
+ /** The saved password may not be submitted (account/saved-login.ts): the site refused it earlier, or
+  * its last answer is unknown. The person is asked instead, before any form action. */
+ savedLoginHeld?():boolean;
  /** Keeps readable evidence of the page last seen, with why the flow asked for the person or ended
   * (account/evidence.ts). Synchronous, reads nothing and never throws. */
  evidence?(step:'handoff'|'sign-in-end',reason:string,details?:readonly string[]):void;
@@ -414,6 +417,9 @@ async function accountFlow(request:Exclude<AccountRequest,{action:'diagnose'}>,d
      !passwordAttempted&&savedAttemptPages.includes(state)&&noticeBy-now<signInNotice.reserveMs?'notice-reserve':undefined;
     if(due&&canHandoff())return networkFailed()?fail('network-error'):await handoff(due);
    }
+   if(!passwordAttempted&&['identifier','password','credentials'].includes(state)&&driver.savedLoginHeld?.()){
+    stage='password';return canHandoff()?await handoff('saved-login-held'):fail('credential-rejected');
+   }
    if(passwordAttempted){
     // C2 (Delta): after the one automatic submission the background tab stayed on a password
     // form and the person began signing in there without any notice. The submission is never
@@ -711,7 +717,9 @@ export async function waitForHumanVerification(driver:{ready():Promise<boolean>;
     if(state==='verification-required'||state==='credential-rejected'||state==='site-error')notSignedIn=true;
     if(state!=='verification-required'){
      // A human can correct form errors or switch away from a different account.
-     if(state!=='credential-rejected'&&state!=='site-error'){
+     // The refusal of the saved password can stay on the page while the person signs in, so the
+     // account is read on that page too.
+     if(state!=='site-error'){
       const identity=await driver.identity();count(polls,`identity-${identity.state}`);seen.push(`identity-${identity.state}`);if(identity.state!=='authenticated')notSignedIn=true;
       if(identity.state==='authenticated'){
        if(!expected){ended='authenticated';return identity;}

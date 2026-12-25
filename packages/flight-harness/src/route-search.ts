@@ -6,8 +6,9 @@ import {FlightError,IdentityRequiredError,ManualSignInRequiredError,PageRefusalE
 import {diagnosticRouteAttempts,startDiagnosticLog} from './diagnostics.js';
 import type {CaptureScope} from './capture-scope.js';
 import {labelled,type FlightOption,type FlightSearch,type SearchResult} from './types.js';
-import {noProfile,signedIn,signInFailed,visitorRequested,type PricingSession,type SignInCause} from './pricing.js';
+import {noProfile,signedIn,signInFailed,savedLoginRefused,visitorRequested,type PricingSession,type SignInCause} from './pricing.js';
 import {signedOutDir} from './config.js';
+import {savedLoginHold} from './account/saved-login.js';
 import path from 'node:path';
 import type {SearchOptions} from './filters.js';
 import {flightCacheDirectory,flightInstallation} from './installation.js';
@@ -199,10 +200,12 @@ export async function routedSearch(source:AccountSource,directory:string|undefin
    flightTrace('search','route','point',{outcome:'failed',error:closedLabel(reason),...(last?{cause:`${last.operation}.${last.phase}.${last.reason}`}:{}),counts:{attempts:result.attempts.length}});
    // The sign-in ended on the person's side: one more run, signed out, never an error.
    const cause=controller.signal.aborted||!signedOutSupported?undefined:signInFailureCause(reason,last);
-   if(cause)return await signedOutSearch(signInFailed(cause,cause==='other_account'));
+   // However the person's turn ended, the reason they were asked is the refused saved login.
+   if(cause)return await signedOutSearch(cause!=='other_account'&&cause!=='not_set_up'&&savedLoginHold(profileDirectory)==='rejected'?savedLoginRefused(signInFailed('not_accepted'),source,query.profile):signInFailed(cause,cause==='other_account'));
    throw selectedCode(reason,last,latest)??refusals.code(reason,last)??routeFailure(reason,recoveredCause(last));
   }
   // The coordinator's success is the session search's own proof: the profile's account, checked.
-  return labelled({...result.value,accessRoute:result.route},signedIn);
+  // Also said when the person signed in: without it they are asked every time and never learn why.
+  return labelled({...result.value,accessRoute:result.route},savedLoginHold(profileDirectory)==='rejected'?savedLoginRefused(signedIn,source,query.profile):signedIn);
  }finally{process.off('SIGINT',cancel);process.off('SIGTERM',cancel);}
 }
