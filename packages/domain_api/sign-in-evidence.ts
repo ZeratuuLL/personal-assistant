@@ -11,7 +11,9 @@
  * page's text or a list of saved accounts. Writing never throws into the caller.
  *
  * What can still remain: a name, or a code of letters only, written in lower case outside a greeting
- * or a label ("robin, try again"), and a name that is itself one of the ordinary words below. */
+ * or a label ("robin, try again"), and a name that is itself one of the ordinary words below. An
+ * ordinary word after "code is" stays too ("your code is travel"): real codes are digits or mixed
+ * tokens, and hiding words there would erase "your code is invalid". */
 import fs from 'node:fs';
 import path from 'node:path';
 import {callId, takeSignInSteps, traceDirectory} from './request-trace.js';
@@ -47,6 +49,7 @@ const ordinary = new Set(`a about accept access account accounts activity after 
  unable unavailable unexpected unknown unlock unusual up update us use used user username valid verification verify via view visit wait warning was we website welcome went were
  what when where which while with without would wrong yes yet you your
  advantage airlines air alaska american bonvoy business chase club connections credit delta diamond elite expedia express friends gold group hilton honors ihg intercontinental
+ alphanumeric auth authorization basic bearer case character digest digit economy factor letter letters lowercase multi numbers non sensitive special timed two uppercase visible words hidden masked
  marriott mastercard mileage mileageplus myunited pass platinum plus silver sky skymiles star studio titanium united visa world atmos
  january february march july september october november december monday tuesday wednesday thursday friday saturday sunday am pm`.split(/\s+/));
 const base = (word: string): string => word.toLowerCase().replace(/[’']/g, "'").replace(/n't$|'(?:s|re|ve|ll|d|m)$/, '');
@@ -75,16 +78,33 @@ const secretLabel = /(?<!\b(?:error|status) )\b((?:cookies?|session|token|bearer
 /** A small number that explains: "15 minutes", "3 attempts", "8 to 20 characters". */
 const explains = /^(?: ?(?:to|or|and|-|–) ?\d{1,2})?[ -]?(?:more )?(?:minutes?|hours?|days?|seconds?|attempts?|tries|times?|characters?|digits?|letters?)\b/i;
 
+/** Digits of every script as 0 to 9, so one set of rules covers them. */
+const asciiDigits = (text: string): string => text.normalize('NFKC').replace(/\p{Nd}/gu, digit => {
+    let zero = digit.codePointAt(0)!;
+    if (zero < 128) return digit;
+    // A script's ten digits are consecutive code points.
+    while (/\p{Nd}/u.test(String.fromCodePoint(zero - 1))) zero--;
+    return String((digit.codePointAt(0)! - zero) % 10);
+});
+/** A header line's value ("Authorization: Bearer x", "X-Auth-Token: x"), and a bearer token anywhere. */
+const header = /\b((?:[\w-]*authorization|set-cookie|x-[a-z-]+) ?: ?)(?:(?:bearer|basic|digest|token) )?[^ ]+/gi, bearer = /\b(bearer )(?!token\b)[^ ]+/gi;
+/** Words joined by a dot, an underscore or a hyphen: a username ("robin.smith"), unless every part is an
+ * ordinary word ("one-time") or it is a site's address ("united.com"). */
+const joined = /[\p{L}\p{M}\d]+(?:[._-][\p{L}\p{M}\d]+)+/gu, siteDomain = /^(?:[a-z][a-z\d-]*\.)+(?:com|net|org|gov|edu)$/i;
+const username = (token: string): boolean => /\p{L}/u.test(token) && !siteDomain.test(token) && !token.split(/[._-]/).every(part => /^(?:\d+|[a-z])$/i.test(part) || known(part));
+
 /** One page text without personal values: emails, masked values, name=value pairs, long or mixed-case
  * tokens, every number but one that explains a limit or follows the word "error", what follows a
  * greeting or a label such as "account holder:" or "code is", and every capitalized or non-Latin word
  * that is not an ordinary word of a sign-in page. */
 export function redactPageText(value: string): string {
-    return value.replace(/\s+/g, ' ').trim()
+    return asciiDigits(value).replace(/\s+/g, ' ').trim()
         .replace(/\S*@\S*/g, '[email]')
+        .replace(header, '$1[value]').replace(bearer, '$1[value]')
         .replace(/\S*[*•●∗＊]\S*/gu, token => token.length === 1 ? token : '[masked]')
         .replace(/[^\s=]+=\S+/g, '[value]')
         .replace(/\S{32,}/g, '[token]')
+        .replace(joined, (token: string, at: number, text: string) => username(token) && !afterError(text, at) ? '[word]' : token)
         .replace(greeting, (_all, words: string, gap: string, person: string) => words + gap + hide(person))
         .replace(/((?:^|[.!?] )not )([^.!?]{1,80})(?=\?)/gi, (_all, not: string, person: string) => not + hide(person))
         .replace(personLabel, (_all, label: string, person: string) => label + hide(person))
