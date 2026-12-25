@@ -13,7 +13,7 @@ import * as core from "./core.js";
 import { renderResults } from "./render.js";
 import {flightInstallationArgs,withFlightInstallation} from './installation.js';
 import {preflightFlightInstallation,preflightFlightTransport,flightAdmissionGuard,flightTransportGuard} from './installation-preflight.js';
-import type {SignInCause} from './pricing.js';
+import {failedSignInNote,type SignInCause} from './pricing.js';
 import {profiles} from './profile.js';
 import {defaultProfile} from './default-profile.js';
 import {associateJointAccount,mapJointAssociationError,admitSearchWithAssociation,jointAssociationEligible} from './joint-association.js';
@@ -169,6 +169,9 @@ async function execute(argv: string[], searchFlights:typeof core.searchFlights):
     traceResult(error, open);
     result = error instanceof FlightError ? error.code : 'UNEXPECTED_RESPONSE';
     const rendered = reportFailure(error, context);
+    // On standard output: what the call still has to say beside its error (the task tool's `partial`).
+    const signIn = error instanceof FlightError ? failedSignInNote(error.pricingSession) : undefined;
+    if (signIn) console.log(signIn);
     console.error(rendered.text);
     return rendered.exitCode;
   } finally {

@@ -43,6 +43,13 @@ export function pricingNote(session: PricingSession): string | undefined {
   if (session.renew_saved_login) note += ' ' + renewNote(session.renew_saved_login);
   return note;
 }
+/** What a failed sign-in still has to say when the search that went on signed out returned no
+ * results either: no prices, so none of the price sentence above. Undefined when no sign-in had failed. */
+export function failedSignInNote(session: PricingSession | undefined): string | undefined {
+  if (session?.reason !== 'sign_in_failed') return undefined;
+  return 'Sign-in did not complete' + causes[session.cause ?? 'unknown'] + ', so the search went on as a visitor who is not signed in. That visitor search did not return results, so no prices are given.' +
+    (session.renew_saved_login ? ' ' + renewNote(session.renew_saved_login) : '');
+}
 /** The fixed first line of a search or return result: the closed words, parseable. */
 export function pricingHeader(session: PricingSession): string {
   return ['Pricing:', session.state, session.reason, ...(session.cause ? [session.cause] : []), ...(session.site_shows_signed_in ? ['site_shows_signed_in'] : [])].join(' ');

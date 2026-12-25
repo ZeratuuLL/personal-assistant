@@ -40,6 +40,17 @@ const milesLabel = (place: 'widget' | 'cell' | 'drawer') => flightTrace('search'
 /** The fare amount on the page, or null for an empty or cut-off `$` amount, which drops only that
  * fare. Any other text (another currency's, say) is refused as before. */
 const shownAmount = (v: string): number | null => !v || v.startsWith('$') && !/^\$(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{2})?$/.test(v) ? null : amount(v);
+/** A fixed label of the page (never an amount) as a trace word: lower case, a space as `.`, any other
+ * mark as `-`, so `One-Way` and `One Way` stay apart; `absent` when nothing is shown. */
+export const labelWord = (v: string, most = 24): string => v.toLowerCase().replace(/ /g, '.').replace(/[^a-z0-9.]/g, '-').slice(0, most) || 'absent';
+/** The trip-type and "From" labels of a one-way search's fare cell. The cell's amount is never read:
+ * every one-way price comes from the fare drawer, whose card must itself say exactly `One-Way`. So the
+ * cell is refused only when it names a round trip, and a "From" on it changes no price.
+ * `unusual`: the labels as trace words, when not those first seen (Sep 2026: `One-Way`, no "From"). */
+export const oneWayCell = (tripType: string, from: string): {refused: boolean; unusual?: string} => ({
+    refused: /round/i.test(tripType),
+    ...(tripType === 'One-Way' && !from ? {} : {unusual: `trip-${labelWord(tripType)}.from-${labelWord(from)}`}),
+});
 const resolveDate = (v: string, base: string): string => {
     const clean = v.replace(/^Arrives on /, ''), matches: string[] = [];
     for (let offset = -7; offset <= 7; offset++) {
@@ -79,6 +90,10 @@ export async function deltaResultsPage(dom: DeltaDom, action: DeltaDomPageAction
     const rejectQuery = (check: DeltaQueryDiagnostic['check']): never => { queryError(check); throw new Reject('query-mismatch'); };
     const products = Object.fromEntries(Object.entries(nativeCatalog).filter(([, native]) => native.product).map(([code, native]) => [code, native.product])) as Partial<Record<DeltaDomCabin, DeltaDomProduct>>;
     const familyOf = (product: DeltaDomProduct) => product.slice(0, product.lastIndexOf(' '));
+    // What the page's fixed labels said where they were not the known ones, once per read: the reason a
+    // search refused them must be readable from its trace (live c-40327c47: it was not).
+    const traced = new Set<string>();
+    const noteLabel = (step: string, cause: string) => { if (!traced.has(step + cause)) { traced.add(step + cause); flightTrace('search', step, 'point', {source: 'delta', cause}); } };
     const families = [...new Set(Object.values(nativeCatalog).map(native => native.family))];
     const enabled = (e: El) => e.props.disabled !== true && attr(e, 'aria-disabled') !== 'true';
     const click = async (e: El | null) => { if (!e || !e.visible || !enabled(e)) reject('page-unrecognized'); await dom.act(e!, {kind: 'click'}); };
@@ -129,7 +144,11 @@ export async function deltaResultsPage(dom: DeltaDom, action: DeltaDomPageAction
         if (await s.field('[data-testid="flight-context-info-date"]') !== dateText(base, true)) return queryError('phase-date');
         const routes = await s.one('[data-testid="flight-context-info-airport-codes"]');
         if (!routes || (await s.allFacts('div', routes)).map(e => e.text).filter(Boolean).join(' ') !== route.join(' ')) return queryError('route-codes');
-        if (await s.field('[data-testid="flight-context-info-price-disclaimer"]') !== (oneWay ? 'Fares are per passenger, including taxes and fees.' : 'Fares are round-trip per passenger, including taxes and fees.')) return error('fare-price-disclaimer');
+        const disclaimer = await s.field('[data-testid="flight-context-info-price-disclaimer"]');
+        if (disclaimer !== (oneWay ? 'Fares are per passenger, including taxes and fees.' : 'Fares are round-trip per passenger, including taxes and fees.')) {
+            noteLabel('delta-price-disclaimer', `shown-${labelWord(disclaimer, 56)}`);
+            return error('fare-price-disclaimer');
+        }
         const currencyCheck = async (): Promise<DeltaDomPageResult | null> => {
             const widgets = await s.raw('[data-testid="shopping-price-in-tabs"]');
             const flightRows = Math.min(51, (await s.all('[id^="flight-results-grid-"]')).length);
@@ -324,19 +343,24 @@ export async function deltaResultsPage(dom: DeltaDom, action: DeltaDomPageAction
                     if (phase === 'return' || !nativeCatalog[code].product) cabins.push(code);
                     continue;
                 }
-                if (sold.length) reject('fare-brand-name');
-                if (oneWay && (await s.field('.fare-cell-trip-type', c) !== 'One-Way' || await s.field('.from-label', c))) reject('fare-price-disclaimer');
+                const unknownBrand = (): never => { noteLabel('delta-fare-brand', `names-${names.length}.sold-${sold.length}.first-${labelWord(names[0] ?? '')}`); return reject('fare-brand-name'); };
+                if (sold.length) unknownBrand();
+                if (oneWay) {
+                    const {refused, unusual} = oneWayCell(await s.field('.fare-cell-trip-type', c), await s.field('.from-label', c));
+                    if (unusual && (refused || action === 'state')) noteLabel('delta-fare-cell', unusual);
+                    if (refused) reject('fare-price-disclaimer');
+                }
                 const native = nativeCatalog[code], family = native.family;
                 const familyName = (name: string, f: DeltaCabinFamily, suffix = '') => name === 'Delta ' + f + suffix || f === 'One' && name === 'Delta One®' + suffix;
                 if (names.length === 1 && ((phase === 'outbound' || !native.product ? familyName(names[0]!, family) : names[0] === 'Delta ' + native.product) || oneWay && !!native.product && names[0] === code)) { cabins.push(code); continue; }
                 // Only the observed outbound family-list grammar is supported. Return
                 // experience-list layouts require independent provider evidence.
-                if (phase !== 'outbound' || names.length < 2 || names.length > Math.min(4, numbers.length)) reject('fare-brand-name');
+                if (phase !== 'outbound' || names.length < 2 || names.length > Math.min(4, numbers.length)) unknownBrand();
                 const labels = names.map((name, j) => {
                     const suffix = j < names.length - 1 ? ',' : '';
-                    const label = families.find(f => familyName(name, f, suffix)); if (!label) reject('fare-brand-name'); return label as DeltaCabinFamily;
+                    const label = families.find(f => familyName(name, f, suffix)); if (!label) unknownBrand(); return label as DeltaCabinFamily;
                 });
-                if (new Set(labels).size !== labels.length || !labels.includes(family as DeltaCabinFamily)) reject('fare-brand-name');
+                if (new Set(labels).size !== labels.length || !labels.includes(family as DeltaCabinFamily)) unknownBrand();
                 mixedCabins[code] = labels; cabins.push(code);
             }
             const {key: summaryKey, ...rowFields} = summary; void summaryKey;
@@ -461,7 +485,9 @@ export async function deltaResultsPage(dom: DeltaDom, action: DeltaDomPageAction
             for (const card of namedCards) if (!(await brandName(card)).startsWith(family + ' ')) return fareWaiting('fare-panel-family');
             const expectedNames = ['Basic', 'Classic', 'Extra'].map(v => family + ' ' + v);
             const names: string[] = []; for (const card of namedCards) names.push(await brandName(card));
-            if (!names.includes(product) || names.some(name => !Object.values(products).includes(name as DeltaDomProduct)) || names.some((name, index) => expectedNames.indexOf(name) < 0 || (index > 0 && expectedNames.indexOf(name) <= expectedNames.indexOf(names[index - 1]!)))) return error('fare-drawer-card');
+            if (!names.includes(product) || names.some(name => !Object.values(products).includes(name as DeltaDomProduct)) || names.some((name, index) => expectedNames.indexOf(name) < 0 || (index > 0 && expectedNames.indexOf(name) <= expectedNames.indexOf(names[index - 1]!)))) {
+                noteLabel('delta-fare-card', `names-${names.length}.first-${labelWord(names[0] ?? '')}`); return error('fare-drawer-card');
+            }
             fares = [];
             for (const [i, card] of namedCards.entries()) {
                 const name = names[i] as DeltaDomProduct;
@@ -474,7 +500,8 @@ export async function deltaResultsPage(dom: DeltaDom, action: DeltaDomPageAction
                 const price = shownAmount(money?.text ?? '');
                 if (price === null) continue;
                 const button = await s.oneFacts('[data-testid="drawer-card-select-button"]', card), code = Object.keys(products).find(k => products[k as DeltaDomCabin] === name)!;
-                if (await s.field('[data-testid="drawer-footer-price-revenue-label"]', card) !== (oneWay ? 'One-Way' : 'Round Trip From') || id(button) !== `drawer-select-cta-${code}`) reject('fare-drawer-card');
+                const priceLabel = await s.field('[data-testid="drawer-footer-price-revenue-label"]', card), selects = id(button) === `drawer-select-cta-${code}`;
+                if (priceLabel !== (oneWay ? 'One-Way' : 'Round Trip From') || !selects) { noteLabel('delta-fare-card', `price-${labelWord(priceLabel)}.button-${selects ? 'known' : button ? 'other' : 'absent'}`); reject('fare-drawer-card'); }
                 fares.push({product: name, available: true, amount: price, from: !oneWay});
             }
         }
