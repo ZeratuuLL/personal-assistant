@@ -502,7 +502,8 @@ export function ihgPrimitiveLayers(run: Run): LayerReader {
             return run(input.profile, context, async session => {
                 const tab = new IhgTab(session.tab);
                 const resolved = await primitivePage(session, 'search', page => ihgPrimitiveDestination(page, tab, input.query));
-                // The results page draws its cards only in a shown tab (C3 render failures: a hidden page
+                if (session.hidden) return ihgFrontSearch(session, tab, input, resolved);
+                // Without emulation the results page draws its cards only in a shown tab (C3 render failures: a hidden page
                 // rendered none). Shown once per search, signed in, just before the list is read; the
                 // hotel and rooms pages render hidden (r6k) and are not shown.
                 return withResultsTurn(session, 'search', async () => {

@@ -147,7 +147,8 @@ export class IhgPrimitiveAccount implements AccountDriver {
             // session restored in place is read once more on a fresh home page before it counts. Live r5e
             // (2026-12-20): the home page was opened again about 350 ms after the click whatever the tab
             // showed, and the proof read signed out.
-            let restored = !first, inPlace = false;
+            // A shadow never clicks it.
+            let restored = !first || op.isShadow, inPlace = false;
             for (;;) {
                 const settled = await this.settled(page, tab);
                 if (inPlace && this.inPlace) this.inPlace.end ??= {mono: pageSeams.clock.mono(), looks: this.lookCount};
@@ -261,6 +262,6 @@ export async function runIhgPrimitive<T>(profile: string | undefined, context: L
     let driver: IhgPrimitiveAccount | undefined;
     try {
         return await runWork({source: 'ihg', profile, driver: () => driver = new IhgPrimitiveAccount(signal), signal, onHumanLogin: context.onHumanLogin, seams: context.connector, invocation: context.invocation},
-            async op => work({grant: op.primitive!, signal, deadline: op.deadline, tab: await driver!.lend(op), ...context.invocation?.signedOut ? {visitor: true} : {}}));
+            async op => work({grant: op.primitive!, signal, deadline: op.deadline, tab: await driver!.lend(op), hidden: op.hidden, ...context.invocation?.signedOut ? {visitor: true} : {}}));
     } finally { dispose(); }
 }
