@@ -42,6 +42,16 @@ const shown=(rows:readonly ReadRow[])=>rows.filter(r=>r.visible===true);
 const submitLabel=/^(?:sign in|log in|continue)$/i;
 const label=(r:ReadRow)=>r.tag==='input'?String(r.props?.value??''):clean(r.text);
 
+/** Why United's account switch cannot be pressed, or null when it can. A button of type `submit` (HTML's
+ * default) is pressed only outside every form, where it submits nothing. */
+export function switchRefusal(b:{text:string;type:unknown;disabled:boolean;inSignInForm:boolean;inAnyForm:boolean;besideSignInForm:boolean}):string|null{
+ if(b.disabled)return 'switch-disabled';
+ if(!/^switch accounts?$/i.test(b.text))return 'switch-label';
+ if(b.type!=='button'&&b.type!=='submit')return 'switch-not-button';
+ if(b.type==='submit'&&b.inAnyForm)return 'switch-submits-form';
+ return b.inSignInForm||!b.inAnyForm&&b.besideSignInForm?null:'switch-placement';
+}
+
 /** The node handles of United's current sign-in step; the shared orchestration
  * prepares them for credential entry (g0-contract.md section 6). */
 export interface UnitedCredentialTargets {state:'identifier'|'password'|'credentials';username?:string;password?:string;submit:string}
@@ -49,6 +59,8 @@ interface FormView {node:string;visible:boolean;action:string|null;target:string
 interface View {state:PageState;blocked?:true;hasTarget?:true;form?:FormView;user?:ReadRow;password?:ReadRow;legacyUser?:ReadRow;container?:ReadRow;logout:ReadRow[];signIn:ReadRow[]}
 
 export class UnitedAccountPage {
+ /** The visible texts the last recognition read, for the sign-in evidence (account/evidence.ts). */
+ shown:{alerts:string[];headings:string[];buttons:string[]}={alerts:[],headings:[],buttons:[]};
  constructor(private readonly tab:UnitedTab){}
 
  private async onUnited():Promise<URL|null>{const at=await this.tab.location();return at&&at.origin===unitedOrigin?at:null;}
@@ -72,7 +84,7 @@ export class UnitedAccountPage {
  private async view(nodes=false):Promise<View>{
   const unknown:View={state:'unknown',logout:[],signIn:[]};
   const at=await this.onUnited();if(!at)return unknown;
-  const [otp,alerts,challenge,users,passwords,allPasswords,legacy,containers,headings]=await this.tab.query([
+  const [otp,alerts,challenge,users,passwords,allPasswords,legacy,containers,headings,signInHeadings,signInButtons]=await this.tab.query([
    {css:S.otp,fields:['visible']},{css:S.alerts,fields:['text','visible']},{css:S.challenge,fields:['visible']},
    {css:S.user,fields:['node','visible','props'],props:['disabled','readOnly']},
    {css:`${S.ciam} ${S.password}:not([autocomplete="new-password"])`,fields:['node','visible','props'],props:['disabled','readOnly']},
@@ -80,7 +92,11 @@ export class UnitedAccountPage {
    {css:S.legacyUser,fields:['node','visible','props','attributes'],props:['disabled','readOnly','type'],attributes:['autocomplete','required','maxlength']},
    {css:S.ciam,fields:['node','visible']},
    {css:'h1',fields:['text','visible']},
-  ]) as QueryResult[] as [QueryResult,QueryResult,QueryResult,QueryResult,QueryResult,QueryResult,QueryResult,QueryResult,QueryResult];
+   {css:`${S.ciam} h2,${S.ciam} h3`,fields:['text','visible']},{css:`${S.ciam} button`,fields:['tag','text','visible','props'],props:['disabled','value']},
+  ]) as QueryResult[] as [QueryResult,QueryResult,QueryResult,QueryResult,QueryResult,QueryResult,QueryResult,QueryResult,QueryResult,QueryResult,QueryResult];
+  const texts=(rows:readonly ReadRow[])=>shown(rows).map(r=>clean(r.text));
+  this.shown={alerts:texts(alerts.rows),headings:[...texts(headings.rows),...texts(signInHeadings.rows)],
+   buttons:shown(signInButtons.rows).map(r=>label(r)+(r.props?.disabled===true?' (disabled)':''))};
   const alertText=shown(alerts.rows).map(r=>clean(r.text)).join(' ').slice(0,8000);
   const verification=shown(challenge.rows).length>0||/(?:enter|send).{0,30}(?:verification|security|one.time) code|verify (?:it.s|your identity)|complete the captcha/i.test(alertText);
   // The standard site block page (account/site-block.ts): its own failure, never the person's.
@@ -91,7 +107,8 @@ export class UnitedAccountPage {
   if(/incorrect|invalid (?:password|credentials)|password.{0,20}incorrect|account.{0,20}locked/i.test(alertText))return {...unknown,state:'credential-rejected'};
   if(/something went wrong|try again later|temporarily unavailable|unable to sign in/i.test(alertText))return {...unknown,state:'site-error'};
   if(verification)return {...unknown,state:'verification-required'};
-  const controls=shown(await readEvery(this.tab,S.controls,nodes?['node','text','visible','tag','attributes']:['text','visible'],200,nodes?['href']:undefined));
+  const controls=shown(await readEvery(this.tab,S.controls,nodes?['node','text','visible','tag','attributes']:['text','visible','tag'],200,nodes?['href']:undefined));
+  this.shown.buttons.push(...controls.filter(c=>c.tag==='button').map(label));
   const logout=controls.filter(c=>/^(?:sign out|log out)$/i.test(clean(c.text))),signIn=controls.filter(c=>/^(?:sign in|log in)$/i.test(clean(c.text)));
   const base={logout,signIn};
   const username=shown(users.rows),visiblePasswords=shown(passwords.rows);
@@ -206,18 +223,16 @@ export class UnitedAccountPage {
   const visibleSwitches=shown(switches.rows),button=visibleSwitches[0];
   const switchCounts={switches:switches.rows.length,visible:visibleSwitches.length,sections:shown(sections.rows).length};
   if(visibleSwitches.length!==1||!button){refused('united-account-switch','switch-count',switchCounts);return 'password';}
-  if(button.props?.type!=='button'){refused('united-account-switch','switch-not-button',switchCounts);return 'password';}
-  if(button.props?.disabled===true||attr(button,'aria-disabled')==='true'){refused('united-account-switch','switch-disabled',switchCounts);return 'password';}
-  if(clean(button.text)!=='Switch accounts'){refused('united-account-switch','switch-label',switchCounts);return 'password';}
   const [inForm,ancestorForm]=await this.tab.query([{root:view.form.node,css:S.switchAccount,fields:['node']},{css:`form ${S.switchAccount}`,fields:['node']}]);
   const section=shown(sections.rows);
-  const [direct,displays]=section.length===1?await this.tab.query([{root:section[0]!.node!,css:':scope > form',fields:['node']},{root:section[0]!.node!,css:`:scope > ${S.display}`,fields:['node','visible']}]):[];
+  const [sectionForms,displays]=section.length===1?await this.tab.query([{root:section[0]!.node!,css:'form',fields:['node']},{root:section[0]!.node!,css:S.display,fields:['node','visible']}]):[];
   const displayNodes=displays?shown(displays.rows):[];
   const [displayHas]=displayNodes.length===1?await this.tab.query([{root:displayNodes[0]!.node!,css:S.switchAccount,fields:['node']}]):[];
-  const outsideForm=!ancestorForm!.rows.some(r=>r.node===button.node)&&section.length===1&&!!direct?.rows.some(r=>r.node===view.form!.node)&&
-   !!displayHas?.rows.some(r=>r.node===button.node)&&shown(containerForms.rows).length===1&&
-   shown(fields.rows).every(e=>e.node===view.password?.node||allowedField(e));
-  if(!inForm!.rows.some(r=>r.node===button.node)&&!outsideForm){refused('united-account-switch','switch-placement',switchCounts);return 'password';}
+  const cause=switchRefusal({text:clean(button.text),type:button.props?.type,disabled:button.props?.disabled===true||attr(button,'aria-disabled')==='true',
+   inSignInForm:inForm!.rows.some(r=>r.node===button.node),inAnyForm:ancestorForm!.rows.some(r=>r.node===button.node),
+   besideSignInForm:!!sectionForms?.rows.some(r=>r.node===view.form!.node)&&!!displayHas?.rows.some(r=>r.node===button.node)&&shown(containerForms.rows).length===1&&
+    shown(fields.rows).every(e=>e.node===view.password?.node||allowedField(e))});
+  if(cause){refused('united-account-switch',cause,switchCounts);return 'password';}
   return await this.tab.click(button.node!,'sign-in')?'submitted':'unknown';
  }
 
@@ -288,12 +303,13 @@ export class UnitedAccountPage {
   if(section.length!==1)return no('section-count',counts);
   if(form.length!==1||form[0]!.node!==view.form.node)return no('form-count',counts);
   if(display.length!==1)return no('display-count',counts);
-  const [direct,inForm,directDisplay,wrappers]=await this.tab.query([
-   {root:section[0]!.node!,css:':scope > form',fields:['node']},{root:view.form.node,css:S.display,fields:['node']},
-   {root:section[0]!.node!,css:`:scope > ${S.display}`,fields:['node']},{root:display[0]!.node!,css:S.wrapper,fields:['node','visible']},
-  ]) as QueryResult[] as [QueryResult,QueryResult,QueryResult,QueryResult];
-  if(!direct.rows.some(r=>r.node===view.form!.node))return no('form-not-direct',counts);
-  if(!inForm.rows.some(r=>r.node===display[0]!.node)&&!directDisplay.rows.some(r=>r.node===display[0]!.node))return no('display-placement',counts);
+  // Both only have to be inside the one section, however deep: requiring direct children most likely
+  // refused the live page of Dec 22 2026 (inferred from the trace, not seen). Which account it is rests on the digest of its full number, not on this nesting.
+  const [sectionForms,sectionDisplays,wrappers]=await this.tab.query([
+   {root:section[0]!.node!,css:'form',fields:['node']},{root:section[0]!.node!,css:S.display,fields:['node']},{root:display[0]!.node!,css:S.wrapper,fields:['node','visible']},
+  ]) as QueryResult[] as [QueryResult,QueryResult,QueryResult];
+  if(!sectionForms.rows.some(r=>r.node===view.form!.node))return no('form-outside-section',counts);
+  if(!sectionDisplays.rows.some(r=>r.node===display[0]!.node))return no('display-outside-section',counts);
   const wrapper=shown(wrappers.rows);if(wrapper.length!==1)return no('wrapper-count',{...counts,wrappers:wrapper.length});
   const [children]=await this.tab.query([{root:wrapper[0]!.node!,css:':scope > *',fields:['node','tag','visible']}]);
   if(children!.count!==2)return no('wrapper-children',{...counts,children:children!.count});

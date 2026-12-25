@@ -6,6 +6,7 @@
 import type {CredentialTargets} from '../../../../browser-extension/src/primitives/wire.js';
 import {AccountTabError} from '../../extension-runtime/account-tabs.js';
 import type {AccountControl,AirlineAccountAdapter,BoundPage,CredentialStep,IdentityObservation,SignInPage,SignInTargets,SubmissionOutcome,TargetRefusal} from '../../account/sign-in.js';
+import {noteShownPage} from '../../account/evidence.js';
 import {UnitedAccountPage} from './account.js';
 import {UnitedStaleError,UnitedTab,UnitedTabError,pause} from './page.js';
 
@@ -13,6 +14,10 @@ import {UnitedStaleError,UnitedTab,UnitedTabError,pause} from './page.js';
 export const unitedAccountUrls={entry:'https://www.united.com/en/us/myunited',login:'https://www.united.com/en/us/myunited'} as const;
 
 const pageOf=(page:BoundPage)=>new UnitedAccountPage(UnitedTab.attach(page));
+/** Recognition of the bound page; its visible texts are noted for the sign-in evidence. */
+async function inspect(account:UnitedAccountPage,page:BoundPage){
+ try{return await account.inspect();}finally{noteShownPage(page,account.shown);}
+}
 /** A replaced document is the flow's cue to bind again; other failures keep their cause. */
 async function settle<T>(work:()=>Promise<T>):Promise<T>{
  try{return await work();}
@@ -29,7 +34,7 @@ export const unitedAccountAdapter:AirlineAccountAdapter<'united'>={
  urls:unitedAccountUrls,
 
  // inspect() never reports `submitted`: that is an action's answer, not a page state.
- recognize:page=>settle(async()=>{const state=await pageOf(page).inspect();return state==='submitted'?'unknown':state;}),
+ recognize:page=>settle(async()=>{const state=await inspect(pageOf(page),page);return state==='submitted'?'unknown':state;}),
 
  // Saved United proofs hash only the MyUnited account number's own text node; the
  // page digests it with `ownText` and the full-number `require` shape.
@@ -59,7 +64,7 @@ export const unitedAccountAdapter:AirlineAccountAdapter<'united'>={
  },
 
  classifySubmission:page=>settle(async():Promise<SubmissionOutcome>=>{
-  const account=pageOf(page),state=await account.inspect();
+  const account=pageOf(page),state=await inspect(account,page);
   if(state==='signed-in'||state==='verification-required'||state==='credential-rejected'||state==='site-error')return state;
   if(state==='identifier'||state==='password'||state==='credentials')return 'next-step';
   // MyUnited after sign-in may show its account summary without a visible Sign out.
