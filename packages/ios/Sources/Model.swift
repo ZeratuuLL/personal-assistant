@@ -168,8 +168,11 @@ struct ListNotice: Equatable {
                 listNotice = ListNotice(title: "Chat not deleted", text: "This chat is still replying. Stop the reply or wait for it, then delete the chat.")
             } else if failure?.status == 404, listed == true {
                 listNotice = ListNotice(title: "Chat not deleted", text: "The agent server on the Mac is an older version that cannot delete chats. Update and restart it.")
-            } else if listed == true || failure?.neverSent == true || (failure?.refused == true && failure?.status != 404) {
+            } else if failure?.neverSent == true || (failure?.refused == true && failure?.status != 404) {
                 listNotice = ListNotice(title: "Chat not deleted", text: failure?.message ?? "")
+            } else if listed == true {
+                // The request may still be waiting on the server.
+                listNotice = ListNotice(title: "Delete not confirmed", text: "The agent server did not confirm this. The chat is still listed for now, but it may be deleted a moment later. Pull down on the list to check.")
             } else {
                 listNotice = ListNotice(title: "Delete not confirmed", text: "The agent server did not confirm this, so the chat may or may not be deleted. The list will show which once it reloads.")
             }
