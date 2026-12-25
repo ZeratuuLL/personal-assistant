@@ -44,6 +44,9 @@ minutes. The holder removes its own note when the wait ends or the host closes
 keeps its earlier build until it is rebuilt: it refuses a held port at once and
 writes no note.
 
+A flight or hotel sign-in that did not succeed also writes
+[sign-in evidence](#sign-in-evidence).
+
 These are private maintainer evidence, never assistant diagnostic/file-reader endpoints.
 Runtime state and logs stay outside checkouts and system temporary directories.
 Expedia's protected `runs/expedia/` records contain request metadata, closed
@@ -209,6 +212,28 @@ association, old hotel connection folders so that their ports are not reused,
 the `hotel-credential-worker/` parent folder, and Alaska's managed-browser
 identity.
 
+## Sign-in evidence
+
+A flight or hotel sign-in that did not succeed writes
+`runs/trace/<call-id>.sign-in.jsonl`, under the call ID of its request trace.
+Unlike the trace, it holds page text, so a person can read why the sign-in failed.
+Each line is one page: the time, source, step and reason, the page's alerts,
+headings and button labels, its address, the HTTP status when known, and the
+sign-in steps since the line before.
+
+- Limits: 16 KB per line and 60 lines per process. The file is 0600.
+- Retention: seven days, removed together with the trace.
+- Never collected: field values, cookies, headers or a whole page's text.
+- Redacted: email addresses, masked values, long tokens, numbers of four or more
+  digits, balances, card endings, and capitalized words that are not ordinary
+  sign-in words. The address keeps its path and query names, without query values
+  or fragment.
+- Can remain: a name or username that looks like an ordinary word, such as one
+  written in lower case. Treat the file as private and never paste it into a chat.
+
+`packages/domain_api/sign-in-evidence.ts` is its only writer and states the exact
+rules.
+
 ## Front-tab turns
 
 Chrome draws only the selected tab of a window, and all sources share one window.
@@ -282,6 +307,13 @@ Nothing clears it: not success, a cache hit, `--refresh`, setup, enrollment or a
 worker reinstall. A corrupt record is a state error, never treated as absent. The
 signed worker only reads it and requires its `attemptId` to equal the dispatched
 ticket.
+
+An airline or hotel profile directory may hold `.saved-login-hold.json`
+(`{version: 1, state, at}`, 0600). While it is there, the saved password is not
+sent. `state` is `rejected` when the site refused the login; airlines also use
+`unclear` when the answer is unknown. It holds no login, account or page text. The
+[flight account guide](flight-accounts.md#after-a-refused-or-unanswered-saved-login)
+says what clears each state.
 
 Each provider profile directory may hold `.hotel-cache/requests.json` (0600, written
 by temp file and rename): the `search`, `open` and `rooms` results of the last 60

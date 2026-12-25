@@ -117,7 +117,8 @@ installation never uses both. A fresh session proof
 surrounds retrieval: any session signed in to the profile's Chrome state is usable, and no provider member
 is named, remembered or compared. Every live chain-source call uses the same
 policy: the current session first, then at
-most one saved-password attempt on fresh positive signed-out evidence, then one bounded owned-tab human
+most one saved-password attempt on fresh positive signed-out evidence (none after a
+[refused login](#after-a-refused-saved-login)), then one bounded owned-tab human
 fallback when needed. There is no separate sign-in or session-check command: agents never check
 sign-in, and the human fallback reaches them only as the command's request that the user sign in in the
 tab it opened.
@@ -298,6 +299,22 @@ They are not in the agent `--help` text or the skill. Each takes
 
 `npm run setup:credentials` installs the shared Keychain support and signed worker
 first. None of these signs in; the next command does that by itself.
+
+### After a refused saved login
+
+When the site refuses the saved login, the command writes `.saved-login-hold.json`
+in the provider's profile directory. No later command sends that password: the
+person is asked instead, and without them the read continues signed out. Every live
+result says so in `pricing_note`, also after the person signed in, and names the
+command that lifts the hold:
+
+```text
+npm run hotel -- auth enroll --source <hotel> --profile <name>
+```
+
+Nothing else lifts it, not even a sign-in by the person. An unclear answer writes
+no hold. The file is shared with
+[flights](../../docs/flight-accounts.md#after-a-refused-or-unanswered-saved-login).
 
 ## Maintained boundaries
 

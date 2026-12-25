@@ -200,7 +200,11 @@ primitives' child-tab events, whatever tool receives them. The extension closes 
 child tab and decides nothing about it. Maintainers read the JSON-lines files
 directly; their location, retention and record fields are in
 [device storage](../../docs/device-local-state.md).
-Neither trace has a registered lookup tool.
+`sign-in-evidence.ts` keeps readable evidence of a sign-in that did not succeed, in
+`<call-id>.sign-in.jsonl` beside the request trace. Its `writeSignInEvidence` is the
+only writer of that file and redacts everything it writes; utilities pass it page
+facts and never write the file themselves.
+None of these files has a registered lookup tool.
 
 ### Browser placement
 

@@ -178,9 +178,11 @@ and recovery remain backend-owned, including for Expedia.
 ## Signed-in and visitor prices
 
 A search's text starts with a line `Pricing: <state> <reason> [cause]
-[site_shows_signed_in]`. Unless that line is `Pricing: signed_in profile_verified`,
-the next line is the pricing note: pass it on to the user with the options that
-follow. Never present prices whose state is not `signed_in` as member prices or
+[site_shows_signed_in]`. The next line, when there is one, is the pricing note:
+pass it on to the user with the options that follow. Signed-in results have a note
+only when the airline refused the login saved on this Mac. Give the user that note
+and the command it names, for them to run; never run it yourself. The prices are
+still valid. Never present prices whose state is not `signed_in` as member prices or
 as the person's account prices. Expedia prices are always `not_member_priced`.
 
 After a search fell back to visitor prices (reason `sign_in_failed`), set the
