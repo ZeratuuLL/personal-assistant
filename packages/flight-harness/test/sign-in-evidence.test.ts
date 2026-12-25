@@ -57,6 +57,9 @@ test('page texts keep what the site says and lose who the account belongs to',()
   ['robin_smith and robin-smith','[word] and [word]'],
   ['Sign in at united.com with your one-time code','Sign in at united.com with your one-time code'],
   ['Your code is invalid.','Your code is invalid.'],
+  ['ScreenShareWelcome to ScreenShare on united.com!During a phone conversation with an agent','ScreenShareWelcome to ScreenShare on united.com!During a phone conversation with an agent'],
+  ['WelcomeRobin and robinSmith','Welcome[word] and [token]'],
+  ['use abSignCd or aBcDeFgH or signKqWvTz','use [token] or [token] or [token]'],
  ];
  for(const [given,expected] of rows)assert.equal(redactPageText(given),expected);
 });

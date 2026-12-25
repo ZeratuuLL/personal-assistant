@@ -49,6 +49,7 @@ const ordinary = new Set(`a about accept access account accounts activity after 
  unable unavailable unexpected unknown unlock unusual up update us use used user username valid verification verify via view visit wait warning was we website welcome went were
  what when where which while with without would wrong yes yet you your
  advantage airlines air alaska american bonvoy business chase club connections credit delta diamond elite expedia express friends gold group hilton honors ihg intercontinental
+ agent assist assistance browse chat conversation decline during live screen screenshare share shared sharing solution tab tool view viewing window
  alphanumeric auth authorization basic bearer case character digest digit economy factor letter letters lowercase multi numbers non sensitive special timed two uppercase visible words hidden masked
  marriott mastercard mileage mileageplus myunited pass platinum plus silver sky skymiles star studio titanium united visa world atmos
  january february march july september october november december monday tuesday wednesday thursday friday saturday sunday am pm`.split(/\s+/));
@@ -93,6 +94,15 @@ const header = /\b((?:[\w-]*authorization|set-cookie|x-[a-z-]+) ?: ?)[^ ].*/gi, 
 const joined = /[\p{L}\p{M}\d]+(?:[._-][\p{L}\p{M}\d]+)+/gu, siteDomain = /^(?:[a-z][a-z\d-]*\.)+(?:com|net|org|gov|edu)$/i;
 const username = (token: string): boolean => /\p{L}/u.test(token) && !siteDomain.test(token) && !token.split(/[._-]/).every(part => /^(?:\d+|[a-z])$/i.test(part) || known(part));
 
+/** A word with a capital inside: words run together where the page has no space between two elements, or a
+ * product name ("ScreenShare", "agentWelcome"). Its ordinary words stay and any other long enough to be a
+ * word is hidden; with none, or with a piece too short to be one, it may be a code and is hidden whole. */
+function glued(word: string): string {
+    const pieces = word.split(/(?<=\p{Ll})(?=\p{Lu})/u);
+    if (pieces.length > 4 || !pieces.some(piece => piece.length > 2 && known(piece)) || pieces.some(piece => piece.length < 3 && !known(piece))) return '[token]';
+    return pieces.map(piece => known(piece) ? piece : '[word]').join('');
+}
+
 /** One page text without personal values: emails, masked values, name=value pairs, long or mixed-case
  * tokens, every number but one that explains a limit or follows the word "error", what follows a
  * greeting or a label such as "account holder:" or "code is", and every capitalized or non-Latin word
@@ -117,7 +127,7 @@ export function redactPageText(value: string): string {
         // Placeholders are lower case, so only page words are looked at.
         .replace(/[\p{L}\p{M}][\p{L}\p{M}'’]*/gu, (word: string, at: number, text: string) =>
             known(word) || afterError(text, at) && /^\d/.test(text.slice(at + word.length)) ? word
-                : word.length >= 20 || /\p{Ll}\p{Lu}/u.test(word) ? '[token]' : /^\p{Ll}/u.test(word) ? word : '[word]');
+                : /\p{Ll}\p{Lu}/u.test(word) ? glued(word) : word.length >= 20 ? '[token]' : /^\p{Ll}/u.test(word) ? word : '[word]');
 }
 
 /** Words of a sign-in address, beside the ordinary ones. Any other part of a path or query name may be
