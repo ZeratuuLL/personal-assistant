@@ -148,9 +148,10 @@ person brings its tab forward and waits two minutes for the sign-in. If the pers
 closes the tab or the time runs out, the search continues without signing in and
 says so in its result. IHG and Marriott read in
 [hidden tabs](../packages/hotel-harness/README.md#hidden-reading): Chrome shows a
-"started debugging this browser" bar meanwhile, and pressing Cancel on it interrupts
-the read. They need an ordinary window to be open. Owned provider tabs close when proof and the
-original request no longer need them; existing user tabs stay open.
+"started debugging this browser" bar meanwhile, and pressing Cancel on it stops the
+pages open at that moment from drawing. The search goes on, and parts of its result
+may be marked not read. They need an ordinary window to be open. Owned provider tabs
+close when proof and the original request no longer need them; existing user tabs stay open.
 
 ### Maps
 

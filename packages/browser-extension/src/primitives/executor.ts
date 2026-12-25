@@ -126,10 +126,18 @@ export function createPrimitiveExecutor(options: ExecutorOptions): PrimitiveExec
     const lives = new HiddenLives();
     /** Tabs holding this executor's debugger session after their first navigation. */
     const emulated = new Set<OwnedTab>();
+    /** Every tab created for emulation, from before the debugger is attached. Only a removal Chrome
+     * confirmed or reported (`onRemoved`) closes one. */
+    const hiddenTabs = new WeakSet<OwnedTab>();
     /** Ends a tab's debugger session early; it is never attached again. */
     const detach = (tab: OwnedTab) => {
         emulated.delete(tab); lives.detached(tab.chromeId);
         void chrome.debugger!.detach({tabId: tab.chromeId}).catch(() => {});
+    };
+    /** Ends the debugger session, if there still is one, of an emulated tab that could not be removed. */
+    const endSession = async (tab: OwnedTab) => {
+        emulated.delete(tab);
+        await chrome.debugger!.detach({tabId: tab.chromeId}).then(() => lives.detached(tab.chromeId), () => {});
     };
     const onDetach = (source: {tabId?: number}, reason: string) => {
         if (source.tabId === undefined || reason === 'target_closed') return;
@@ -178,8 +186,18 @@ export function createPrimitiveExecutor(options: ExecutorOptions): PrimitiveExec
     chrome.tabs.onCreated?.addListener(onCreated);
     chrome.debugger?.onDetach.addListener(onDetach);
 
-    async function closeGrant(grant: Grant, outcome: 'completed' | 'cancelled' | 'timeout'): Promise<{cleanup: 'confirmed' | 'unconfirmed'; hidden?: HiddenSummary}> {
-        if (grant.closed) return {cleanup: 'confirmed'};
+    type Cleanup = {cleanup: 'confirmed' | 'unconfirmed'; hidden?: HiddenSummary};
+    /** The running or finished close of each grant that asked for an emulated tab. */
+    const closings = new WeakMap<Grant, Promise<Cleanup>>();
+    /** A close during another one gets that one's result. A grant with only ordinary tabs keeps no
+     * result: its second close is `confirmed` at once. */
+    function closeGrant(grant: Grant, outcome: 'completed' | 'cancelled' | 'timeout'): Promise<Cleanup> {
+        if (grant.closed) return closings.get(grant) ?? Promise.resolve({cleanup: 'confirmed'});
+        const emulates = lives.has(grant.id), closing = endGrant(grant, outcome);
+        if (emulates) closings.set(grant, closing);
+        return closing;
+    }
+    async function endGrant(grant: Grant, outcome: 'completed' | 'cancelled' | 'timeout'): Promise<Cleanup> {
         grant.closed = true;
         clearTimeout(timers.get(grant.id)); timers.delete(grant.id);
         // Handoff is judged as the grant ends, before its own cleanup: the opener is still open and
@@ -189,8 +207,9 @@ export function createPrimitiveExecutor(options: ExecutorOptions): PrimitiveExec
         for (const tab of grant.tabs.values()) {
             if (tab.state === 'closed') continue;
             try { await chrome.tabs.remove(tab.chromeId); closed(tab); }
-            catch { tab.state = 'uncertain'; confirmed = false; }
+            catch { tab.state = 'uncertain'; confirmed = false; if (hiddenTabs.has(tab)) await endSession(tab); }
         }
+        if (!lives.allRemoved(grant.id)) confirmed = false;
         const hidden = lives.end(grant.id);
         for (const [id, child] of children) {
             if (child.grant !== grant) continue;
@@ -205,26 +224,30 @@ export function createPrimitiveExecutor(options: ExecutorOptions): PrimitiveExec
     }
     const closed = (tab: OwnedTab) => { tab.state = 'closed'; byChrome.delete(tab.chromeId); emulated.delete(tab); lives.removed(tab.chromeId); };
     /** Removes one owned tab; `false` when it may still be open. A failed lookup is enough to call an
-     * ordinary tab gone; an emulated tab's removal is proof, so there only a removal
-     * Chrome confirmed or reported (`onRemoved`) counts, and grant close tries again. */
+     * ordinary tab gone, never an emulated one (`hiddenTabs`); grant close tries that one again. */
     async function removeTab(tab: OwnedTab): Promise<boolean> {
         try { await chrome.tabs.remove(tab.chromeId); }
         catch {
-            const gone = lives.removal(tab.chromeId) ?? !await chrome.tabs.get(tab.chromeId).catch(() => undefined);
+            const gone = hiddenTabs.has(tab) ? tab.state === 'closed' : !await chrome.tabs.get(tab.chromeId).catch(() => undefined);
             if (!gone) { tab.state = 'uncertain'; return false; }
         }
         closed(tab);
         return true;
     }
     /** Turns Chrome's focus emulation on for a new tab still on about:blank. On any failure, or when
-     * the command or grant ended meanwhile, the tab is removed, and the debugger session with it. */
+     * the command or grant ended meanwhile, the tab is removed, and the debugger session with it. A
+     * failed removal still ends the session: the grant may already be closed. */
     async function emulateFocus(step: Step, tab: OwnedTab): Promise<void> {
         const target = {tabId: tab.chromeId}, live = () => { if (step.grant.closed || now() >= step.deadline) throw new Refusal('timeout'); };
         try {
             live(); await chrome.debugger!.attach(target, '1.3');
             live(); await chrome.debugger!.sendCommand(target, 'Emulation.setFocusEmulationEnabled', {enabled: true});
             live();
-        } catch { throw new Refusal('internal-error', await removeTab(tab) ? 'none' : 'unknown'); }
+        } catch {
+            const gone = await removeTab(tab);
+            if (!gone) await endSession(tab);
+            throw new Refusal('internal-error', gone ? 'none' : 'unknown');
+        }
     }
 
     const ownedTab = (grant: Grant, handle: string): OwnedTab => {
@@ -265,9 +288,11 @@ export function createPrimitiveExecutor(options: ExecutorOptions): PrimitiveExec
     }
     /** MAIN is never evidence of completeness: anything other than the three labels reads unknown. */
     const coverageOf = (value: unknown) => value === 'missed' || value === 'unobserved' ? value : 'unknown';
-    const chromeTab = async (tab: OwnedTab) => { try { return await chrome.tabs.get(tab.chromeId); } catch { tab.state = 'closed'; throw new Refusal('tab-gone'); } };
+    const chromeTab = async (tab: OwnedTab) => { try { return await chrome.tabs.get(tab.chromeId); } catch { if (!hiddenTabs.has(tab)) tab.state = 'closed'; throw new Refusal('tab-gone'); } };
     /** Checks 3 to 6 in the worker, then one injection at exactly the bound document. */
     async function inject(step: Step, doc: BoundDocument, world: 'ISOLATED' | 'MAIN', request: Record<string, unknown>, acting: boolean): Promise<unknown> {
+        // No saved password goes into an emulated tab: `fillPrepared` refuses it too.
+        if (request.op === 'cred.prepare' && hiddenTabs.has(doc.tab)) throw new Refusal('unauthorized-action', 'none');
         const current = await chromeTab(doc.tab);
         if (current.pendingUrl) throw new Refusal('document-changed');
         if (originOf(current.url) !== doc.origin) throw new Refusal('document-changed');
@@ -319,6 +344,7 @@ export function createPrimitiveExecutor(options: ExecutorOptions): PrimitiveExec
             const owned: OwnedTab = {handle: newId(), chromeId: opened.tabId, ...opened.windowId !== undefined ? {windowId: opened.windowId} : {}, ownWindow: opened.ownWindow, state: 'open'};
             step.grant.tabs.set(owned.handle, owned); byChrome.set(owned.chromeId, {grant: step.grant, tab: owned});
             if (p.focus) {
+                hiddenTabs.add(owned);
                 await emulateFocus(step, owned);
                 await chrome.tabs.update(owned.chromeId, {url: p.url});
                 emulated.add(owned);
@@ -378,6 +404,8 @@ export function createPrimitiveExecutor(options: ExecutorOptions): PrimitiveExec
         'tab.retain': async (step, p: {tab: string; purpose: string; profile: string}) => {
             if (!options.leases) throw new Refusal('unauthorized-action', 'none');
             const tab = ownedTab(step.grant, p.tab), value = await chromeTab(tab);
+            // Adopted later, an emulated tab would pass for an ordinary one.
+            if (hiddenTabs.has(tab)) throw new Refusal('unauthorized-action', 'none');
             if (value.pendingUrl || !value.url || !documentOriginAllowed(policy, value.url)) throw new Refusal('document-changed', 'none');
             const origin = originOf(value.url)!, probe = await probeDocument(tab.chromeId, origin);
             step.dispatched = true;
@@ -385,7 +413,6 @@ export function createPrimitiveExecutor(options: ExecutorOptions): PrimitiveExec
                 grant: step.grant.id, chromeTabId: tab.chromeId, ...tab.windowId !== undefined ? {windowId: tab.windowId} : {}, documentId: probe.documentId, origin});
             if ('refused' in kept || !isId(kept.resource)) throw new Refusal('unauthorized-action', 'none');
             // The tab leaves this grant: grant close no longer closes it.
-            if (emulated.has(tab)) detach(tab);
             retireTab(step.grant, tab); step.grant.tabs.delete(tab.handle); byChrome.delete(tab.chromeId);
             return {resource: kept.resource};
         },
@@ -604,7 +631,7 @@ export function createPrimitiveExecutor(options: ExecutorOptions): PrimitiveExec
             const refused: FillResult = {filled: false, submitted: 'not-dispatched', stage: 'refused'};
             const grant = grants.get(request.grant);
             const prepared = grant?.prepared.get(request.targets);
-            if (disposed || !grant || grant.closed || !prepared || prepared.factsDigest !== request.factsDigest || grant.uncertain || !grant.classes.has('credential') || now() >= grant.deadline) {
+            if (disposed || !grant || grant.closed || !prepared || prepared.factsDigest !== request.factsDigest || grant.uncertain || !grant.classes.has('credential') || now() >= grant.deadline || hiddenTabs.has(prepared.document.tab)) {
                 if (request.secret.password !== undefined) request.secret.password = '';
                 if (request.secret.username !== undefined) request.secret.username = '';
                 return refused;

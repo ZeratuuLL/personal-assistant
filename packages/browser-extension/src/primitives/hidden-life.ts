@@ -39,8 +39,10 @@ export class HiddenLives {
             return tab;
         } finally { if (!--this.creating) this.early.clear(); }
     }
-    /** Whether an emulated tab's removal is confirmed; `undefined` for any other tab. */
-    removal(id: number): boolean | undefined { return this.life(id)?.removed; }
+    /** Whether the grant ever asked for an emulated tab. */
+    has(grant: string): boolean { return this.grants.has(grant); }
+    /** False while an emulated creation is unaccounted for or an emulated tab may still be open. */
+    allRemoved(grant: string): boolean { const lives = this.grants.get(grant); return !lives || !lives.untracked && lives.tabs.every(t => t.removed); }
     activated(id: number): void {
         if (this.creating) this.early.add(id);
         const tab = this.life(id) ?? this.child(id);
