@@ -1,3 +1,4 @@
+import type { PricingSession } from './pricing.js';
 export const exitCodes = {
   SELECTION_UNAVAILABLE:72, RESULTS_NOT_LOADED:73, PROFILE_CHOICE_REQUIRED:74,
   EXPEDIA_UNSUPPORTED:58, EXPEDIA_STORE_FAILED:59, EXPEDIA_VERIFICATION_FAILED:60, EXPEDIA_RATE_LIMITED:61,
@@ -159,6 +160,8 @@ export const expediaFailureReasons:Partial<Record<ErrorCode,string>> = {
   ACCOUNT_VERIFICATION_REQUIRED:"Expedia access for this profile is not currently verified. An ordinary search requests verification itself when it is needed; there is no separate sign-in command.",
 };
 export class FlightError extends Error {
+  /** Set on the failure of a search that went on signed out: whose prices it would have read, and why. */
+  declare pricingSession?: PricingSession;
   constructor(public readonly code: ErrorCode) { super(messages[code]); }
 }
 // A saved account with no verified account binding (docs/flight-accounts.md: a before-password
@@ -190,7 +193,8 @@ export class SignedOutError extends FlightError {
  * reason. Its code is SITE_CHANGED; the failure report adds `Error detail: <detail>`, so the agent
  * sees the class and a short cause instead of an unknown error. Closed names, never page text. */
 export const pageRefusalDetails = {'unsupported-products': 'UNSUPPORTED_FARES', 'details-modal-unsupported': 'UNSUPPORTED_DETAILS'} as const;
-export type PageRefusalDetail = typeof pageRefusalDetails[keyof typeof pageRefusalDetails];
+/** `RESULTS_UNREADABLE`: any other page or result the search could not read (Delta), whatever the rule. */
+export type PageRefusalDetail = typeof pageRefusalDetails[keyof typeof pageRefusalDetails] | 'RESULTS_UNREADABLE';
 export const pageRefusalDetail = (reason: string): PageRefusalDetail | undefined =>
   Object.hasOwn(pageRefusalDetails, reason) ? pageRefusalDetails[reason as keyof typeof pageRefusalDetails] : undefined;
 export class PageRefusalError extends FlightError {

@@ -2,7 +2,7 @@
 import unittest
 from pathlib import Path
 
-from packages.domain_api import definition, results
+from packages.domain_api import definition, errors, results
 from packages.domain_api.validate import Request, validate
 
 PACKAGE_DIR = Path(__file__).resolve().parents[1]
@@ -77,6 +77,20 @@ class FlightTest(unittest.TestCase):
         for profile in (".", "..", ".wei", "lifeng.", "lifeng..wei", "lifeng.wei\n", "home\n", "lifeng/wei", "_lifeng.wei",
                         "a" * 16 + "." + "b" * 16):
             self.assertEqual(self.check({**SEARCH, "profile": profile})["parameter"], "profile", repr(profile))
+
+    def test_a_failed_visitor_search_says_what_failed_and_why_the_sign_in_did(self):
+        # The command's own two streams for live c-40327c47 (2026-12-24), which reached the person as unknown_error.
+        note = ("Sign-in did not complete because the site did not accept the sign-in, so the search went on as a visitor who is not signed in. "
+                "That visitor search did not return results, so no prices are given. The site did not accept the login saved on this Mac, so searches no "
+                "longer use it. Check the login by signing in on the site yourself, then save it again by running this in the Personal Assistant folder: "
+                "npm run flight -- auth enroll --source delta --profile home")
+        stderr = ("Profile 'home' could not complete search with source 'delta'.\nError code: SITE_CHANGED\n"
+                  "Error detail: RESULTS_UNREADABLE\nLogs saved at /runs/flight/diagnostic.json\n")
+        code = errors.detect_code(self.flight, note, stderr)
+        self.assertEqual(errors.error_summary(code, self.flight, partial=errors.partial_of(note, code, self.flight),
+                                              detail=errors.detect_detail(self.flight, code, stderr)),
+                         {"status": "error", "error": "SITE_CHANGED", "detail": "RESULTS_UNREADABLE", "partial": note,
+                          "message": "The airline's flight results could not be read, so no prices are given. No fares were inferred."})
 
 if __name__ == "__main__":
     unittest.main()

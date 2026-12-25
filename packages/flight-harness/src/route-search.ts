@@ -98,6 +98,13 @@ function selectedCode(reason:Reason|CoordinatorReason,last:Attempt|undefined,lat
  if(last.reason!==reason||f.reason!==reason||f.phase!==last.phase||f.eligibility!==last.eligibility||f.cleanup!==last.cleanup)return undefined;
  return reason==='credential-setup-required'?routeFailure(reason,latest.code):latest.detail?new PageRefusalError(latest.detail):new FlightError(latest.code);
 }
+/** A signed-out run's failure for the caller: its own code, a page refusal's detail (a route error
+ * carries one that only `PageRefusalError` reports), and the sign-in that ended before it. */
+export function signedOutFailure(error:unknown,session:PricingSession):FlightError {
+ const routed=error instanceof FlightError&&!(error instanceof RouteSearchError)?undefined:classifyRouteError(error);
+ const failure=routed?.detail?new PageRefusalError(routed.detail):error instanceof FlightError?error:new FlightError(routed!.code);
+ failure.pricingSession=session;return failure;
+}
 const provenanceChanged=()=>new RouteSearchError('ACCOUNT_BINDING_INVALID',{kind:'failure',phase:'cache-guard',reason:'cache-provenance-changed',eligibility:'terminal',cleanup:'confirmed'});
 
 // Fixed adapters never recover internally. The same query and capture scope are
@@ -136,9 +143,7 @@ export async function routedSearch(source:AccountSource,directory:string|undefin
    return labelled({...withoutCashForPoints(value),accessRoute:adapter.route},session);
   }catch(error){
    flightTrace('search','signed-out-search','end',{outcome:'failed',cause:errorSlug(error),dur:elapsed(started)});
-   if(error instanceof FlightError)throw error;
-   const routed=classifyRouteError(error);
-   throw routed.detail?new PageRefusalError(routed.detail):new FlightError(routed.code);
+   throw signedOutFailure(error,session);
   }
  };
  if(!query.profile||directory===undefined||dependencies.signInFailure){
