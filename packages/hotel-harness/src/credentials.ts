@@ -2,6 +2,7 @@ import {callCredentialAccessor,CredentialClientError,type AccessorInvocationOpti
 import {Sessions,validate} from './session.js';
 import {isHotelSource, type ChainSource} from './sources.js';
 import {HotelError} from './errors.js';
+import {releaseSavedLogin} from '../../flight-harness/src/account/saved-login.js';
 
 export type CredentialStoreUnavailableReason='not-enrolled'|'vault-locked'|'access-denied';
 export function helperFailure(result:AccessorResult):never{
@@ -31,6 +32,7 @@ export async function hotelCredentials(operation:'status'|'enroll'|'migrate',sou
       if(result!=='enrolled')return helperFailure(result);
       return result;
     }
+    if(operation==='enroll'&&result==='enrolled')await pinned.locked(source,profile,async held=>releaseSavedLogin(held));
     if(result==='authenticated'||result==='enrolled'||operation==='status'&&result==='not-enrolled')return result;
     return helperFailure(result);
   }catch(error){

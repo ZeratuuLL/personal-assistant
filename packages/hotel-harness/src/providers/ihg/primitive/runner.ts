@@ -13,7 +13,7 @@ import {HotelError} from '../../../errors.js';
 import type {LayerContext} from '../../../layers/reader.js';
 import {commandSignal, runWork} from '../../connector-run.js';
 import {hotelTrace, outcomeOfCode} from '../../../connector/trace.js';
-import {ihgCredentialFactsAccepted, ihgHomeURL, interpretIhgPage, readIhgCredentialTargets, readIhgPageFacts, readIhgSignInEntry, type IhgDomInspection, type IhgPageFacts} from './account.js';
+import {ihgCredentialFactsAccepted, ihgHomeURL, interpretIhgPage, readIhgCredentialTargets, readIhgLoginRefused, readIhgPageFacts, readIhgSignInEntry, type IhgDomInspection, type IhgPageFacts} from './account.js';
 import {IhgPage, IhgTab, primitiveCode, type IhgSession} from './session.js';
 import type {HumanProofTrigger, HumanTabEvidence} from '../../../connector/primitive-human.js';
 import {tabPlacement} from '../../../../../domain_api/tab-placement.js';
@@ -33,6 +33,7 @@ export class IhgPrimitiveAccount implements AccountDriver {
     private authenticated = false;
     private proofs = 0;
     private afterSubmission = false;
+    private refused = false;
     private lastLook?: IhgPageFacts;
     /** The document last looked at (evidence only). */
     private lastDocument?: string;
@@ -144,6 +145,8 @@ export class IhgPrimitiveAccount implements AccountDriver {
                 if (after.state === 'authenticated') { page.guard.complete(); return this.authenticatedAt(op); }
                 // Still signed out: what this page says is gone once the home page opens.
                 void recordSignInPage({source: 'ihg', step: 'after-password', reason: 'still-signed-out'}, this.signInPage(op));
+                try { this.refused = await readIhgLoginRefused(page, after.document); }
+                catch (error) { if (primitiveCode(error) !== 'document-changed' && primitiveCode(error) !== 'stale-handle') throw error; }
                 await tab.open(page, ihgHomeURL);
             } else if (existed) await tab.open(page, ihgHomeURL);
             // Only the first proof may restore a lapsed site session: one Sign In click. As the incumbent
@@ -227,6 +230,7 @@ export class IhgPrimitiveAccount implements AccountDriver {
     }
     humanClosed(tab: Params<'human.wait'>['tab']): void { if (this.tab?.id === tab.id) { this.tab = undefined; this.authenticated = false; } }
     submitted(): void { this.afterSubmission = true; }
+    savedLoginRefused(): boolean { return this.refused; }
     /** The operation's grant closes the tab with the operation (operation.ts `close`). */
     async settle(op: LocalHotelOperation): Promise<void> { void op; }
     /** The new build's credential entry: the native gigya form opened from the header's Sign In

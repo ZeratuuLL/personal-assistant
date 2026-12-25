@@ -1,8 +1,9 @@
 import { withConnectorStep } from '../connector/diagnostics.js';
 import { pageSeams } from '../connector/page-budget.js';
-import { InvocationAuth } from '../connector/recovery.js';
+import { InvocationAuth,signInEndCause } from '../connector/recovery.js';
 import { defaultProfile } from '../../../flight-harness/src/default-profile.js';
-import { noProfile as noProfileSession,pricingFields,serviceAccess,signedIn,signInFailed,visitorRequested,type PricingSession } from '../pricing-session.js';
+import { savedLoginHold } from '../../../flight-harness/src/account/saved-login.js';
+import { noProfile as noProfileSession,pricingFields,savedLoginRefused,serviceAccess,signedIn,signInFailed,visitorRequested,type PricingSession } from '../pricing-session.js';
 import { codeFailure,elapsedSince,hotelTrace,traceFailure,withTraceScope } from '../connector/trace.js';
 import { HotelError } from '../errors.js';
 import { renderedHotelMessage } from '../rendered-message.js';
@@ -32,7 +33,7 @@ function pointsNoted(call:Call,result:Part['result'],session:PricingSession):Par
  if(call.request?.command!=='rooms'||session.state==='signed_in'||!call.request.payments.some(kind=>kind==='points'||kind==='cash_points'))return result;
  return (result as RoomPage[]).map(page=>page.status==='read'&&!page.rates.some(namesPoints)?{...page,points_note:page.points_note??noPointsShown}:page);
 }
-const labelled=(command:LayerArgs['command'],session:PricingSession)=>command==='points'?{}:pricingFields(session);
+const labelled=(command:LayerArgs['command'],session:PricingSession)=>command==='points'&&!session.renew_saved_login?{}:pricingFields(session);
 /** Expedia with no profile: the shared rule for hotels and flights (`soleProfile`, packages/expedia):
  * the one set-up Expedia profile; none or several is EXPEDIA_EMAIL_CHECK_REQUIRED. */
 function expediaProfile():string {
@@ -206,7 +207,14 @@ export async function runLayer(args:LayerArgs,options:LayerOptions={}):Promise<S
   const context={...options.context,...isChainSource(target.source)&&carrier?{connector:{...options.context?.connector,sessions:carrier}}:{},invocation:new InvocationAuth({noProfile,fallback:args.command!=='points'})},saves=hotelCapabilities[target.source].cache;
   // A saved answer is the state its file keeps; a live read, the state its own run proved.
   const cachedLabel=target.source==='expedia'?serviceAccess:noProfile?visitorSession:signedIn;
-  const liveLabel=():PricingSession=>target.source==='expedia'?serviceAccess:noProfile?{...context.invocation.session,...visitorSession}:context.invocation.session??signInFailed('unknown');
+  // The site refused the profile's saved login: every live result says so, also when the person signed in.
+  const refusedLogin=()=>!!selection&&isChainSource(target.source)&&!!savedLoginHold(pinned!.directory(target.source,selection.profile));
+  const liveLabel=():PricingSession=>{
+   if(target.source==='expedia')return serviceAccess;
+   if(noProfile)return {...context.invocation.session,...visitorSession};
+   const session=context.invocation.session??signInFailed('unknown');
+   return refusedLogin()?savedLoginRefused(session,target.source,target.profile!):session;
+  };
   for(const [index,call] of calls.entries()){
    const observedAt=new Date(now()).toISOString(),started=performance.now();
    let reading=false;
@@ -233,7 +241,7 @@ export async function runLayer(args:LayerArgs,options:LayerOptions={}):Promise<S
     section.parts.push({query:call.query,observedAt,cached:false,result:pointsNoted(call,result,label),...labelled(args.command,label)});
     hotelTrace({stage:'result',step:'call',phase:'end',outcome:readOutcome(result),dur:elapsedSince(started)});
    }catch(error){
-    const failed=failure(error),traced=codeFailure(failed.code,failed.step);
+    const failed=failure(signInEndCause(error)&&refusedLogin()?new HotelError('CREDENTIAL_REJECTED'):error),traced=codeFailure(failed.code,failed.step);
     if(reading)traceFailure({stage:'search',step:'provider-read',phase:'end',dur:elapsedSince(started)},traced);
     // The terminal code and its closed step, as the section reports them.
     traceFailure({stage:'result',step:'call',phase:'end',dur:elapsedSince(started)},traced);

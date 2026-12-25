@@ -57,12 +57,19 @@ export interface AccountDriver extends PrimitiveHumanHooks {
      * complete reads of the remembered, signed-out member). After a saved submission it lets the
      * human phase send its notice before preparation and present without a second proof. */
     rememberedSignedOut?(): boolean;
+    /** The site answered the saved login just submitted with its own message that it is wrong. */
+    savedLoginRefused?(): boolean;
     /** The sign-in form's targets named and prepared on the operation's grant (`credential.prepare`),
      * once the provider's own credential preparation evidence holds, its facts checked by the
      * provider. It may instead throw `PreparedOutcome` (contract 4b). */
     prepareCredential(operation: LocalHotelOperation, openTab: () => Promise<Params<'human.wait'>['tab']>): Promise<PreparedCredential>;
 }
 export interface CredentialRecovery {
+    /** The site refused this saved login in an earlier command, and it was not saved again since: it is
+     * not submitted. An unclear answer never holds it. */
+    held?(): boolean;
+    /** Remembers the site's refusal for later commands, until the login is saved again. */
+    refused?(): void;
     /** Before the attempt is reserved: the signed worker is installed and the owned credential
      * document is ready. Reads no secret and submits nothing. */
     prepare?(): Promise<void>;
@@ -459,6 +466,8 @@ export class HotelRecoveryPolicy {
             this.saved(!this.credentials ? 'skipped-no-credentials' : `skipped-${this.invocation.savedClosedBy() ?? 'vetoed'}`);
             return this.human(salt, 'SIGNED_OUT');
         }
+        // Repeating a login the site refused could lock the account: the person is asked instead.
+        if (this.credentials.held?.()) { this.saved('skipped-refused'); return this.human(salt, 'SIGNED_OUT'); }
         // Credential preparation is one page step: worker and document preparation (nested human-tab
         // preparation included), delivery admission and its final prepared-context validation, all
         // before reservation. The lane is no session evidence; it is released on every path after it.
@@ -540,7 +549,9 @@ export class HotelRecoveryPolicy {
         this.driver.submitted?.();
         if (mechanical === 'not-submitted') return this.human(salt, 'LOGIN_UNCONFIRMED');
         // Only a fresh read-only proof decides; no receipt or worker status authenticates.
-        const proof = await signingIn(source, () => this.prove(salt, settled));
+        let proof: Outcome;
+        try { proof = await signingIn(source, () => this.prove(salt, settled)); }
+        finally { if (this.driver.savedLoginRefused?.()) this.credentials.refused?.(); }
         if (proof.status === 'authenticated') return proof;
         const early = proof.status === 'signed-out' && (() => { try { return this.driver.rememberedSignedOut?.() === true; } catch { return false; } })();
         return this.human(salt, proof.status === 'human-required' && proof.code === 'VERIFICATION_REQUIRED' ? 'VERIFICATION_REQUIRED' : 'LOGIN_UNCONFIRMED', early);

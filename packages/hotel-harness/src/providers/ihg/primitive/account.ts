@@ -119,18 +119,15 @@ export async function readIhgSignInEntry(page: IhgPage, document: string): Promi
     return ihgSignInEntry(rows);
 }
 
-/** What a notice on the sign-in page says, if anything decisive. */
-export type IhgSignInNotice = 'challenge' | 'credential-rejected' | 'access-denied' | null;
-export function ihgSignInNotice(rows: {notices: IhgRow[]; challenge: IhgRow[]}): IhgSignInNotice {
-    const texts = rows.notices.filter(row => row.visible !== false).map(clean);
-    if (texts.some(value => /^(?:Access Denied|Forbidden)(?:[.!:]|$)/i.test(value))) return 'access-denied';
-    if (rows.challenge.some(row => row.visible !== false) || texts.some(value => /^(?:verify your identity|verification required|enter (?:the )?(?:verification|security) code)(?:[.!:]|$)/i.test(value))) return 'challenge';
-    if (texts.some(value => /^(?:Incorrect|Invalid) (?:email|username|password|credentials)(?:[.!:]|$)/i.test(value) || /^(?:Email|Username|Password|Credentials) (?:is|are) incorrect(?:[.!:]|$)/i.test(value))) return 'credential-rejected';
-    return null;
-}
-export async function readIhgSignInNotice(page: IhgPage, document: string): Promise<IhgSignInNotice> {
-    const read = (css: string, fields: ('text' | 'visible')[]) => page.rows(document, css, fields, {limit: 50, maxText: 512}).then(r => r.rows);
-    return ihgSignInNotice({notices: await read(notices, ['text', 'visible']), challenge: await read('input[autocomplete="one-time-code"], iframe[title*="challenge" i], iframe[title*="captcha" i]', ['visible'])});
+/** Whether the page says the login just submitted is wrong: a visible notice or sign-in form error that
+ * calls the email, member number or password incorrect. Anything else is no refusal. IHG's own wording
+ * was not seen live yet (2026-12-24); the sign-in evidence file records it. */
+export const ihgLoginRefused = (rows: IhgRow[]): boolean => rows.some(row => {
+    const text = row.visible === false ? '' : clean(row), login = '(?:email|username|login|member number|password|pin|credentials)';
+    return new RegExp(`\\b(?:incorrect|invalid)\\b.*\\b${login}\\b|\\b${login}\\b.*(?:\\b(?:incorrect|invalid)\\b|not match|n.t match|not recognized)|\\bwe (?:do not|don.t) recognize`, 'i').test(text);
+});
+export async function readIhgLoginRefused(page: IhgPage, document: string): Promise<boolean> {
+    return ihgLoginRefused((await page.rows(document, `${notices}, form#gigya-login-form [class*="error" i]:not(input)`, ['text', 'visible'], {limit: 50, maxText: 512, text: headerText})).rows);
 }
 
 /** The native sign-in form's targets (the former ihgCredentialPage shape): exactly one visible

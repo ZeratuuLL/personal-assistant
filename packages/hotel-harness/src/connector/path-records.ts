@@ -25,7 +25,7 @@ type ProofVerdict = typeof proofVerdicts[number];
 const proofReasons = ['session', 'saved-eligible', 'saved-ineligible', 'unavailable', 'context-changed', 'session-ended', 'challenge'] as const;
 type ProofReason = typeof proofReasons[number];
 /** What the saved layer did, or why it was skipped. */
-const savedOutcomes = ['skipped-no-credentials', 'skipped-vetoed', 'skipped-used', 'skipped-human-entered',
+const savedOutcomes = ['skipped-no-credentials', 'skipped-refused', 'skipped-vetoed', 'skipped-used', 'skipped-human-entered',
     'preparation-unavailable', 'preparation-authenticated', 'preparation-human-required', 'closed-at-reservation',
     'store-not-enrolled', 'store-vault-locked', 'store-access-denied', 'receipt-invalid', 'receipt-unknown', 'not-submitted', 'submitted'] as const;
 export type SavedOutcome = typeof savedOutcomes[number];

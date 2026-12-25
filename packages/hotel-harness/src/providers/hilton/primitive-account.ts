@@ -83,6 +83,7 @@ export class HiltonPrimitiveAccount implements AccountDriver {
     private loginObserver?: string;
     /** The HTTP status of the site's own sign-in response (evidence only). */
     private loginStatus?: number;
+    private refused = false;
     /** The class of the page the last human-tab preparation found, before it navigated (if it did). */
     private humanRoute?: HiltonRouteClass;
     constructor(private readonly session: HiltonPrimitiveSession, private readonly options: {searchProofHref?: string} = {}) {}
@@ -149,7 +150,7 @@ export class HiltonPrimitiveAccount implements AccountDriver {
             }
             if (outcome === 'challenge') throw new HotelError('VERIFICATION_REQUIRED', 'hilton-prim-account-login-challenge');
             if (outcome === 'denied') throw new HotelError('ACCESS_DENIED', 'hilton-prim-account-login-denied');
-            if (outcome === 'credential-rejected') { signInPoint('post-submit-route', hiltonRouteClass(where)); return {status: 'signed-out', savedEligible: false}; }
+            if (outcome === 'credential-rejected') { this.refused = true; signInPoint('post-submit-route', hiltonRouteClass(where)); return {status: 'signed-out', savedEligible: false}; }
             if (outcome === 'accepted') return undefined;
             if (await tab.bindNow()) {
                 const state = classifyPage(await samplePage(tab));
@@ -201,6 +202,7 @@ export class HiltonPrimitiveAccount implements AccountDriver {
     signInPage(): SignInPageAt | undefined { return this.tab?.tab ? {grant: this.tab.grant, tab: this.tab.tab, document: this.tab.document, httpStatus: this.loginStatus} : undefined; }
     humanClosed(tab: Params<'human.wait'>['tab']): void { if (this.tab?.tab === tab.id) { this.tab.tab = undefined; this.tab.document = undefined; } }
     submitted(): void { this.submittedOnce = true; }
+    savedLoginRefused(): boolean { return this.refused; }
     async settle(operation: LocalHotelOperation): Promise<void> {
         void operation;
         const tab = this.tab;

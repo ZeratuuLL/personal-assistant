@@ -119,6 +119,7 @@ export class MarriottAccountDriver implements AccountDriver {
     /** The owned document a saved credential is submitted into, and its account-auth observer. */
     private credential?: {tab: TabHandle; document: DocumentHandle; observer?: ObserverHandle};
     private awaiting = false;
+    private refused = false;
     /** When a saved credential was submitted (trace only), until the account tabs are settled. */
     private submittedAt?: number;
     /** The private results the current proof received; released when it is classified. */
@@ -238,6 +239,7 @@ export class MarriottAccountDriver implements AccountDriver {
         const receipt = this.submission?.receipt;
         this.submittedAt = receipt && receipt !== 'missing' && receipt.mechanical === 'not-submitted' ? undefined : Date.now();
     }
+    savedLoginRefused(): boolean { return this.refused; }
     /** The finished submission trace, once (connector-run reports it). */
     takeSubmissionSummary(): string | undefined { const value = this.summary; this.summary = undefined; return value; }
     private async proof(op: LocalHotelOperation, page: PageGuard, salt: string): Promise<AccountObservation> {
@@ -446,6 +448,8 @@ export class MarriottAccountDriver implements AccountDriver {
         // Restrictive notices are classified before form absence or independent negative evidence.
         const stop = noticeStop(value('marriott.login-shape.notice-class'));
         if (stop) throw stop;
+        // The site can answer the submission on a fresh sign-in page (the settlement read it as departed).
+        if (this.submittedAt !== undefined && value('marriott.login-shape.notice-class') === 'credential-rejected') this.refused = true;
         const form = value('marriott.login-shape.forms') === 'one' && value('marriott.login-shape.passwords') === 'one' && value('marriott.login-shape.notice-class') === 'none';
         return form ? {document: state.document as DocumentHandle, href: state.href} : null;
     }
@@ -552,7 +556,7 @@ export class MarriottAccountDriver implements AccountDriver {
                 if (state.route !== null && state.route !== 'marriott.login' && state.document) { outcome = 'departed'; route = state.route; break; }
                 const current = state.route === 'marriott.login' && state.document?.id === credential.document.id;
                 const notice = current ? await this.probe(browser, credential.document, ['marriott.login-shape.notice-class'], true) : null;
-                if (notice && notice['notice-class'] !== 'none') { outcome = 'notice'; break; }
+                if (notice && notice['notice-class'] !== 'none') { this.refused ||= notice['notice-class'] === 'credential-rejected'; outcome = 'notice'; break; }
                 // The probe raced a navigation. Its old-document observer is gone too, but the
                 // refusal is not itself a landing fact: poll tab.state again for positive departure.
                 if (current && !notice) { gone = true; delete credential.observer; await browser.pause(this.timing.pollMs); continue; }

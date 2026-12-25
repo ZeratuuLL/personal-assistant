@@ -10,7 +10,10 @@
  * - `rejected`: the site's own message refused it. Only saving the login again
  *   (`auth enroll`, credential-accessor.ts) removes it; a sign-in by the person proves the account,
  *   not the saved password.
- * It holds no login, account or page text. */
+ * It holds no login, account or page text.
+ *
+ * The hotels (hotel-harness connector-run.ts) use `rejected` only: an unclear hotel sign-in recovers by
+ * itself in the next search. `npm run hotel -- auth enroll` removes it. */
 import fs from 'node:fs';
 import path from 'node:path';
 import {writePrivate} from '../../../hotel-state/src/private-file.js';
