@@ -14,7 +14,7 @@ export interface FillResult {filled: boolean; submitted: 'dispatched' | 'not-dis
 export interface SuppressionStore {has(key: string): Promise<boolean>; add(key: string): Promise<void>}
 export interface FillDeps {
     /** Runs one page request in the prepared document; rejects with `{dispatched: true}` when the
-     * injection may have run. */
+     * injection may have run, and with `{ran: false}` when it was refused before Chrome was asked. */
     isolated(request: Record<string, unknown>, acting: boolean): Promise<unknown>;
     main(request: Record<string, unknown>, acting: boolean): Promise<unknown>;
     suppression: SuppressionStore; lane: string; now(): number; newId(): string;
@@ -30,7 +30,9 @@ export async function runCredentialFill(deps: FillDeps, prepared: PreparedTarget
         const facts = JSON.parse(prepared.facts) as {submit: 'click' | 'none'; check: {target: 'username' | 'password'; ownKeyPrefix: string; path: string[]} | null; mode: 'native-set' | 'keys'};
         const events = prepared.events ? {events: prepared.events} : {};
         const base = {op: 'cred.fill', targets: prepared.targets, facts: prepared.facts, ...events};
-        const clear = async () => { try { await deps.isolated({...base, secret: null, phase: 'clear'}, false); } catch { /* best effort, no credential */ } };
+        // `unsent`: the submit was certainly not clicked, so the fields are emptied even when the
+        // button was replaced or the ticket has expired. After a possible click only what still fits is.
+        const clear = async (unsent = true) => { try { await deps.isolated({...base, secret: null, phase: 'clear', ...unsent ? {unsent} : {}}, false); } catch { /* best effort, no credential */ } };
         let filled = false, dispatched = false;
         try {
             if (prepared.world === 'ISOLATED' && !facts.check) {
@@ -46,7 +48,7 @@ export async function runCredentialFill(deps: FillDeps, prepared: PreparedTarget
                 if (await deps.isolated({...base, secret: null, phase: 'tag', tag}, false) !== 'tagged') return {filled: false, submitted: 'not-dispatched', stage: 'changed'};
                 if (await deps.main({op: 'fill', tag, secret, mode: facts.mode, facts: prepared.facts, ...events}, true) !== 'filled') { await clear(); return {filled: false, submitted: 'not-dispatched', stage: 'fill'}; }
                 // K3: the authorized nodes hold the value and still match the facts.
-                if (await deps.isolated({...base, secret, phase: 'verify', tag}, false) !== 'verified') return {filled: false, submitted: 'not-dispatched', stage: 'changed'};
+                if (await deps.isolated({...base, secret, phase: 'verify', tag}, false) !== 'verified') { await clear(); return {filled: false, submitted: 'not-dispatched', stage: 'changed'}; }
             } else if (await deps.isolated({...base, secret, phase: 'fill'}, true) !== 'filled') { await clear(); return {filled: false, submitted: 'not-dispatched', stage: 'fill'}; }
             filled = true;
             if (facts.check) {
@@ -64,7 +66,7 @@ export async function runCredentialFill(deps: FillDeps, prepared: PreparedTarget
             return {filled, submitted: 'not-dispatched', stage: 'changed'};
         } catch (error) {
             const maybe = dispatched && (error as {dispatched?: unknown})?.dispatched !== false;
-            await clear();
+            await clear(!maybe || (error as {ran?: unknown})?.ran === false);
             return {filled, submitted: maybe ? 'unknown' : 'not-dispatched', stage: maybe ? 'submit' : 'fill'};
         }
     } finally {

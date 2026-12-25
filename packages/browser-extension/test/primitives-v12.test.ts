@@ -42,3 +42,37 @@ test('the chosen events reach the fill in both worlds; without them the fill is 
         assert.deepEqual(await fill(world, ['input', 'blur']), ['input', 'blur']);
     }
 });
+test('every failed step after a value was written empties the fields; a possible submission is left as before', async () => {
+    const check = {target: 'password', ownKeyPrefix: '', path: []};
+    const lost = (more: object) => () => { throw Object.assign(new Error('injection'), more); };
+    /** The clear requests of one fill whose steps answer as given: 'unsent', 'may be sent', or none. */
+    const clears = async (world: 'ISOLATED' | 'MAIN', answers: Record<string, string | (() => never)>, more: object = {}) => {
+        const seen: string[] = [];
+        const normal: Record<string, string | (() => never)> = {tag: 'tagged', verify: 'verified', submit: 'dispatched', 'fill-submit': 'dispatched', fill: 'filled', ...answers};
+        const run = async (request: Record<string, unknown>) => {
+            const step = String(request.phase ?? request.op);
+            if (step === 'clear') { assert.equal(request.secret, null); seen.push(request.unsent ? 'unsent' : 'may be sent'); return 'cleared'; }
+            if (step === 'probe') return {result: answers.probe};
+            const answer = normal[step];
+            return typeof answer === 'function' ? answer() : answer;
+        };
+        const document = {handle: id, origin: '', chromeDocument: '', tab: {handle: id, chromeId: 1, ownWindow: false, state: 'open' as const}};
+        const result = await runCredentialFill({isolated: run, main: run, suppression: {has: async () => false, add: async () => {}}, lane: 'delta', now: () => 0, newId: () => id},
+            {handle: id, document, targets: {password: id}, facts: JSON.stringify({submit: 'click', check: null, mode: 'native-set', ...more}), factsDigest: '', world},
+            {grant: id, targets: id, factsDigest: '', actionId: id, expiresAt: 1, secret: {password: 'made-up'}});
+        return [result.submitted, result.stage, ...seen];
+    };
+    const stopped = (stage: string) => ['not-dispatched', stage, 'unsent'];
+    assert.deepEqual(await clears('MAIN', {}), ['dispatched', 'done']);
+    assert.deepEqual(await clears('MAIN', {fill: 'changed'}), stopped('fill'));
+    assert.deepEqual(await clears('MAIN', {verify: 'changed'}), stopped('changed'));
+    assert.deepEqual(await clears('MAIN', {verify: lost({dispatched: true})}), stopped('fill'));
+    assert.deepEqual(await clears('MAIN', {submit: 'changed'}), stopped('changed'));
+    assert.deepEqual(await clears('MAIN', {submit: lost({dispatched: true, ran: false})}), ['unknown', 'submit', 'unsent']);
+    assert.deepEqual(await clears('MAIN', {submit: lost({dispatched: true, ran: true})}), ['unknown', 'submit', 'may be sent']);
+    assert.deepEqual(await clears('ISOLATED', {}), ['dispatched', 'done']);
+    assert.deepEqual(await clears('ISOLATED', {'fill-submit': 'not-filled'}), stopped('fill'));
+    assert.deepEqual(await clears('ISOLATED', {'fill-submit': lost({dispatched: true, ran: true})}), ['unknown', 'submit', 'may be sent']);
+    assert.deepEqual(await clears('ISOLATED', {fill: 'not-filled'}, {check}), stopped('fill'));
+    assert.deepEqual(await clears('ISOLATED', {probe: 'different'}, {check}), stopped('check'));
+});

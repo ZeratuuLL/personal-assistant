@@ -562,8 +562,10 @@ export function createPrimitiveExecutor(options: ExecutorOptions): PrimitiveExec
             grant.prepared.delete(request.targets);
             const step: Step = {grant, frame: {v: 1, id: '0'.repeat(32), command: 'credential.prepare', params: {} as never, timeoutMs: 1}, acts: true, dispatched: false, deadline: Math.min(grant.deadline, request.expiresAt)};
             const run = async (world: 'ISOLATED' | 'MAIN', page: Record<string, unknown>, acting: boolean) => {
-                try { return await inject(step, prepared.document, world, page, acting); }
-                catch (error) { throw Object.assign(new Error('injection'), {dispatched: !(error instanceof Refusal && error.effect === 'none')}); }
+                // Emptying fields that were certainly not sent may outlive the ticket, never the grant.
+                const one: Step = {...step, dispatched: false, ...page.unsent ? {deadline: grant.deadline} : {}};
+                try { return await inject(one, prepared.document, world, page, acting); }
+                catch (error) { throw Object.assign(new Error('injection'), {dispatched: !(error instanceof Refusal && error.effect === 'none'), ...acting ? {ran: one.dispatched} : {}}); }
             };
             const result = await runCredentialFill({isolated: (r, a) => run('ISOLATED', r, a), main: (r, a) => run('MAIN', r, a), suppression: options.suppression, lane, now, newId}, prepared, request);
             if (result.submitted === 'unknown') grant.uncertain = true;

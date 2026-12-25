@@ -17,7 +17,7 @@ export type PageRequest =
     | {op: 'batch'; origin: string; scope: string; params: {steps: BatchStep[]}}
     | {op: 'tag'; origin: string; scope: string; node: string; tag: string; compare: boolean}
     | {op: 'cred.prepare'; origin: string; scope: string; params: {targets: {username?: string; password?: string; submit?: string}; mode: 'native-set' | 'keys'; submit: 'click' | 'none'; world: 'ISOLATED' | 'MAIN'; check?: {target: 'username' | 'password'; ownKeyPrefix: string; path: string[]}}}
-    | {op: 'cred.fill'; origin: string; scope: string; targets: {username?: string; password?: string; submit?: string}; facts: string; secret: {username?: string; password?: string} | null; phase: 'fill' | 'fill-submit' | 'submit' | 'tag' | 'verify' | 'clear'; tag?: string; events?: FieldEvent[]}
+    | {op: 'cred.fill'; origin: string; scope: string; targets: {username?: string; password?: string; submit?: string}; facts: string; secret: {username?: string; password?: string} | null; phase: 'fill' | 'fill-submit' | 'submit' | 'tag' | 'verify' | 'clear'; unsent?: true; tag?: string; events?: FieldEvent[]}
     | {op: 'cred.clear'; origin: string; scope: string; nodes: string[]};
 export type PageReply = {ok: true; result: unknown} | {ok: false; code: string; effects?: number};
 
@@ -371,7 +371,12 @@ export function primitivePage(request: PageRequest): PageReply | Promise<PageRep
         const same = () => !!t && t.fields.every(el => el.isConnected && !(el as HTMLInputElement).disabled && !(el as HTMLInputElement).readOnly) && (!t.submit || t.submit.isConnected) &&
             canonical(factsOf(t, parsed.mode, parsed.submit, parsed.world, parsed.check)) === request.facts;
         const clear = () => { if (t) for (const el of t.fields) setValue(el, ''); };
-        if (request.phase === 'clear') { clear(); return {ok: true, result: 'cleared'}; }
+        if (request.phase === 'clear') {
+            // Each field on its own: a replaced button or a detached field must not keep the value.
+            if (request.unsent) for (const id of [request.targets.password, request.targets.username]) { const el = id === undefined ? undefined : own.nodes.get(id); if (el) setValue(el, ''); }
+            else clear();
+            return {ok: true, result: 'cleared'};
+        }
         if (!t || !same()) return {ok: true, result: 'changed'};
         for (const el of t.fields) store.redacted.add(el);
         if (request.phase === 'tag') {
