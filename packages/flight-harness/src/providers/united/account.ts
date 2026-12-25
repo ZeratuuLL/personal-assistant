@@ -8,18 +8,13 @@
 // number is hashed in the page; the one a password step shows is hashed here, from
 // the same read its display is judged by.
 import {createHash} from 'node:crypto';
-import type {BatchStep,IdentityRequirement,ReadField,ReadRow} from '../../../../browser-extension/src/primitives/wire.js';
+import type {IdentityRequirement,ReadRow} from '../../../../browser-extension/src/primitives/wire.js';
 import type {AccountMenuDiagnostic,AccountProof,FormShape,PageState} from '../../../../flight-transport/src/account-protocol.js';
 import {readEvery,unitedOrigin,UnitedStaleError,type QueryResult,type UnitedTab} from './page.js';
-import {flightTrace} from '../../flight-trace.js';
 import type {ShownFacts} from '../../account/evidence.js';
 import {visitorControl,visitorPage,type VisitorSample} from '../visitor-sample.js';
+import type {ShownAccount} from '../../account/sign-in.js';
 import {accessBlocked,accessDeniedHeading} from '../../account/site-block.js';
-/** r35: which check refused the account switch, as a closed
- * code (counts are element counts only). No page text, identifier or digest is recorded. */
-const refused=(cause:string,counts?:Record<string,number>)=>
- flightTrace('sign-in','united-account-switch','point',{source:'united',outcome:'refused',cause,...(counts?{counts}:{})});
-
 const S={
  ciam:'[class*="app-components-Ciam-styles__innerContainer"]',
  user:'input#MPIDEmailField',
@@ -33,7 +28,6 @@ const S={
  display:'[class*="app-components-Ciam-MPDisplay-styles__mpSwitch"]',
  fields:'input,select,textarea',
  submits:'button,input[type="submit"]',
- switchAccount:'button#switch-account-button',
  summaryRoot:'[class*="app-components-MyUnited-AccountSummaryDetails-AccountSummary-accountSummary__accountSummaryContainer--"]',
  summaryHeading:'[class*="app-components-MyUnited-AccountSummaryDetails-AccountSummary-accountSummary__accountNumberHeading--"]',
  summaryNumber:'[class*="app-components-MyUnited-AccountSummaryDetails-AccountSummary-accountSummary__mpNumber--"]',
@@ -45,81 +39,28 @@ const shown=(rows:readonly ReadRow[])=>rows.filter(r=>r.visible===true);
 const submitLabel=/^(?:sign in|log in|continue)$/i;
 const label=(r:ReadRow)=>r.tag==='input'?String(r.props?.value??''):clean(r.text);
 
-const autofilled=':is(:autofill,:-webkit-autofill)';
-/** The password field while pressing the account switch cannot send a password, by CSS states alone: the
- * extension reads nothing about a password's value. Either its placeholder shows, which a browser does only
- * for an empty field, or the browser itself refuses to send the form: the field is required and invalid, and
- * neither the form nor the switch turns that check off. The second does not say the field is empty. A field
- * Chrome filled in by itself never counts, even while Chrome still withholds its value from the page. */
-export const passwordNotSendable=[`${S.password}:placeholder-shown`,
- `form:not([novalidate]):has(${S.switchAccount}):not(:has(${S.switchAccount}[formnovalidate])) ${S.password}[required]:invalid`].map(css=>`${css}:not(${autofilled})`).join(',');
-/** Why United's account switch cannot be pressed, or null when it can. The live one (c-cf71c041ff856ad0) is
- * of type `submit` inside the sign-in form, so whatever its type it is pressed only together with
- * the proof that no password can be sent (`pressSwitch`). */
-export function switchRefusal(b:{text:string;type:unknown;disabled:boolean;inSignInForm:boolean;inAnyForm:boolean;besideSignInForm:boolean}):string|null{
- if(b.disabled)return 'switch-disabled';
- if(!/^switch accounts?$/i.test(b.text))return 'switch-label';
- if(b.type!=='button'&&b.type!=='submit')return 'switch-not-button';
- return b.inSignInForm||!b.inAnyForm&&b.besideSignInForm?null:'switch-placement';
-}
-/** The one press of the account switch, and nothing else: the page checks the button and the
- * password field and clicks in one go, so nothing can be filled in between. */
-export const pressSwitch=(button:string,form:string):BatchStep[]=>[
- {op:'find',root:button,path:[{closest:S.switchAccount}],into:'switch'},
- {op:'expect',reg:'switch',label:'switch-changed',count:1,visible:true,prop:{name:'disabled',equals:false}},
- {op:'find',root:form,path:[{css:S.password}],into:'password'},{op:'expect',reg:'password',label:'password-count',count:1},
- {op:'find',root:form,path:[{css:passwordNotSendable}],into:'safe'},{op:'expect',reg:'safe',label:'password-could-be-sent',count:1},
- {op:'act',reg:'switch',action:{kind:'click'}},
-];
-
-/** Whether a number field is empty: the page compares its value with the empty text and answers yes or no.
- * A field Chrome filled in by itself is refused first, since its value may still be withheld. */
-export const numberEmptySteps=(css:string,form:string):BatchStep[]=>[
- {op:'find',root:form,path:[{css}],into:'number'},{op:'expect',reg:'number',label:'number-count',count:1},
- {op:'find',root:form,path:[{css:`${css}:not(${autofilled})`}],into:'typed'},{op:'expect',reg:'typed',label:'number-autofilled',count:1},
- {op:'expect',reg:'typed',label:'number-not-empty',prop:{name:'value',equals:''}},
-];
-
-/** Whether a text of the account display could be an account number or a part of one: any digit of any
- * script, or a masking character. Strict on purpose: a year or a count refuses too, a plain word
- * ("MileagePlus") does not. */
-const couldBeNumber=(text:string):boolean=>/[\p{Nd}\p{No}\p{Nl}*•●∙⦁﹡∗＊]|x{3}|\.{4}|…/iu.test(text);
+const masked=/[*•●∙⦁﹡∗＊…]|x{3}|\.{4}/i;
 /** The kind of text one part of the account display shows, never the text itself. */
 export function displayTextKind(text:string):'empty'|'number'|'masked'|'words'|'words-and-number'{
  if(!text)return 'empty';
- if(/[*•●∙⦁﹡∗＊…]|x{3}|\.{4}/i.test(text))return 'masked';
+ if(masked.test(text))return 'masked';
  if(/^[a-z0-9]{8,11}$/i.test(text)&&/\d/.test(text))return 'number';
- return couldBeNumber(text)?'words-and-number':'words';
+ return /\p{N}/u.test(text)?'words-and-number':'words';
 }
-const leaf=':not(:has(*))';
-/** The account display as one read saw it: the display itself, every element in it, and the nodes that
- * hold no other element. */
-export interface DisplayRead {display:ReadRow;inner:readonly ReadRow[];leaves:ReadonlySet<string>}
-/** The display's elements that hold no other element: the ones a text can be judged by. */
-const parts=({display,inner,leaves}:DisplayRead):ReadRow[]=>inner.length?inner.filter(r=>leaves.has(r.node!)):[display];
-/** How many characters of a text could belong to a number or its mask. */
-const numberMarks=(text:string):number=>(text.match(/[\p{Nd}\p{No}\p{Nl}*•●∙⦁﹡∗＊…]|x{3,}|\.{4,}/giu)??[]).join('').length;
-/** Whether an element holding others has text of its own that could be a number: the whole display then
- * has more such characters than its parts. */
-const numberOutsideParts=(read:DisplayRead):boolean=>
- numberMarks(clean(read.display.text))!==parts(read).reduce((sum,r)=>sum+numberMarks(clean(r.text)),0);
-/** Whether the account display shows the saved account's full number, or why it proves nothing. Exactly
- * one visible part may carry the number, and nothing else may show what could be one. */
-export function shownNumber(read:DisplayRead,proof:AccountProof):'saved'|'number-repeated'|'number-differs'|'number-unreadable'|'number-beside'{
- const seen=shown(parts(read)).map(r=>({node:r.node!,text:clean(r.text)})),shaped=seen.filter(p=>/^[a-z0-9]{8,11}$/i.test(p.text));
- const matched=shaped.filter(p=>equalDigest(createHash('sha256').update(`${proof.salt}\0${p.text}`).digest('hex'),proof.identityDigest));
- if(matched.length!==1)return matched.length?'number-repeated':shaped.length?'number-differs':'number-unreadable';
- return numberOutsideParts(read)||seen.some(p=>p.node!==matched[0]!.node&&couldBeNumber(p.text))?'number-beside':'saved';
+/** Whose account the display's visible texts show. Only a full number counts, a word of 8 to 11 letters
+ * and digits with at least one digit: `other-account` when one of them is not the saved number. A masked
+ * number, or none, is `unreadable` and says nothing about whose account it is. */
+export function shownNumber(texts:readonly string[],proof:AccountProof):'saved'|'other-account'|'unreadable'{
+ const numbers=texts.flatMap(text=>text.split(/\s+/)).filter(word=>displayTextKind(word)==='number');
+ if(!numbers.length)return 'unreadable';
+ return numbers.every(number=>equalDigest(createHash('sha256').update(`${proof.salt}\0${number}`).digest('hex'),proof.identityDigest))?'saved':'other-account';
 }
 
 /** The node handles of United's current sign-in step; the shared orchestration
  * prepares them for credential entry (g0-contract.md section 6). */
 export interface UnitedCredentialTargets {state:'identifier'|'password'|'credentials';username?:string;password?:string;submit:string}
 interface FormView {node:string;visible:boolean;action:string|null;target:string|null;ariaLabel:string|null;inputs:ReadRow[];passwords:ReadRow[];newPassword:number;submits:ReadRow[];required:ReadRow[]}
-interface View {state:PageState;blocked?:true;hasTarget?:true;form?:FormView;user?:ReadRow;password?:ReadRow;legacyUser?:ReadRow;container?:ReadRow;logout:ReadRow[];signIn:ReadRow[]}
-
-/** Why a password step proves no account (`shownAccount`). */
-export type AccountRefusal=Exclude<ReturnType<typeof shownNumber>,'saved'>|'account-unbound'|'switch-without-display'|'display-repeated'|'display-incomplete';
+interface View {state:PageState;blocked?:true;hasTarget?:true;form?:FormView;user?:ReadRow;password?:ReadRow;legacyUser?:ReadRow;logout:ReadRow[];signIn:ReadRow[]}
 
 export class UnitedAccountPage {
  /** The visible texts the last recognition read, for the sign-in evidence (account/evidence.ts). */
@@ -226,7 +167,7 @@ export class UnitedAccountPage {
       shown(containerForms!.rows).length!==1||shown(displays!.rows).length)return no('its combined form differs from the known one');
    if(shown(fields!.rows).some(e=>e.node!==legacyUser.node&&e.node!==password.node&&!allowedField(e)))return no('its combined form has an unknown extra field');
   }
-  return {...base,state:legacyUser?'credentials':password?'password':'identifier',form,...(user?{user}:{}),...(password?{password}:{}),...(legacyUser?{legacyUser}:{}),...(ciam.length===1?{container:ciam[0]!}:{})};
+  return {...base,state:legacyUser?'credentials':password?'password':'identifier',form,...(user?{user}:{}),...(password?{password}:{}),...(legacyUser?{legacyUser}:{})};
  }
 
  /** The one account-state sample of a signed-out search (visitor-sample.ts): the page state once,
@@ -282,76 +223,15 @@ export class UnitedAccountPage {
   return this.signOut();
  }
 
- /** Switches away from a remembered account on the password step. Returns
-  * `password` for a recognized form without a usable switch control. */
- async selectAccount():Promise<PageState>{
-  const view=await this.view();
-  // Without a sign-in step the page state itself is the answer, as before.
-  if(!view.form){refused('no-form');return view.hasTarget?'unknown':view.state;}
-  if(view.state!=='password'||view.user||!view.container){refused(view.state!=='password'?'not-password-step':view.user?'identifier-shown':'no-container');return 'unknown';}
-  const [switches,sections,containerForms,fields]=await this.tab.query([
-   {css:S.switchAccount,fields:['node','text','visible','props','attributes'],props:['disabled','type'],attributes:['aria-disabled']},
-   {root:view.container.node!,css:S.section,fields:['node','visible']},
-   {root:view.container.node!,css:'form',fields:['node','visible']},
-   {root:view.container.node!,css:S.fields,fields:['node','visible','tag','props','attributes'],props:['type'],attributes:['name']},
-  ]) as QueryResult[] as [QueryResult,QueryResult,QueryResult,QueryResult];
-  if(!containerForms.rows.some(f=>f.node===view.form!.node)){refused('form-outside-container');return 'unknown';}
-  const visibleSwitches=shown(switches.rows),button=visibleSwitches[0];
-  const switchCounts={switches:switches.rows.length,visible:visibleSwitches.length,sections:shown(sections.rows).length};
-  if(visibleSwitches.length!==1||!button){refused('switch-count',switchCounts);return 'password';}
-  const [inForm,ancestorForm]=await this.tab.query([{root:view.form.node,css:S.switchAccount,fields:['node']},{css:`form ${S.switchAccount}`,fields:['node']}]);
-  const section=shown(sections.rows);
-  const [sectionForms,displays]=section.length===1?await this.tab.query([{root:section[0]!.node!,css:'form',fields:['node']},{root:section[0]!.node!,css:S.display,fields:['node','visible']}]):[];
-  const displayNodes=displays?shown(displays.rows):[];
-  const [displayHas]=displayNodes.length===1?await this.tab.query([{root:displayNodes[0]!.node!,css:S.switchAccount,fields:['node']}]):[];
-  const cause=switchRefusal({text:clean(button.text),type:button.props?.type,disabled:button.props?.disabled===true||attr(button,'aria-disabled')==='true',
-   inSignInForm:inForm!.rows.some(r=>r.node===button.node),inAnyForm:ancestorForm!.rows.some(r=>r.node===button.node),
-   besideSignInForm:!!sectionForms?.rows.some(r=>r.node===view.form!.node)&&!!displayHas?.rows.some(r=>r.node===button.node)&&shown(containerForms.rows).length===1&&
-    shown(fields.rows).every(e=>e.node===view.password?.node||allowedField(e))});
-  const counts={...switchCounts,...await this.passwordFacts(view.form.node)};
-  if(cause){refused(cause,counts);return 'password';}
-  const pressed=await this.tab.act(pressSwitch(button.node!,view.form.node),'sign-in');
-  if(!pressed.acted){refused(pressed.label??'not-pressed',counts);return 'password';}
-  flightTrace('sign-in','united-account-switch','point',{source:'united',outcome:'completed',cause:'pressed',counts});
-  return 'submitted';
- }
- /** What `passwordNotSendable` is made of, as counts for the trace, so a refusal names the missing fact. */
- private async passwordFacts(form:string):Promise<Record<string,number>>{
-  const facts={passwords:S.password,'placeholder-shown':`${S.password}:placeholder-shown`,required:`${S.password}[required]`,invalid:`${S.password}:invalid`,
-   autofilled:`${S.password}${autofilled}`,'form-novalidate':`form[novalidate] ${S.password}`,'switch-formnovalidate':`${S.switchAccount}[formnovalidate]`,'not-sendable':passwordNotSendable};
-  const found=await this.tab.query(Object.values(facts).map(css=>({root:form,css,fields:['node']})));
-  return Object.fromEntries(Object.keys(facts).map((name,i)=>[name,found[i]!.count]));
- }
- /** After the account switch: whether the ordinary form's number field is there and empty. */
- async numberFieldEmpty():Promise<boolean>{
-  const view=await this.view();
-  if(!view.form||!view.user)return false;
-  const {label}=await this.tab.act(numberEmptySteps(view.user.node===view.legacyUser?.node?S.legacyUser:S.user,view.form.node),'sign-in');
-  flightTrace('sign-in','united-number-field','point',{source:'united',outcome:label===null?'completed':'refused',cause:label??'empty'});
-  return label===null;
- }
-
- /** What kind of text each part of the last account display showed when it proved nothing, for the sign-in evidence. */
+ /** What kind of text each part of the last account display showed, for the sign-in evidence. */
  structure:string[]=[];
- /** Whose account a password step shows. `none`: no account display. `saved`: the full number of the saved
-  * account, the one text of the display that could be a number. Anything else says why the page
-  * proves no account; a remembered account shows a masked number, which is never compared. */
- async shownAccount(proof:AccountProof|undefined):Promise<'none'|'saved'|AccountRefusal>{
-  this.structure=[];
-  const [found,switches]=await this.tab.query([{css:S.display,fields:['node','visible']},{css:S.switchAccount,fields:['visible']}]) as QueryResult[] as [QueryResult,QueryResult];
-  const displays=shown(found.rows);
-  if(!displays.length)return shown(switches.rows).length?'switch-without-display':'none';
-  if(displays.length>1)return 'display-repeated';
-  const fields:ReadField[]=['node','tag','visible','text'],node=displays[0]!.node!;
-  // One read the page answers in one go, so no text can change within it. The texts are judged here and go nowhere.
-  const [own,inner,leaves]=await this.tab.query([{css:S.display,fields},{root:node,css:'*',fields},{root:node,css:leaf,fields:['node']}]) as QueryResult[] as [QueryResult,QueryResult,QueryResult];
-  const display=own.rows.find(r=>r.node===node);
-  // Past 500 rows the query is split or cut, and a text is cut at 8192 characters.
-  if(!display||own.count+inner.count+leaves.count>=500||[display,...inner.rows].some(r=>(r.text??'').length>=8192))return 'display-incomplete';
-  const read={display,inner:inner.rows,leaves:new Set(leaves.rows.map(r=>r.node!))},seen=proof?shownNumber(read,proof):'account-unbound';
-  if(seen!=='saved')this.structure=[...numberOutsideParts(read)?['display text outside its parts could be a number']:[],
-   ...parts(read).filter(r=>clean(r.text)).slice(0,20).map(r=>`display ${r.tag} ${r.visible?'visible':'hidden'} ${displayTextKind(clean(r.text))}`)];
-  return seen;
+ /** Whose account the password step shows. The texts are judged here and go nowhere. */
+ async shownAccount(proof:AccountProof|undefined):Promise<ShownAccount>{
+  const [parts]=await this.tab.query([{css:`${S.display}:not(:has(*)),${S.display} :not(:has(*))`,fields:['tag','visible','text']}]) as [QueryResult];
+  const texts=parts.rows.filter(r=>clean(r.text));
+  this.structure=texts.slice(0,20).map(r=>`display ${r.tag} ${r.visible?'visible':'hidden'} ${displayTextKind(clean(r.text))}`);
+  if(!shown(texts).length)return 'none';
+  return proof?shownNumber(shown(texts).map(r=>clean(r.text)),proof):'account-unbound';
  }
 
  /** The targets of United's current sign-in step, for credential entry by the shared

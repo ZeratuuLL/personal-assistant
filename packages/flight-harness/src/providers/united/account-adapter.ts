@@ -6,6 +6,7 @@
 import type {CredentialTargets} from '../../../../browser-extension/src/primitives/wire.js';
 import {AccountTabError} from '../../extension-runtime/account-tabs.js';
 import type {AccountControl,AirlineAccountAdapter,BoundPage,CredentialStep,IdentityObservation,SignInPage,SignInTargets,SubmissionOutcome,TargetRefusal} from '../../account/sign-in.js';
+import {passwordMayEnter} from '../../account/sign-in.js';
 import {noteShownPage,noteStructure,structureOf} from '../../account/evidence.js';
 import {UnitedAccountPage} from './account.js';
 import {UnitedStaleError,UnitedTab,UnitedTabError,pause} from './page.js';
@@ -44,8 +45,6 @@ export const unitedAccountAdapter:AirlineAccountAdapter<'united'>={
   return account.signInTexts(shown);
  },
 
- numberFieldEmpty:page=>settle(()=>pageOf(page).numberFieldEmpty()),
-
  shownAccount:(page,proof)=>settle(()=>pageOf(page).shownAccount(proof)),
 
  // Saved United proofs hash only the MyUnited account number's own text node; the
@@ -66,8 +65,8 @@ export const unitedAccountAdapter:AirlineAccountAdapter<'united'>={
   let found;
   try{
    found=await pageOf(page).credentialTargets();
-   // The very page that gets the password is judged once more: an account it shows must be the saved one.
-   if(step==='password'&&!['none','saved'].includes(await pageOf(page).shownAccount(proof)))return {refused:'unusable'};
+   // The very page that gets the password is judged once more.
+   if(step==='password'&&!passwordMayEnter(await pageOf(page).shownAccount(proof)))return {refused:'unusable'};
   }
   catch(error){if(error instanceof UnitedStaleError)return {refused:'changed'};throw error;}
   if(!found||found.state!==stepState[step])return {refused:'unusable'};
@@ -92,9 +91,6 @@ export const unitedAccountAdapter:AirlineAccountAdapter<'united'>={
   const account=pageOf(page);
   // Sign-in opens by navigation to MyUnited (urls.login); there is no control to press.
   if(control==='open-login')return 'absent';
-  // The page's own answer, as the former account page gave it: `password` is a recognized
-  // password-only form with no usable account switch (the flow hands that page to the person).
-  if(control==='select-account'){const selected=await account.selectAccount();return selected==='submitted'?'performed':selected==='password'?'password':'absent';}
   // Sign out directly, else through the account menu once, as before.
   const direct=await account.signOut();
   if(direct==='submitted')return 'performed';

@@ -222,6 +222,8 @@ export async function performPrimitiveAssociation(input: AssociationInput, clien
 /** A joint association's tab or grant cleanup was not confirmed: no proof is published. */
 export class AssociationCleanupUnconfirmed extends Error { constructor() { super('association-cleanup-unconfirmed'); } }
 
+/** How long a sign-in page may take to attach its submit handler: the flow's own page limit (`tab.ready`). */
+const submitReadyMs = 10_000;
 /** The state machine's driver over one adapter and one owned tab. */
 function primitiveDriver(request: PrimitiveAccountRequest, adapter: AirlineAccountAdapter, tab: PrimitiveAccountTab,
     channel: CredentialChannel | undefined, signal: AbortSignal, options: PrimitiveAccountOptions,
@@ -237,7 +239,7 @@ function primitiveDriver(request: PrimitiveAccountRequest, adapter: AirlineAccou
     // Identity handles: the digests of one observation. A new proof is granted once, only for a
     // handle that matched a saved proof or was read after a dispatched password.
     const identities = new Map<Id, {digests: Map<string, string>; afterPassword: boolean; matched: boolean}>();
-    let passwordDispatched = false, switched = false, proofGranted = false, lastState: PageState = 'unknown';
+    let passwordDispatched = false, proofGranted = false, lastState: PageState = 'unknown';
     let submittedStep: CredentialStep | undefined;
     const entries = channel ? new CredentialEntries(channel, {source: request.source, profile: request.profile, operation: options.operation}) : undefined;
     const current = async (): Promise<BoundPage> => tab.page() ?? tab.ready(10000);
@@ -245,7 +247,7 @@ function primitiveDriver(request: PrimitiveAccountRequest, adapter: AirlineAccou
     const watch = new SignInWatch(request.source, adapter.signInTexts);
     /** One adapter read of a page: when it throws, that page is the one the evidence shows. */
     const watched = <T>(page: BoundPage, work: () => Promise<T>) => watch.on(page, () => tab.shown, work);
-    const look = async (page: BoundPage, state: PageState, after = passwordDispatched ? 'after-password' as const : switched ? 'after-switch' as const : undefined): Promise<PageState> => {
+    const look = async (page: BoundPage, state: PageState, after = passwordDispatched ? 'after-password' as const : undefined): Promise<PageState> => {
         if (after === 'after-password' && state === 'credential-rejected') holdSavedLogin(directory(), 'rejected');
         await watch.seen(page, state, tab.shown, after);
         return lastState = state;
@@ -286,7 +288,7 @@ function primitiveDriver(request: PrimitiveAccountRequest, adapter: AirlineAccou
         // Held before the password leaves, so no later search repeats it when the answer is lost.
         if (step !== 'identifier') holdSavedLogin(directory(), 'unclear');
         let outcome: EntryOutcome | undefined;
-        try { outcome = await watched(page, () => entries.enter(page, {targets: (bound, at) => adapter.targets(bound, at, expected)}, step, signal)); }
+        try { outcome = await watched(page, () => entries.enter(page, {targets: (bound, at) => adapter.targets(bound, at, expected)}, step, signal, Math.min(Date.now() + submitReadyMs, noticeBy))); }
         finally {
             if (outcome === 'dispatched' && step !== 'identifier') passwordDispatched = true;
             // Nothing was sent (the page changed, a refusal before dispatch): the saved login stays usable.
@@ -326,16 +328,10 @@ function primitiveDriver(request: PrimitiveAccountRequest, adapter: AirlineAccou
                 if (pageOptions?.controlOnly) return 'unknown';
                 await tab.navigate(adapter.urls.login); return 'submitted';
             }
-            if (action === 'select-account') {
-                const selected = await adapter.control?.(page, action);
-                if (selected === 'performed') switched = true;
-                return selected === 'performed' ? 'submitted' : selected === 'password' ? 'password' : 'unknown';
-            }
             if (action === 'sign-out') return await adapter.control?.(page, action) === 'performed' ? 'submitted' : 'unknown';
             throw new AccountTabError('contract-unobserved');
         },
         ...(adapter.shownAccount ? {shownAccount: async () => { const page = await current(); return watched(page, () => adapter.shownAccount!(page, expected)); }} : {}),
-        ...(adapter.numberFieldEmpty ? {numberFieldEmpty: async () => adapter.numberFieldEmpty!(await current())} : {}),
         formShape: () => null,
         // r37, Delta only (live real-fl4: its saved password went into a hidden tab and the form came
         // back unrecognised): the saved submit is shown. A priority front turn, waited for no longer than
