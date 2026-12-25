@@ -134,10 +134,12 @@ Recognized airline verification, login errors and stalled login forms may
 show the same owned page for human completion, then verify the account and resume.
 The tool opens an inactive tab in an existing normal, non-incognito Chrome
 window, or in an unfocused window of its own when none exists. Opening a tab never
-focuses a window. Only when the person must act, for sign-in or verification,
-does the tool present the owned tab once, in a
-[front-tab turn](device-local-state.md#front-tab-turns): it selects the tab and
-focuses its window. Later waits leave selection to the user (`packages/browser-extension/src/primitives/executor.ts`
+focuses a window. When the person must act, for sign-in or verification, the tool
+presents the owned tab once: it selects the tab and focuses its window. Later
+waits leave selection to the user. Delta can also show its tab for a few seconds
+when nobody has to act: to submit the saved password, and while requested fare
+cells stay empty. Each showing takes a
+[front-tab turn](device-local-state.md#front-tab-turns) (`packages/browser-extension/src/primitives/executor.ts`
 `tab.present`, `packages/flight-harness/src/account/flow.ts`). Owned login tabs close after verified proof
 is captured; search tabs close when the requested results are captured or the
 operation fails or is cancelled. User tabs remain open.

@@ -42,9 +42,11 @@ Alaska, Delta and United open inactive owned tabs in an existing normal,
 non-incognito Chrome window: the focused one, else the first Chrome lists. A
 window another source lane owns is never chosen. When no such window exists, the
 tab opens in the lane's own unfocused window (`src/chrome/browsing-window.ts`,
-`src/chrome/tab-scope.ts`). Opening a tab never focuses a window. Only when a
-person must act, for sign-in or verification, does `tab.present` select the owned
-tab and focus its window (`src/primitives/executor.ts`). An installation without
+`src/chrome/tab-scope.ts`). Opening a tab never focuses a window. Only `tab.present`
+selects the owned tab and focuses its window (`src/primitives/executor.ts`). The
+harness calls it when a person must act and, briefly, for some automatic steps, as
+listed under [front-tab turns](../../docs/device-local-state.md#front-tab-turns).
+An installation without
 flight lanes runs the incumbent build, which selects that tab without focusing its
 window (`src/chrome/temporary-tab.ts` at the pinned incumbent revision). Private Keychain recovery
 and verified profile bindings remain required. Airline account and search
