@@ -1,9 +1,10 @@
 // Small sign-in decisions the airline flows use, from what live runs showed (Dec 20-23 2026).
+import {createHash} from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {evidenceRead,worthKeepingAfterPassword} from '../src/account/evidence.js';
 import {deltaAlertClass} from '../src/providers/delta/account.js';
-import {displayTextKind,provenNumber,switchRefusal} from '../src/providers/united/account.js';
+import {UnitedAccountPage,displayTextKind,provenNumber,switchRefusal} from '../src/providers/united/account.js';
 
 test('Delta: an alert that matches no known kind is named as such, not as no alert',()=>{
  assert.equal(deltaAlertClass(''),'none');
@@ -33,27 +34,45 @@ test('United: the account switch is pressed where it submits nothing',()=>{
  assert.equal(switchRefusal({...button,besideSignInForm:false}),'switch-placement');
 });
 
-test('United: the account display is proven by one node of its own, and by nothing else that could be a number',()=>{
- const saved='a'.repeat(64),other='b'.repeat(64);
- type Rows=Parameters<typeof provenNumber>[0];
- /** One element per entry; `direct` false: it only holds other elements. */
- type Part=[text:string,options?:{direct?:false;visible?:false}];
- const judge=(parts:Part[])=>{
-  const whole=parts.map(([text])=>text).join(' '),shape=(text:string)=>/^[A-Za-z0-9]{8,11}$/.test(text)?'valid' as const:'invalid' as const;
-  const own=parts.map(([text,o={}],i)=>({node:`n${i}`,visible:o.visible!==false,...o.direct===false?{shape:'absent' as const,digest:null}:{shape:shape(text),digest:shape(text)==='valid'?text==='AB123456'?saved:other:null}})) as Rows;
-  return provenNumber(own,[],parts.map(([text,o={}],i)=>({node:`n${i}`,text:o.direct===false?whole:text})) as Rows,saved);
+test('United: the account display is proven by one part of it, and by nothing else that could be a number',()=>{
+ const salt='c'.repeat(64),proof={salt,identityDigest:createHash('sha256').update(`${salt}\0AB123456`).digest('hex')} as Parameters<typeof provenNumber>[1];
+ /** One leaf per entry; `own`: direct text of the display itself. */
+ type Part=string|{hidden:string};
+ const judge=(texts:Part[],own='')=>{
+  const inner=texts.map((t,i)=>({node:`n${i}`,visible:typeof t==='string',text:typeof t==='string'?t:t.hidden}));
+  return provenNumber({display:{node:'d',visible:true,text:[own,...inner.map(r=>r.text)].join(' ')},inner,leaves:new Set(inner.map(r=>r.node))},proof);
  };
- const box:Part=['',{direct:false}],number:Part=['AB123456'];
- assert.deepEqual(judge([box,['MileagePlus'],['MileagePlus number'],number,['Not you?'],['Switch accounts']]),{node:'n3'});
- for(const text of ['AB123456789','•••• 9876','XXXXX 9999','AB999999','****','9876','١٢٣٤','AB123456 Robin','Member since 2012'])
-  assert.deepEqual(judge([box,number,[text]]),{refused:'number-beside'},text);
- assert.deepEqual(judge([box,number,['AB999999',{visible:false}]]),{node:'n1'});
- assert.deepEqual(judge([['•••• 9876'],number]),{refused:'number-beside'},'direct text of the display itself');
- assert.deepEqual(judge([box,number,number]),{refused:'number-repeated'});
- assert.deepEqual(judge([box,['AB999999']]),{refused:'number-differs'});
- assert.deepEqual(judge([box,['•••• 3456']]),{refused:'number-unreadable'});
- assert.deepEqual(provenNumber([{node:'a',visible:true,shape:'absent'}],[],[{node:'b',text:''}],saved),{refused:'unstable'});
- assert.deepEqual(provenNumber([{node:'a',visible:true,shape:'conflict'}],[{node:'a',visible:true,shape:'valid',digest:saved}],[{node:'a',text:'AB123456'}],saved),{node:'a'});
+ assert.deepEqual(judge(['MileagePlus','MileagePlus number','AB123456','Not you?','Switch accounts']),{node:'n2'});
+ for(const text of ['AB123456789','•••• 9876','XXXXX 9999','AB999999','****','9876','١٢٣٤','AB123456 Robin','Member since 2012']){
+  assert.deepEqual(judge(['AB123456',text]),{refused:'number-beside'},text);
+  assert.deepEqual(judge(['AB123456'],text),{refused:'number-beside'},`${text} as direct text of the display`);
+ }
+ assert.deepEqual(judge(['AB123456'],'MileagePlus #'),{node:'n0'});
+ assert.deepEqual(judge(['AB123456',{hidden:'AB999999'}]),{node:'n0'});
+ assert.deepEqual(judge(['AB123456','AB123456']),{refused:'number-repeated'});
+ assert.deepEqual(judge(['AB999999']),{refused:'number-differs'});
+ assert.deepEqual(judge(['•••• 3456']),{refused:'number-unreadable'});
+ // A display that is one element, before and after its number changed on that same element.
+ const alone=(text:string)=>provenNumber({display:{node:'mp',visible:true,text},inner:[],leaves:new Set()},proof);
+ assert.deepEqual(alone('AB123456'),{node:'mp'});
+ assert.deepEqual(alone('AB999999'),{refused:'number-differs'});
+});
+
+test('United: a number that changes on its element during the check proves nothing',async()=>{
+ // What the page answers: one read is one batch, and the element keeps its handle when its text changes.
+ const check=async(numbers:string[])=>{
+  const salt='c'.repeat(64),proof={salt,identityDigest:createHash('sha256').update(`${salt}\0AB123456`).digest('hex')} as Parameters<typeof provenNumber>[1];
+  let reads=0;
+  const page=new UnitedAccountPage({query:async()=>{
+   const text=numbers[reads++]!,mp={node:'mp',tag:'p',visible:true,text};
+   return [{count:1,rows:[{node:'d',tag:'div',visible:true,text}]},{count:1,rows:[mp]},{count:1,rows:[{node:'mp'}]}];
+  }} as unknown as ConstructorParameters<typeof UnitedAccountPage>[0]);
+  (page as unknown as {remembered:()=>Promise<unknown>}).remembered=async()=>({section:'s',display:'d',password:'p',submit:'b'});
+  return {result:await page.rememberedTargets(proof),reads};
+ };
+ assert.deepEqual(await check(['AB123456','AB123456']),{result:{password:'p',submit:'b'},reads:2});
+ assert.deepEqual(await check(['AB123456','AB999999']),{result:{refused:'not-recognized'},reads:2});
+ assert.deepEqual(await check(['AB999999','AB123456']),{result:{refused:'no-match'},reads:1});
 });
 
 test('United: a part of the account display is recorded as a kind of text only',()=>{
