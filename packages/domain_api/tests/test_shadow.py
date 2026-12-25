@@ -96,6 +96,13 @@ class Report(unittest.TestCase):
         groups = shadow.by_source(list(shadow.differences(both(1, 1), {**both(1, 2), "extra": 1})), ["ihg", "hilton"])
         self.assertEqual({source: len(found) for source, found in groups.items()}, {"ihg": 0, "hilton": 1, "whole call": 1})
 
+    def test_the_page_text_behind_the_information_is_compared_by_digest(self):
+        def arm(digest, dur):
+            return [{"step": "hotel-info", "phase": "end", "cause": digest, "dur": dur}]
+        same = shadow.render("run", [call(page_text=[arm("sha256.a", 31200), arm("sha256.a", 28900)])])
+        self.assertIn("page text behind `information`: identical; extraction seconds: visible 31.2, hidden 28.9", same)
+        self.assertIn("page text behind `information`: not identical", shadow.render("run", [call(page_text=[arm("sha256.a", 1), arm("sha256.b", 1)])]))
+
     def test_a_secret_is_not_printed(self):
         text = shadow.render("run", [call(response={"status": "ok", "token": "abc123xyz"})])
         self.assertNotIn("abc123xyz", text)

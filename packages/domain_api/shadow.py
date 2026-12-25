@@ -34,9 +34,6 @@ CHAINS = ("ihg", "hilton", "marriott")
 # The site refused the read or asked for verification: it is not read again.
 BLOCKED_CODES = ("ACCESS_DENIED", "VERIFICATION_REQUIRED")
 NOT_IN_FRONT = ("front", "presented", "detached", "replaced", "childFront")
-# The harness's trace record of the page text behind `information` (hotel-harness/src/layers/hotel-info.ts):
-# `cause` is the text's digest, `dur` the extraction's time.
-PAGE_TEXT_STEP = "hotel-page-text"
 PRINTED_VALUE_LIMIT = 2_000
 ABSENT = object()
 
@@ -278,6 +275,8 @@ def _seconds(start: str, end: str) -> str:
 
 
 def _page_text(arms: list) -> list[str]:
+    """What each arm's extraction records say (hotel-harness/src/layers/hotel-info.ts): `cause` is the
+    page text's digest, `dur` the time the extraction took."""
     if not any(arms):
         return []
     visible, hidden = (sorted(str(record.get("cause")) for record in arm) for arm in arms)
@@ -320,7 +319,7 @@ def report(run_id: str) -> str:
         call["shadow"] = json.loads(result.read_text(encoding="utf-8")) if result.exists() else None
         call["proof"] = _lines(folder / f"{number:03}-proof.jsonl")
         call["page_text"] = [[record for record in _lines(request_trace.directory() / f"{call[key]}.jsonl")
-                              if record.get("step") == PAGE_TEXT_STEP] for key in ("call_id", "shadow_call_id")]
+                              if record.get("step") == "hotel-info" and record.get("phase") == "end"] for key in ("call_id", "shadow_call_id")]
     return render(run_id, calls)
 
 
