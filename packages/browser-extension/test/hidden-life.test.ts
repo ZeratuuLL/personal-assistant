@@ -18,7 +18,7 @@ function event<A extends unknown[]>() {
     const listeners = new Set<(...args: A) => void>();
     return {addListener: (l: (...args: A) => void) => { listeners.add(l); }, removeListener: (l: (...args: A) => void) => { listeners.delete(l); }, fire: (...args: A) => { for (const l of [...listeners]) l(...args); }};
 }
-interface Steps {active?: boolean | null; windows?: object[]; onCreate?(e: Events): void; onAttach?(e: Events): void | Promise<void>; onCommand?(): void | Promise<void>; onRemove?(e: Events): void; removeErrors?: number;
+interface Steps {active?: boolean | null; windows?: object[]; onCreate?(e: Events): void | Promise<void>; onAttach?(e: Events): void | Promise<void>; onCommand?(): void | Promise<void>; onRemove?(e: Events): void; removeErrors?: number;
     /** Chrome knows the tab, and its page answers each request with this. */
     page?(request: {op: string}): unknown}
 type Events = ReturnType<typeof events>;
@@ -31,7 +31,7 @@ async function lane(steps: Steps = {}, view = (chrome: ChromeApi) => chrome as u
     let failures = steps.removeErrors ?? 0, attached = false;
     const chrome = {
         tabs: {...tabEvents,
-            create: async (o: object) => { calls.push(['create', o]); steps.onCreate?.(e); return {id: tabId, windowId: 1, ...steps.active === null ? {} : {active: steps.active ?? false}}; },
+            create: async (o: object) => { calls.push(['create', o]); await steps.onCreate?.(e); return {id: tabId, windowId: 1, ...steps.active === null ? {} : {active: steps.active ?? false}}; },
             update: async (id: number, o: object) => { calls.push(['update', id, o]); return {id}; },
             get: async (id: number) => { if (!steps.page) throw new Error('lookup failed'); return {id, url}; },
             remove: async (id: number) => { calls.push(['remove', id]); steps.onRemove?.(e); if (failures-- > 0) throw new Error('remove failed'); attached = false; e.onDetach.fire({tabId: id}, 'target_closed'); e.onRemoved.fire(id); }},
@@ -139,6 +139,29 @@ for (const pending of ['onAttach', 'onCommand'] as const) test(`a grant that clo
     const created = await creating;
     assert.equal(l.attached(), false);
     assert.deepEqual(created, {code: 'internal-error', effect: 'unknown'});
+});
+
+test('a grant that closes while an emulated tab is still being created does not confirm its cleanup, and does not wait', async () => {
+    let finish!: () => void, started!: () => void;
+    const reached = new Promise<void>(resolve => { started = resolve; });
+    const l = await lane({removeErrors: 9, onCreate: () => { started(); return new Promise<void>(resolve => { finish = resolve; }); }});
+    const creating = l.create();
+    await reached;
+    assert.deepEqual(await l.close(), {cleanup: 'unconfirmed', hidden: {...clean, created: 0, removed: 0, complete: false}});
+    finish();
+    assert.deepEqual(await creating, {code: 'internal-error', effect: 'unknown'});
+    assert.equal(l.calls.some(c => c[0] === 'attach'), false);
+});
+
+test('two closes at once of a grant with an emulated tab give one result', async () => {
+    for (const [removeErrors, cleanup] of [[9, 'unconfirmed'], [0, 'confirmed']] as const) {
+        const l = await lane({removeErrors});
+        await l.create();
+        const [first, second] = await Promise.all([l.close(), l.close()]);
+        assert.equal(first.cleanup, cleanup);
+        assert.deepEqual(second, first);
+        assert.equal(l.calls.filter(c => c[0] === 'remove').length, 1);
+    }
 });
 
 test('a failed lookup does not take an emulated tab as gone: grant close still removes it', async () => {

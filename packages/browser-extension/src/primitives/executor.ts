@@ -185,8 +185,18 @@ export function createPrimitiveExecutor(options: ExecutorOptions): PrimitiveExec
     chrome.tabs.onCreated?.addListener(onCreated);
     chrome.debugger?.onDetach.addListener(onDetach);
 
-    async function closeGrant(grant: Grant, outcome: 'completed' | 'cancelled' | 'timeout'): Promise<{cleanup: 'confirmed' | 'unconfirmed'; hidden?: HiddenSummary}> {
-        if (grant.closed) return {cleanup: 'confirmed'};
+    type Cleanup = {cleanup: 'confirmed' | 'unconfirmed'; hidden?: HiddenSummary};
+    /** The running or finished close of each grant that asked for an emulated tab. */
+    const closings = new WeakMap<Grant, Promise<Cleanup>>();
+    /** A close during another one gets that one's result. A grant with only ordinary tabs keeps no
+     * result: its second close is `confirmed` at once. */
+    function closeGrant(grant: Grant, outcome: 'completed' | 'cancelled' | 'timeout'): Promise<Cleanup> {
+        if (grant.closed) return closings.get(grant) ?? Promise.resolve({cleanup: 'confirmed'});
+        const emulates = lives.has(grant.id), closing = endGrant(grant, outcome);
+        if (emulates) closings.set(grant, closing);
+        return closing;
+    }
+    async function endGrant(grant: Grant, outcome: 'completed' | 'cancelled' | 'timeout'): Promise<Cleanup> {
         grant.closed = true;
         clearTimeout(timers.get(grant.id)); timers.delete(grant.id);
         // Handoff is judged as the grant ends, before its own cleanup: the opener is still open and
@@ -198,6 +208,7 @@ export function createPrimitiveExecutor(options: ExecutorOptions): PrimitiveExec
             try { await chrome.tabs.remove(tab.chromeId); closed(tab); }
             catch { tab.state = 'uncertain'; confirmed = false; if (hiddenTabs.has(tab)) await endSession(tab); }
         }
+        if (!lives.allRemoved(grant.id)) confirmed = false;
         const hidden = lives.end(grant.id);
         for (const [id, child] of children) {
             if (child.grant !== grant) continue;
