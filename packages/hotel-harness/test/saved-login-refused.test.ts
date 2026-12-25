@@ -40,7 +40,8 @@ test('only the site saying the login is wrong is a refusal', () => {
 test('a locked account and a login called wrong are refusals; a site block or an unknown device never is, at every hotel', () => {
     const cases: [string, boolean][] = [['Your account is temporarily locked.', true], ['Your account has been temporarily locked.', true], ['We don’t recognize this username or password.', true],
         ['Access Denied. We do not recognize this device.', false], ['Access Denied — we do not recognize this device.', false], ['We don’t recognize this device.', false],
-        ['We don’t recognize the device you used to sign in.', false], ['Invalid request. Please enter your password again.', false], ['Access Denied. Your password is incorrect.', false]];
+        ['We don’t recognize the device you used to sign in.', false], ['Invalid request. Please enter your password again.', false], ['Access Denied. Your password is incorrect.', false],
+        ['Your password is incorrect. Please try again later.', true], ['Your email or password is incorrect. Try again in 5 minutes.', true], ['Too many attempts. Please try again later.', false]];
     for (const [text, refused] of cases) {
         // Hilton reads its notices through the same function.
         assert.equal(loginRefused([text]), refused, text);

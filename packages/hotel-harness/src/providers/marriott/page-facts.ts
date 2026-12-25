@@ -43,12 +43,13 @@ export const resultsStateRead: Omit<CommandParams['dom.read'], 'document'> = {pa
 
 /** The notice classes after a submission that hold the saved login (flight-harness saved-login.ts). */
 export const savedLoginRefusals: readonly unknown[] = ['credential-rejected', 'locked'];
-/** Sign-in notices, highest precedence first (document/marriott.ts `noticeClass`). */
+/** Sign-in notices, highest precedence first (document/marriott.ts `noticeClass`). A login called wrong
+ * wins over "try again later" beside it: the saved login must be held. */
 const noticeClasses: [string, Pick<RegExp, 'test'>][] = [['access-denied', siteBlocked],
     ['challenge', /^(?:enter (?:your |the )?(?:verification|security) code|verify your identity|security check|verify (?:that )?you are (?:a )?human|checking your browser)(?:[.!:]|$)/i],
     ['locked', accountLocked],
-    ['rate-limited', /too many (?:requests|attempts|tries)|rate limit|try again (?:later|in \d)/i],
     ['credential-rejected', loginRejected],
+    ['rate-limited', /too many (?:requests|attempts|tries)|rate limit|try again (?:later|in \d)/i],
     ['cannot-sign-in', /\b(?:can(?:no|.)?t|can not|unable to|could(?:n.t| not))\b.{0,40}\b(?:log|sign)(?:\s+(?:you|me))?\s*(?:in|on)\b/i],
     ['validation', /\b(?:is required|are required|required field|please (?:enter|provide|fill)|enter a valid|must (?:be|contain|include))\b/i]];
 const alerting = (row: ReadRow) => attr(row, 'role') === 'alert' || attr(row, 'aria-live') === 'assertive' || /(?:^|[\s_-])(?:error|alert)(?:$|[\s_-])/i.test(attr(row, 'class') ?? '');
@@ -137,13 +138,13 @@ export async function readLoginShape(read: DomRead, document: string, href: stri
     return result('ready');
 }
 /** The sign-in page's facts over coverage-checked reads: when a read missed part of its match, only a
- * found stopping notice (challenge or refusal) is kept and every other fact reads `unknown`, so a
- * truncated page never shows the stable sign-in form (D1) or a notice-free page. */
+ * found stopping notice (challenge or refusal) or a login called wrong is kept and every other fact
+ * reads `unknown`, so a truncated page never shows the stable sign-in form (D1) or a notice-free page. */
 export async function readCoveredLoginShape(read: DomRead, document: string, href: string): Promise<Record<string, string>> {
     const covered = coveredRead(read), shape = await readLoginShape(covered.read, document, href);
     if (!covered.partial()) return shape;
-    const notice = shape['notice-class']!, stopping = notice === 'challenge' || refusalNotices.includes(notice);
-    return Object.fromEntries(Object.keys(shape).map(key => [key, key === 'notice-class' && stopping ? notice : 'unknown']));
+    const notice = shape['notice-class']!, kept = notice === 'challenge' || refusalNotices.includes(notice) || savedLoginRefusals.includes(notice);
+    return Object.fromEntries(Object.keys(shape).map(key => [key, key === 'notice-class' && kept ? notice : 'unknown']));
 }
 /** The sign-in form's credential targets for `credential.prepare` (the fill resolver of the
  * extension's providers/marriott/account-page.ts): the single password form's one text username,
