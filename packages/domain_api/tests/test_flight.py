@@ -66,7 +66,7 @@ class FlightTest(unittest.TestCase):
         self.assertIsInstance(self.check({**bare, "outbound_flight": "AS123", "outbound_fare": "Main"}), Request)
         self.assertEqual(self.check({"operation": "connection_status", "source": "alaska"})["parameter"], "profile")
         description = self.flight.operations["search"].description
-        for name in ("`Pricing: <state> <reason> [cause] [site_shows_signed_in]`", "pricing note", "signed_in with reason profile_verified"):
+        for name in ("`Pricing: <state> <reason> [cause] [site_shows_signed_in]`", "pricing note", "the airline refused the login saved on this Mac"):
             self.assertIn(name, description)
 
     def test_a_profile_alias_may_join_its_segments_with_single_dots(self):

@@ -66,7 +66,10 @@ permits one saved-password attempt for the invocation:
 the credential document and signed worker are prepared, then
 `LocalHotelOperation.reserveAttempt` atomically writes the record with the ticket ID
 and flushes it before dispatch. The record is never cleared, refunded or extended:
-not by success, cache hits, `--refresh`, setup or enrollment. Unknown or changed
+not by success, cache hits, `--refresh`, setup or enrollment. A separate file stops a refused
+password: when the site refuses the saved login, `.saved-login-hold.json` is written in the
+provider's profile directory, and later commands skip the saved attempt and ask the person. Only
+`npm run hotel -- auth enroll --source <hotel> --profile <name>` lifts it. Unknown or changed
 context is never credential eligibility; it sets the saved veto (except the ending session
 below) and, once completed, enters the human layer directly. Every
 live command uses the same bounded human fallback after an

@@ -92,13 +92,17 @@ Never ask for passwords or codes in chat or inspect private backend state.
 
 ## Signed-in and visitor prices
 
-Each source's result carries `pricing_session`, and a `pricing_note` unless its
-prices were read signed in with the requested profile. Pass that source's
-`pricing_note` on to the user with its prices. Never present prices whose
+Each source's result carries `pricing_session`, and a `pricing_note` when there is
+something to pass on to the user with its prices. Signed-in prices and points
+balances have a note only when the site refused the login saved on this Mac. Give
+the user that note and the command it names, for them to run; never run it
+yourself. What was read is still valid. Never present prices whose
 `pricing_session.state` is not `signed_in` as member prices or as the person's
 account prices. Expedia prices are always `not_member_priced`. A room's
 `points_note` says why a signed-out read has no points prices: pass it on as
 written, and never claim the hotel has no points rates for a signed-in member.
+When the sign-in for a `verify` fails, the rates returned are a visitor's and the
+chosen rate is reported as not verified.
 
 After a source fell back to visitor prices (`reason` `sign_in_failed`), set that
 source's profile to `@visitor` in later details and rates requests for the same

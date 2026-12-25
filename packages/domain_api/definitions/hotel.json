@@ -91,7 +91,7 @@
   },
   "operations": {
     "hotels": {
-      "description": "List the hotels in an area for a stay: name, location, distance and starting price per source, with the query object the details and rates views take. Expedia gives the total stay price and a booking link. Each source's part carries `pricing_session`: its `state` (signed_in, signed_out or not_member_priced) and `reason` (profile_verified, no_profile when none is saved, visitor_requested, sign_in_failed with a `cause`, or service_access for Expedia), and `site_shows_signed_in` when the site showed an account that was not proven. Each source's `profile` is the account used; it is absent for a visitor. Every part not signed in with it also carries `pricing_note`, a sentence to pass on.",
+      "description": "List the hotels in an area for a stay: name, location, distance and starting price per source, with the query object the details and rates views take. Expedia gives the total stay price and a booking link. Each source's part carries `pricing_session`: its `state` (signed_in, signed_out or not_member_priced) and `reason` (profile_verified, no_profile when none is saved, visitor_requested, sign_in_failed with a `cause`, or service_access for Expedia), and `site_shows_signed_in` when the site showed an account that was not proven. Each source's `profile` is the account used; it is absent for a visitor. Every part not signed in with it also carries `pricing_note`, to pass on to the user. A signed-in part has one only when the site refused the login saved on this Mac; it names the command with which the person saves it again.",
       "effect": "read", "words": ["search"],
       "fields": ["accounts", "destination", "check_in", "check_out", "arrival_from", "arrival_through", "nights", "weekdays_only",
                  "adults", "payments", "max_distance", "distance_unit", "name", "brand", "fresh", "page_timeout_seconds"],
@@ -123,7 +123,7 @@
       ]
     },
     "rates": {
-      "description": "Read chosen rooms from a details result: the room's features and every rate with its label, amount and unit, cancellation and payment options, with `pricing_session` and `pricing_note` per source as in the hotels view. Signed out, a room may carry `points_note`; pass it on. Not available for Expedia.",
+      "description": "Read chosen rooms from a details result: the room's features and every rate with its label, amount and unit, cancellation and payment options, with `pricing_session` and `pricing_note` per source as in the hotels view. Signed out, a room may carry `points_note`; pass it on. When the sign-in for a verify fails, the rates are a visitor's and the chosen rate is not verified. Not available for Expedia.",
       "effect": "read", "words": ["rooms"],
       "fields": ["accounts", "query", "rooms", "fresh", "page_timeout_seconds"], "required": ["accounts", "query", "rooms"],
       "rules": [{"unique_by": ["accounts", "source"]}],
@@ -134,7 +134,7 @@
       ]
     },
     "points": {
-      "description": "Read the points balance of each source's account, live. Not available for Expedia or \"@visitor\".", "effect": "read",
+      "description": "Read the points balance of each source's account, live, with `pricing_note` when the site refused the login saved on this Mac. Not available for Expedia or \"@visitor\".", "effect": "read",
       "fields": ["accounts", "page_timeout_seconds"], "required": ["accounts"],
       "rules": [{"unique_by": ["accounts", "source"]}],
       "examples": [{"view": "points", "accounts": [{"source": "ihg"}, {"source": "hilton"}, {"source": "marriott"}]}]
@@ -176,7 +176,7 @@
     "CREDENTIAL_LOCKED": "Saved sign-in credentials are locked; the person must unlock access before trying again.",
     "CREDENTIAL_ACCESS_DENIED": "Access to this saved credential was denied.",
     "CREDENTIAL_AUTHORIZATION_NOT_PERSISTED": {"line": "Access to saved credentials is incomplete. Do not repeat the request while it is investigated.", "public_code": "credential_access_incomplete"},
-    "CREDENTIAL_REJECTED": "The hotel site rejected the saved credential. No password was retried; the person needs to update it.",
+    "CREDENTIAL_REJECTED": "The hotel site refused the login saved on this Mac, and it is not sent again. The person needs to check it by signing in on the hotel's site, then save it again by running `npm run hotel -- auth enroll --source <hotel> --profile <name>` in the Personal Assistant folder.",
     "CREDENTIAL_RECOVERY_UNAVAILABLE": "Saved sign-in is not available for this chain.",
     "CREDENTIAL_WORKER_UPDATE_REQUIRED": {"line": "Saved hotel sign-in needs an update by the person before it can be used.", "public_code": "credential_sign_in_update_required"},
     "LOGIN_TIMEOUT": "Human login is still needed. The person did not sign in within the sign-in time (two minutes once the tab was shown). Make sure the person is available to sign in before calling this tool again.",
