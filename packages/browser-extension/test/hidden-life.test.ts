@@ -18,7 +18,7 @@ function event<A extends unknown[]>() {
     const listeners = new Set<(...args: A) => void>();
     return {addListener: (l: (...args: A) => void) => { listeners.add(l); }, removeListener: (l: (...args: A) => void) => { listeners.delete(l); }, fire: (...args: A) => { for (const l of [...listeners]) l(...args); }};
 }
-interface Steps {active?: boolean | null; windows?: object[]; onCreate?(e: Events): void; onAttach?(e: Events): void | Promise<void>; onRemove?(e: Events): void}
+interface Steps {active?: boolean | null; windows?: object[]; onCreate?(e: Events): void; onAttach?(e: Events): void | Promise<void>; onRemove?(e: Events): void; removeErrors?: number}
 type Events = ReturnType<typeof events>;
 const events = () => ({onCreated: event<[ChromeTab]>(), onUpdated: event<[number, object, ChromeTab]>(), onRemoved: event<[number]>(), onActivated: event<[{tabId: number; windowId: number}]>(),
     onReplaced: event<[number, number]>(), onDetach: event<[{tabId?: number}, string]>()});
@@ -26,11 +26,13 @@ const events = () => ({onCreated: event<[ChromeTab]>(), onUpdated: event<[number
 /** `view`: how a connection hands Chrome to the executor; hotels pass it whole. */
 async function lane(steps: Steps = {}, view = (chrome: ChromeApi) => chrome as unknown as PrimitiveChrome) {
     const e = events(), {onDetach, ...tabEvents} = e, calls: unknown[][] = [];
+    let failures = steps.removeErrors ?? 0;
     const chrome = {
         tabs: {...tabEvents,
             create: async (o: object) => { calls.push(['create', o]); steps.onCreate?.(e); return {id: tabId, windowId: 1, ...steps.active === null ? {} : {active: steps.active ?? false}}; },
             update: async (id: number, o: object) => { calls.push(['update', id, o]); return {id}; },
-            remove: async (id: number) => { calls.push(['remove', id]); steps.onRemove?.(e); e.onDetach.fire({tabId: id}, 'target_closed'); e.onRemoved.fire(id); }},
+            get: async () => { throw new Error('lookup failed'); },
+            remove: async (id: number) => { calls.push(['remove', id]); steps.onRemove?.(e); if (failures-- > 0) throw new Error('remove failed'); e.onDetach.fire({tabId: id}, 'target_closed'); e.onRemoved.fire(id); }},
         windows: {getAll: async () => steps.windows ?? [{id: 1, type: 'normal', focused: true, incognito: false}], create: async (o: object) => { calls.push(['window', o]); return {}; }},
         debugger: {onDetach,
             attach: async (t: object) => { calls.push(['attach', t]); await steps.onAttach?.(e); },
@@ -121,4 +123,23 @@ test('an attach that completes after the grant closed never navigates the tab', 
     attached();
     assert.equal((await creating).code, 'internal-error');
     assert.equal(l.calls.some(c => c[0] === 'update'), false);
+});
+
+test('a failed removal is never counted for an emulated tab, and grant close may still confirm it', async () => {
+    const once = await lane({removeErrors: 1}), always = await lane({removeErrors: 9});
+    for (const l of [once, always]) assert.deepEqual(await l.send('tab.close', {tab: (await l.create()).tab}), {confirmed: false});
+    assert.deepEqual(await once.close(), {cleanup: 'confirmed', hidden: clean});
+    assert.deepEqual(await always.close(), {cleanup: 'unconfirmed', hidden: {...clean, removed: 0}});
+});
+
+test('a failed removal of a tab Chrome already reported removed is confirmed', async () => {
+    const l = await lane({removeErrors: 1, onRemove: e => e.onRemoved.fire(tabId)});
+    assert.deepEqual(await l.send('tab.close', {tab: (await l.create()).tab}), {confirmed: true});
+    assert.deepEqual(await l.close(), {cleanup: 'confirmed', hidden: clean});
+});
+
+test('an ordinary tab whose removal and lookup both fail is still taken as gone', async () => {
+    const l = await lane({removeErrors: 1});
+    assert.deepEqual(await l.send('tab.close', {tab: (await l.create(false)).tab}), {confirmed: true});
+    assert.deepEqual(await l.close(), {cleanup: 'confirmed'});
 });
