@@ -91,7 +91,7 @@ struct ListNotice: Equatable {
     private(set) var listError: String?
     var listNotice: ListNotice?  // why the last delete did not happen
     var path: [Route] = []
-    @ObservationIgnored private var loadingCatalogs: Set<String> = []
+    @ObservationIgnored private var loadingCatalogs: [String: UUID] = [:]  // the current read of each runtime
     @ObservationIgnored private var listEpoch = 0  // bumps when this app adds or removes a chat
     private var chats: [String: Chat] = [:]
 
@@ -107,7 +107,7 @@ struct ListNotice: Equatable {
         all = []
         deleting = []
         catalogs = [:]
-        loadingCatalogs = []
+        loadingCatalogs = [:]
         chats = [:]
         follows = false
         listLoaded = false
@@ -236,12 +236,13 @@ struct ListNotice: Equatable {
     /// Every screen shares the read, so it goes on when the screen that asked cancels its task: a new
     /// chat's first task does that as soon as its backend is set, and the next one finds this read running.
     func loadCatalog(_ runtime: String, refresh: Bool = false) async {
-        guard let api, !runtime.isEmpty, loadingCatalogs.insert(runtime).inserted else { return }
-        await Task { await readCatalog(runtime, refresh, api) }.value
+        guard let api, !runtime.isEmpty, loadingCatalogs[runtime] == nil else { return }
+        let read = UUID()
+        loadingCatalogs[runtime] = read
+        await Task { await readCatalog(runtime, refresh, api, read) }.value
     }
 
-    private func readCatalog(_ runtime: String, _ refresh: Bool, _ api: AgentAPI) async {
-        defer { loadingCatalogs.remove(runtime) }
+    private func readCatalog(_ runtime: String, _ refresh: Bool, _ api: AgentAPI, _ read: UUID) async {
         if refresh || catalogs[runtime]?.status != "ok" { catalogs[runtime] = CatalogState() }
         var state: CatalogState
         do {
@@ -250,7 +251,9 @@ struct ListNotice: Equatable {
         } catch {
             state = CatalogState(status: "unavailable", reason: (error as? APIError)?.code)
         }
-        if api.server == server, catalogs[runtime] != state { catalogs[runtime] = state }
+        guard loadingCatalogs[runtime] == read else { return }  // the server was changed meanwhile
+        loadingCatalogs[runtime] = nil
+        if catalogs[runtime] != state { catalogs[runtime] = state }
     }
 
     /// On an older server a closed stream stops the turn, and a locked phone suspends the app. So
