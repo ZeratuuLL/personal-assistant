@@ -17,12 +17,12 @@ export type PageRequest =
     | {op: 'batch'; origin: string; scope: string; params: {steps: BatchStep[]}}
     | {op: 'tag'; origin: string; scope: string; node: string; tag: string; compare: boolean}
     | {op: 'cred.prepare'; origin: string; scope: string; params: {targets: {username?: string; password?: string; submit?: string}; mode: 'native-set' | 'keys'; submit: 'click' | 'none'; world: 'ISOLATED' | 'MAIN'; check?: {target: 'username' | 'password'; ownKeyPrefix: string; path: string[]}}}
-    | {op: 'cred.fill'; origin: string; scope: string; targets: {username?: string; password?: string; submit?: string}; facts: string; submitMethod: FormMethod | null; secret: {username?: string; password?: string} | null; phase: 'fill' | 'fill-submit' | 'submit' | 'tag' | 'verify' | 'clear'; unsent?: true; tag?: string; events?: FieldEvent[]}
+    | {op: 'cred.fill'; origin: string; scope: string; fill: string; targets: {username?: string; password?: string; submit?: string}; facts: string; submitMethod: FormMethod | null; secret: {username?: string; password?: string} | null; phase: 'fill' | 'fill-submit' | 'submit' | 'tag' | 'verify' | 'clear'; unsent?: true; wrote?: true; tag?: string; events?: FieldEvent[]}
     | {op: 'cred.clear'; origin: string; scope: string; nodes: string[]};
 export type PageReply = {ok: true; result: unknown} | {ok: false; code: string; effects?: number};
 
 export function primitivePage(request: PageRequest): PageReply | Promise<PageReply> {
-    type Store = {scopes: Map<string, {nodes: Map<string, Element>; ids: WeakMap<Element, string>; marks: Map<string, {node: Element; value: string | null}>; prepared: WeakSet<Element>}>; redacted: WeakSet<Element>};
+    type Store = {scopes: Map<string, {nodes: Map<string, Element>; ids: WeakMap<Element, string>; marks: Map<string, {node: Element; value: string | null}>; prepared: WeakSet<Element>; written: WeakMap<Element, string>}>; redacted: WeakSet<Element>};
     const g = globalThis as typeof globalThis & {__paPrimitivesV1?: Store};
     const store = g.__paPrimitivesV1 ??= {scopes: new Map(), redacted: new WeakSet()};
     const fail = (code: string, effects = 0): PageReply => ({ok: false, code, ...effects ? {effects} : {}});
@@ -41,7 +41,7 @@ export function primitivePage(request: PageRequest): PageReply | Promise<PageRep
             visibilityState: visibility === 'visible' || visibility === 'hidden' || visibility === 'prerender' ? visibility : 'unknown'}};
     }
     let scope = store.scopes.get(request.scope);
-    if (!scope) { scope = {nodes: new Map(), ids: new WeakMap(), marks: new Map(), prepared: new WeakSet()}; store.scopes.set(request.scope, scope); }
+    if (!scope) { scope = {nodes: new Map(), ids: new WeakMap(), marks: new Map(), prepared: new WeakSet(), written: new WeakMap()}; store.scopes.set(request.scope, scope); }
     const own = scope;
     const randomId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
     const handleOf = (el: Element): string | null => {
@@ -379,9 +379,10 @@ export function primitivePage(request: PageRequest): PageReply | Promise<PageRep
             canonical(factsOf(t, parsed.mode, parsed.submit, parsed.world, parsed.check)) === request.facts;
         const clear = () => { if (t) for (const el of t.fields) setValue(el, ''); };
         if (request.phase === 'clear') {
-            // Each field on its own: a replaced button or a detached field must not keep the value.
-            if (request.unsent) for (const id of [request.targets.password, request.targets.username]) { const el = id === undefined ? undefined : own.nodes.get(id); if (el) setValue(el, ''); }
-            else clear();
+            // Only what this fill wrote. `unsent`: each field on its own, so that a replaced button or a
+            // detached field does not keep the value.
+            const fields = request.unsent ? [request.targets.password, request.targets.username].map(id => id === undefined ? undefined : own.nodes.get(id)) : t?.fields ?? [];
+            for (const el of fields) if (el && (request.wrote || own.written.get(el) === request.fill)) setValue(el, '');
             return {ok: true, result: 'cleared'};
         }
         if (!t || !same()) return {ok: true, result: 'changed'};
@@ -402,6 +403,7 @@ export function primitivePage(request: PageRequest): PageReply | Promise<PageRep
         }
         const typeInto = (el: Element, value: string) => {
             if (el instanceof HTMLElement) el.focus();
+            own.written.set(el, request.fill);
             const events = request.events ?? ['input', 'change'];
             if (parsed.mode === 'native-set') { setValue(el, value); for (const name of events) fire(el, name); return; }
             let typed = ''; setValue(el, '');

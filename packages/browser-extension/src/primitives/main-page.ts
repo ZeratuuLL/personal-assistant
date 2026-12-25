@@ -217,7 +217,9 @@ export async function primitiveMain(request: MainRequest): Promise<MainReply> {
     }
     if (request.op === 'fill') {
         // K3: exactly one node per tag, re-checked here against the authorized facts before the
-        // secret is written. The ISOLATED world verifies the authorized nodes after this fill.
+        // secret is written. The ISOLATED world verifies the authorized nodes after this fill. The
+        // button's own method is not checked here: a change since the tag is caught by that check, before
+        // any click.
         const found = (role: string) => { const all = Array.from(document.querySelectorAll(`[data-pa-primitive="${request.tag}-${role}"]`)); for (const el of all) el.removeAttribute('data-pa-primitive'); return all; };
         const passwords = found('p'), usernames = found('u');
         if (passwords.length > 1 || usernames.length > 1) return {ok: true, result: 'changed'};
