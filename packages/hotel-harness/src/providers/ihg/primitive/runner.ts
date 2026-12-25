@@ -249,11 +249,23 @@ export class IhgPrimitiveAccount implements AccountDriver {
         }, true);
     }
     /** The tab the work navigates: the proved one when it belongs to this operation's grant, else a
-     * fresh home tab on it (a rotated operation). */
+     * fresh home tab on it (a rotated operation). A hidden read gets none: the ordinary proved tab closes
+     * first, so that its closing cannot bring the reading tab forward, and the read's first page opens its
+     * own (`IhgTab.open`). A shadow's proved tab is already emulated. */
     async lend(op: LocalHotelOperation): Promise<string> {
+        if (op.hidden && !op.isShadow) {
+            const {tab} = this.session(op);
+            if (tab) await this.step(op, 'search', async page => {
+                if (!(await page.call('tab.close', {tab})).confirmed) throw new HotelError('UNEXPECTED_RESPONSE', 'ihg-account-tab-close');
+                this.tab = undefined;
+            }, true);
+            return '';
+        }
         if (this.authenticated && this.tab && this.tabGrant === op.primitive?.id) return this.tab.id;
         return this.step(op, 'search', async page => (await this.own(op, page)).id, true);
     }
+    /** The hidden read opened its tab: the final proof reads the account there. */
+    reads(op: LocalHotelOperation, tab: string): void { this.tab = new IhgTab(tab); this.tabGrant = op.primitive!.id; }
 }
 
 /** Proves the account over the operation's grant, then runs `work` with the proved tab. */
@@ -262,6 +274,6 @@ export async function runIhgPrimitive<T>(profile: string | undefined, context: L
     let driver: IhgPrimitiveAccount | undefined;
     try {
         return await runWork({source: 'ihg', profile, driver: () => driver = new IhgPrimitiveAccount(signal), signal, onHumanLogin: context.onHumanLogin, seams: context.connector, invocation: context.invocation},
-            async op => work({grant: op.primitive!, signal, deadline: op.deadline, tab: await driver!.lend(op), hidden: op.hidden, ...context.invocation?.signedOut ? {visitor: true} : {}}));
+            async op => work({grant: op.primitive!, signal, deadline: op.deadline, tab: await driver!.lend(op), hidden: op.hidden, opened: tab => driver!.reads(op, tab), ...context.invocation?.signedOut ? {visitor: true} : {}}));
     } finally { dispose(); }
 }

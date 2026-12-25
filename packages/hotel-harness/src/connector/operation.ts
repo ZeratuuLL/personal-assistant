@@ -101,6 +101,8 @@ export class LocalHotelOperation {
     /** The listener's own client, before the trace wrapper (its `primitive` method). */
     private raw?: Partial<Pick<HotelConnectorClient, 'primitive'>>;
     private primitiveValue?: PrimitiveGrant;
+    /** The provider's own read is running (`read`), not an account check or a sign-in. */
+    private reading = false;
     private constructor(private readonly options: LocalOperationOptions) {
         const duration = options.durationMs ?? bounds.operationDefaultMs;
         if (!Number.isSafeInteger(duration) || duration < 1 || duration > bounds.operationMaxMs) throw new ConnectorError('invalid-input');
@@ -192,7 +194,7 @@ export class LocalHotelOperation {
                 const client = await marked(op.bounded(() => op.raw!.primitive!(options.state.source, call.operation)), {at: 'admission'});
                 const {classes} = (await loadSourcePolicy(options.state.source)).policy;
                 const grant = await marked(op.bounded(() => client.open({classes, ttlMs: Math.max(1, Math.min(primitiveLimits.grantMaxMs, op.referenceValue.deadline - Date.now()))})), {at: 'admission'});
-                op.primitiveValue = op.hidden ? hiddenGrant(grant, options.state.source) : grant;
+                op.primitiveValue = op.hidden ? hiddenGrant(grant, options.state.source, () => op.reading || isShadow()) : grant;
                 // The grant's child-tab ancestry, for the whole grant (until its close): evidence for the
                 // request trace's child-tab check, never a decision here.
                 op.primitiveValue.onEvent(event => traceChildTab(call, event));
@@ -234,9 +236,14 @@ export class LocalHotelOperation {
     }
     get installationId(): string { return this.discovery.installationId; }
     get purpose(): LocalOperationOptions['purpose'] { return this.options.purpose; }
-    /** This operation's tabs stay hidden: its grant creates them emulated and refuses to show them, so a
-     * provider takes no front turn. A sign-in's operation is never hidden. */
-    get hidden(): boolean { return this.purpose === 'search' && hiddenTabs(this.options.state.source); }
+    /** This operation reads in hidden tabs: during `read` its grant creates every tab emulated and refuses
+     * to show one, so a provider's read takes no front turn. Account checks and sign-in are as ever. */
+    get hidden(): boolean { return hiddenTabs(this.options.state.source); }
+    /** Runs the provider's read, the part of the operation a hidden source hides. */
+    async read<T>(work: () => Promise<T>): Promise<T> {
+        this.reading = true;
+        try { return await work(); } finally { this.reading = false; }
+    }
     /** The process is a shadow (shadow.ts): besides reading hidden, it does nothing toward a sign-in. */
     get isShadow(): boolean { return isShadow(); }
     /** The attempt ID this operation reserved before its one credential dispatch. */

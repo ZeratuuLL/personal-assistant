@@ -1,8 +1,9 @@
 /** Hidden reads, and the shadow that checks them against the visible ones.
  *
- * A hidden operation (`LocalHotelOperation.hidden`) reads in tabs the person never sees. A shadow is a
- * whole process started with `--installation test --shadow <proof file>`: every source reads hidden, a
- * sign-in or verification page ends it, and it writes what happened to its tabs as JSON lines:
+ * A hidden operation (`LocalHotelOperation.hidden`) reads in tabs the person never sees; its account
+ * checks and sign-in keep ordinary ones. A shadow is a whole process started with
+ * `--installation test --shadow <proof file>`: every source is hidden for the whole operation, a sign-in
+ * or verification page ends it, and it writes what happened to its tabs as JSON lines:
  * `grant-open {grant}`, `grant-close {grant, cleanup, requested, hidden}` and `stopped {at}`. */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -35,14 +36,15 @@ export function shadowStop(error: unknown, signIn: boolean): unknown {
     return signIn ? new HotelError('SIGNED_OUT') : error;
 }
 
-/** A hidden operation's grant: every tab is created emulated and none is shown. Its close reports what
- * the extension saw of those tabs beside the number of creates that returned one. */
-export function hiddenGrant(grant: PrimitiveGrant, source: string): PrimitiveGrant {
+/** A hidden operation's grant: while `reading`, every tab is created emulated and none is shown. Its close
+ * reports what the extension saw of those tabs beside the number of creates that returned one. */
+export function hiddenGrant(grant: PrimitiveGrant, source: string, reading: () => boolean): PrimitiveGrant {
     let requested = 0;
     prove({event: 'grant-open', grant: grant.id});
     return {
         id: grant.id, deadline: grant.deadline, epoch: grant.epoch,
         async call(command, params, options) {
+            if (!reading()) return grant.call(command, params, options);
             if (command === 'tab.present') throw new PrimitiveError('unauthorized-action', 'none');
             if (command !== 'tab.create') return grant.call(command, params, options);
             const created = await grant.call(command, {...params, focus: 'emulated'}, options);
@@ -53,7 +55,7 @@ export function hiddenGrant(grant: PrimitiveGrant, source: string): PrimitiveGra
         async close() {
             const closed = await grant.close(), {cleanup, hidden} = closed;
             prove({event: 'grant-close', grant: grant.id, cleanup, requested, hidden});
-            hotelTrace({source, stage: 'cleanup', step: 'hidden-tabs', phase: 'point', counts: {requested, ...hidden ? {created: hidden.created, removed: hidden.removed, front: hidden.front, presented: hidden.presented,
+            hotelTrace({source, stage: 'cleanup', step: 'hidden-tabs', phase: 'point', counts: {requested, 'cleanup-confirmed': Number(cleanup === 'confirmed'), ...hidden ? {created: hidden.created, removed: hidden.removed, front: hidden.front, presented: hidden.presented,
                 detached: hidden.detached, replaced: hidden.replaced, 'child-front': hidden.childFront, complete: Number(hidden.complete)} : {}}});
             return closed;
         },

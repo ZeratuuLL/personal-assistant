@@ -247,6 +247,6 @@ export function runWork<T>(run: ConnectorRun, work: (operation: LocalHotelOperat
    policy.follow(next);
    return next;
   });
-  return policy.run(op => work(op, { ...parts, reopen }), sessionLost);
+  return policy.run(op => op.read(() => work(op, { ...parts, reopen })), sessionLost);
  });
 }
