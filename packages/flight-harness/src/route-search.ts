@@ -6,7 +6,7 @@ import {FlightError,IdentityRequiredError,ManualSignInRequiredError,PageRefusalE
 import {diagnosticRouteAttempts,startDiagnosticLog} from './diagnostics.js';
 import type {CaptureScope} from './capture-scope.js';
 import {labelled,type FlightOption,type FlightSearch,type SearchResult} from './types.js';
-import {noProfile,signedIn,signInFailed,type PricingSession,type SignInCause} from './pricing.js';
+import {noProfile,signedIn,signInFailed,visitorRequested,type PricingSession,type SignInCause} from './pricing.js';
 import {signedOutDir} from './config.js';
 import path from 'node:path';
 import type {SearchOptions} from './filters.js';
@@ -107,6 +107,8 @@ export interface RoutedSearchDependencies {
  signedOutRoot?:string;
  /** The call's admission already ended the sign-in on the person's side (cli.ts): straight to signed out. */
  signInFailure?:SignInCause;
+ /** With no profile: the caller asked for a visitor's prices, rather than having no saved profile. */
+ visitorRequested?:boolean;
  /** Whether this call can read signed out: only a joint installation's flight lanes can (the legacy
   * port flows refuse a request without a proof). Default: the call's installation scope. */
  signedOutSupported?:boolean;
@@ -140,7 +142,7 @@ export async function routedSearch(source:AccountSource,directory:string|undefin
  };
  if(!query.profile||directory===undefined||dependencies.signInFailure){
   if(!signedOutSupported)throw new FlightError('EXTENSION_SETUP_REQUIRED');
-  try{return await signedOutSearch(dependencies.signInFailure?signInFailed(dependencies.signInFailure,dependencies.signInFailure==='other_account'):noProfile);}
+  try{return await signedOutSearch(dependencies.signInFailure?signInFailed(dependencies.signInFailure,dependencies.signInFailure==='other_account'):dependencies.visitorRequested?visitorRequested:noProfile);}
   finally{process.off('SIGINT',cancel);process.off('SIGTERM',cancel);}
  }
  const profileDirectory=directory;

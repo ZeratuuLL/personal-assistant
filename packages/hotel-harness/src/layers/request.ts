@@ -1,12 +1,15 @@
 import { maxPageTimeoutS } from '../connector/page-budget.js';
+import { visitorValue } from '../../../flight-harness/src/default-profile.js';
 import { HotelError } from '../errors.js';
 import { boundedInteger,comparisonTargets,expandStays,parseMaxDistance,parsePayments,validateNames } from '../request.js';
 import { hotelCapabilities,type HotelSource } from '../sources.js';
 import type { PaymentKind,StaySelection } from '../types.js';
 
 export type LayerCommand='search'|'open'|'rooms'|'points';
-/** `profile` absent: no account named, so the source is searched signed out (the signed-out fallback). */
-export type LayerTarget={source:HotelSource;profile?:string};
+/** Requested: `profile` absent means none was named; `visitor` asks for a visitor's read. As dispatch
+ * settles it, `profile` is the account the source is read with, and absent means signed out. */
+export type LayerTarget={source:HotelSource;profile?:string;visitor?:true};
+export const targetOf=({source,profile,visitor}:LayerTarget):LayerTarget=>({source,...profile===undefined?{}:{profile},...visitor?{visitor}:{}});
 /** The concrete query `search` prints (defaults and filters filled in) and `open`/`rooms` take back as `--query`. */
 export interface LayerQuery {destination:string;checkIn:string;checkOut:string;adults:number;currency:string;payments:PaymentKind[];maxDistance?:number;distanceUnit?:'mi'|'km';name?:string;brand?:string}
 export interface HotelEntry {source:HotelSource;hotel:string}
@@ -75,8 +78,8 @@ export function layerArgs(command:string,flags:Record<string,any>):LayerArgs {
 }
 
 const shell=(text:string)=>`'${text.replaceAll("'",`'\\''`)}'`;
-// A target with no profile prints none; in a list that names one for another source it prints an empty one, so the pairs stay aligned.
-const targetFlags=(targets:LayerTarget[])=>{const named=targets.some(target=>target.profile!==undefined);return targets.map(target=>`--source ${target.source}${target.profile!==undefined?` --profile ${target.profile}`:named?` --profile ''`:''}`).join(' ');};
+// A target with neither a profile nor `visitor` prints none; in a list that names one for another source it prints an empty one, so the pairs stay aligned.
+const targetFlags=(targets:LayerTarget[])=>{const values=targets.map(target=>target.visitor?visitorValue:target.profile),named=values.some(value=>value!==undefined);return targets.map((target,i)=>`--source ${target.source}${values[i]!==undefined?` --profile ${values[i]}`:named?` --profile ''`:''}`).join(' ');};
 /** The exact command line for a level, as `Next:` lines and `*_FIRST` errors print it. */
 export function commandLine(command:LayerCommand,targets:LayerTarget[],rest:{query?:LayerQuery;hotels?:HotelEntry[];rooms?:RoomEntry[];pageTimeout?:number}={}):string {
  const parts=[`npm run hotel -- ${command}`,targetFlags(targets),...rest.pageTimeout?[`--page-timeout ${rest.pageTimeout}`]:[]];
