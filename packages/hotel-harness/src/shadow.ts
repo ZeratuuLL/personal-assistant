@@ -51,7 +51,7 @@ export function hiddenGrant(grant: PrimitiveGrant, source: string): PrimitiveGra
         },
         onEvent: listener => grant.onEvent(listener),
         async close() {
-            const closed = await grant.close(), {cleanup, hidden} = closed as typeof closed & {hidden?: Record<string, number>}; // until wire.ts names it
+            const closed = await grant.close(), {cleanup, hidden} = closed;
             prove({event: 'grant-close', grant: grant.id, cleanup, requested, hidden});
             hotelTrace({source, stage: 'cleanup', step: 'hidden-tabs', phase: 'point', counts: {requested, ...hidden ? {created: hidden.created, removed: hidden.removed, front: hidden.front, presented: hidden.presented,
                 detached: hidden.detached, replaced: hidden.replaced, 'child-front': hidden.childFront, complete: Number(hidden.complete)} : {}}});
