@@ -23,7 +23,7 @@ struct ChatList: View {
             }
             .listStyle(.plain)
             .overlay { if app.conversations.isEmpty { empty } }
-            .refreshable { await app.refresh() }
+            .refreshable { await app.refresh(backends: true) }
             .navigationTitle("Chats")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -73,7 +73,7 @@ struct ChatList: View {
             } description: {
                 Text(error)
             } actions: {
-                Button("Try again") { Task { await app.refresh() } }.buttonStyle(.borderedProminent)
+                Button("Try again") { Task { await app.refresh(backends: true) } }.buttonStyle(.borderedProminent)
                 Button("Server address") { showSettings = true }
             }
         } else {

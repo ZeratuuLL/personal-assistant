@@ -114,18 +114,20 @@ struct ListNotice: Equatable {
         path = []
     }
 
-    func refresh() async {
+    /// Read the chat list. The backends rarely change, so they are read only when asked for or not known yet.
+    func refresh(backends: Bool = false) async {
         guard let api else { return }
         let epoch = listEpoch
+        let wanted = backends || runtimes.isEmpty
         do {
-            async let runtimes = api.runtimes()
+            async let runtimes: [Runtime]? = wanted ? api.runtimes() : nil
             let list = try await api.conversations()
             let found = try await runtimes
             guard api.server == server else { return }
             // A list read from before a chat was added or removed here would undo that on screen.
-            guard epoch == listEpoch else { return await refresh() }
+            guard epoch == listEpoch else { return await refresh(backends: backends) }
             // The list is read every few seconds, so only a change redraws it.
-            if self.runtimes != found { self.runtimes = found }
+            if let found, self.runtimes != found { self.runtimes = found }
             let sorted = list.conversations.sorted { ($0.createdAt, $0.id) > ($1.createdAt, $1.id) }
             if all != sorted { all = sorted }
             if follows != (list.follow == true) {
@@ -147,7 +149,7 @@ struct ListNotice: Equatable {
     /// too, and an open chat learns from it that one began there.
     /// An older server does not say which chats are running, so there one answer is enough.
     func watchList() async {
-        await refresh()
+        await refresh(backends: true)
         while !Task.isCancelled {
             try? await Task.sleep(for: .seconds(5))
             if follows || !listLoaded, !Task.isCancelled { await refresh() }
