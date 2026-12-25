@@ -3,6 +3,7 @@
  * credentials go into the targets it names only through the signed worker's channel. */
 import type {AccountControl, AirlineAccountAdapter, BoundPage, CredentialStep, IdentityObservation, SignInPage, SignInTargets, SubmissionOutcome, TargetRefusal} from '../../account/sign-in.js';
 import {AlaskaTab} from './page.js';
+import {noteShownPage} from '../../account/evidence.js';
 import {accessBlocked} from '../../account/site-block.js';
 import {alaskaAccountState, alaskaIdentityDigests, alaskaSignOut, alaskaTraceUnrecognized} from './account-page.js';
 
@@ -13,6 +14,7 @@ const forms: readonly SignInPage[] = ['identifier', 'password', 'credentials'];
 
 async function state(page: BoundPage) {
     const reading = await alaskaAccountState(AlaskaTab.fromPage(page));
+    noteShownPage(page, reading.shown);
     return {...reading, page: (reading.state === 'submitted' ? 'unknown' : reading.state) as SignInPage};
 }
 /** The page the flow is told about: a site block ends it as `access-blocked` (account/site-block.ts). */

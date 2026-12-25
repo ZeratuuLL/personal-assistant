@@ -18,6 +18,7 @@ import type {AccountOutcome} from '../extension-runtime/account-result.js';
 import type {ProofOutcome} from '../extension-runtime/port.js';
 import {AssociationRefusal, observeAssociation, type AssociationInput, type AssociationProof} from '../extension-runtime/associate-account.js';
 import {CredentialEntries, preDispatchRefusal, type CredentialChannel, type EntryOutcome} from './credential-entry.js';
+import {SignInWatch} from './evidence.js';
 import {PrimitiveAccountTab} from './primitive-tab.js';
 import {flightTrace} from '../flight-trace.js';
 import {frontTurns, type FrontTurn} from '../../../domain_api/front-turn.js';
@@ -138,7 +139,10 @@ export async function performPrimitiveAccount(request: PrimitiveAccountRequest, 
         // A flow that ended on an unrecognized page leaves the adapter's value-free description of it.
         const last = tab.page();
         if (adapter.traceUnrecognized && 'lastPageState' in result && result.lastPageState === 'unknown' && last) await adapter.traceUnrecognized(last).catch(() => {});
-    } catch (error) { result = failed(failureOf(error)); }
+    } catch (error) {
+        result = failed(failureOf(error));
+        if (request.action === 'recover' || request.action === 'manual') new SignInWatch(request.source).write('sign-in-end', failureOf(error), ['ended before the sign-in flow could run']);
+    }
     finally {
         signal.removeEventListener('abort', stop);
         await turns.release?.().catch(() => {});
@@ -235,6 +239,8 @@ function primitiveDriver(request: PrimitiveAccountRequest, adapter: AirlineAccou
     let submittedStep: CredentialStep | undefined, rememberedDocument: string | undefined;
     const entries = channel ? new CredentialEntries(channel, {source: request.source, profile: request.profile, operation: options.operation}) : undefined;
     const current = async (): Promise<BoundPage> => tab.page() ?? tab.ready(10000);
+    const watch = new SignInWatch(request.source);
+    const look = (page: BoundPage, state: PageState, after = passwordDispatched ? 'after-password' as const : undefined): PageState => { watch.seen(page, state, tab.shown, after); return lastState = state; };
     // Delta's shown saved submit (r37): its front turn, and the call's sign-in notice deadline.
     const noticeBy = signInNoticeDeadline(Date.now());
     let submitTurn: FrontTurn | undefined;
@@ -291,9 +297,9 @@ function primitiveDriver(request: PrimitiveAccountRequest, adapter: AirlineAccou
                 if (submittedStep) {
                     const outcome = await adapter.classifySubmission(page, submittedStep);
                     if (outcome !== 'pending') { submittedStep = undefined; await releaseSubmitTurn(); }
-                    if (outcome !== 'next-step') return lastState = settled[outcome];
+                    if (outcome !== 'next-step') return look(page, settled[outcome]);
                 }
-                return lastState = await adapter.recognize(page);
+                return look(page, await adapter.recognize(page));
             }
             if (action === 'identifier') return enter(await current(), 'identifier');
             if (action === 'password') return enter(await current(), lastState === 'credentials' ? 'credentials' : 'password');
@@ -368,13 +374,14 @@ function primitiveDriver(request: PrimitiveAccountRequest, adapter: AirlineAccou
                 try {
                     return await waitForHumanVerification({
                         ready: async () => !!await tab.humanPageReady(),
-                        inspect: async () => adapter.recognize(await current()),
+                        inspect: async () => { const page = await current(), state = await adapter.recognize(page); watch.seen(page, state, tab.shown, 'human-wait'); return state; },
                         identity, classify, wait: () => pause(1000, signal), source: request.source,
                     }, signal, humanWaitMs(handoffEnd), want ?? undefined, secondary);
                 } finally { await protection.release(); }
             },
         } : {}),
         wait: async () => { await pause(400, signal); await tab.ready(10000); },
+        evidence: (step, reason, details) => watch.write(step, reason, details),
     };
 }
 /** The sign-in turn's longest wait (r30 shared contract): any holder's hold limit is 20 s

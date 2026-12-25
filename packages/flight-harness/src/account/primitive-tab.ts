@@ -22,6 +22,7 @@ export class PrimitiveAccountTab {
     private removed = false;
     private closing: Promise<{confirmed: boolean}> | undefined;
     private bound: BoundPage | undefined;
+    private seen: {url: string | null; status: number | null} = {url: null, status: null};
     private readonly stopEvents: () => void;
     private constructor(private readonly grant: PrimitiveGrant, readonly id: string, readonly source: string, private readonly signal: AbortSignal) {
         // Facts only: a removed tab ends later steps with its own cause; a changed document
@@ -63,6 +64,8 @@ export class PrimitiveAccountTab {
     }
     /** The current bound document, or none until the next readiness. */
     page(): BoundPage | undefined { return this.closing || this.signal.aborted ? undefined : this.bound; }
+    /** The address and HTTP status of the document last bound, for the sign-in evidence only. */
+    get shown(): {url: string | null; status: number | null} { return this.seen; }
     /** Waits until the tab shows a policy document and binds it. Off-policy pages end the flow
      * before a submission; after one they are followed until the deadline. */
     async ready(timeout = 20000): Promise<BoundPage> {
@@ -82,6 +85,7 @@ export class PrimitiveAccountTab {
                         const bound = await this.call('document.bind', {tab: this.id});
                         if (bound.readyState !== 'loading') {
                             this.bound = {grant: this.grant, tab: this.id, document: bound.document, origin: bound.origin};
+                            this.seen = {url: tab.href, status: bound.responseStatus ?? null};
                             return this.bound;
                         }
                         cause = 'document-loading';

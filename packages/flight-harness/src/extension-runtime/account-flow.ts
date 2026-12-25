@@ -48,6 +48,9 @@ export interface AccountDriver {
   * signed out or another account (waitForHumanVerification): nobody had to act. */
  verifyWithHuman?(expected?:AccountProof|null,onReady?:()=>void):Promise<{state:'authenticated';identity:Id;alreadySignedIn?:boolean}>;
  wait():Promise<void>;
+ /** Keeps readable evidence of the page last seen, with why the flow asked for the person or ended
+  * (account/evidence.ts). Synchronous, reads nothing and never throws. */
+ evidence?(step:'handoff'|'sign-in-end',reason:string,details?:readonly string[]):void;
 }
 export async function runAccountFlow(request:Exclude<AccountRequest,{action:'diagnose'}>,driver:AccountDriver,signal:AbortSignal,timeout=45000,observeDeltaSession=false,options:AccountOptions={}):Promise<AccountOutcome> {
  return runAccountFlowTracked(request,driver,signal,timeout,observeDeltaSession,recoveryProgress(),options);
@@ -86,6 +89,10 @@ export async function runAccountFlowTracked(request:Exclude<AccountRequest,{acti
    ...(status==='authenticated'?{}:{error:status??'unclassified'}),...(failed?{cause:`${failed.stage}.${failed.lastPageState}`}:{}),dur:elapsed(started),
    counts:{'password-attempted':progress.passwordAttempted?1:0,'password-unknown':progress.passwordSubmission==='unknown'?1:0,'human-completed':progress.human==='completed'&&!progress.alreadySignedIn?1:0,'human-incomplete':progress.human==='incomplete'?1:0,
     ...(progress.alreadySignedIn?{'human-already-signed-in':1}:{})}});
+  // A check is not a sign-in: its refusal leads to one, which leaves its own evidence.
+  if(request.action!=='check'&&status!=='authenticated')driver.evidence?.('sign-in-end',status??'unclassified',[
+   `ended at stage ${failed?.stage??'unknown'}`,`password submitted: ${progress.passwordSubmission===true?'yes':progress.passwordSubmission==='unknown'?'not confirmed':'no'}`,
+   `person: ${progress.human==='none'?'not asked':progress.human==='completed'?'finished':'did not finish'}`]);
  }
 }
 /** Delta recovery's evidence gate. At most `maxRequests` dashboard requests in all, counted as the
@@ -177,6 +184,7 @@ async function accountFlow(request:Exclude<AccountRequest,{action:'diagnose'}>,d
   const restored=await restoredSession('before-handoff');
   if(restored!=='none'&&restored!=='other')return restored;
   flightTrace('sign-in','handoff','point',{source:request.source,outcome:'completed',cause:reason});
+  driver.evidence?.('handoff',reason);
   handedOff=true;stage='identity';
   // No automatic credential action is permitted after the human takes over.
   if(request.action==='recover'){request.credential.username='';request.credential.password='';}

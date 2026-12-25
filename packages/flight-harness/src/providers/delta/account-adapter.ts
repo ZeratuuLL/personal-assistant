@@ -8,6 +8,7 @@ import {sameDigest, type AirlineAccountAdapter, type BoundPage, type SignInPage,
 import {flightTrace} from '../../flight-trace.js';
 import {accessBlocked} from '../../account/site-block.js';
 import {deltaHomeUrl, deltaIdentity, deltaLoginUrl, inspectDeltaAccount, openDeltaLogin, signOutDelta, type DeltaAccountPage} from './account.js';
+import {noteShownPage} from '../../account/evidence.js';
 import {primitiveDom, type DeltaDom} from './dom.js';
 import type {DeltaAccountChecks} from './search.js';
 import type {DeltaTab} from './session.js';
@@ -20,6 +21,12 @@ function pageDom(page: BoundPage): DeltaDom {
         const url = state.href ? new URL(state.href) : null;
         return {origin: url?.origin ?? page.origin, pathname: url?.pathname ?? '', readyState: state.status === 'complete' && !state.pending ? 'complete' : 'loading'};
     });
+}
+/** Recognition of the bound page; its visible texts are noted for the sign-in evidence. */
+async function inspect(page: BoundPage): Promise<DeltaAccountPage> {
+    const seen = await inspectDeltaAccount(pageDom(page));
+    noteShownPage(page, seen.shown);
+    return seen;
 }
 /** Delta's login popup holds the identifier and the password in one form: the combined form
  * ('credentials'), whose targets name both fields, so the saved identifier goes in beside the
@@ -44,7 +51,7 @@ export const deltaAccountAdapter: AirlineAccountAdapter<'delta'> & {readonly cla
     source: 'delta',
     urls: {entry: deltaHomeUrl, login: deltaLoginUrl},
     async recognize(page) {
-        const seen = await inspectDeltaAccount(pageDom(page)), shown = shownPage(seen);
+        const seen = await inspect(page), shown = shownPage(seen);
         // An unknown page names its closed reason and value-free counts (diagnostics only).
         if (shown === 'unknown') flightTrace('sign-in', 'delta-page-unknown', 'point', {source: 'delta', cause: seen.reason ?? 'entry-unavailable', ...(seen.counts ? {counts: seen.counts} : {})});
         return shown;
@@ -55,7 +62,7 @@ export const deltaAccountAdapter: AirlineAccountAdapter<'delta'> & {readonly cla
     async targets(page, step) {
         // A form that became a block page keeps the typed `access-blocked` refusal, never an
         // unusable field the flow could hand to the person (r35 review).
-        const seen = await inspectDeltaAccount(pageDom(page)), shown = shownPage(seen);
+        const seen = await inspect(page), shown = shownPage(seen);
         if (!seen.targets) return {refused: 'unusable'};
         if (shown !== step) return {refused: 'changed'};
         const {username, password, submit} = seen.targets;
@@ -66,7 +73,7 @@ export const deltaAccountAdapter: AirlineAccountAdapter<'delta'> & {readonly cla
     async classifySubmission(page) {
         // After a submission Delta leaves through the login popup or signin.delta.com and comes
         // back to www.delta.com (C2): pages in transit are pending, never a cancellation.
-        const seen = await inspectDeltaAccount(pageDom(page)), shown = shownPage(seen);
+        const seen = await inspect(page), shown = shownPage(seen);
         const outcomes: Record<SignInPage, SubmissionOutcome> = {
             'signed-in': 'signed-in', identifier: 'next-step', password: 'next-step', credentials: 'next-step', 'login-entry': 'pending', unknown: 'pending',
             'verification-required': 'verification-required', 'credential-rejected': 'credential-rejected', 'site-error': 'site-error', 'credential-field-unusable': 'unknown',
