@@ -9,6 +9,7 @@ import type {LocalHotelOperation} from '../../../connector/operation.js';
 import {inPage, pageSeams, type PageKind} from '../../../connector/page-budget.js';
 import {PreparedOutcome, type AccountDriver, type AccountObservation} from '../../../connector/recovery.js';
 import {recordSignInPage, type SignInPageAt} from '../../../connector/sign-in-page.js';
+import {requireSafeSubmit} from '../../../connector/submit-guard.js';
 import {HotelError} from '../../../errors.js';
 import type {LayerContext} from '../../../layers/reader.js';
 import {commandSignal, runWork} from '../../connector-run.js';
@@ -259,6 +260,7 @@ export class IhgPrimitiveAccount implements AccountDriver {
             }
             // The Sign In click above can meet the same late header: no password goes in beside a sign-out control.
             if (ihgSignInConflict(interpretIhgPage(await this.look(page, document)))) throw new HotelError('CREDENTIAL_RECOVERY_UNAVAILABLE', 'ihg-account-ihg-signin-signout-conflict');
+            await requireSafeSubmit('ihg', {document, grant: page}, targets, page.signal);
             const prepared = await page.call('credential.prepare', {document, targets, mode: 'native-set', submit: 'click', world: 'MAIN'});
             if (!ihgCredentialFactsAccepted(prepared.facts)) throw new HotelError('CREDENTIAL_RECOVERY_UNAVAILABLE', 'ihg-account-form-facts');
             return {document, targets: prepared.targets, facts: prepared.facts, factsDigest: prepared.factsDigest};

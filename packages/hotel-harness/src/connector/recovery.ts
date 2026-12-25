@@ -491,7 +491,7 @@ export class HotelRecoveryPolicy {
             });
         } catch (error) {
             this.operation.releaseCredential();
-            if (error instanceof HotelError && ['CREDENTIAL_WORKER_UPDATE_REQUIRED', 'CREDENTIAL_RECOVERY_UNAVAILABLE'].includes(error.code)) { this.saved('preparation-unavailable', undefined, error); return this.human(salt, 'SIGNED_OUT'); }
+            if (error instanceof HotelError && ['CREDENTIAL_WORKER_UPDATE_REQUIRED', 'CREDENTIAL_RECOVERY_UNAVAILABLE'].includes(error.code)) { this.saved('preparation-unavailable', undefined, error); void this.evidence('saved-not-entered', error.step ?? error.code); return this.human(salt, 'SIGNED_OUT'); }
             throw error;
         }
         if (prepared !== true) {
