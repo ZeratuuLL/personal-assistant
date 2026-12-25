@@ -136,8 +136,10 @@ automatically.
 Task progress and human sign-in prompts appear while the tool is running.
 Complete sign-in in the provider's browser page; the existing request verifies
 it and resumes automatically. There is no extra finished acknowledgement.
-Human sign-in has a 10-minute window. After a login timeout, make sure the person
-is available before starting another attempt; the app does not retry it.
+Hotel and airline sites wait two minutes for sign-in once the tab is shown, and at
+most three from the handoff. Other sign-in, such as Google, Slack or Notion, has a
+10-minute window. After a login timeout, make sure the person is available before
+starting another attempt; the app does not retry it.
 
 For phone access, follow [Private access through Tailscale](#private-access-through-tailscale).
 
@@ -196,8 +198,9 @@ you. Press Ctrl-D to leave; the printed `Resume with:` command includes the
 saved chat ID when you need it.
 
 Press Ctrl-C while a reply runs to stop it. The chat shows `[turn 1: cancelled]` and
-returns to `you> `. If the stop cannot be confirmed, the chat says so and sends
-nothing again. At the prompt, Ctrl-C leaves like Ctrl-D. Closing the terminal does not
+returns to `you> `. If the stop cannot be confirmed, for example because you pressed
+Ctrl-C before the server answered, the chat says so, tells you how to check, and
+neither stops nor sends anything else. At the prompt, Ctrl-C leaves like Ctrl-D. Closing the terminal does not
 stop a reply: the server finishes it, and the `Resume with:` command shows it later.
 Resuming a chat whose reply is still running says so; it does not show the reply live.
 
@@ -263,8 +266,8 @@ ellipsis. `running` says whether the chat has a turn in progress now, and
 A turn runs on the server until it ends by itself, someone stops it or the server
 stops, whether or not a client is connected. `GET /v1/conversations/{id}/events`
 joins the turn in progress, and any number of clients can follow it at once. The
-stream starts with `turn_started`, one `text` event with the whole reply so far, and
-each open tool call's `tool_progress` and latest `tool_readiness`; the live events
+stream starts with `turn_started`, one `text` event with the whole reply so far
+if there is any text yet, and each open tool call's `tool_progress` and latest `tool_readiness`; the live events
 follow, in the same form as the stream that answers `/turns`. Joining only reads. When
 no turn is in progress the answer is 409 `not_running`, and the saved chat has the
 outcome. A server stop ends the stream without a final event.
@@ -321,7 +324,8 @@ returns `not_running`. Owned API calls retain typed outcomes and uncertainty.
 Native cleanup gives the ordinary MCP process up to 35 seconds only while owned
 processes/output remain; clean stops finish promptly. It does not certify durable
 native effects or late vendor delivery. Never replay an uncertain action.
-Providers keep their own deadlines, including the 600-second human-login window.
+Providers keep their own deadlines, including the [sign-in waits](../domain_api/README.md):
+hotel and airline sites have shorter ones than the 600 seconds of other human logins.
 
 ## Where the transcript is saved
 

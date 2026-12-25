@@ -77,9 +77,9 @@ every ``KEEPALIVE_SECONDS`` so that either side notices a lost connection while 
 is silent.
 
 ``events`` joins the running turn, for any number of clients at once. It starts with
-``turn_started``, one ``text`` with the whole reply so far, and each open tool call's
-start and latest readiness sentence, then continues with the live events. Without a
-turn in progress it is 409 ``not_running``; the saved chat then has the outcome.
+``turn_started``, one ``text`` with the whole reply so far if there is any, and each
+open tool call's start and latest readiness sentence, then continues with the live
+events. Without a turn in progress it is 409 ``not_running``; the saved chat then has the outcome.
 Cancel with a ``turn`` stops only that turn: 409 ``not_running`` when another one, or
 none, is in progress.
 

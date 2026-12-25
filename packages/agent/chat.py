@@ -28,7 +28,6 @@ import os
 import readline  # noqa: F401  line editing for input(); a plain terminal line stops at 1024 bytes
 import shlex
 import sys
-import time
 import unicodedata
 from functools import cache
 from pathlib import Path
@@ -47,6 +46,7 @@ WORKING = "Agent is working..."
 WORKING_CLEAR = "\x1b[0K"
 FINALS = {"turn_completed": "completed", "turn_failed": "failed", "turn_cancelled": "cancelled"}
 CONNECT_SECONDS = 5.0
+UNCONFIRMED = "a reply may still be running; to check, press Ctrl-D and run the printed command"
 
 
 @cache
@@ -198,44 +198,36 @@ def _events(response: httpx.Response):
             yield name, json.loads(line[len("data: "):])
 
 
-def _stop(client: httpx.Client, conversation_id: str, text: str, turn: int | None, seen: int) -> int | None:
+def _stop(client: httpx.Client, conversation_id: str, turn: int | None) -> None:
     """Stop the turn this terminal sent and show how it was saved; nothing is sent again.
 
-    Without ``turn``, Ctrl-C came before the server named it: it is the turn after ``seen`` with this text.
+    ``turn`` is None when Ctrl-C came before the server named the turn. Nothing is stopped then:
+    a running turn could be another client's.
     """
+    if turn is None:
+        print(f"[stop not confirmed: the server had not answered yet; {UNCONFIRMED}]")
+        return
+    print("[stopping...]")
     path = f"/v1/conversations/{conversation_id}"
     try:
-        for _ in range(5):  # the message may still be on its way to the server
-            if turn is not None:
-                break
-            time.sleep(0.2)
-            turn = next((message["turn"] for message in _body(client.get(path))["messages"]
-                         if message["role"] == "user" and message["turn"] > seen and message["text"] == text), None)
-        if turn is None:
-            print("[stop not confirmed: the server shows no turn for this message]")
-            return None
         response = client.post(f"{path}/cancel", json={"turn": turn})
         if response.status_code != 200 and response.json()["error"]["code"] != "not_running":
             raise _Refused(_refusal(response))
         saved = _body(client.get(path))
     except (httpx.HTTPError, _Refused, KeyboardInterrupt) as error:
         why = f" ({error})" if str(error) else ""
-        print(f"[stop not confirmed{why}; the reply may still be running on the server]")
-        return turn
+        print(f"[stop not confirmed{why}; {UNCONFIRMED}]")
+        return
     message = next(message for message in saved["messages"] if message["turn"] == turn)
     if message["status"] == "completed":
         print(f"[turn {turn}: completed before the stop; resume this chat to see the whole reply]")
     else:
         print(outcome_line(turn, message["status"], message.get("reason")))
     print(_usage_line(f"turn {turn}", next(entry["usage"] for entry in saved["turns"] if entry["turn"] == turn)))
-    return turn
 
 
-def _turn(client: httpx.Client, conversation_id: str, text: str, seen: int) -> int | None:
-    """Send one message; stream the reply and show a reason if it fails. Ctrl-C stops the turn.
-
-    ``seen`` is the last turn this terminal knows of. Returns the new turn's number, None when it is not known.
-    """
+def _turn(client: httpx.Client, conversation_id: str, text: str) -> None:
+    """Send one message; stream the reply and show a reason if it fails. Ctrl-C stops the turn."""
     activity, reply, turn = _Activity(), _Reply(), None
     activity.show()
     try:
@@ -244,7 +236,7 @@ def _turn(client: httpx.Client, conversation_id: str, text: str, seen: int) -> i
                 response.read()
                 activity.clear()
                 print(f"[not sent: {_refusal(response)}]")
-                return None
+                return
             settled: set[str] = set()
             for name, data in _events(response):
                 if name == "turn_started":
@@ -283,14 +275,13 @@ def _turn(client: httpx.Client, conversation_id: str, text: str, seen: int) -> i
                               outcome_line(data["turn"], FINALS[name], data.get("reason")))
                     if "usage" in data:
                         print(_usage_line("turn " + str(data["turn"]), data["usage"]))
-                    return turn
+                    return
             activity.clear()
             reply.end("[no outcome: the server ended the stream before the turn finished]")
-            return turn
     except KeyboardInterrupt:
         activity.clear()
-        print("\n[stopping...]")
-        return _stop(client, conversation_id, text, turn, seen)
+        print()
+        _stop(client, conversation_id, turn)
     finally:
         activity.clear()
 
@@ -304,13 +295,12 @@ def _chat(client: httpx.Client, args) -> int:
     conversation = _body(client.get(f"/v1/conversations/{conversation_id}"))
     print("New chat started." if args.resume is None else "Chat resumed.")
     _show_saved(conversation["messages"], conversation.get("turns", ()))
-    seen = max((message["turn"] for message in conversation["messages"]), default=0)
     code = 0
     try:
         while True:
             text = input(PROMPT)
             if text.strip():
-                seen = _turn(client, conversation["id"], text, seen) or seen
+                _turn(client, conversation["id"], text)
     except EOFError:
         print()
     except KeyboardInterrupt:
