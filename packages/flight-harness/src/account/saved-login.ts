@@ -1,14 +1,13 @@
 /** Whether a profile's saved airline password may be submitted, across separate searches.
  *
  * One small file in the profile's directory. It is written before a saved password is sent, so a
- * search that dies or loses the answer leaves it behind, and it is removed once the site accepted
- * the password. While it is there no search submits the saved password: the person is asked, and
- * without them the prices are a visitor's. Repeating a refused password on every search could lock
- * the account.
+ * search that dies or loses the answer leaves it behind. While it is there no search submits the
+ * saved password: the person is asked, and without them the prices are a visitor's. Repeating a
+ * refused password on every search could lock the account.
  * - `unclear`: sent, answer unknown (also when the site gave its form back without a message the
- *   harness knows). A later verified sign-in to this account removes it.
+ *   harness knows). Any later check or sign-in that proves this account signed in removes it.
  * - `rejected`: the site's own message refused it. Only saving the login again
- *   (`auth enroll`, credential-accessor.ts) removes it; a sign-in by the person proves the account,
+ *   (`auth enroll`, credential-accessor.ts) removes it; a session found signed in proves the account,
  *   not the saved password.
  * It holds no login, account or page text.
  *
@@ -33,7 +32,5 @@ export function holdSavedLogin(directory: string, state: SavedLoginHold): void {
 }
 export function releaseSavedLogin(directory: string): void { fs.rmSync(file(directory), {force: true}); }
 
-/** The hold after a recovery that ended signed in. `accepted`: this recovery submitted the saved
- * password and nobody had to act. */
-export const holdAfterSignIn = (hold: SavedLoginHold | undefined, accepted: boolean): SavedLoginHold | undefined =>
-    hold === 'rejected' && !accepted ? 'rejected' : undefined;
+/** The saved account was seen signed in: an unclear answer is settled, a refusal is not. */
+export function settleSavedLogin(directory: string): void { if (savedLoginHold(directory) === 'unclear') releaseSavedLogin(directory); }

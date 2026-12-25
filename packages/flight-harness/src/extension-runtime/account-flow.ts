@@ -10,6 +10,8 @@ import type {Id} from '../../../flight-transport/src/wire.js';
 import type {UnavailableReason} from '../account/sign-in.js';
 import {signInNotice,signInNoticeDeadline} from './sign-in-notice.js';
 import {humanLoginWindowMs} from '../errors.js';
+import {profiles} from '../profile.js';
+import {settleSavedLogin} from '../account/saved-login.js';
 class AccountProofConflictError extends Error {readonly reason='binding-conflict';constructor(){super('binding-conflict');}}
 // real-par8 (the user's rule): the person closing the sign-in tab shown to them ends that sign-in at
 // once as its own outcome, `closed-by-person`: no replacement tab, no further attempt, no waiting out
@@ -85,7 +87,12 @@ export async function runAccountFlowTracked(request:Exclude<AccountRequest,{acti
  const started=performance.now(),step=`account-${request.action}`,source=request.source;
  flightTrace('sign-in',step,'start',{source});
  let outcome:AccountOutcome|undefined;
- try{return outcome=await accountFlow(request,driver,signal,timeout,observeDeltaSession,progress,options);}
+ try{
+  outcome=await accountFlow(request,driver,signal,timeout,observeDeltaSession,progress,options);
+  // An ordinary check settles an unclear saved submission too: the slow login had worked.
+  if(outcome.status==='authenticated'&&(request.expected||progress.passwordSubmission===true))settleSavedLogin(profiles.directory(source,request.profile));
+  return outcome;
+ }
  finally{
   const status=outcome?.status,failed=outcome&&outcome.status!=='authenticated'?outcome:undefined;
   flightTrace('sign-in',step,'end',{source,outcome:status==='authenticated'?'completed':status==='cancelled'?'cancelled':status==='flow-timeout'||status==='ready-timeout'?'timeout':'failed',
