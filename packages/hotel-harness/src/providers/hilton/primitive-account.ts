@@ -5,6 +5,7 @@ import {currentPage, inPage, type PageGuard, type PageKind} from '../../connecto
 import type {HumanProofTrigger, HumanTabEvidence} from '../../connector/primitive-human.js';
 import type {AccountDriver, AccountObservation} from '../../connector/recovery.js';
 import {recordSignInPage, type SignInPageAt} from '../../connector/sign-in-page.js';
+import {requireSafeSubmit} from '../../connector/submit-guard.js';
 import {HotelError} from '../../errors.js';
 import {hiltonHomeURL, hiltonLoginURL} from './addresses.js';
 import {classifyLogin, classifyPage, credentialFactsProblem, hiltonCredentialMode, hiltonRouteClass, loginEvidence, loginPath, observeLogin, readLoginForm, samplePage, signInPoint, submitHandlerReady,
@@ -240,6 +241,7 @@ export class HiltonPrimitiveAccount implements AccountDriver {
         return this.step(operation, 'credential-preparation', async () => {
             const targets = await this.signInForm(operation, openTab);
             const tab = this.tab!;
+            await requireSafeSubmit('hilton', {document: tab.document!, grant: tab}, targets, operation.signal);
             const prepared = await tab.call('credential.prepare', {document: tab.document!, targets, ...hiltonCredentialMode});
             const problem = credentialFactsProblem(prepared.facts);
             if (problem) throw new HotelError('CREDENTIAL_RECOVERY_UNAVAILABLE', `hilton-prim-account-form-${problem}`);

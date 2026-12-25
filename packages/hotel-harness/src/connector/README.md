@@ -63,7 +63,8 @@ confirmed cleanup and reopens the command once as an exclusive `authentication`
 operation within the original deadline (an unconfirmed cleanup is terminal). Under
 authentication, positive signed-out evidence (for Marriott, D1 `page-login` is one)
 permits one saved-password attempt for the invocation:
-the credential document and signed worker are prepared, then
+the credential document and signed worker are prepared (`submit-guard.ts` refuses a form that is
+neither POST nor seen with the page's submit handler, and the person signs in instead), then
 `LocalHotelOperation.reserveAttempt` atomically writes the record with the ticket ID
 and flushes it before dispatch. The record is never cleared, refunded or extended:
 not by success, cache hits, `--refresh`, setup or enrollment. A separate file stops a refused
