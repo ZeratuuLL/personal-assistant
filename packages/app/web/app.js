@@ -65,9 +65,60 @@ function safeHref(destination) {
   return ['http:', 'https:', 'mailto:'].includes(url.protocol) ? destination : null;
 }
 
+// Pure: what is said of one tool call, or of `count` neighbouring equal ones.
+function callLine({ tool, outcome }, count = 1) {
+  const line = outcome === null ? `Calling tool ${tool}…`
+    : outcome === 'completed' ? `Tool ${tool} succeeded`
+      : outcome === 'failed' ? `Tool ${tool} failed`
+        : outcome === 'cancelled' ? `Tool ${tool} stopped`
+          : `Tool ${tool} interrupted, result unknown`;
+  return count > 1 ? `${line} (${count} calls)` : line;
+}
+
+// Pure: a reply's text with its calls ({tool, outcome, at}) where they happened, as an ordered
+// list of {text} and {call, count}. `at` is how much of the text came before the call.
+// Neighbouring calls of one tool with the same outcome share an entry. An unfinished turn has
+// calls but no text. The iPhone app follows the same rule.
+function replyParts(text, calls) {
+  const whole = text || '';
+  const parts = [];
+  let done = 0;
+  const upTo = (end) => {
+    if (end <= done) return;
+    parts.push({ text: whole.slice(done, end) });
+    done = end;
+  };
+  for (const call of calls || []) {
+    upTo(Math.min(call.at, whole.length));
+    const last = parts[parts.length - 1];
+    if (last && last.call && call.outcome !== null && last.call.tool === call.tool
+      && last.call.outcome === call.outcome && last.call.at === call.at) last.count += 1;
+    else parts.push({ call, count: 1 });
+  }
+  upTo(whole.length);
+  return parts;
+}
+
+// Keep a live reply's `calls` up to date with one stream event; true when that changed them.
+function applyCall(live, name, data) {
+  if (name === 'call_started') {
+    live.calls = [...(live.calls || []), { id: data.call_id, tool: data.tool, outcome: null, at: data.at }];
+    return true;
+  }
+  const call = name === 'call_ended' && (live.calls || []).find((item) => item.id === data.call_id);
+  if (!call) return false;
+  call.outcome = data.outcome;
+  return true;
+}
+
 globalThis.rankModels = rankModels;
 globalThis.safeHref = safeHref;
-if (typeof module === 'object' && module && module.exports) module.exports = { rankModels, safeHref };
+globalThis.callLine = callLine;
+globalThis.replyParts = replyParts;
+globalThis.applyCall = applyCall;
+if (typeof module === 'object' && module && module.exports) {
+  module.exports = { rankModels, safeHref, callLine, replyParts, applyCall };
+}
 
 if (typeof document !== 'undefined') (() => {
   const POLL_MS = 2000;
@@ -903,6 +954,8 @@ if (typeof document !== 'undefined') (() => {
           if (name === 'tool_readiness') stream.ready = { call: data.call_id, message: String(data.message) };
           else if (stream.ready && stream.ready.call === data.call_id) stream.ready = null;
           if (viewing(id)) renderMain({});
+        } else if (applyCall(stream, name, data)) {
+          if (viewing(id)) renderMain({});
         }
       });
     } catch {
@@ -921,17 +974,20 @@ if (typeof document !== 'undefined') (() => {
 
   // A reply arrives in pieces, and Markdown cannot be rendered piece by piece: what a
   // character means can depend on text that has not arrived. So the whole reply so far is
-  // rendered again, at most once per frame however fast the pieces come.
+  // rendered again, at most once per frame however fast the pieces come. With tool calls in
+  // the reply that is the text after the last one; what is before it no longer changes.
   function scheduleStreamRender(id, stream) {
     if (stream.frame) return;
     stream.frame = requestAnimationFrame(() => {
       stream.frame = 0;
       if (!viewing(id) || state.streams.get(id) !== stream) return;
       const bubble = ui.thread.querySelector('[data-stream]');
-      if (!bubble || !stream.text) return;
+      const last = (stream.calls || []).at(-1);
+      const text = last ? stream.text.slice(last.at) : stream.text;
+      if (!bubble || !text.trim()) return;
       const stick = nearBottom();
       bubble.removeAttribute('data-empty');
-      renderMarkdown(bubble.querySelector('.md'), stream.text);
+      renderMarkdown(bubble.querySelector('.md'), text);
       if (stick) scrollToBottom();
     });
   }
@@ -1415,6 +1471,21 @@ if (typeof document !== 'undefined') (() => {
     return node;
   }
 
+  // A reply, saved or live, as its text with a small line where each tool was called. While
+  // text can still arrive, the last text is the one the stream writes into.
+  function replyNodes({ user, assistant, live, info }) {
+    const streaming = !assistant && user.status === 'running' && live;
+    const parts = replyParts(assistant ? assistant.text : streaming ? live.text : null,
+      streaming ? live.calls : info && info.calls);
+    if (streaming && (!parts.length || parts.at(-1).call)) parts.push({ text: '' });
+    return parts.map(({ text, call, count }, index) => (call
+      ? el('p', { class: 'tool-call', testid: 'tool-call', 'data-outcome': call.outcome || 'open', text: callLine(call, count) })
+      : message('assistant', text, {
+        'data-stream': streaming && index === parts.length - 1 ? '' : null,
+        'data-empty': text.trim() ? null : '',
+      })));
+  }
+
   function renderExchange(conv, exchange) {
     const status = exchange.user.status;
     const settings = exchange.settings;
@@ -1428,14 +1499,8 @@ if (typeof document !== 'undefined') (() => {
         text: [settings.model, settings.effort ? `${settings.effort} effort` : null].filter(Boolean).join(' · '),
       }));
     }
-    node.append(message('user', exchange.user.text));
-    if (exchange.assistant) {
-      node.append(message('assistant', exchange.assistant.text));
-    } else if (status === 'running') {
-      if (exchange.live) {
-        const text = exchange.live.text;
-        node.append(message('assistant', text || null, { 'data-stream': '', 'data-empty': text ? null : '' }));
-      }
+    node.append(message('user', exchange.user.text), ...replyNodes(exchange));
+    if (!exchange.assistant && status === 'running') {
       const started = !exchange.live || exchange.live.turn !== null;
       if (exchange.live && exchange.live.ready) {
         node.append(el('p', { class: 'readiness', testid: 'readiness', role: 'status', text: exchange.live.ready.message }));
@@ -1447,7 +1512,7 @@ if (typeof document !== 'undefined') (() => {
           type: 'button', class: 'button subtle',
           onclick: (event) => cancelTurn(conv.id, event.currentTarget),
         }, 'Stop') : null));
-    } else if (ENDED[status]) {
+    } else if (!exchange.assistant && ENDED[status]) {
       const reason = exchange.user.reason;
       const showReason = reason && String(reason).toLowerCase() !== `turn ${status}`;
       node.append(el('div', { class: `notice ${status}`, testid: 'notice', role: 'status' },
