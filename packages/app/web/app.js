@@ -349,6 +349,8 @@ if (typeof document !== 'undefined') (() => {
     return new ApiError(response.status, code, message);
   }
 
+  const unreachable = () => new ApiError(0, 'network', 'Cannot reach the agent server. Check that it is still running.');
+
   async function request(path, body, signal) {
     const options = { cache: 'no-store', signal };
     if (body !== undefined) {
@@ -359,7 +361,7 @@ if (typeof document !== 'undefined') (() => {
     try {
       return await fetch(path, options);
     } catch {
-      throw new ApiError(0, 'network', 'Cannot reach the agent server. Check that it is still running.');
+      throw unreachable();
     }
   }
 
@@ -396,7 +398,8 @@ if (typeof document !== 'undefined') (() => {
       if (!response.ok) throw await errorFrom(response);
       return await response.json();
     } catch (error) {
-      throw reads.get(path) === controller ? error : new ApiError(0, 'replaced', '');
+      if (reads.get(path) !== controller) throw new ApiError(0, 'replaced', '');
+      throw error instanceof ApiError ? error : unreachable();  // an answer cut off halfway
     } finally {
       silence.stop();
       if (reads.get(path) === controller) reads.delete(path);
