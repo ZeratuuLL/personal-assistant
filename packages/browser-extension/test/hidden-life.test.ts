@@ -46,7 +46,7 @@ async function lane(steps: Steps = {}, view = (chrome: ChromeApi) => chrome as u
     const accepted = await acceptPolicy({session, envelope: {type: 'policy', source: 'hilton', policy, digest: await policyDigest(policy)}, hostPermissions});
     assert.ok(accepted.ok);
     const executor = createPrimitiveExecutor({chrome: view(chrome), session, policy: accepted.policy, maxReplyBytes: 100_000, suppression: {async has() { return false; }, async add() {}},
-        emit() {}, openTab: tabScopes(chrome).placement('hilton')});
+        emit() {}, openTab: tabScopes(chrome).placement('hilton'), leases: {retain: async () => { calls.push(['retain']); return {resource: hex(16)}; }, adopt: async () => ({refused: 'none'})}});
     let grant: string | undefined;
     const send = async (command: CommandName, params: object, acts = false): Promise<any> => {
         const reply = await executor.execute({v: 1, id: hex(16), ...grant ? {grant} : {}, ...acts ? {actionId: hex(16)} : {}, command, params, timeoutMs: 5000});
@@ -207,4 +207,15 @@ test('no saved password is prepared for or filled in an emulated tab, even after
     const secret = {password: ''}, submitted = 'not-dispatched';
     assert.deepEqual(await fill(true), {refused: {code: 'unauthorized-action', effect: 'none'}, filled: {filled: false, submitted, stage: 'refused'}, secret, page: ['bind']});
     assert.deepEqual(await fill(false), {refused: undefined, filled: {filled: true, submitted, stage: 'done'}, secret, page: ['bind', 'cred.prepare', 'cred.fill']});
+});
+
+test('an emulated tab is never retained for another grant, even after a detach and a swap; an ordinary tab is', async () => {
+    const retain = async (emulated: boolean) => {
+        const l = await lane({page: () => ({origin: new URL(url).origin, readyState: 'complete'})}), {tab} = await l.create(emulated);
+        l.e.onDetach.fire({tabId}, 'canceled_by_user'); l.e.onReplaced.fire(70, tabId);
+        const reply = await l.send('tab.retain', {tab, purpose: 'anchor', profile: hex(16)}, true);
+        return {code: reply.code, resource: typeof reply.resource, stored: l.calls.some(c => c[0] === 'retain'), closed: (await l.close()).cleanup, removed: l.calls.some(c => c[0] === 'remove')};
+    };
+    assert.deepEqual(await retain(true), {code: 'unauthorized-action', resource: 'undefined', stored: false, closed: 'confirmed', removed: true});
+    assert.deepEqual(await retain(false), {code: undefined, resource: 'string', stored: true, closed: 'confirmed', removed: false});
 });
