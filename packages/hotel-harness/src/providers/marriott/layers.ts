@@ -163,6 +163,9 @@ const inTurn = (turn: FrontTurn) => Math.max(1, turn.until - Date.now() - 1000);
 export async function frontTurn(b: Pick<MarriottBrowser, 'op'>, operation: Shown['operation'] | 'search'): Promise<FrontTurn> {
     return b.op.hidden ? noTurn : frontTurns.take({source: 'marriott', operation, stage: 'read'}, {signal: b.op.signal});
 }
+/** Whether a hidden operation's tab no longer draws: Cancel on Chrome's debugging bar ends its focus emulation
+ * while its reads still succeed, so what is missing from them may only be undrawn. Sampled after a read. */
+export const stoppedDrawing = async (b: Pick<MarriottBrowser, 'op' | 'visibility'>, tab: TabHandle): Promise<boolean> => b.op.hidden && await b.visibility(tab, 1000) === 'hidden';
 /** One new paced tab on `href`, within one page step; the complete document read twice identically.
  * A page that `shown` names takes a front turn before its step clock and is shown first in it; the
  * caller releases the returned turn with the tab. */
@@ -230,7 +233,7 @@ export function overviewOf(amenities: string[], information: string[], gettingHe
     const address = gettingHere.find((line, i) => i > 0 && /\d/.test(line) && line.includes(','));
     return {...address ? {address} : {}, amenities: [...new Set([...amenities, ...information.map(text => text.replace(/^HOTEL INFORMATION\s*/, 'Hotel information: '))])], text: sections.join('\n')};
 }
-async function readOverview(b: MarriottBrowser, tabs: Tabs, link: string): Promise<Overview | string | {hidden: true}> {
+async function readOverview(b: MarriottBrowser, tabs: Tabs, link: string): Promise<Overview | string | {hidden: string}> {
     // Only a www.marriott.com overview page is read, wherever a link redirects.
     const {tab, state, turn} = await openPage(b, tabs, link, state => !!state.href && new URL(state.href).origin === 'https://www.marriott.com' && /\/overview\/?$/.test(new URL(state.href).pathname), {operation: 'open', page: 'hotel-page'});
     try {
@@ -242,8 +245,9 @@ async function readOverview(b: MarriottBrowser, tabs: Tabs, link: string): Promi
             if (amenities.length && information.length || Date.now() + 3000 > b.stepEnd!) {
                 // r30: with no front turn the page is read hidden; one that drew neither block there was not
                 // read (not "none listed"), as the other hidden reads say.
-                if (!amenities.length && !information.length && !turn.got) return {hidden: true};
+                if (!amenities.length && !information.length && !turn.got) return {hidden: pageHidden};
                 const gettingHere = await rows(b, document, '[class*="getting-here__left"] p', 20), sections = await rows(b, document, `main .aem-GridColumn:not(.responsivegrid)${notMember}`);
+                if (await stoppedDrawing(b, tab)) return {hidden: pageUndrawn};
                 return overviewOf(amenities, information, gettingHere, sections);
             }
             await b.pause(1000);
@@ -310,6 +314,7 @@ export const noPageLink = notReadBecause('neither the results card nor the room 
 export const pageTimedOut = () => notReadBecause(`the hotel page ${timedOutReason()}`);
 export const soldOutNotRead = notReadBecause('the hotel has no available rooms for these dates, so its page was not opened');
 export const pageHidden =`${notReadBecause('the hotel page\'s tab was behind another tab while it was read, and it drew no amenities or hotel information')} Ask for the hotel's details again for a fresh read.`;
+export const pageUndrawn = `${notReadBecause('the hotel page\'s tab stopped drawing while it was read')} Ask for the hotel's details again for a fresh read.`;
 /** Level 2 for one hotel: its room page by the dated link (room-type index, and the hotel page link it
  * shows), then the overview page from the card's own link, else the room page's. Room types read for the
  * requested stay are always returned: a hotel page that is elsewhere, unlinked, not found or over the page
@@ -336,7 +341,7 @@ export async function readHotel(b: MarriottBrowser, tabs: Tabs, hotel: SearchHot
     try { overview = await readOverview(b, tabs, page); }
     catch (error) { if (!slow(b, error)) throw error; return roomsOnly('overview-timed-out', pageTimedOut()); }
     if (typeof overview === 'string') return roomsOnly('overview-not-found', notReadBecause(overview));
-    if ('hidden' in overview) return roomsOnly('overview-hidden', pageHidden);
+    if ('hidden' in overview) return roomsOnly('overview-hidden', overview.hidden);
     outcome('read');
     const {address, amenities, text} = overview;
     return {status: 'read', ...address ? {address} : {}, amenities, information: {text, capturedAt}, ...types, ref: {...ref, hotel: page} satisfies MarriottHotelRef};
@@ -410,10 +415,11 @@ async function detailLinks(b: MarriottBrowser, document: DocumentHandle): Promis
     }
     return links;
 }
-async function readDetails(b: MarriottBrowser, tabs: Tabs, link: string): Promise<{description?: string; features: string[]}> {
+async function readDetails(b: MarriottBrowser, tabs: Tabs, link: string): Promise<{description?: string; features: string[]} | 'undrawn'> {
     const {tab, state, turn} = await openPage(b, tabs, link, () => true, {operation: 'rooms', page: 'room-details'});
     try {
         const read = await b.call('dom.read', {document: state.document as DocumentHandle, selector: 'p.m-message-info, .tile-room-details-features h2, .tile-room-details-features li', fields: ['text', 'tag'], limit: 200, maxTextPerRow: 400, maxNodes});
+        if (await stoppedDrawing(b, tab)) return 'undrawn';
         return roomDetails(read.rows.map(row => ({tag: row.tag, text: clean(row.text ?? '')})).filter(row => row.text));
     } finally { b.stepEnd = undefined; await turn.release(); await tabs.close(tab); }
 }
@@ -515,6 +521,8 @@ async function readHotelRooms(b: MarriottBrowser, tabs: Tabs, pairs: Pair[], que
                 b.stepEnd = Date.now() + pageSeams.stepMs;
                 await sampleVisibility(b, tab, {operation: 'rooms', round: i, cards: listed.length}, b.stepEnd);
                 const read = await marriottNamedCards(b, document, names, b.stepEnd, mode);
+                // An undrawn price or slide would be missing without a word: the mode is not read.
+                if (await stoppedDrawing(b, tab)) { skipped.set(mode, 'the room page\'s tab stopped drawing while it was read'); break; }
                 if (read.late) late.add(mode);
                 if (!read.full && !partial) partial = {named: read.listed.length, cards: read.listed.length + read.unnamed, cut: !read.unnamed};
                 for (const name of read.listed) if (!listed.includes(name)) listed.push(name);
@@ -573,11 +581,11 @@ async function readHotelRooms(b: MarriottBrowser, tabs: Tabs, pairs: Pair[], que
         }
         const notes = modeNotes(payments, modes, skipped, opened.get(name)!, found, late);
         if (!found.length) { pages.push({status: 'not read', reason: [single.has(name) ? 'the room shows a single rate on its card, which could not be read' : 'the room card showed no rates', ...notes].join('; '), ...timedOut(lateMode)}); continue; }
-        let room: {description?: string; features: string[]} = {features: []}, detailsLate = false;
-        if (links.get(name)) try { room = await readDetails(b, tabs, links.get(name)!); } catch (error) { if (!slow(b, error)) throw error; detailsLate = true; }
+        let room: {description?: string; features: string[]} = {features: []}, detailsLate = false, detailsUndrawn = false;
+        if (links.get(name)) try { const read = await readDetails(b, tabs, links.get(name)!); if (read === 'undrawn') detailsUndrawn = true; else room = read; } catch (error) { if (!slow(b, error)) throw error; detailsLate = true; }
         // A requested mode or the room details not read leaves the pair incomplete: printed, not saved, and in Retry.
-        pages.push({status: 'read', summary: `${[`${found.length} rates (${[...new Set(found.map(rate => rate.payment))].join(' and ')})`, ...found.some(rate => rate.payment === 'cash') ? [taxes ? 'cash totals include taxes and fees' : 'cash totals without verified taxes and fees'] : [], ...notes, ...detailsLate ? [`room details not read: ${timedOutReason()}`] : []].join('; ')}.`, ...room, rates: found,
-            verified: details.map(detail => detail.text), ...notes.some(note => / not read: /.test(note)) || detailsLate ? {complete: false} : {}, ...timedOut(lateMode || detailsLate)});
+        pages.push({status: 'read', summary: `${[`${found.length} rates (${[...new Set(found.map(rate => rate.payment))].join(' and ')})`, ...found.some(rate => rate.payment === 'cash') ? [taxes ? 'cash totals include taxes and fees' : 'cash totals without verified taxes and fees'] : [], ...notes, ...detailsLate || detailsUndrawn ? [`room details not read: ${detailsLate ? timedOutReason() : 'their page\'s tab stopped drawing while it was read'}`] : []].join('; ')}.`, ...room, rates: found,
+            verified: details.map(detail => detail.text), ...notes.some(note => / not read: /.test(note)) || detailsLate || detailsUndrawn ? {complete: false} : {}, ...timedOut(lateMode || detailsLate)});
     }
     return pages;
 }
