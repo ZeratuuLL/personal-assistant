@@ -189,13 +189,15 @@ their results only while drawn. For those reads the extension opens an inactive
 tab, attaches Chrome's debugger and turns on focus emulation, so the page draws in
 the background. It sends no other debugger command
 (`src/primitives/executor.ts`). The debugger is attached only to tabs the
-extension opened, and it detaches when a tab leaves the source's own pages.
+extension opened, and it detaches when a tab leaves the source's own pages. A
+redirect to a sign-in page at the source's own address does not detach it.
 The harness chooses the sources; see the
 [hotel guide](../hotel-harness/README.md#hidden-reading).
 
 - Chrome shows a "started debugging this browser" bar in every window during a
-  hidden read and for about five seconds after. Cancel ends the emulation, so
-  the page stops drawing.
+  hidden read and for about five seconds after. Cancel ends the emulation of the
+  tabs attached at that moment, so those pages stop drawing. It does not stop the
+  search, and tabs opened later are emulated again.
 - A hidden tab opens only in an existing normal window. With none open, the
   request is refused and no window is created.
 - Under emulation the page reports itself visible and focused, so page state

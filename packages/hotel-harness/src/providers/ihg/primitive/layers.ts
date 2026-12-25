@@ -386,13 +386,6 @@ export async function ihgPrimitiveHotelRates(session: IhgSession, document: stri
             const {guard} = page;
             const traceEnd = (step: string, outcome: 'completed' | 'failed' | 'timeout', cause?: string, counts?: Record<string, number>) =>
                 trace({source: 'ihg', operation: 'rooms', stage: 'read', step, phase: 'end', outcome, ...cause ? {cause} : {}, dur: guard.elapsed(), ...counts ? {counts} : {}});
-            const mode = (await rows(page, '[data-testid="roomRateContainer"] [data-testid="btnPoints"]', 1))[0]?.node;
-            // Signed out, a page without the points mode shows this visitor no points: the cash rates stand,
-            // labelled, rather than the page being taken for a changed site.
-            if (!mode && session.visitor) { pointsNote = 'IHG\'s rates page, read signed out, offered no points option for this room.'; traceEnd('points-mode', 'completed', 'mode-absent-signed-out'); guard.usable(); return; }
-            if (!mode) { traceEnd('points-mode', 'failed', 'mode-absent'); throw new HotelError('SITE_CHANGED', 'ihg-layer-points-mode'); }
-            await page.click(document, mode);
-            traceEnd('points-mode', 'completed');
             let round = 0, found = 0;
             /** The step's end sample; true when a hidden read's tab no longer draws, its points then not read. */
             const ended = async () => {
@@ -400,7 +393,16 @@ export async function ihgPrimitiveHotelRates(session: IhgSession, document: stri
                 roundVisibility('rooms', 'points-visibility', seen, round, found, true);
                 return !!session.hidden && seen === 'hidden';
             };
-            const undrawn = () => { undrawnPoints({points, late, skipped}, fresh); traceEnd('points-container', 'failed', 'stopped-drawing'); guard.usable(); };
+            const undrawn = (step = 'points-container') => { undrawnPoints({points, late, skipped}, fresh); traceEnd(step, 'failed', 'stopped-drawing'); guard.usable(); };
+            const mode = (await rows(page, '[data-testid="roomRateContainer"] [data-testid="btnPoints"]', 1))[0]?.node;
+            // A hidden tab that stopped drawing may only not have drawn the button: neither a page without points nor a changed site.
+            if (!mode && session.hidden && await ended()) return undrawn('points-mode');
+            // Signed out, a page without the points mode shows this visitor no points: the cash rates stand,
+            // labelled, rather than the page being taken for a changed site.
+            if (!mode && session.visitor) { pointsNote = 'IHG\'s rates page, read signed out, offered no points option for this room.'; traceEnd('points-mode', 'completed', 'mode-absent-signed-out'); guard.usable(); return; }
+            if (!mode) { traceEnd('points-mode', 'failed', 'mode-absent'); throw new HotelError('SITE_CHANGED', 'ihg-layer-points-mode'); }
+            await page.click(document, mode);
+            traceEnd('points-mode', 'completed');
             for (;;) {
                 found = await page.count(document, '[data-testid="roomRateContainer"] :is([data-testid="rewardNightsContainer"], [data-testid="noRewardNightText"])');
                 roundVisibility('rooms', 'points-visibility', await visibilityNow(page), ++round, found);
