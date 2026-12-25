@@ -22,16 +22,18 @@ import {pathToFileURL} from 'node:url';
 import {promisify} from 'node:util';
 import {defaultStateRoot, legacyCandidates, readDeviceConnection, directory as deviceDirectory} from '../../browser-extension/src/install.js';
 import {completeJointDevice} from '../../browser-extension/src/device/writer.js';
-import {installationRoot,jointExtensionName,type InstallationTarget} from '../../browser-extension/src/installation-target.js';
+import {installationInstance,installationInstances,selectTestInstance} from '../../browser-extension/src/installation-instance.mjs';
+import {installationRoot,type InstallationTarget} from '../../browser-extension/src/installation-target.js';
 import {bounds, connectorProtocol, coreContract, credentialLaneCapability} from '../../browser-extension/src/hotel/connector/core-contract.js';
 import {canonical} from '../../browser-extension/src/hotel/connector/credentials/crypto.js';
 import {connectorSites, randomHex, sourceSlots, type ConnectorHello, type Discovery} from '../../browser-extension/src/hotel/connector/transport/wire.js';
 import {createConnectorHost} from '../../browser-extension/src/hotel/connector/transport/host.js';
 import {composedCapabilities, connectorHello} from '../../browser-extension/src/hotel/connector/runtime/hello.js';
 import {artifactDigest} from '../../browser-extension/src/hotel/connector/release/artifact-digest.mjs';
-import {ConnectorInstaller, browserTransportConfiguration, placeholderBuild, type BrowserTransportConfiguration, type ReleaseArtifact} from '../../browser-extension/src/hotel/connector/release/installer.js';
+import {ConnectorInstaller, browserTransportConfiguration, devicePorts, placeholderBuild, type BrowserTransportConfiguration, type ReleaseArtifact} from '../../browser-extension/src/hotel/connector/release/installer.js';
 import {pairAndPublishInstallation, PairingDriverError} from '../../browser-extension/src/hotel/connector/release/pairing-driver.js';
 import {PairingIngressError} from '../../browser-extension/src/hotel/connector/release/pairing-ingress.js';
+import {testPairingPeer} from '../../browser-extension/src/hotel/connector/release/test-pairing-peer.js';
 import {PairingWorkerError, workerLaunch} from '../../browser-extension/src/hotel/connector/release/pairing-worker.js';
 import {ReleaseError} from '../../browser-extension/src/hotel/connector/release/errors.js';
 import {maxExtensionFileBytes} from '../../browser-extension/src/hotel/connector/release/modes.js';
@@ -47,7 +49,8 @@ export const usage = `Usage: npm run hotel-connector -- <mode> --root <profiles-
 
 Deliberately installs or upgrades the Personal Assistant extension's hotel connector for
 exactly one named profile. --root (the fixed profiles root) and --profile are always
-required. The connection root is <profiles-root>/hotels/<name>/.hotel-browser-bridge-joint;
+required. The connection root is <profiles-root>/hotels/<name>/.hotel-browser-bridge-joint
+(.hotel-browser-bridge-test for the test installation);
 the Hilton, IHG and Marriott profiles named <name> all use it. Install bootstraps the
 fixed device root; upgrade needs the completed installation, preserves its pairing and
 ports, automatically reloads the exact target and refuses an unsuccessful reload. It
@@ -58,10 +61,13 @@ Modes:
   upgrade          Replace the installed release; keeps identity and pins.
 
 Options:
-  --installation joint     Accepted for continuity; the only installation.
+  --installation joint     The installed extension (default).
+  --installation test      Personal Assistant Hidden Test, beside it: its own folder,
+                           ID, ports and records. It takes no worker options and
+                           never runs the worker or the Keychain accessor.
   --build <sha256>         Approved build digest of the release (required).
   --release-dir <dir>      The built Personal Assistant extension (required).
-install only:
+install only, not with --installation test:
   --worker <bundle>        Absolute path of the signed worker bundle,
                            PersonalAssistantWorker.app (required). Pairing runs
                            its Contents/MacOS/node on Contents/Resources/worker/entry.js.
@@ -175,17 +181,21 @@ function parseArguments(argv: readonly string[]): Arguments {
     if (root === undefined) throw new CommandError('usage', 'Name the profiles root with --root; there is no default root.');
     if (!/^(?=.{1,32}$)[a-z0-9_-]+(?:\.[a-z0-9_-]+)*$/.test(profile)) throw new CommandError('usage', '--profile must be 1-32 characters of a-z, 0-9, _ or -, with single dots only between them.');
     if (!path.isAbsolute(root)) throw new CommandError('usage', '--root must be an absolute path.');
-    // The joint installation is the only one; --installation joint stays accepted as an explicit pin.
-    if(flags.has('--installation')&&flags.get('--installation')!=='joint')throw new CommandError('usage','The only installation is joint.');
+    const installation=flags.get('--installation')??'joint';
+    if(installation!=='joint'&&installation!=='test')throw new CommandError('usage','--installation must be joint or test.');
+    // Before anything reads the instance's folders. The first test install has no extension ID to name.
+    if(installation==='test')selectTestInstance();
     if(path.resolve(root)!==profilesRoot)throw new CommandError('usage','The installation requires the fixed profiles root.');
     if(mode==='upgrade'&&(flags.has('--worker')||flags.has('--worker-sha256')))throw new CommandError('usage','Joint upgrade preserves pairing and excludes worker options.');
+    if(installation==='test'&&(flags.has('--worker')||flags.has('--worker-sha256')))throw new CommandError('usage','The test installation excludes worker options.');
     const releaseDir=flags.get('--release-dir'),build=flags.get('--build');
     if(releaseDir===undefined)throw new CommandError('usage','Name the built Personal Assistant extension with --release-dir.');
     if (!build || !digest.test(build)) throw new CommandError('usage', '--build must be the 64-character lowercase hex build digest.');
     const parsed: Arguments = {mode, root: path.resolve(root), deviceRoot: installationRoot('joint'), profile,
         build, worker: flags.get('--worker'), workerSha256: flags.get('--worker-sha256'), releaseDir};
-    if (mode === 'install' && (!parsed.worker || !path.isAbsolute(parsed.worker))) throw new CommandError('usage', '--worker must be the absolute path of the signed worker bundle.');
-    if (mode === 'install' && (!parsed.workerSha256 || !digest.test(parsed.workerSha256))) throw new CommandError('usage', '--worker-sha256 must be a 64-character lowercase hex digest.');
+    const needsWorker = mode === 'install' && installation === 'joint';
+    if (needsWorker && (!parsed.worker || !path.isAbsolute(parsed.worker))) throw new CommandError('usage', '--worker must be the absolute path of the signed worker bundle.');
+    if (needsWorker && (!parsed.workerSha256 || !digest.test(parsed.workerSha256))) throw new CommandError('usage', '--worker-sha256 must be a 64-character lowercase hex digest.');
     if (!path.isAbsolute(parsed.releaseDir)) throw new CommandError('usage', '--release-dir must be an absolute path.');
     return parsed;
 }
@@ -249,7 +259,8 @@ function readRelease(directory: string, build: string): ReleaseArtifact {
     let manifest: {version?: unknown;name?:unknown};
     try { manifest = JSON.parse(files.get('manifest.json') ?? '') as {version?: unknown;name?:unknown}; } catch { throw new CommandError('release-invalid'); }
     if (!manifest || typeof manifest.version !== 'string') throw new CommandError('release-invalid');
-    if(manifest.name!==jointExtensionName)throw new CommandError('release-invalid','Joint installation requires the Personal Assistant Joint artifact.');
+    const {extensionName}=installationInstance();
+    if(manifest.name!==extensionName)throw new CommandError('release-invalid',`This installation requires the ${extensionName} artifact.`);
     // The unsubstituted build placeholder is never a release digest.
     if (build === placeholderBuild) throw new CommandError('release-digest-mismatch');
     let computed: string;
@@ -295,7 +306,8 @@ async function verifyWorkerBundle(bundle: string, expected: string, verifySignat
     }
 }
 
-/** Reserve persisted incumbent endpoints even while their listeners are idle.
+/** Reserve persisted incumbent endpoints even while their listeners are idle. For the test
+ * installation the installed extension is an incumbent too, read from its own literal folders.
  * Read only the established fixed namespaces; malformed occupied state refuses. */
 async function incumbentHotelPorts(root:string):Promise<number[]>{
     const ports=new Set<number>();
@@ -314,6 +326,9 @@ async function incumbentHotelPorts(root:string):Promise<number[]>{
         if(fs.lstatSync(path.join(legacyRoot,'connection.json'),{throwIfNoEntry:false}))await collect(legacyRoot);
         else for(const connection of legacyCandidates(legacyRoot))ports.add(connection.port);
     }
+    const {installed}=installationInstances,besideInstalled=installationInstance()!==installed;
+    const installedDevice=path.join(path.dirname(legacyRoot),installed.deviceFolder);
+    if(besideInstalled&&fs.lstatSync(installedDevice,{throwIfNoEntry:false}))for(const port of devicePorts(installedDevice))ports.add(port);
     for(const source of ['hotels','ihg','hilton','marriott']){
         const parent=path.join(root,source);
         if(!fs.lstatSync(parent,{throwIfNoEntry:false}))continue;
@@ -322,6 +337,7 @@ async function incumbentHotelPorts(root:string):Promise<number[]>{
             if(!/^(?=.{1,32}$)[a-z0-9_-]+(?:\.[a-z0-9_-]+)*$/.test(entry.name))continue;
             const profile=path.join(parent,entry.name);deviceDirectory(profile);
             await collect(path.join(profile,'.hotel-browser-bridge'));
+            if(besideInstalled)await collect(path.join(profile,installed.hotelFolder));
         }
     }
     return [...ports];
@@ -346,13 +362,14 @@ async function installOrUpgrade(args: Arguments, deps: CommandDependencies, sign
     const upgrade=args.mode==='upgrade';
     // No joint identity exists yet. Select only its fixed staging namespace;
     // account aliases and their locks keep the original storage keys.
-    const root = path.join(args.root,'hotels',profile,'.hotel-browser-bridge-joint');
+    const root = path.join(args.root,'hotels',profile,installationInstance().hotelFolder);
     io.out(`Target: profile ${selection.canonicalAlias}, connection root ${root}`);
     // Refuse before any write when the runtime composition or the inputs are missing.
     const composition = deps.composition;
     if (!composition) throw new CommandError('composition-unavailable');
     const verifySignature = deps.verifyWorkerSignature ?? verifySignedWorker;
-    if(!upgrade)await verifyWorkerBundle(args.worker!, args.workerSha256!, verifySignature);
+    const test = installationInstance().id === 'test';
+    if(!upgrade&&!test)await verifyWorkerBundle(args.worker!, args.workerSha256!, verifySignature);
     const artifact = readRelease(args.releaseDir, args.build);
     // The one composed capability list (runtime/hello.ts), exactly what the worker advertises.
     const hello: ConnectorHello = connectorHello(artifact.build, artifact.release);
@@ -408,7 +425,7 @@ async function installOrUpgrade(args: Arguments, deps: CommandDependencies, sign
         await installer.writeRelease(artifact);
         io.out(`Wrote release ${artifact.release} (build ${artifact.build}).`);
         // The first installation must be loaded by hand once.
-        await deps.io.confirm(loadInstruction(extension)+`; if this exact joint extension (${extensionId}) is already loaded, reload it instead, then press Enter.`,signal);
+        await deps.io.confirm(loadInstruction(extension)+`; if ${installationInstance().extensionName} (${extensionId}) is already loaded, reload it instead, then press Enter.`,signal);
     }
     const openInstallationPage = deps.openInstallationPage ?? (async (url: string, pageSignal: AbortSignal) => {
         let opened = false;
@@ -420,7 +437,7 @@ async function installOrUpgrade(args: Arguments, deps: CommandDependencies, sign
     });
     if (installer.phase === 'release-written') {
         await pairAndPublishInstallation(installer, {target: hello, expectedInstallationId: undefined,
-            worker: {bundle: args.worker!,target, verifyBundle: bundle => verifyWorkerBundle(bundle, args.workerSha256!, verifySignature)},
+            ...test ? {peer: testPairingPeer()} : {worker: {bundle: args.worker!,target, verifyBundle: bundle => verifyWorkerBundle(bundle, args.workerSha256!, verifySignature)}},
             configuration: composition.configuration, openInstallationPage, verifyHandshake, signal});
         io.out('Paired, published discovery and verified the loaded build.');
     } else if (installer.phase === 'discovery-publishing' || installer.phase === 'discovery-published') {
@@ -445,6 +462,12 @@ async function installOrUpgrade(args: Arguments, deps: CommandDependencies, sign
     });
     await installer.complete();
     await completeJointDevice({release:device.release,owner:installer.transition.device!.owner,expectedExtensionId:extensionId});
+    if(test){
+        const {connection,discovery}=await readConnectorDiscovery(root);
+        io.out(`Extension ID: ${extensionId}`);
+        io.out(`Its ports: ${[...devicePorts(args.deviceRoot),connection.port,...listenerPorts(discovery)].join(' ')}`);
+        io.out(`Ports of the other installations on this Mac: ${device.excludedPorts.join(' ')}`);
+    }
     io.out(`Installed release ${artifact.release} for profile ${selection.canonicalAlias}.`);
 }
 

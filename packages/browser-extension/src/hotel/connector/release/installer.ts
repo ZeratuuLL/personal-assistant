@@ -65,6 +65,7 @@ import {createTransition, fileDigest, newTransaction, readTransition, removeTran
     writeTransition, type InstallMode, type InstallPhase, type InstallTransition, type Inventory, type Publication} from './transition.js';
 import {encodeTransportConfiguration, parseTransportConfiguration, transportConfigurationFile} from '../runtime/configuration.js';
 import {prepareJointDevice,syncJointDevice,beginJointDeviceUpdate,readCompletedJointDevice,readJointDeviceForProtection} from '../../../device/joint.js';
+import {installationInstance} from '../../../installation-instance.mjs';
 import {installationRoot} from '../../../installation-target.js';
 import {loadPinned} from '../credentials/crypto.js';
 import {readOwner, sha256} from '../../../device/state.js';
@@ -256,6 +257,13 @@ function lockAware(root: string, error: unknown): ReleaseError {
     }
     return releaseError(error);
 }
+/** Every port a device folder holds: its base port and its flight lanes, also idle ones. */
+export function devicePorts(root: string): number[] {
+    try {
+        const connection = readDeviceConnection(root);
+        return [connection.port, ...Object.values(readFlightLanes(root, connection)?.lanes ?? {})];
+    } catch (error) { throw releaseError(error); }
+}
 /** A candidate v2 identity, generated exactly as the shared installer does. */
 async function candidateIdentity(): Promise<Connection> {
     const key = generateKeyPairSync('rsa', {modulusLength: 2048, publicKeyEncoding: {type: 'spki', format: 'der'}, privateKeyEncoding: {type: 'pkcs8', format: 'der'}});
@@ -325,7 +333,8 @@ export class ConnectorInstaller {
         await prepareJointDevice(release,owner,options.device.excludedPorts??[]);
         const device = readDeviceConnection(root);
         if (!candidate) return undefined;
-        for(let tries=0;candidate.port===device.port||options.device.excludedPorts?.includes(candidate.port);tries++){
+        const taken=[...options.device.excludedPorts??[],...devicePorts(root)];
+        for(let tries=0;taken.includes(candidate.port);tries++){
             if(tries>=16)throw new ReleaseError('busy');
             candidate.port=await unusedPort();
         }
@@ -343,7 +352,7 @@ export class ConnectorInstaller {
         if (options.device && (options.device.release.release !== target.release || options.device.release.build !== target.build)) throw new ReleaseError('invalid-input');
         if (options.device && (!path.isAbsolute(options.device.root) || options.device.root === options.root ||
             options.device.root.startsWith(options.root + path.sep) || options.root.startsWith(options.device.root + path.sep))) throw new ReleaseError('invalid-input');
-        if(options.device&&(options.device.installation!=='joint'||options.device.root!==installationRoot('joint')||path.basename(options.root)!=='.hotel-browser-bridge-joint'||
+        if(options.device&&(options.device.installation!=='joint'||options.device.root!==installationRoot('joint')||path.basename(options.root)!==installationInstance().hotelFolder||
             options.device.release.build!==target.build||options.device.release.release!==target.release||
             options.device.excludedPorts?.some(port=>!Number.isInteger(port)||port<1024||port>65535)))throw new ReleaseError('invalid-input');
         target = {release: target.release, build: target.build};
@@ -666,13 +675,8 @@ export class ConnectorInstaller {
     private async sourceListenerPorts(connection: Connection, existing: readonly number[]): Promise<number[]> {
         const device = this.options.device;
         if (device?.installation !== 'joint') throw new ReleaseError('state-invalid');
-        let deviceConnection: Connection, lanes: number[];
-        try {
-            deviceConnection = readDeviceConnection(device.root);
-            lanes = Object.values(readFlightLanes(device.root, deviceConnection)?.lanes ?? {});
-        } catch (error) { throw releaseError(error); }
         return (this.options.selectPorts ?? selectOrdinaryPorts)(connection.port, listenerPortCount - bounds.ordinarySlots, undefined,
-            [...existing, ...device.excludedPorts ?? [], deviceConnection.port, ...lanes]);
+            [...existing, ...device.excludedPorts ?? [], ...devicePorts(device.root)]);
     }
 
     /** After pairing supplied the actual identity: publish the authenticated sidecar and
@@ -702,7 +706,7 @@ export class ConnectorInstaller {
         // The journaled publication (a resumed transaction) always wins, so the migration's new ports are chosen once.
         const ordinaryPorts = persisted?.ordinaryPorts ?? (input.ordinaryPorts && extended(input.ordinaryPorts) ? input.ordinaryPorts : undefined) ??
             (extending ? [...previous!.ordinaryPorts, ...await this.sourceListenerPorts(connection, previous!.ordinaryPorts)] : undefined) ??
-            previous?.ordinaryPorts ?? input.ordinaryPorts ?? await selectOrdinaryPorts(connection.port,listenerPortCount,undefined,this.options.device?.excludedPorts);
+            previous?.ordinaryPorts ?? input.ordinaryPorts ?? await selectOrdinaryPorts(connection.port,listenerPortCount,undefined,this.options.device&&[...this.options.device.excludedPorts??[],...devicePorts(this.options.device.root)]);
         // Only ports this transaction adds are judged against the exclusions; an upgrade's existing ports stay.
         const added = ordinaryPorts.filter(port => !previous?.ordinaryPorts.includes(port));
         if(this.options.device&&added.some(port=>this.options.device!.excludedPorts?.includes(port)))throw new ReleaseError('busy');

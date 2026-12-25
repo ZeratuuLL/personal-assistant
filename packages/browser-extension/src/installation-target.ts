@@ -3,7 +3,7 @@ import path from 'node:path';
 import {BridgeError} from './errors.js';
 import {defaultStateRoot, readDeviceConnection, type Connection} from './install.js';
 import {exactKeys} from './protocol.js';
-export {jointExtensionName} from './installation-name.mjs';
+import {installationInstance} from './installation-instance.mjs';
 
 export type InstallationKind = 'legacy' | 'joint';
 export type InstallationTarget = {kind: 'legacy'} | {kind: 'joint'; extensionId: string};
@@ -11,7 +11,13 @@ export type InstallationTarget = {kind: 'legacy'} | {kind: 'joint'; extensionId:
 export function installationRoot(kind: InstallationKind): string {
   if (kind !== 'legacy' && kind !== 'joint') throw new BridgeError('INVALID_INPUT');
   const legacy = defaultStateRoot();
-  return kind === 'legacy' ? legacy : path.join(path.dirname(legacy), 'browser-bridge-joint');
+  return kind === 'legacy' ? legacy : path.join(path.dirname(legacy), installationInstance().deviceFolder);
+}
+/** The test installation's public worker pin. Never under `hotel-credential-worker/joint`: the
+ * installed worker reads every pin there and refuses airline sign-in when it finds two. */
+export function testPinDirectory(installationId: string): string {
+  if (!/^[a-f0-9]{64}$/.test(installationId)) throw new BridgeError('INVALID_INPUT');
+  return path.join(path.dirname(defaultStateRoot()), 'hidden-test', 'pin', installationId);
 }
 
 /** Validate only the closed value shape; callers revalidate disk identity separately. */
@@ -40,5 +46,7 @@ export function readInstallationConnection(target: InstallationTarget): Connecti
 /** Native recovery only. Enrollment/status retain their source/profile arguments. */
 export function installationArguments(target: InstallationTarget): string[] {
   assertInstallationTarget(target);
+  // The accessor and the signed worker serve only the installed extension.
+  if (installationInstance().id !== 'installed') throw new BridgeError('INVALID_INPUT');
   return target.kind === 'legacy' ? [] : ['--installation', 'joint', '--extension-id', target.extensionId];
 }
