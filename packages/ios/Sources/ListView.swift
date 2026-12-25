@@ -50,12 +50,7 @@ struct ChatList: View {
         }
         .task(id: Watching(server: app.server, active: phase == .active, listShown: app.path.isEmpty)) {
             guard phase == .active else { return }
-            await app.refresh()
-            // Replies start and finish on other devices too. An older server does not list them.
-            while app.path.isEmpty, !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(5))
-                if app.follows, !Task.isCancelled { await app.refresh() }
-            }
+            if app.path.isEmpty { await app.watchList() } else { await app.refresh() }
         }
     }
 

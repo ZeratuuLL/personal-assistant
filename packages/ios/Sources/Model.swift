@@ -143,6 +143,16 @@ struct ListNotice: Equatable {
         } catch {}
     }
 
+    /// Keep the list current while it is on screen: replies start and finish on other devices too.
+    /// An older server does not say which chats are running, so there one answer is enough.
+    func watchList() async {
+        await refresh()
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(5))
+            if follows || !listLoaded, !Task.isCancelled { await refresh() }
+        }
+    }
+
     func chat(_ id: String) -> Chat? {
         if let chat = chats[id] { return chat }
         guard let api, let item = conversations.first(where: { $0.id == id }) else { return nil }
@@ -471,15 +481,16 @@ struct Exchange: Identifiable {
         }
     }
 
-    /// An unacknowledged message has no turn to stop yet, and a finished one has none left.
-    var canStop: Bool {
-        guard let live else { return savedRunning }
-        return live.turn != nil && !live.finished && (!live.ended || follows)
+    /// The turn on screen that Stop would end. An unacknowledged message has none yet, and a
+    /// finished reply none any more.
+    var stoppable: Int? {
+        guard let live else { return saved?.running?.turn }
+        return !live.finished && (!live.ended || follows) ? live.turn : nil
     }
 
-    /// Stop the turn on screen. Whatever the answer, the saved record says how it ended.
-    func stop() async {
-        guard let turn = live?.turn ?? saved?.running?.turn else { return }
+    /// Stop the turn that was on screen when the person tapped, never one that began since.
+    /// Whatever the answer, the saved record says how it ended.
+    func stop(_ turn: Int) async {
         stopping = true
         do {
             try await api.cancel(id, turn: turn)
@@ -488,7 +499,7 @@ struct Exchange: Identifiable {
             if (error as? APIError)?.code != "not_running" { notice = (error as? APIError)?.message }
         }
         await load()
-        if live == nil { stopping = false }
+        if live?.turn != turn { stopping = false }
     }
 
     func dismiss(_ turn: Int) async {
