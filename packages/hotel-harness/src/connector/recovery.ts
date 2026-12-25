@@ -12,10 +12,11 @@ import {ConnectorError} from './client.js';
 import {LocalHotelOperation} from './operation.js';
 import {ReceiptConsumer} from './receipts.js';
 import {othersSigningIn, signingIn} from './credential-lane.js';
-import {isPageTimeout, PageGuard, withPage, type PageKind} from './page-budget.js';
+import {delay, isPageTimeout, PageGuard, withPage, type PageKind} from './page-budget.js';
 import {recordPath, type HumanReason, type PathRecord, type PathStep, type SavedOutcome, type VetoCause} from './path-records.js';
 import type {SubmissionStage} from './compat/legacy-contract.js';
 import {validatedStep} from '../failure-steps.js';
+import {finalReadMs, recordSignInPage, type SignInPageAt} from './sign-in-page.js';
 import {codeSlug, elapsedSince, failureOf, hotelTrace, traceFailure, withTraceStage} from './trace.js';
 
 /** Provider drivers interpret the connector's atomic observations. Throw fixed errors for
@@ -39,6 +40,9 @@ export interface AccountDriver extends PrimitiveHumanHooks {
     humanTab(operation: LocalHotelOperation): Promise<Params<'human.wait'>['tab']>;
     /** Diagnostics only: the policy is about to request the human sign-in window. */
     humanWaiting?(): void;
+    /** Diagnostics only: the tab this sign-in stands on, for the evidence of a sign-in that did not
+     * succeed (sign-in-page.ts). It reads nothing and creates nothing. */
+    signInPage?(operation: LocalHotelOperation): SignInPageAt | undefined;
     /** `human.wait` confirmed this exact tab's disappearance: forget that cached handle (and nothing
      * else; it proves no cleanup and grants no adoption or deletion). */
     humanClosed?(tab: Params<'human.wait'>['tab']): void;
@@ -232,6 +236,25 @@ export class HotelRecoveryPolicy {
             outcome: outcome.startsWith('skipped-') || outcome === 'closed-at-reservation' ? 'skipped' : outcome === 'submitted' || outcome === 'preparation-authenticated' ? 'completed'
                 : outcome === 'receipt-unknown' || outcome === 'preparation-human-required' ? 'partial' : 'refused'});
     }
+    /** The sign-in page as the driver last saw it, on the local evidence file: never awaited while the
+     * sign-in goes on. `tab` names the handed-off tab. */
+    private async evidence(step: string, reason: string, options: {state?: string; tab?: string; page?: false} = {}): Promise<void> {
+        try {
+            let at = options.page === false ? undefined : this.driver.signInPage?.(this.operation);
+            if (at && options.tab && at.tab !== options.tab) at = {...at, tab: options.tab, document: undefined};
+            await recordSignInPage({source: this.operation.snapshot.source, step, reason, state: options.state}, at);
+        } catch { /* evidence never changes the sign-in */ }
+    }
+    /** The record of a sign-in that ended in `error`. The decision is made; the short wait only lets the
+     * page be read before its tab is closed. The caller's cancellation and a tab the person closed leave
+     * no page to read. */
+    private async failed(error: unknown): Promise<void> {
+        const failure = failureOf(error, validatedStep);
+        const recorded = this.evidence('sign-in-end', [failure.error, ...failure.steps].join('.').slice(0, 96), failure.outcome === 'cancelled' ? {page: false} : {});
+        const wait = new AbortController();
+        await Promise.race([recorded, delay(finalReadMs, wait.signal)]);
+        wait.abort();
+    }
     /** One page step of this policy, bounded by the operation as well. The step itself never
      * starts after the end. */
     private page<T>(guard: PageGuard, step: (guard: PageGuard) => Promise<T>): Promise<T> {
@@ -293,6 +316,8 @@ export class HotelRecoveryPolicy {
         // The trace's human layer: the fixed code it was entered with, then how it ended.
         const source = this.operation.snapshot.source, started = performance.now(), entered = codeSlug(exhausted);
         hotelTrace({source, stage: 'sign-in', step: 'human', phase: 'start', cause: entered});
+        // Before the preparation may navigate the tab: the page that led to the handoff.
+        void this.evidence('human-handoff', entered);
         try {
             const authenticated = await this.humanLayer(salt, early);
             hotelTrace({source, stage: 'sign-in', step: 'human', phase: 'end', outcome: 'completed', cause: entered, dur: elapsedSince(started)});
@@ -379,7 +404,8 @@ export class HotelRecoveryPolicy {
                 }
                 this.note({step: 'proof', kind: 'post-human', verdict: evidence.state === 'signed-in' ? 'authenticated' : evidence.state === 'sign-in' ? 'signed-out' : evidence.state === 'challenge' ? 'challenge' : 'unknown',
                     reason: evidence.state === 'signed-in' ? 'session' : evidence.state === 'challenge' ? 'challenge' : evidence.state === 'sign-in' ? 'saved-eligible' : 'unavailable'});
-                if (evidence.state === 'signed-in') {
+                if (evidence.state !== 'signed-in') void this.evidence('human-wait', (trigger as HumanProofTrigger).kind, {state: evidence.state, tab: current.id});
+                else {
                     // A proof is accepted only inside the window: no late success.
                     if (Date.now() >= end) throw this.operation.loginTimeout();
                     return evidence.proof;
@@ -547,9 +573,10 @@ export class HotelRecoveryPolicy {
                 if (cause) {
                     this.invocation.markSignInFailed(cause);
                     hotelTrace({source: this.operation.snapshot.source, stage: 'sign-in', step: 'pricing-session', phase: 'point', outcome: 'failed', cause: `sign-in-failed.${cause.replaceAll('_', '-')}`});
+                    await this.failed(error);
                     throw new SignedOutRetry(this.operation.humanMs);
                 }
-                if (!(error instanceof InitialRecovery) && !(error instanceof SignedOutRetry)) this.invocation.fail(error);
+                if (!(error instanceof InitialRecovery) && !(error instanceof SignedOutRetry)) { this.invocation.fail(error); await this.failed(error); }
                 throw error;
             }
         };
