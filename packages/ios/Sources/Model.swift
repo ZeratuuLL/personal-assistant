@@ -107,6 +107,7 @@ struct ListNotice: Equatable {
         all = []
         deleting = []
         catalogs = [:]
+        loadingCatalogs = []
         chats = [:]
         follows = false
         listLoaded = false
@@ -232,8 +233,14 @@ struct ListNotice: Equatable {
     }
 
     /// Read one runtime's model list. A list already shown stays usable while it is read again.
+    /// Every screen shares the read, so it goes on when the screen that asked cancels its task: a new
+    /// chat's first task does that as soon as its backend is set, and the next one finds this read running.
     func loadCatalog(_ runtime: String, refresh: Bool = false) async {
         guard let api, !runtime.isEmpty, loadingCatalogs.insert(runtime).inserted else { return }
+        await Task { await readCatalog(runtime, refresh, api) }.value
+    }
+
+    private func readCatalog(_ runtime: String, _ refresh: Bool, _ api: AgentAPI) async {
         defer { loadingCatalogs.remove(runtime) }
         if refresh || catalogs[runtime]?.status != "ok" { catalogs[runtime] = CatalogState() }
         var state: CatalogState
