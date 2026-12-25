@@ -161,8 +161,8 @@ normal schemas under the mode-specific visibility policy.
 
 Readiness events carry a human-readable prompt while passwords and verification
 codes remain in the provider's page. The app delivers progress and terminal
-events through its turn stream without periodic conversation or task-status reads.
-Closing the stream does not stop the turn: it runs until it ends by itself, someone
+events through turn streams, which any client can join while the turn runs.
+Closing a stream does not stop the turn: it runs until it ends by itself, someone
 stops it or the server stops, and nothing is replayed or resubmitted. Outstanding
 writes remain uncertain. Calls are not settled later by a helper process after
 the tool server dies.

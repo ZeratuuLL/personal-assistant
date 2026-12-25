@@ -246,12 +246,26 @@ backend's other entries, in the same shape, as `older`. If no
 listed model is new enough, the list is empty and new chats cannot start on that
 backend.
 
-### Conversation list and delete API
+### Conversation list, live events and delete API
 
 `GET /v1/conversations` gives each chat a `preview` of its first message. When
 the message is longer than the preview, the preview ends at a word boundary with
 an ellipsis; a single word longer than half the preview is cut, also with an
-ellipsis.
+ellipsis. `running` says whether the chat has a turn in progress now, and
+`follow: true` beside the list says that this server has the `events` request below.
+
+A turn runs on the server until it ends by itself, someone stops it or the server
+stops, whether or not a client is connected. `GET /v1/conversations/{id}/events`
+joins the turn in progress, and any number of clients can follow it at once. The
+stream starts with `turn_started`, one `text` event with the whole reply so far, and
+each open tool call's `tool_progress` and latest `tool_readiness`; the live events
+follow, in the same form as the stream that answers `/turns`. Joining only reads. When
+no turn is in progress the answer is 409 `not_running`, and the saved chat has the
+outcome. A server stop ends the stream without a final event.
+
+`POST /v1/conversations/{id}/cancel` takes `{}` or `{"turn": N}`. With a turn number
+it stops only that turn, and answers 409 `not_running` when another turn, or none, is
+in progress.
 
 `POST /v1/conversations/{id}/delete` with the JSON body `{}` returns 200
 `{id, deleted: true}`. While a turn is running it is refused with 409
@@ -375,7 +389,8 @@ transcripts are separate.
 
 Saved chats are read from the storage folder when needed, so they survive the
 restart. A turn that was still running when the server stopped is closed as
-`turn interrupted` and is not run again.
+`server stopped` and is not run again. Chats saved by earlier versions show
+`turn interrupted`, which could also mean that the client's connection had closed.
 
 A reopened chat keeps its backend/family and saved settings. Terminal `--resume`
 rejects `--runtime`, `--model` and `--effort`; use the settings API for supported
