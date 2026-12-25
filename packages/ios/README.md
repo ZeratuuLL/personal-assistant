@@ -8,7 +8,7 @@ choices. It uses the same HTTP interface and rules as the
 ## Build
 
 ```bash
-packages/ios/build.sh
+packages/ios/build.sh [version]
 ```
 
 It writes an unsigned `packages/ios/dist/PersonalAssistant.ipa` (ignored by Git) and
@@ -18,20 +18,25 @@ It needs Xcode's iOS SDK only. There is no Xcode project: the script compiles
 no entitlements, so a free Apple account can sign it. The tool that installs it
 adds the signature.
 
-`packages/ios/test.sh` checks event parsing, a live turn's state, decoding, addresses, model search and
-Markdown on the Mac. It does not run the app.
+`packages/ios/test.sh` checks event parsing, a live turn's state, decoding, addresses,
+model search and Markdown on the Mac. It does not run the app.
 
 ## Publish a release for Sidelight
 
-1. Raise `CFBundleShortVersionString` in `Info.plist`. The tag, the version and the
-   build number always go up together; `build.sh` stamps the build number from the
-   UTC date and time.
-2. On `main`, run `packages/ios/build.sh`, then publish the file under the tag for that
-   version, not as a draft or pre-release:
+A version is chosen when it is released, not in the change that adds a feature. On
+`main`, build with a version above the latest release and publish the file under the tag
+`ios-v<version>`, not as a draft or pre-release:
 
-   ```bash
-   gh release create ios-v1.1 packages/ios/dist/PersonalAssistant.ipa --title "iPhone app 1.1" --notes "What changed"
-   ```
+```bash
+packages/ios/build.sh <version>
+gh release create ios-v<version> packages/ios/dist/PersonalAssistant.ipa --title "iPhone app <version>" --notes "What changed"
+```
+
+Tag, version and build number always go up together; `build.sh` stamps the build number
+from the UTC date and time. Without an argument it uses the default version in `Info.plist`.
+
+A test build takes the version of the latest release. Its later build number installs over
+that release, and the next release, with a higher version, installs over the test build.
 
 Sidelight takes the newest release that holds an `.ipa` and installs it only when its
 version, then its build number, is greater than what is on the phone. It ignores the
