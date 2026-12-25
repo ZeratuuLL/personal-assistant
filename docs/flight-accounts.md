@@ -122,12 +122,14 @@ Delta and United check their saved Chrome identities.
 Alaska also checks any retained account proof from its former managed
 browser without opening it. Generic unknown pages and network failures are not sign-out.
 When the sign-in state cannot be confirmed, a recognized login entry or full
-sign-in form gets the one saved attempt if enough time remains for it. So does
-United's remembered-account page, which asks for the password alone, but only when
-it shows the saved account's full number. Any other password-only form, or any
-other page reached during sign-in, goes to the person if the account has a
-verified binding. A network failure or a site block ends the
-call with its own error.
+sign-in form gets the one saved attempt if enough time remains for it. A
+password-only form gets the saved password only when it follows the saved username
+the tool just entered. On United's remembered-account page the tool therefore
+presses "Switch accounts" once, only when the password field is proven empty, and
+makes the saved attempt on the ordinary form that follows. If that does not work,
+and on any other password-only form or other page reached during sign-in, the
+person is asked if the account has a verified binding. A network failure or a site
+block ends the call with its own error.
 Only the verified provider identity can establish or match the selected alias.
 
 Recognized airline verification, login errors and stalled login forms may

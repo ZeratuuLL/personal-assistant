@@ -227,11 +227,11 @@ sign-in that succeeded in the end can leave lines too.
   The file is 0600.
 - Retention: seven days, removed together with the trace.
 - Never collected: field values, cookies, headers or a whole page's text.
-- Redacted: email addresses, masked values, `name=value` pairs, long or mixed-case
-  tokens, names after a greeting or a label such as "account holder:", values
-  after a label such as "code is", and capitalized words that are not ordinary
-  sign-in words. Every number goes, except one that explains a limit
-  ("15 minutes") and a short error code.
+- Redacted: email addresses, masked values, `name=value` pairs, long tokens,
+  mixed-case words except the ordinary words inside them, names after a greeting or
+  a label such as "account holder:", values after a label such as "code is", and
+  capitalized words that are not ordinary sign-in words. Every number goes, except
+  one that explains a limit ("15 minutes") and a short error code.
 - The address keeps only the path parts and query names that are ordinary sign-in
   address words. Query values and the fragment go.
 - Can remain: a name, or a code of letters only, written in lower case outside a
