@@ -1,10 +1,9 @@
 // Small sign-in decisions the airline flows use, from what live runs showed (Dec 20-23 2026).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createHash} from 'node:crypto';
 import {evidenceRead,worthKeepingAfterPassword} from '../src/account/evidence.js';
 import {deltaAlertClass} from '../src/providers/delta/account.js';
-import {anotherNumberShown,displayTextKind,mayShowNumber,shownNumbers,switchRefusal} from '../src/providers/united/account.js';
+import {displayTextKind,provenNumber,switchRefusal} from '../src/providers/united/account.js';
 
 test('Delta: an alert that matches no known kind is named as such, not as no alert',()=>{
  assert.equal(deltaAlertClass(''),'none');
@@ -34,12 +33,27 @@ test('United: the account switch is pressed where it submits nothing',()=>{
  assert.equal(switchRefusal({...button,besideSignInForm:false}),'switch-placement');
 });
 
-test('United: the remembered account is the visible text whose digest is the saved one, wherever it stands',()=>{
+test('United: the account display is proven by one node of its own, and by nothing else that could be a number',()=>{
  const saved='a'.repeat(64),other='b'.repeat(64);
- const rows=[{node:'label',visible:true,shape:'valid',digest:other},{node:'number',visible:true,shape:'valid',digest:saved},
-  {node:'masked',visible:true,shape:'invalid',digest:null},{node:'hidden',visible:false,shape:'valid',digest:saved}] as Parameters<typeof shownNumbers>[0];
- assert.deepEqual(shownNumbers(rows,saved),{shaped:['label','number'],matched:['number']});
- assert.deepEqual(shownNumbers(rows,'c'.repeat(64)).matched,[]);
+ type Rows=Parameters<typeof provenNumber>[0];
+ /** One element per entry; `direct` false: it only holds other elements. */
+ type Part=[text:string,options?:{direct?:false;visible?:false}];
+ const judge=(parts:Part[])=>{
+  const whole=parts.map(([text])=>text).join(' '),shape=(text:string)=>/^[A-Za-z0-9]{8,11}$/.test(text)?'valid' as const:'invalid' as const;
+  const own=parts.map(([text,o={}],i)=>({node:`n${i}`,visible:o.visible!==false,...o.direct===false?{shape:'absent' as const,digest:null}:{shape:shape(text),digest:shape(text)==='valid'?text==='AB123456'?saved:other:null}})) as Rows;
+  return provenNumber(own,[],parts.map(([text,o={}],i)=>({node:`n${i}`,text:o.direct===false?whole:text})) as Rows,saved);
+ };
+ const box:Part=['',{direct:false}],number:Part=['AB123456'];
+ assert.deepEqual(judge([box,['MileagePlus'],['MileagePlus number'],number,['Not you?'],['Switch accounts']]),{node:'n3'});
+ for(const text of ['AB123456789','•••• 9876','XXXXX 9999','AB999999','****','9876','١٢٣٤','AB123456 Robin','Member since 2012'])
+  assert.deepEqual(judge([box,number,[text]]),{refused:'number-beside'},text);
+ assert.deepEqual(judge([box,number,['AB999999',{visible:false}]]),{node:'n1'});
+ assert.deepEqual(judge([['•••• 9876'],number]),{refused:'number-beside'},'direct text of the display itself');
+ assert.deepEqual(judge([box,number,number]),{refused:'number-repeated'});
+ assert.deepEqual(judge([box,['AB999999']]),{refused:'number-differs'});
+ assert.deepEqual(judge([box,['•••• 3456']]),{refused:'number-unreadable'});
+ assert.deepEqual(provenNumber([{node:'a',visible:true,shape:'absent'}],[],[{node:'b',text:''}],saved),{refused:'unstable'});
+ assert.deepEqual(provenNumber([{node:'a',visible:true,shape:'conflict'}],[{node:'a',visible:true,shape:'valid',digest:saved}],[{node:'a',text:'AB123456'}],saved),{node:'a'});
 });
 
 test('United: a part of the account display is recorded as a kind of text only',()=>{
@@ -49,18 +63,6 @@ test('United: a part of the account display is recorded as a kind of text only',
  assert.equal(displayTextKind('XXXXX456'),'masked');
  assert.equal(displayTextKind('MileagePlus'),'words');
  assert.equal(displayTextKind('MileagePlus # AB123456'),'words-and-number');
-});
-
-test('United: another account number beside the saved one refuses the match, a plain word does not',()=>{
- for(const text of ['AB999999','MileagePlus # AB 999 999','12345678901','*****999','XXXXX999'])assert.equal(mayShowNumber(text),true,text);
- for(const text of ['','MileagePlus','Not you?','Member since 2012','12,345 miles','Switch accounts'])assert.equal(mayShowNumber(text),false,text);
- const salt='a'.repeat(64),proof={salt,identityDigest:createHash('sha256').update(salt+'\0AB123456').digest('hex')} as Parameters<typeof anotherNumberShown>[2];
- const row=(node:string,text:string,visible=true)=>({node,text,visible});
- const display=[row('box','MileagePlus number AB123456 Not you?'),row('label','MileagePlus number'),row('number','AB123456'),row('link','Not you?')] as Parameters<typeof anotherNumberShown>[0];
- assert.equal(anotherNumberShown(display,'number',proof),false);
- assert.equal(anotherNumberShown([...display,row('other','AB999999')] as typeof display,'number',proof),true);
- assert.equal(anotherNumberShown([...display,row('other','AB999999',false)] as typeof display,'number',proof),false);
- assert.equal(anotherNumberShown(display,'label',proof),true);
 });
 
 test('a read made only for the evidence never fails the sign-in',async()=>{
