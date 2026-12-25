@@ -95,6 +95,8 @@ export function interpretIhgPage(facts: IhgPageFacts): IhgDomInspection {
 }
 /** The header's sign-out control beside an open sign-in form (or a sign-in control): neither signed in nor signed out. */
 export const ihgSignInConflict = (look: IhgDomInspection): boolean => look.state === 'pending' && look.stage === 'ihg-signin-signout-conflict';
+/** The only page a saved password goes into: a complete look at an open sign-in form, with no sign-out control, refusal or challenge. */
+export const ihgPasswordForm = (look: IhgDomInspection): boolean => look.state === 'signed-out' && look.stage === 'ihg-password-visible';
 
 /** The site's own header Sign In control (the former `ihg.sign-in-entry` authority): a visible,
  * enabled `a.login-signin` in the header, outside any form, targeting this tab, linking to the

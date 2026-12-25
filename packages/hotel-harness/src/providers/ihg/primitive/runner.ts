@@ -14,7 +14,7 @@ import {HotelError} from '../../../errors.js';
 import type {LayerContext} from '../../../layers/reader.js';
 import {commandSignal, runWork} from '../../connector-run.js';
 import {hotelTrace, outcomeOfCode} from '../../../connector/trace.js';
-import {ihgCredentialFactsAccepted, ihgHomeURL, ihgSignInConflict, interpretIhgPage, readIhgCredentialTargets, readIhgLoginRefused, readIhgPageFacts, readIhgSignInEntry, type IhgDomInspection, type IhgPageFacts} from './account.js';
+import {ihgCredentialFactsAccepted, ihgHomeURL, ihgPasswordForm, ihgSignInConflict, interpretIhgPage, readIhgCredentialTargets, readIhgLoginRefused, readIhgPageFacts, readIhgSignInEntry, type IhgDomInspection, type IhgPageFacts} from './account.js';
 import {IhgPage, IhgTab, primitiveCode, type IhgSession} from './session.js';
 import type {HumanProofTrigger, HumanTabEvidence} from '../../../connector/primitive-human.js';
 import {tabPlacement} from '../../../../../domain_api/tab-placement.js';
@@ -258,9 +258,14 @@ export class IhgPrimitiveAccount implements AccountDriver {
                     if ((targets = await readIhgCredentialTargets(page, document))) break;
                 }
             }
-            // The Sign In click above can meet the same late header: no password goes in beside a sign-out control.
-            if (ihgSignInConflict(interpretIhgPage(await this.look(page, document)))) throw new HotelError('CREDENTIAL_RECOVERY_UNAVAILABLE', 'ihg-account-ihg-signin-signout-conflict');
             await requireSafeSubmit('ihg', {document, grant: page}, targets, page.signal);
+            // The page can change after the Sign In click above (a late Sign Out header, a refusal, a challenge), so
+            // the last look decides. Only a partial look is taken again; anything but the form gets no password.
+            let facts = await this.look(page, document);
+            while (!facts.complete) { await page.pause(250); facts = await this.look(page, document); }
+            const last = interpretIhgPage(facts);
+            if (last.state === 'access-denied') this.stop(page, last);
+            if (!ihgPasswordForm(last)) throw new HotelError('CREDENTIAL_RECOVERY_UNAVAILABLE', `ihg-account-${'stage' in last && last.stage || 'ihg-signed-out-unconfirmed'}`);
             const prepared = await page.call('credential.prepare', {document, targets, mode: 'native-set', submit: 'click', world: 'MAIN'});
             if (!ihgCredentialFactsAccepted(prepared.facts)) throw new HotelError('CREDENTIAL_RECOVERY_UNAVAILABLE', 'ihg-account-form-facts');
             return {document, targets: prepared.targets, facts: prepared.facts, factsDigest: prepared.factsDigest};
