@@ -4,7 +4,6 @@ import assert from 'node:assert/strict';
 import {evidenceRead,worthKeepingAfterPassword} from '../src/account/evidence.js';
 import {deltaAlertClass} from '../src/providers/delta/account.js';
 import {accountSwitchMs,afterSwitch} from '../src/extension-runtime/account-flow.js';
-import {createHash} from 'node:crypto';
 import {UnitedAccountPage,numberEmptySteps,passwordNotSendable,pressSwitch,shownNumber,switchRefusal} from '../src/providers/united/account.js';
 
 test('Delta: an alert that matches no known kind is named as such, not as no alert',()=>{
@@ -54,7 +53,8 @@ test('United: the number field is empty only by its value, never by being invali
  assert.ok(!JSON.stringify(steps).includes('invalid'));
 });
 
-const salt='c'.repeat(64),proof={salt,identityDigest:createHash('sha256').update(`${salt}\0AB123456`).digest('hex')} as Parameters<typeof shownNumber>[1];
+// Computed as the page's own digests are (Web Crypto), not as the code under test does it.
+const salt='c'.repeat(64),identityDigest=Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(`${salt}\0AB123456`))).toString('hex'),proof={salt,identityDigest} as Parameters<typeof shownNumber>[1];
 test('United: the account display is the saved one only by its full number, and by nothing else that could be a number',()=>{
  /** One leaf per entry; `own`: direct text of the display itself. */
  const judge=(texts:string[],own='')=>{

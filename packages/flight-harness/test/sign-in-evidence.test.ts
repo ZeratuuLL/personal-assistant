@@ -57,7 +57,7 @@ test('page texts keep what the site says and lose who the account belongs to',()
   ['robin_smith and robin-smith','[word] and [word]'],
   ['Sign in at united.com with your one-time code','Sign in at united.com with your one-time code'],
   ['Your code is invalid.','Your code is invalid.'],
-  ['ScreenShareWelcome to ScreenShare on united.com!During a phone conversation with an agent','Screen Share Welcome to ScreenShare on united.com!During a phone conversation with an agent'],
+  ['ScreenShareWelcome to ScreenShare on united.com!During a phone conversation with an agent','ScreenShare Welcome to ScreenShare on united.com!During a phone conversation with an agent'],
   ['WelcomeRobin and robinSmith','Welcome [word] and [token]'],
   ['WelcomeChaseGold. Please sign in.','Welcome [word] [word]. Please sign in.'],
   ['WelcomeChase Gold. Please sign in.','Welcome [word] [word]. Please sign in.'],
@@ -68,6 +68,22 @@ test('page texts keep what the site says and lose who the account belongs to',()
   ['use abSignCd or aBcDeFgH or signKqWvTz','use [token] or [token] or [token]'],
  ];
  for(const [given,expected] of rows)assert.equal(redactPageText(given),expected);
+});
+
+test('a greeting hides the name after it whatever separates them, and keeps the sentence that follows',()=>{
+ assert.equal(redactPageText('Hi,robin smith. Please sign in.'),'Hi, [word] [word]. Please sign in.');
+ assert.equal(redactPageText('Welcome,ChaseGold. Please sign in.'),'Welcome, [word] [word]. Please sign in.');
+ assert.equal(redactPageText('united.comWelcomeChase Gold'),'united.com Welcome [word] [word]');
+ for(const greeting of ['Welcome','Welcome back','Hi','Hello','Hey there','Good morning','Signed in as'])
+  for(const between of [' ',',',', ',':',': ','!','! ','-',' - ','\u2014',' \u2013 ','.','\n',',\n',' | '])
+   for(const name of ['robin smith','Robin Smith','ROBIN SMITH','Chase Gold','CHASE GOLD','ChaseGold','robin-smith gold','robin2 gold']){
+    const text=`${greeting}${between}${name}. Please sign in.`,seen=redactPageText(text);
+    assert.ok(!/robin|smith|chase|gold/i.test(seen)&&seen.endsWith('. Please sign in.')&&seen.startsWith(greeting),`${JSON.stringify(text)} became ${seen}`);
+   }
+ for(const text of ['WelcomeChase Gold','Welcomerobin smith','WELCOMECHASE GOLD','Hellorobin smith','HiChase Gold','Good morningChase Gold','united.comHi, Chase Gold','Hello! Welcome back, robin smith','Hello! Please log in as robin smith'])
+  assert.ok(!/robin|smith|chase|gold/i.test(redactPageText(text)),redactPageText(text));
+ for(const text of ['Welcome back','Welcome back!','Hello! Sign in','Hello! Something went wrong. Try again.','Welcome back. Enter your password','Welcome! Your account is locked.','Hi there! Please sign in','Welcome back - sign in to continue','Members are welcomed here'])
+  assert.equal(redactPageText(text),text);
 });
 
 test('a page address keeps its path and query names, never a query value, fragment or number',()=>{

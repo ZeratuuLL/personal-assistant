@@ -38,7 +38,7 @@ export const EVIDENCE_BYTES = 16_384, EVIDENCE_RECORDS = 60;
 const ordinary = new Set(`a about accept access account accounts activity after again agree all allow already also always an and another any app apple apply are as at
  attempt attempts available avoid back balance because been before below blocked book booking browser but by call can cancel cannot captcha card care case challenge change check
  choose clear click close code complete confirm contact continue cookies cookie could create credentials current customer date denied details device did different disabled dismiss
- do does done down each edit either email enable enroll enter entered error errors expired failed field fields find finish first flight flights follow for forgot found from get
+ do does done down each edit either email enable enroll enter entered error errors expired failed field fields find finish first flight flights follow for forgot found from get good morning afternoon evening
  go google had has have having hello help here hey hi hide home hotel hotels however human if in incorrect info information invalid is issue issues it join just keep last later learn
  leave let link loading locked log logged logging login logout longer make many match matches may maximum me member members membership menu message method miles minute minutes
  missing mobile more must my name need network new next no not note notice now number of off offline ok okay on once one online only open or other our out page partner
@@ -67,13 +67,32 @@ function hide(words: string): string {
     return words.replace(/[^ ]+/g, token => {
         open &&= !plainWords.has(base(token.replace(/[^\p{L}'’]/gu, '')));
         if (!open) return token;
+        // Hidden already: the value goes on after it.
+        if (/^\[\w+\]$/.test(token)) return token;
         // An initial ("J.") does not end the value.
         if (/[.!?,;]$/.test(token) && token.length > 2) open = false;
         return token.replace(/[\p{L}\p{M}][\p{L}\p{M}'’-]*/gu, '[word]');
     });
 }
 const words = String.raw`((?:[\p{L}\p{M}'’.-]+[,;!?]? ?){1,6})`;
-const greeting = new RegExp(String.raw`\b(welcome(?: back)?|hi|hello|hey|good (?:morning|afternoon|evening)|(?:signed|logged|sign|log) in as|continue as)([,:]? )` + words, 'giu');
+/** A greeting, whatever stands between it and the name ("Hi, x", "Hi - x"), and up to six words, none of them
+ * the start of another greeting, which is judged by itself. */
+const greetings = String.raw`welcome(?: back)?|(?:hi|hello|hey)(?: there)?|good (?:morning|afternoon|evening)|(?:signed|logged|sign|log) in as|continue as`;
+const between = String.raw`[^\p{L}\p{M}\d\[\]'’ ]`;
+const greeting = new RegExp(String.raw`(?<![\p{L}\p{M}\d])(${greetings})((?: ?${between})* )((?:(?!(?:${greetings})(?![\p{L}\p{M}]))[\p{L}\p{M}\d'’.\[\]-]+[,;!?]? ?){1,6})`, 'giu');
+/** Ordinary words that are also names. Any other one right after "Hello!" or "Welcome -" starts a sentence. */
+const alsoNames = new Set('alaska case chase delta diamond gold guest hilton marriott may miles page platinum silver sky star titanium'.split(' '));
+const startsSentence = (gap: string, text: string): boolean => {
+    const first = /[\p{L}\p{M}'’]+/u.exec(text)?.[0] ?? '';
+    return /[^,: ]/.test(gap) && known(first) && !alsoNames.has(base(first));
+};
+/** Greetings with the spaces a page left out: after an address or a word ("united.comWelcome"), before what
+ * follows ("Welcomerobin", "HiRobin"), and after a separator ("Hi,robin"). "hirobin" cannot be told from a word. */
+const spacedGreetings = (text: string): string => text
+    .replace(/(?<=\p{Ll})(?=(?:Welcome|Hello)(?!\p{Ll}))|(?<=\.(?:com|net|org|gov|edu))(?=(?:Welcome|Hello|Hi|Hey|Good|Signed|Logged|Sign|Log|Continue)(?!\p{Ll}))/gu, ' ')
+    .replace(/(?<![\p{L}\p{M}\d])(welcome|hello)(?!(?:s|d|ing)(?!\p{L}))(?=\p{L})/giu, '$1 ')
+    .replace(/(?<![\p{L}\p{M}\d])([Bb]ack|[Hh]i|[Hh]ey|[Tt]here|[Mm]orning|[Aa]fternoon|[Ee]vening|[Aa]s)(?=\p{Lu})/gu, '$1 ')
+    .replace(new RegExp(String.raw`(?<![\p{L}\p{M}\d])((?:${greetings})(?: ?${between})+)(?=[\p{L}\d\[])`, 'giu'), '$1 ');
 const personLabel = new RegExp(String.raw`\b((?:holder|name|owner|guest|travell?er|passenger|member|customer|user|(?:user|login|account) id|profile|username)(?: ?[:=#] ?)|holder )` + words, 'giu');
 const secretLabel = /(?<!\b(?:error|status) )\b((?:cookies?|session|token|bearer|password|passcode|passphrase|pin|otp|code|name)(?: ?[:=] ?| is ))([^ ]+)/giu;
 /** A small number that explains: "15 minutes", "3 attempts", "8 to 20 characters". */
@@ -94,8 +113,6 @@ const header = /\b((?:[\w-]*authorization|set-cookie|x-[a-z-]+) ?: ?)[^ ].*/gi, 
 const joined = /[\p{L}\p{M}\d]+(?:[._-][\p{L}\p{M}\d]+)+/gu, siteDomain = /^(?:[a-z][a-z\d-]*\.)+(?:com|net|org|gov|edu)$/i;
 const username = (token: string): boolean => /\p{L}/u.test(token) && !siteDomain.test(token) && !token.split(/[._-]/).every(part => /^(?:\d+|[a-z])$/i.test(part) || known(part));
 
-/** A greeting's last word run together with what follows it, where the page has no space between two elements. */
-const greetingEnd = /(?<![\p{L}\p{M}\d])([Ww]elcome|[Bb]ack|[Hh]i|[Hh]ello|[Hh]ey|[Mm]orning|[Aa]fternoon|[Ee]vening|[Aa]s)(?=\p{Lu})/gu;
 /** Words run together ("agentWelcome", "ScreenShare") with their spaces back, so that the rules for greetings,
  * labels and names see each one; a piece that is no ordinary word gets a capital, so it is hidden like a name.
  * With no ordinary word among them, or with a piece too short to be one, it may be a code and stays whole. */
@@ -116,9 +133,10 @@ export function redactPageText(value: string): string {
         .replace(/\S*[*•●∗＊]\S*/gu, token => token.length === 1 ? token : '[masked]')
         .replace(/[^\s=]+=\S+/g, '[value]')
         .replace(/\S{32,}/g, '[token]')
+        .replace(/^.*$/, spacedGreetings)
         .replace(joined, (token: string, at: number, text: string) => username(token) && !afterError(text, at) ? '[word]' : token)
-        .replace(greetingEnd, '$1 ').replace(/[\p{L}\p{M}]*\p{Ll}\p{Lu}[\p{L}\p{M}]*/gu, apart)
-        .replace(greeting, (_all, words: string, gap: string, person: string) => words + gap + hide(person))
+        .replace(/[\p{L}\p{M}]*\p{Ll}\p{Lu}[\p{L}\p{M}]*/gu, apart)
+        .replace(greeting, (_all, words: string, gap: string, person: string) => words + gap + (startsSentence(gap, person) ? person : hide(person)))
         .replace(/((?:^|[.!?] )not )([^.!?]{1,80})(?=\?)/gi, (_all, not: string, person: string) => not + hide(person))
         .replace(personLabel, (_all, label: string, person: string) => label + hide(person))
         .replace(secretLabel, (_all, label: string, secret: string) => {
