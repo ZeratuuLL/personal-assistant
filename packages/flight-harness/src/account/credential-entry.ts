@@ -1,7 +1,8 @@
 /** The credential path on the new build (g0-contract.md section 6; plan-6-final, decision 2).
  *
  * 1. The harness names the targets (the source's adapter, `SignInAdapter.targets`).
- *    Before a password step, submit-guard.ts proves that the browser itself cannot send it in a URL.
+ *    Before a password step, submit-guard.ts looks for the page's own submit handler; before every step
+ *    it makes the form a POST form, so that the browser itself cannot send it in a URL.
  * 2. `credential.prepare` registers and redacts them; the extension reports mechanical facts
  *    (origin, input types, form action and formaction, world) and their digest.
  * 3. The signed worker authorizes those facts against its per-source origin policy and releases
@@ -16,7 +17,7 @@ import type {CredentialFacts} from '../../../browser-extension/src/primitives/wi
 import {ConnectorError} from '../../../browser-extension/src/hotel/connector/transport/wire.js';
 import {pairingRefusal, type PairingRefusal} from '../../../credential-worker/src/prepared-recovery/transport.js';
 import type {BoundPage, CredentialStep, SignInAdapter} from './sign-in.js';
-import {submitGuard} from './submit-guard.js';
+import {submitByPost, submitGuard} from './submit-guard.js';
 import {flightTrace} from '../flight-trace.js';
 
 /** What the harness hands the signed worker for one entry: where (grant, document, the prepared
@@ -60,6 +61,8 @@ export class CredentialEntries {
     private readonly attempt = randomUUID();
     private uncertain = false;
     private readonly dispatched = new Set<CredentialStep>();
+    /** The forms made POST here (submit-guard.ts): a later step judges them as the page made them. */
+    private readonly madePost = new Set<string>();
     constructor(private readonly channel: CredentialChannel, private readonly scope: {source: string; profile: string; operation: string}) {}
     /** Whether an entry may still have been dispatched without confirmation. */
     get ambiguous(): boolean { return this.uncertain; }
@@ -70,10 +73,15 @@ export class CredentialEntries {
             throw new SubmissionReplayRefused();
         const named = await adapter.targets(page, step);
         if ('refused' in named) return named.refused;
-        const {password, submit} = named.targets;
+        const {username, password, submit} = named.targets;
         if (password && submit) {
-            const {proof, waitedMs} = await submitGuard(page, {password, submit}, readyBy, signal), refused = proof === 'none';
+            const {proof, waitedMs} = await submitGuard(page, {password, submit}, readyBy, signal, this.madePost), refused = proof === 'none';
             flightTrace('sign-in', 'submit-guard', 'point', {source: this.scope.source, outcome: refused ? 'refused' : 'completed', cause: refused ? 'submit-handler-not-ready' : proof, counts: {'wait-ms': waitedMs}});
+            if (refused) return 'unusable';
+        }
+        if (submit) {
+            const method = await submitByPost(page, {field: (password ?? username)!, submit}, this.madePost), refused = method === 'form-not-post';
+            flightTrace('sign-in', 'submit-method', 'point', {source: this.scope.source, outcome: refused ? 'refused' : 'completed', cause: method});
             if (refused) return 'unusable';
         }
         // Preparation has no effect: a failure here leaves nothing dispatched.

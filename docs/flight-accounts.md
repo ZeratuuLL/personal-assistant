@@ -130,9 +130,13 @@ another account's number in full or no verified account is saved to check it
 against. The account is checked after the sign-in; when it is
 not the saved one, no signed-in prices are returned and the result says so.
 A password is entered only when the browser itself could not send it in a web address:
-the form uses POST, or the page's own submit handler is attached, which does not prove
-that the handler cancels the browser's own send. The tool waits for that handler for at
-most 10 seconds and otherwise enters nothing.
+the form uses POST, or the page's own submit handler is attached. The tool waits for that
+handler for at most 10 seconds and otherwise enters nothing. Because an attached handler
+may still not cancel the browser's own send, the tool then makes such a form a POST form
+before it enters anything, the username step included; if that cannot be confirmed, it
+enters nothing, asks the person to sign in and keeps the saved login usable. An installed
+extension that cannot change the form yet leaves only the first check. A page script that
+puts a password in an address itself is not covered.
 On any other password-only form or other page reached during sign-in, the
 person is asked if the account has a verified binding. A network failure or a site
 block ends the call with its own error.

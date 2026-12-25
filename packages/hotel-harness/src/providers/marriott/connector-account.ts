@@ -214,7 +214,7 @@ export class MarriottAccountDriver implements AccountDriver {
                 if (ready && previous === document.id) {
                     const grant = op.primitive!, params = await marriottCredentialTargets(read => grant.call('dom.read', read), document.id);
                     if (!params) throw new HotelError('CREDENTIAL_RECOVERY_UNAVAILABLE', 'marriott-account-form');
-                    await requireSafeSubmit('marriott', {document: document.id, grant}, params.targets, op.signal);
+                    await requireSafeSubmit(op, {document: document.id, grant}, params.targets, op.signal);
                     const observer = (await browser.call('network.observe', {document, endpoint: 'marriott.login-observer', durationMs: 30000})).observer as ObserverHandle;
                     this.credential = {tab, document, observer};
                     return params;

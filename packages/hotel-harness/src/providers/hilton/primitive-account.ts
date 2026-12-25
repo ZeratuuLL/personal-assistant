@@ -241,7 +241,7 @@ export class HiltonPrimitiveAccount implements AccountDriver {
         return this.step(operation, 'credential-preparation', async () => {
             const targets = await this.signInForm(operation, openTab);
             const tab = this.tab!;
-            await requireSafeSubmit('hilton', {document: tab.document!, grant: tab}, targets, operation.signal);
+            await requireSafeSubmit(operation, {document: tab.document!, grant: tab}, targets, operation.signal);
             const prepared = await tab.call('credential.prepare', {document: tab.document!, targets, ...hiltonCredentialMode});
             const problem = credentialFactsProblem(prepared.facts);
             if (problem) throw new HotelError('CREDENTIAL_RECOVERY_UNAVAILABLE', `hilton-prim-account-form-${problem}`);

@@ -230,6 +230,8 @@ export class LocalHotelOperation {
         return {source: this.current.source, policyDigest: '', open: async () => shared};
     }
     get installationId(): string { return this.discovery.installationId; }
+    /** Whether the installed extension advertises `capability`. */
+    offers(capability: string): boolean { return this.discovery.connector.capabilities.includes(capability); }
     get purpose(): LocalOperationOptions['purpose'] { return this.options.purpose; }
     /** The attempt ID this operation reserved before its one credential dispatch. */
     get reservedAttempt(): string | undefined { return this.reserved; }

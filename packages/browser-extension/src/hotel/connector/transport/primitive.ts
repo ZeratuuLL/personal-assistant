@@ -14,11 +14,11 @@
  * other listener, and closing the listener disposes it. */
 import {acceptPolicy, type VerifiedPolicy} from '../../../primitives/policy.js';
 import {connectorSession, type AuthenticatedSession} from '../../../primitives/handshake.js';
-import {observerFinalizeCapability, parseCommand, primitiveCapability, type CommandFrame, type ExtensionAdmissionEvent, type PrimitiveEvent, type ReplyFrame} from '../../../primitives/wire.js';
+import {observerFinalizeCapability, parseCommand, primitiveCapability, primitiveV12Capability, type CommandFrame, type ExtensionAdmissionEvent, type PrimitiveEvent, type ReplyFrame} from '../../../primitives/wire.js';
 import {ConnectorError, type ConnectorSite} from './wire.js';
 import type {PreparedFill} from '../credentials/prepared.js';
 
-export {observerFinalizeCapability, primitiveCapability};
+export {observerFinalizeCapability, primitiveCapability, primitiveV12Capability};
 export type PrimitivePush = {type: 'event'; event: PrimitiveEvent} | {type: 'admission'; event: ExtensionAdmissionEvent};
 /** One lane's executor: G0's `createPrimitiveExecutor` behind the composition's adapter. */
 export interface PrimitiveLane {handle(frame: CommandFrame): Promise<ReplyFrame>; dispose(): void}

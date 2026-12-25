@@ -15,6 +15,7 @@ import {admitCommand, documentOriginAllowed, grantClasses, originOf, pageValueAl
 import {runCredentialFill, type FillRequest, type FillResult, type SuppressionStore} from './credential.js';
 import {primitivePage, type PageReply} from './page.js';
 import {primitiveMain, type MainReply} from './main-page.js';
+import {attributeRefused, type Action, type BatchStep, type FieldEvent} from './wire.js';
 
 type Listener<A extends unknown[]> = {addListener(l: (...args: A) => void): void; removeListener(l: (...args: A) => void): void};
 export interface PrimitiveChromeTab {id?: number; windowId?: number; openerTabId?: number; url?: string; pendingUrl?: string; status?: string; frozen?: boolean; discarded?: boolean}
@@ -237,6 +238,8 @@ export function createPrimitiveExecutor(options: ExecutorOptions): PrimitiveExec
         return reply.result;
     }
 
+    /** A refused name is answered as such, never as an unknown frame (`invalid-input`). */
+    const permitted = (action: Action) => { if (action.kind === 'attribute' && attributeRefused(action.name)) throw new Refusal('unauthorized-action', 'none'); };
     const handlers: {[C in Exclude<CommandName, 'grant.open'>]: (step: Step, params: any) => Promise<unknown>} = {
         'grant.close': async step => ({cleanup: await closeGrant(step.grant, 'completed')}),
         'tab.create': async (step, p: {url: string; placement: 'inactive-tab' | 'own-window'}) => {
@@ -348,9 +351,12 @@ export function createPrimitiveExecutor(options: ExecutorOptions): PrimitiveExec
             const {document, ...params} = p as Record<string, unknown> & {document: string};
             return inject(step, boundDocument(step.grant, document), 'ISOLATED', {op: 'read', params}, false);
         },
-        'dom.act': async (step, p: {document: string; node: string; action: unknown}) =>
-            inject(step, boundDocument(step.grant, p.document), 'ISOLATED', {op: 'act', params: {node: p.node, action: p.action}}, true),
-        'dom.batch': async (step, p: {document: string; steps: unknown[]}) => {
+        'dom.act': async (step, p: {document: string; node: string; action: Action}) => {
+            permitted(p.action);
+            return inject(step, boundDocument(step.grant, p.document), 'ISOLATED', {op: 'act', params: {node: p.node, action: p.action}}, true);
+        },
+        'dom.batch': async (step, p: {document: string; steps: BatchStep[]}) => {
+            for (const entry of p.steps) if (entry.op === 'act') permitted(entry.action);
             const result = await inject(step, boundDocument(step.grant, p.document), 'ISOLATED', {op: 'batch', params: {steps: p.steps}}, step.acts) as {effects: number};
             if (!result.effects) step.dispatched = false;
             return result;
@@ -450,14 +456,15 @@ export function createPrimitiveExecutor(options: ExecutorOptions): PrimitiveExec
             }
             return {...result, observer: sink};
         },
-        'credential.prepare': async (step, p: {document: string; targets: {username?: string; password?: string; submit?: string}; mode: string; submit: string; world: 'ISOLATED' | 'MAIN'; check?: unknown}) => {
+        'credential.prepare': async (step, p: {document: string; targets: {username?: string; password?: string; submit?: string}; mode: string; submit: string; world: 'ISOLATED' | 'MAIN'; check?: unknown; events?: FieldEvent[]}) => {
             const doc = boundDocument(step.grant, p.document);
-            const {document: _document, ...params} = p;
+            const {document: _document, events, ...params} = p;
             const prepared = await inject(step, doc, 'ISOLATED', {op: 'cred.prepare', params}, false) as {facts: unknown; canonical: string};
             const handle = newId(), factsDigest = await sha256Hex(prepared.canonical);
-            step.grant.prepared.set(handle, {handle, document: doc, targets: p.targets, facts: prepared.canonical, factsDigest, world: p.world});
+            step.grant.prepared.set(handle, {handle, document: doc, targets: p.targets, facts: prepared.canonical, factsDigest, world: p.world, ...events ? {events} : {}});
             return {targets: handle, facts: prepared.facts, factsDigest};
         },
+        'credential.clear': async (step, p: {document: string; nodes: string[]}) => inject(step, boundDocument(step.grant, p.document), 'ISOLATED', {op: 'cred.clear', nodes: p.nodes}, false),
     };
 
     async function slot(grant: Grant): Promise<void> {

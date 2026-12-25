@@ -6,8 +6,9 @@
  * no proof. Airlines and hotels share this check. It runs before `credential.prepare`, so a refusal
  * leaves nothing filled and nothing sent.
  *
- * What it proves: a submit handler is attached to the form whose password field was named. Not that the
- * handler stops the browser's own submission: only the extension could see that, at the click. */
+ * What `submitGuard` proves: a submit handler is attached to the form whose password field was named. Not
+ * that the handler stops the browser's own submission. So `submitByPost` then makes that form a POST form:
+ * whatever the handler does, the browser has no way left to put a field in an address. */
 import {pause} from '../extension-runtime/account-tabs.js';
 import type {BoundPage} from './sign-in.js';
 
@@ -20,18 +21,24 @@ const handlers = [
 /** `post`: the browser would send the form's body, never an address. `no-form`: nothing to send. `none`: not safe. */
 export interface SubmitGuard {proof: 'post' | 'no-form' | typeof handlers[number]['proof'] | 'none'; waitedMs: number}
 
+type Page = Pick<BoundPage, 'document'> & {grant: Pick<BoundPage['grant'], 'call'>};
+/** One attribute of a node's nearest element of a kind (the node itself included). */
+const reader = ({document, grant}: Page) => async (root: string, closest: string, name: string) => {
+    const row = (await grant.call('dom.read', {document, root, path: [{closest}], fields: ['node', 'attributes'], attributes: [name]})).rows[0];
+    return row && {node: row.node!, value: row.attributes?.find(a => a.name === name)?.value ?? null};
+};
+const formKey = (document: string, form: string): string => `${document}:${form}`;
+
 /** Looks again and again until `until` (Date.now() time), which the caller sets well inside its own page
- * limit. A handler found after it does not count. */
-export async function submitGuard(page: Pick<BoundPage, 'document'> & {grant: Pick<BoundPage['grant'], 'call'>}, fields: {password: string; submit: string}, until: number, signal: AbortSignal): Promise<SubmitGuard> {
+ * limit. A handler found after it does not count. `made`: the forms `submitByPost` changed, which are judged
+ * as the page made them. */
+export async function submitGuard(page: Page, fields: {password: string; submit: string}, until: number, signal: AbortSignal, made?: ReadonlySet<string>): Promise<SubmitGuard> {
     const {document, grant} = page, started = Date.now(), done = (proof: SubmitGuard['proof']): SubmitGuard => ({proof, waitedMs: Date.now() - started});
-    const read = async (root: string, closest: string, name: string) => {
-        const row = (await grant.call('dom.read', {document, root, path: [{closest}], fields: ['node', 'attributes'], attributes: [name]})).rows[0];
-        return row && {node: row.node!, value: row.attributes?.find(a => a.name === name)?.value ?? null};
-    };
+    const read = reader(page);
     const form = await read(fields.password, 'form', 'method');
     // A `form` attribute ties the field to a form elsewhere, which is not looked at: not safe.
     if (!form) return done((await read(fields.password, 'input', 'form'))?.value == null ? 'no-form' : 'none');
-    const method = (await read(fields.submit, 'button,input', 'formmethod'))?.value ?? form.value;
+    const method = (await read(fields.submit, 'button,input', 'formmethod'))?.value ?? (made?.has(formKey(document, form.node)) ? null : form.value);
     if (method?.toLowerCase() === 'post') return done('post');
     for (;;) {
         for (const {proof, ownKeyPrefix, path, type} of handlers)
@@ -39,4 +46,37 @@ export async function submitGuard(page: Pick<BoundPage, 'document'> & {grant: Pi
         if (Date.now() >= until) return done('none');
         await pause(250, signal);
     }
+}
+
+/** `post`: the page's own form is one, left untouched. `no-form`: nothing to send. `set`: made one here and
+ * read back. `unsupported`: this extension cannot set it, so the check above is all there is, as before.
+ * `form-not-post`: it is not provably one now; nothing may be filled. */
+export type SubmitMethod = 'post' | 'no-form' | 'set' | 'unsupported' | 'form-not-post';
+
+/** Makes the form of `field` a POST form, after `submitGuard` judged it as the page made it and before
+ * `credential.prepare`, whose facts then hold the method: the extension compares them again after the fill
+ * and right before the click, so a page that takes the method back gets no submission.
+ *
+ * `known`: whether the extension has the action. Undefined on a flight lane, which does not say: there an
+ * older build answers `invalid-input`, and only that answer falls back. */
+export async function submitByPost(page: Page, {field, submit}: {field: string; submit: string}, made: Set<string>, known?: boolean): Promise<SubmitMethod> {
+    const read = reader(page), form = await read(field, 'form', 'method');
+    if (!form) return 'no-form';
+    // The browser's own rule: the button's formmethod, else the form's; anything but `post` and `dialog` is GET.
+    const isPost = async () => ((await read(submit, 'button,input', 'formmethod'))?.value ?? (await read(field, 'form', 'method'))?.value)?.toLowerCase() === 'post';
+    if (await isPost()) return 'post';
+    if (known === false) return 'unsupported';
+    try { await page.grant.call('dom.act', {document: page.document, node: form.node, action: {kind: 'attribute', name: 'method', value: 'post'}}); }
+    catch (error) {
+        const code = (error as {code?: unknown} | null)?.code;
+        if (code === 'invalid-input' && known === undefined) return 'unsupported';
+        // Any other failure ends the entry as itself. A refusal leaves the form as it was, which the read below sees.
+        if (code !== 'unauthorized-action') throw error;
+    }
+    made.add(formKey(page.document, form.node));
+    // Field and button belong to this very form: no `form` attribute ties one to another.
+    const id = (await read(field, 'form', 'id'))?.value ?? null;
+    const [fieldForm, submitForm, around] = [(await read(field, 'input', 'form'))?.value ?? null, (await read(submit, 'button,input', 'form'))?.value ?? null, await read(submit, 'form', 'id')];
+    const owned = (fieldForm === null || fieldForm === id) && (submitForm === null ? around?.node === form.node : submitForm === id);
+    return owned && await isPost() ? 'set' : 'form-not-post';
 }

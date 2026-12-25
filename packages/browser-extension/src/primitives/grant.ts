@@ -1,7 +1,7 @@
 /** The browser-primitives authorization model (g0-contract.md section 3): what a grant binds,
  * and the pure checks the executor makes before every command and again before every effect.
  * Provider-neutral: origins come from the lane's accepted policy only. */
-import {commandActs, commandClass, type CommandClass, type CommandFrame, type PrimitiveErrorCode} from './wire.js';
+import {commandActs, commandClass, type CommandClass, type CommandFrame, type FieldEvent, type PrimitiveErrorCode} from './wire.js';
 import type {ObserveRule, RequestRule, VerifiedPolicy} from './policy.js';
 import type {AuthenticatedSession} from './handshake.js';
 
@@ -10,7 +10,7 @@ export interface OwnedTab {handle: string; chromeId: number; windowId?: number; 
 export interface BoundDocument {handle: string; tab: OwnedTab; chromeDocument: string; origin: string}
 /** `sink`: the stored response of one `request.send`, readable for later chunks. */
 export interface OwnedObserver {handle: string; document: BoundDocument; export: 'body' | 'status' | 'sealed'; rule: ObserveRule | RequestRule; sink?: true}
-export interface PreparedTargets {handle: string; document: BoundDocument; targets: {username?: string; password?: string; submit?: string}; facts: string; factsDigest: string; world: 'ISOLATED' | 'MAIN'}
+export interface PreparedTargets {handle: string; document: BoundDocument; targets: {username?: string; password?: string; submit?: string}; facts: string; factsDigest: string; world: 'ISOLATED' | 'MAIN'; events?: FieldEvent[]}
 export interface Grant {
     id: string; session: AuthenticatedSession; policy: VerifiedPolicy; classes: ReadonlySet<CommandClass>; deadline: number;
     tabs: Map<string, OwnedTab>; documents: Map<string, BoundDocument>; observers: Map<string, OwnedObserver>; prepared: Map<string, PreparedTargets>;

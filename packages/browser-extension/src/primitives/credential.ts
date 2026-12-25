@@ -28,7 +28,8 @@ export async function runCredentialFill(deps: FillDeps, prepared: PreparedTarget
         if (deps.now() >= request.expiresAt) return {filled: false, submitted: 'not-dispatched', stage: 'refused'};
         await deps.suppression.add(key);
         const facts = JSON.parse(prepared.facts) as {submit: 'click' | 'none'; check: {target: 'username' | 'password'; ownKeyPrefix: string; path: string[]} | null; mode: 'native-set' | 'keys'};
-        const base = {op: 'cred.fill', targets: prepared.targets, facts: prepared.facts};
+        const events = prepared.events ? {events: prepared.events} : {};
+        const base = {op: 'cred.fill', targets: prepared.targets, facts: prepared.facts, ...events};
         const clear = async () => { try { await deps.isolated({...base, secret: null, phase: 'clear'}, false); } catch { /* best effort, no credential */ } };
         let filled = false, dispatched = false;
         try {
@@ -43,7 +44,7 @@ export async function runCredentialFill(deps: FillDeps, prepared: PreparedTarget
             if (prepared.world === 'MAIN') {
                 const tag = deps.newId();
                 if (await deps.isolated({...base, secret: null, phase: 'tag', tag}, false) !== 'tagged') return {filled: false, submitted: 'not-dispatched', stage: 'changed'};
-                if (await deps.main({op: 'fill', tag, secret, mode: facts.mode, facts: prepared.facts}, true) !== 'filled') { await clear(); return {filled: false, submitted: 'not-dispatched', stage: 'fill'}; }
+                if (await deps.main({op: 'fill', tag, secret, mode: facts.mode, facts: prepared.facts, ...events}, true) !== 'filled') { await clear(); return {filled: false, submitted: 'not-dispatched', stage: 'fill'}; }
                 // K3: the authorized nodes hold the value and still match the facts.
                 if (await deps.isolated({...base, secret, phase: 'verify', tag}, false) !== 'verified') return {filled: false, submitted: 'not-dispatched', stage: 'changed'};
             } else if (await deps.isolated({...base, secret, phase: 'fill'}, true) !== 'filled') { await clear(); return {filled: false, submitted: 'not-dispatched', stage: 'fill'}; }

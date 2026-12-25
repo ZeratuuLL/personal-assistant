@@ -38,7 +38,7 @@ import {ConnectorScheduler, sites, type LeaseStore} from '../transport/scheduler
 import {ConnectorSessions, type Peer, type PrimitiveExecutor} from '../transport/session.js';
 import {ConnectorTransport} from '../transport/worker.js';
 import {ConnectorError, admissionEventsCapability} from '../transport/wire.js';
-import {observerFinalizeCapability, primitiveCapability, type PrimitiveService} from '../transport/primitive.js';
+import {observerFinalizeCapability, primitiveCapability, primitiveV12Capability, type PrimitiveService} from '../transport/primitive.js';
 import {hostPermissionsOf, primitiveService} from './primitive-service.js';
 import type {ExecutorOptions} from '../../../primitives/executor.js';
 import type {RuntimeApi} from './api.js';
@@ -184,7 +184,7 @@ export class ConnectorRuntime<P extends RuntimeParts = RuntimeParts> {
         // A fence that cannot settle stays for this worker, as before.
         for (const site of sites) void scheduler.settleRecovered(site, owner => executor.quiesceRecovered?.(owner, site, Date.now() + bounds.cleanupDefaultMs) ?? Promise.resolve(true)).catch(() => false);
         const sessions = new ConnectorSessions(scheduler, executor);
-        const advertised = [...sessions.capabilities, admissionEventsCapability, primitiveCapability, observerFinalizeCapability];
+        const advertised = [...sessions.capabilities, admissionEventsCapability, primitiveCapability, observerFinalizeCapability, primitiveV12Capability];
         if (advertised.length !== composer.capabilities.length || composer.capabilities.some(c => !advertised.includes(c))) throw new ConnectorError('internal-error');
         const transport = new ConnectorTransport(config, sessions, {get: key => storage.get(key)}, this.options.socketFactory,
             (peer, value) => executor.channel.handle(sessions, peer, value), primitives);

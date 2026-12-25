@@ -258,7 +258,7 @@ export class IhgPrimitiveAccount implements AccountDriver {
                     if ((targets = await readIhgCredentialTargets(page, document))) break;
                 }
             }
-            await requireSafeSubmit('ihg', {document, grant: page}, targets, page.signal);
+            await requireSafeSubmit(op, {document, grant: page}, targets, page.signal);
             // The page can change after the Sign In click above (a late Sign Out header, a refusal, a challenge), so
             // the last look decides. Only a partial look is taken again; anything but the form gets no password.
             let facts = await this.look(page, document);

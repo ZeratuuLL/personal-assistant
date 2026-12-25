@@ -13,6 +13,11 @@ export const primitiveCapability = 'browser-primitives.v1' as const;
 /** Advertised by a build whose executor answers `network.finalize`: a hotel discovery's
  * `connector.capabilities` (and the connector's offered set) carry it. */
 export const observerFinalizeCapability = 'browser-primitives.observer-finalize.v1' as const;
+/** v1.2: the `attribute` action, `events` of `credential.prepare`, and `credential.clear`. A hotel
+ * connector ends the connection on a frame it does not know, so a hotel caller sends one only where this
+ * is advertised. A flight lane does not advertise it (an installed harness accepts only today's exact
+ * list): an older one answers the unknown action `invalid-input`, which no refusal of it uses. */
+export const primitiveV12Capability = 'browser-primitives.v1.2' as const;
 
 export const primitiveLimits = {
     commandBytes: 64 * 1024,
@@ -77,6 +82,13 @@ export interface ReadResult {rows: ReadRow[]; total: number; visited: number; co
 export type TextMode = 'content' | 'slotted' | 'rendered';
 
 // ---------- actions and batches ----------
+export const fieldEvents = ['input', 'change', 'blur', 'focusout'] as const;
+export type FieldEvent = typeof fieldEvents[number];
+/** The attributes no caller sets: they run script or name an address the page would load, open or send
+ * to, which could take a credential elsewhere. A refusal list, so that another plain attribute needs no
+ * new extension. */
+export const attributeRefused = (name: string): boolean =>
+    /^on|action|href|src|^(?:background|cite|codebase|content|data|http-equiv|manifest|ping|poster|style)$/i.test(name);
 export type Action =
     | {kind: 'click'}
     /** Pointer and mouse sequence at the node's centre (bubbling, composed, cancelable, button 0);
@@ -86,7 +98,10 @@ export type Action =
     | {kind: 'key'; key: string}
     | {kind: 'scroll'; block: 'start' | 'center' | 'end'}
     | {kind: 'focus'}
-    | {kind: 'dispatch'; event: 'input' | 'change' | 'blur' | 'focusout'};
+    | {kind: 'dispatch'; event: FieldEvent}
+    /** Sets one attribute. `unauthorized-action` for a name `attributeRefused` names, and on a
+     * credential field. */
+    | {kind: 'attribute'; name: string; value: string};
 export interface ActResult {performed: boolean; urlChanged: boolean}
 export type BatchStep =
     | {op: 'find'; path: SelectorPath; root?: string; into: string; limit?: number}
@@ -184,7 +199,13 @@ export interface CommandParams {
     /** `check`: an optional pre-submit `props.probe` equality check (`different` refuses the
      * submission); it enters the facts the signed worker authorizes. */
     'credential.prepare': {document: Id; targets: CredentialTargets; mode: 'native-set' | 'keys'; submit: 'click' | 'none'; world: 'ISOLATED' | 'MAIN';
+        /** What the fill fires on each field after its value is set, in this order; default input, change. In
+         * `keys` mode `input` follows every character instead. Not part of the facts. */
+        events?: FieldEvent[];
         check?: {target: 'username' | 'password'; ownKeyPrefix: string; path: string[]}};
+    /** Empties fields named to an earlier `credential.prepare` of this document, silently, before or
+     * after the fill. The automatic clearing of an unsubmitted fill stays. */
+    'credential.clear': {document: Id; nodes: Id[]};
 }
 export interface CommandResults {
     'grant.open': {grant: Id; deadline: number; policyDigest: string; epoch: string};
@@ -221,18 +242,19 @@ export interface CommandResults {
     /** `observer` reads later chunks (`network.read`) or digests (`network.digest`) of this response. */
     'request.send': NetworkRecord & {observer: Id; headers?: Record<string, string | null>};
     'credential.prepare': {targets: Id; facts: CredentialFacts; factsDigest: string};
+    'credential.clear': {cleared: true};
 }
 export type CommandName = keyof CommandParams;
 export const commandNames = ['grant.open', 'grant.close', 'tab.create', 'tab.navigate', 'tab.state', 'tab.present', 'tab.close', 'document.bind',
     'tab.retain', 'tab.adopt', 'dom.read', 'dom.act', 'dom.batch', 'page.value', 'props.probe', 'network.observe', 'network.read', 'network.digest',
-    'network.classify', 'network.stop', 'network.finalize', 'request.send', 'credential.prepare'] as const satisfies readonly CommandName[];
+    'network.classify', 'network.stop', 'network.finalize', 'request.send', 'credential.prepare', 'credential.clear'] as const satisfies readonly CommandName[];
 /** The class a command needs; `null` for the grant lifecycle itself. `dom.batch` needs `act`
  * only when it contains an `act` step (read-only batches need `read`). */
 export const commandClass: Record<CommandName, CommandClass | null> = {
     'grant.open': null, 'grant.close': null, 'tab.create': 'tab', 'tab.navigate': 'tab', 'tab.state': 'tab', 'tab.present': 'tab', 'tab.close': 'tab',
     'tab.retain': 'tab', 'tab.adopt': 'tab', 'document.bind': 'read', 'dom.read': 'read', 'dom.act': 'act', 'dom.batch': 'read', 'page.value': 'read', 'props.probe': 'read',
     'network.observe': 'observe', 'network.read': 'observe', 'network.digest': 'observe', 'network.classify': 'observe', 'network.stop': 'observe', 'network.finalize': 'observe',
-    'request.send': 'request', 'credential.prepare': 'credential',
+    'request.send': 'request', 'credential.prepare': 'credential', 'credential.clear': 'credential',
 };
 /** Commands that may change what the browser or the provider shows: they need a single-use
  * `actionId`, and an uncertain outcome fences every later effect of the grant. */
@@ -274,7 +296,8 @@ const action = s.union(
     s.object({kind: s.literal('key'), key: s.text(32, 1, /^[A-Za-z0-9 ]+$/)}),
     s.object({kind: s.literal('scroll'), block: s.enumeration(['start', 'center', 'end'])}),
     s.object({kind: s.literal('focus')}),
-    s.object({kind: s.literal('dispatch'), event: s.enumeration(['input', 'change', 'blur', 'focusout'])}));
+    s.object({kind: s.literal('dispatch'), event: s.enumeration(fieldEvents)}),
+    s.object({kind: s.literal('attribute'), name: attrName, value: s.text(1024)}));
 const step = s.union(
     s.object({op: s.literal('find'), path, root: s.optional(s.union(id, reg)), into: reg, limit: s.optional(s.integer(1, primitiveLimits.readRows))}),
     s.object({op: s.literal('expect'), reg, label, count: s.optional(s.integer(0, primitiveLimits.readRows)),
@@ -313,8 +336,9 @@ export const paramSchemas: {[C in CommandName]: s.Schema<unknown>} = {
     'request.send': s.object({document: id, rule: label, url: https, method: s.enumeration(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']), headers: s.optional(headers),
         body: s.optional(s.schema<string>(v => typeof v === 'string' && utf8Bytes(v) <= primitiveLimits.requestBodyBytes)), maxBodyBytes: s.optional(s.integer(1, primitiveLimits.bodyBytes))}),
     'credential.prepare': s.object({document: id, targets: s.schema<CredentialTargets>(v => credentialTargets.check(v) && ((v as CredentialTargets).username !== undefined || (v as CredentialTargets).password !== undefined)), mode: s.enumeration(['native-set', 'keys']),
-        submit: s.enumeration(['click', 'none']), world: s.enumeration(['ISOLATED', 'MAIN']),
+        submit: s.enumeration(['click', 'none']), world: s.enumeration(['ISOLATED', 'MAIN']), events: s.optional(s.array(s.enumeration(fieldEvents), fieldEvents.length)),
         check: s.optional(s.object({target: s.enumeration(['username', 'password']), ownKeyPrefix: s.text(64, 1, /^[A-Za-z0-9_$]+$/), path: s.array(key, 8)}))}),
+    'credential.clear': s.object({document: id, nodes: s.array(id, 2, 1)}),
 };
 export const commandFrameSchema = s.bounded(s.object({v: s.literal(1), id, grant: s.optional(id), actionId: s.optional(id), command: s.enumeration(commandNames),
     params: s.schema<unknown>(() => true), timeoutMs: s.integer(1, primitiveLimits.commandTimeoutMs)}), primitiveLimits.commandBytes);

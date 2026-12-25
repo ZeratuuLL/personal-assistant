@@ -1,7 +1,8 @@
 // A sign-in form is submitted only when the browser itself cannot send the password in an address.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {submitGuard} from '../src/account/submit-guard.js';
+import {CredentialEntries} from '../src/account/credential-entry.js';
+import {submitByPost,submitGuard} from '../src/account/submit-guard.js';
 
 /** What the page answers: the form's method (undefined: no form), the button's formmethod, and one set of
  * framework marks per look, the last one repeated. */
@@ -46,4 +47,54 @@ test('a handler attached within the time allowed is found',async()=>{
  // Not one found after it, nor one whose answer came too late.
  assert.equal(await judge(page(null,null,{},react)),'none');
  assert.equal(await judge(answers(null,{},[react],50),10),'none');
+});
+
+/** One form, its button and its field, by attribute; `set` is how the extension answers the attribute action. */
+type Shape={form:Record<string,string>;button?:Record<string,string>;field?:Record<string,string>;buttonIn?:string;handler?:string};
+const formPage=(shape:Shape,set:'known'|string='known')=>{
+ const calls:string[]=[],form={...shape.form};
+ const grant={id:'g',call:async(command:string,p:{root:string;path:[{closest:string}];attributes:[string];action:{name:string;value:string}})=>{
+  if(command==='dom.act'){calls.push('set');if(set!=='known')throw Object.assign(new Error(set),{code:set});form[p.action.name]=p.action.value;return {performed:true};}
+  if(command==='credential.prepare'){calls.push('prepare');return {targets:'t',facts:{},factsDigest:'d'};}
+  if(command==='props.probe')return {result:shape.handler??'function'};
+  const closest=p.path[0].closest,at=closest==='form'?form:closest==='input'?shape.field??{}:shape.button??{};
+  const node=closest==='form'&&p.root==='s'?shape.buttonIn??'form':closest;
+  return {rows:node==='none'?[]:[{node,attributes:[{name:p.attributes[0],value:at[p.attributes[0]]??null}]}]};
+ }};
+ return {page:{document:'d',grant} as unknown as Parameters<CredentialEntries['enter']>[0],calls,form};
+};
+const method=async(shape:Shape,set?:string,known?:boolean)=>{const {page,calls}=formPage(shape,set);return [await submitByPost(page,{field:'p',submit:'s'},new Set(),known),calls.length];};
+
+test('a form that is not POST is made one and read back; a POST form is left untouched',async()=>{
+ assert.deepEqual(await method({form:{}}),['set',1]);
+ assert.deepEqual(await method({form:{method:'POST'}}),['post',0]);
+ assert.deepEqual(await method({form:{method:'get'},button:{formmethod:'post'}}),['post',0]);
+});
+test('a button that still sends GET, or belongs to another form, leaves nothing to fill',async()=>{
+ assert.deepEqual(await method({form:{},button:{formmethod:'get'}}),['form-not-post',1]);
+ assert.deepEqual(await method({form:{},button:{form:'other'}}),['form-not-post',1]);
+ assert.deepEqual(await method({form:{},field:{form:'other'}}),['form-not-post',1]);
+ assert.deepEqual(await method({form:{},buttonIn:'search'}),['form-not-post',1]);
+ assert.deepEqual(await method({form:{id:'login'},button:{form:'login'},buttonIn:'none'}),['set',1]);
+});
+test('only an extension that does not know the action falls back; a refusal fills nothing and a failure ends the entry',async()=>{
+ assert.deepEqual(await method({form:{}},'invalid-input'),['unsupported',1]);
+ assert.deepEqual(await method({form:{}},'known',false),['unsupported',0]);
+ assert.deepEqual(await method({form:{}},'unauthorized-action'),['form-not-post',1]);
+ for(const code of ['document-changed','timeout','internal-error'])await assert.rejects(method({form:{}},code),{code});
+ await assert.rejects(method({form:{}},'invalid-input',true),{code:'invalid-input'});
+});
+test('the method is set before the preparation, and a form not provably POST is never entered',async()=>{
+ const enter=async(shape:Shape,set?:string,steps:('identifier'|'password')[]=['password'])=>{
+  const {page,calls}=formPage(shape,set),outcomes:string[]=[];
+  const entries=new CredentialEntries({enter:async()=>{calls.push('enter');return {filled:true,submitted:'dispatched',stage:'done'};}},{source:'delta',profile:'p',operation:'o'});
+  for(const step of steps)outcomes.push(await entries.enter(page,{targets:async()=>({targets:step==='identifier'?{username:'u',submit:'s'}:{password:'p',submit:'s'},mode:'native-set',submit:'click',world:'ISOLATED'})},step,new AbortController().signal,Date.now()+100));
+  return [outcomes.join(),calls.join()];
+ };
+ assert.deepEqual(await enter({form:{}}),['dispatched','set,prepare,enter']);
+ assert.deepEqual(await enter({form:{}},'invalid-input'),['dispatched','set,prepare,enter']);
+ assert.deepEqual(await enter({form:{},button:{formmethod:'get'}}),['unusable','set']);
+ assert.deepEqual(await enter({form:{},handler:'undefined'}),['unusable','']);
+ // The form made POST for the identifier still needs the page's own handler before the password.
+ assert.deepEqual(await enter({form:{},handler:'undefined'},'known',['identifier','password']),['dispatched,unusable','set,prepare,enter']);
 });

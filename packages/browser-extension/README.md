@@ -66,9 +66,11 @@ The extension passes information, actions and events only. It connects one lane
 per airline (`flight-lanes.json`, [lane protocol](../flight-transport/src/lane-wire.ts))
 and runs the generic [browser primitives](src/primitives/) under each lane's
 verified policy: tabs it creates, bounded reads, guarded actions, network
-observation and credential fill. Selectors, page rules and parsers live in the
-harness, so a provider page change needs no extension change. If a page changes
-while a submission or fare selection is in progress, the outcome can be uncertain.
+observation and credential fill. The harness also chooses an attribute to set on an
+element (never a script or address attribute, nor one on a credential field), the
+events a credential fill fires, and when prepared fields are cleared. Selectors, page
+rules and parsers live in the harness, so a provider page change needs no extension
+change. If a page changes while a submission or fare selection is in progress, the outcome can be uncertain.
 Do not repeat the action to resolve that uncertainty.
 
 An installation without flight lanes is a legacy installation. The harness keeps
