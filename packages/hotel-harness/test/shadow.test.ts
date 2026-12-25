@@ -35,10 +35,10 @@ test('the test installation and --shadow start a shadow only together, and its p
     assert.throws(() => shadowArguments({args: search, instance: testInstance}), {code: 'INVALID_INPUT'});
     assert.throws(() => shadowArguments({args: [...search, '--shadow'], instance: testInstance}), {code: 'INVALID_INPUT'});
     assert.equal(isShadow(), false);
-    assert.equal(hiddenTabs('ihg'), false);
+    assert.equal(hiddenTabs('hilton'), false);
     assert.deepEqual(shadowArguments({args: ['search', '--shadow', file, '--source', 'ihg'], instance: testInstance}), search);
     assert.equal(isShadow(), true);
-    assert.equal(hiddenTabs('ihg'), true);
+    assert.equal(hiddenTabs('hilton'), true);
 
     const sent: unknown[] = [], hidden = {created: 1, removed: 1, front: 0, presented: 0, detached: 0, replaced: 0, childFront: 0, complete: true};
     const grant = hiddenGrant({
