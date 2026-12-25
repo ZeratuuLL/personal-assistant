@@ -7,7 +7,7 @@ import type {Method, Params, Results} from '../../connector/compat/legacy-contra
 import {PrimitiveError, type GrantCommand, type PrimitiveGrant} from '../../../../browser-extension/src/primitives/client.js';
 import type {CommandParams, CommandResults, PrimitiveErrorCode, ReadRow, VisibilityState} from '../../../../browser-extension/src/primitives/wire.js';
 import {ConnectorError} from '../../connector/client.js';
-import {marriottAccountRead, marriottObserverFacts} from './account-reads.js';
+import {marriottAccountRead, marriottObserverFacts, marriottSignInStatus} from './account-reads.js';
 import {readCoveredLoginShape, resultsState, resultsStateRead} from './page-facts.js';
 import {marriottOrigin, marriottPublicCells, marriottRouteOf} from './site.js';
 import {tabPlacement} from '../../../../domain_api/tab-placement.js';
@@ -46,6 +46,8 @@ export class MarriottPrimitiveOperation {
     private readonly routes = new Map<string, ReturnType<typeof marriottRouteOf>>();
     /** Tabs created without a page kind. */
     private readonly unrouted = new Set<string>();
+    /** The HTTP status of the site's sign-in response, as last observed (evidence only). */
+    signInStatus?: number;
     constructor(readonly grant: PrimitiveGrant, private readonly inner: Pick<MarriottOperationLike, 'check' | 'signal' | 'remaining'>) {}
     get signal(): AbortSignal | undefined { return this.inner.signal; }
     remaining(): number { return this.inner.remaining?.() ?? Infinity; }
@@ -189,6 +191,7 @@ export class MarriottPrimitiveOperation {
         }
         case 'network.read': {
             const read = await this.prim('network.read', {observer: p.observer.id}, t);
+            this.signInStatus = marriottSignInStatus(read.records) ?? this.signInStatus;
             return done({facts: marriottObserverFacts(read.records, read.active), result: null, complete: true, limit: null});
         }
         case 'network.stop': await this.prim('network.stop', {observer: p.observer.id}, t); return done({acknowledged: true});

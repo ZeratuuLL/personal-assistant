@@ -8,6 +8,7 @@ import type {PreparedCredential} from '../../../connector/credential-entry.js';
 import type {LocalHotelOperation} from '../../../connector/operation.js';
 import {inPage, pageSeams, type PageKind} from '../../../connector/page-budget.js';
 import {PreparedOutcome, type AccountDriver, type AccountObservation} from '../../../connector/recovery.js';
+import {recordSignInPage, type SignInPageAt} from '../../../connector/sign-in-page.js';
 import {HotelError} from '../../../errors.js';
 import type {LayerContext} from '../../../layers/reader.js';
 import {commandSignal, runWork} from '../../connector-run.js';
@@ -33,6 +34,8 @@ export class IhgPrimitiveAccount implements AccountDriver {
     private proofs = 0;
     private afterSubmission = false;
     private lastLook?: IhgPageFacts;
+    /** The document last looked at (evidence only). */
+    private lastDocument?: string;
     /** Where the proof's confirmed restore click left the tab (value-free, for its end record). */
     private restore?: 'in-place' | 'left-home' | 'unresolved';
     /** Looks taken by this driver, and the in-place reading after a restore click: from the click
@@ -85,7 +88,7 @@ export class IhgPrimitiveAccount implements AccountDriver {
     }
     /** One account look, kept as the proof's last look for its end record. */
     private async look(page: IhgPage, document: string): Promise<IhgPageFacts> {
-        this.lookCount++;
+        this.lookCount++; this.lastDocument = document;
         return this.lastLook = await readIhgPageFacts(page, document);
     }
     /** Where the tab stands after the restore click, once Chrome shows it (as the incumbent's `home`):
@@ -139,6 +142,8 @@ export class IhgPrimitiveAccount implements AccountDriver {
                 this.afterSubmission = false;
                 const after = await this.settled(page, tab);
                 if (after.state === 'authenticated') { page.guard.complete(); return this.authenticatedAt(op); }
+                // Still signed out: what this page says is gone once the home page opens.
+                void recordSignInPage({source: 'ihg', step: 'after-password', reason: 'still-signed-out'}, this.signInPage(op));
                 await tab.open(page, ihgHomeURL);
             } else if (existed) await tab.open(page, ihgHomeURL);
             // Only the first proof may restore a lapsed site session: one Sign In click. As the incumbent
@@ -216,6 +221,9 @@ export class IhgPrimitiveAccount implements AccountDriver {
             page.guard.complete();
             return result;
         });
+    }
+    signInPage(op: LocalHotelOperation): SignInPageAt | undefined {
+        return this.tab && op.primitive && this.tabGrant === op.primitive.id ? {grant: op.primitive, tab: this.tab.id, document: this.lastDocument} : undefined;
     }
     humanClosed(tab: Params<'human.wait'>['tab']): void { if (this.tab?.id === tab.id) { this.tab = undefined; this.authenticated = false; } }
     submitted(): void { this.afterSubmission = true; }

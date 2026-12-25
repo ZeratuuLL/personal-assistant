@@ -6,6 +6,7 @@ import type {LocalHotelOperation} from '../../connector/operation.js';
 import type {ConsumedReceipt} from '../../connector/receipts.js';
 import {HotelRecoveryPolicy, HumanTabUnavailable, type AccountDriver, type AccountObservation, type CredentialRecovery, type InvocationAuth} from '../../connector/recovery.js';
 import {currentPage, delay, inPage, type PageGuard, type PageKind} from '../../connector/page-budget.js';
+import {recordSignInPage, type SignInPageAt} from '../../connector/sign-in-page.js';
 import {HotelError} from '../../errors.js';
 import {MarriottAccountTrace} from './errors.js';
 import {MarriottBrowser, actionId, marriottTiming, type DocumentHandle, type MarriottTiming, type TabHandle} from './connector-browser.js';
@@ -366,11 +367,18 @@ export class MarriottAccountDriver implements AccountDriver {
         hotelTrace({source: 'marriott', stage: 'sign-in', step: 'saved.landing', phase: 'point', cause: landingCause(landing)});
         this.summary = landingLine(landing);
     }
+    /** The sign-in tab when there is one, else the home page the account proof reads. */
+    signInPage(op: LocalHotelOperation): SignInPageAt | undefined {
+        const tab = this.human ?? this.account;
+        if (!tab || !op.primitive) return undefined;
+        const document = !this.human ? this.accountDocument : this.credential?.tab.id === tab.id ? this.credential.document : undefined;
+        return {grant: op.primitive, tab: tab.id, document: document?.id, httpStatus: marriottOperation(op).signInStatus};
+    }
     humanWaiting(): void { this.trace.enter('human-wait'); this.trace.call('human.wait'); }
     async settle(op: LocalHotelOperation): Promise<void> {
         this.trace.enter('cleanup');
         await this.stopObserver(new MarriottBrowser(op, this.timing));
-        this.credential = undefined; this.submittedAt = undefined;
+        this.credential = undefined; this.submittedAt = undefined; marriottOperation(op).signInStatus = undefined;
         for (const tab of [this.account, this.human]) if (tab) await this.trace.watch('tab.close', marriottOperation(op).call('tab.close', {tab}));
         this.account = undefined; this.accountDocument = undefined; this.human = undefined;
         this.trace.enter('post-proof');
@@ -568,6 +576,8 @@ export class MarriottAccountDriver implements AccountDriver {
             }
         } finally { if (gone) delete credential.observer; else await this.stopObserver(browser); }
         settled(outcome, route, facts, observer);
+        // Answered without leaving the sign-in page: what the page says about it.
+        if (outcome !== 'departed') void recordSignInPage({source: 'marriott', step: 'after-password', reason: outcome, state: facts['notice-class']}, this.signInPage(op));
     }
     private async tabState(browser: MarriottBrowser, tab: TabHandle): Promise<Results<'tab.state'> | null> {
         try { return await browser.call('tab.state', {tab, observeUnregistered: true}); }
