@@ -65,7 +65,7 @@ export class CredentialEntries {
     get ambiguous(): boolean { return this.uncertain; }
     async enter(page: BoundPage, adapter: Pick<SignInAdapter, 'targets'>, step: CredentialStep, signal: AbortSignal,
         /** Until when a password step may wait for the page's own submit handler (submit-guard.ts). */
-        readyBy = Date.now()): Promise<EntryOutcome> {
+        readyBy: number): Promise<EntryOutcome> {
         if (this.uncertain || this.dispatched.has(step) || step !== 'identifier' && (this.dispatched.has('password') || this.dispatched.has('credentials')))
             throw new SubmissionReplayRefused();
         const named = await adapter.targets(page, step);
