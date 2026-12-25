@@ -18,6 +18,10 @@ export interface MarriottOperationLike {
     readonly signal?: AbortSignal;
     remaining?(): number;
     readonly primitive?: PrimitiveGrant;
+    /** The operation's tabs draw hidden (focus emulation, added by its grant): none is ever shown. */
+    readonly hidden?: boolean;
+    /** The hidden run beside a real call: it never opens a sign-in page. */
+    readonly isShadow?: boolean;
 }
 const adapters = new WeakMap<object, MarriottPrimitiveOperation>();
 /** The operation the Marriott flows call: one adapter over each operation's grant. */
@@ -50,6 +54,8 @@ export class MarriottPrimitiveOperation {
     get signal(): AbortSignal | undefined { return this.inner.signal; }
     remaining(): number { return this.inner.remaining?.() ?? Infinity; }
     check(): void { this.inner.check(); }
+    get hidden(): boolean { return (this.inner as MarriottOperationLike).hidden === true; }
+    get isShadow(): boolean { return (this.inner as MarriottOperationLike).isShadow === true; }
 
     private async prim<C extends GrantCommand>(command: C, params: CommandParams[C], timeoutMs?: number, actionId?: string): Promise<CommandResults[C]> {
         try { return await this.grant.call(command, params, {...timeoutMs ? {timeoutMs: Math.min(30_000, Math.max(1, timeoutMs))} : {}, ...actionId ? {actionId} : {}}); }
