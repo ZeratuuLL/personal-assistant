@@ -18,7 +18,9 @@ function event<A extends unknown[]>() {
     const listeners = new Set<(...args: A) => void>();
     return {addListener: (l: (...args: A) => void) => { listeners.add(l); }, removeListener: (l: (...args: A) => void) => { listeners.delete(l); }, fire: (...args: A) => { for (const l of [...listeners]) l(...args); }};
 }
-interface Steps {active?: boolean | null; windows?: object[]; onCreate?(e: Events): void; onAttach?(e: Events): void | Promise<void>; onCommand?(): void | Promise<void>; onRemove?(e: Events): void; removeErrors?: number}
+interface Steps {active?: boolean | null; windows?: object[]; onCreate?(e: Events): void; onAttach?(e: Events): void | Promise<void>; onCommand?(): void | Promise<void>; onRemove?(e: Events): void; removeErrors?: number;
+    /** Chrome knows the tab, and its page answers each request with this. */
+    page?(request: {op: string}): unknown}
 type Events = ReturnType<typeof events>;
 const events = () => ({onCreated: event<[ChromeTab]>(), onUpdated: event<[number, object, ChromeTab]>(), onRemoved: event<[number]>(), onActivated: event<[{tabId: number; windowId: number}]>(),
     onReplaced: event<[number, number]>(), onDetach: event<[{tabId?: number}, string]>()});
@@ -31,8 +33,9 @@ async function lane(steps: Steps = {}, view = (chrome: ChromeApi) => chrome as u
         tabs: {...tabEvents,
             create: async (o: object) => { calls.push(['create', o]); steps.onCreate?.(e); return {id: tabId, windowId: 1, ...steps.active === null ? {} : {active: steps.active ?? false}}; },
             update: async (id: number, o: object) => { calls.push(['update', id, o]); return {id}; },
-            get: async () => { throw new Error('lookup failed'); },
+            get: async (id: number) => { if (!steps.page) throw new Error('lookup failed'); return {id, url}; },
             remove: async (id: number) => { calls.push(['remove', id]); steps.onRemove?.(e); if (failures-- > 0) throw new Error('remove failed'); attached = false; e.onDetach.fire({tabId: id}, 'target_closed'); e.onRemoved.fire(id); }},
+        scripting: {executeScript: async (o: {args: [{op: string}]}) => { calls.push(['page', o.args[0].op]); return [{documentId: 'document', result: {ok: true, result: steps.page!(o.args[0])}}]; }},
         windows: {getAll: async () => steps.windows ?? [{id: 1, type: 'normal', focused: true, incognito: false}], create: async (o: object) => { calls.push(['window', o]); return {}; }},
         debugger: {onDetach,
             attach: async (t: object) => { calls.push(['attach', t]); await steps.onAttach?.(e); attached = true; },
@@ -49,8 +52,8 @@ async function lane(steps: Steps = {}, view = (chrome: ChromeApi) => chrome as u
         const reply = await executor.execute({v: 1, id: hex(16), ...grant ? {grant} : {}, ...acts ? {actionId: hex(16)} : {}, command, params, timeoutMs: 5000});
         return reply.ok ? reply.result : reply.error;
     };
-    grant = (await send('grant.open', {classes: ['tab'], ttlMs: 60_000})).grant;
-    return {e, calls, attached: () => attached, send, create: (focus = true) => send('tab.create', {url, placement: 'inactive-tab', ...focus ? {focus: 'emulated'} : {}}, true), close: () => send('grant.close', {})};
+    grant = (await send('grant.open', {classes: ['tab', 'read', 'credential'], ttlMs: 60_000})).grant;
+    return {e, calls, attached: () => attached, send, executor, grant: grant!, create: (focus = true) => send('tab.create', {url, placement: 'inactive-tab', ...focus ? {focus: 'emulated'} : {}}, true), close: () => send('grant.close', {})};
 }
 
 test('an emulated tab opens blank and hidden, is emulated before it navigates, and a clean life is reported', async () => {
@@ -163,4 +166,22 @@ test('an ordinary tab whose removal and lookup both fail is still taken as gone'
     const l = await lane({removeErrors: 1});
     assert.deepEqual(await l.send('tab.close', {tab: (await l.create(false)).tab}), {confirmed: true});
     assert.deepEqual(await l.close(), {cleanup: 'confirmed'});
+});
+
+test('no saved password is prepared for or filled in an emulated tab, even after a detach and a swap; an ordinary tab takes one', async () => {
+    const facts = {submit: 'none', check: null, mode: 'native-set'};
+    const page = ({op}: {op: string}) => op === 'bind' ? {origin: new URL(url).origin, readyState: 'complete'} : op === 'cred.prepare' ? {facts, canonical: JSON.stringify(facts)} : 'filled';
+    const fill = async (emulated: boolean) => {
+        const l = await lane({page}), {tab} = await l.create(emulated);
+        l.e.onDetach.fire({tabId}, 'canceled_by_user'); l.e.onReplaced.fire(70, tabId);
+        const {document} = await l.send('document.bind', {tab});
+        const prepared = await l.send('credential.prepare', {document, targets: {password: hex(16)}, mode: 'native-set', submit: 'none', world: 'ISOLATED'});
+        // Nothing is prepared for the emulated tab, so its fill can only name an unknown handle.
+        const secret = {password: 'made-up'};
+        const filled = await l.executor.fillPrepared({grant: l.grant, targets: prepared.targets ?? hex(16), factsDigest: prepared.factsDigest ?? '', actionId: hex(16), expiresAt: Date.now() + 5000, secret});
+        return {refused: prepared.code && {code: prepared.code, effect: prepared.effect}, filled, secret, page: l.calls.filter(c => c[0] === 'page').map(c => c[1])};
+    };
+    const secret = {password: ''}, submitted = 'not-dispatched';
+    assert.deepEqual(await fill(true), {refused: {code: 'unauthorized-action', effect: 'none'}, filled: {filled: false, submitted, stage: 'refused'}, secret, page: ['bind']});
+    assert.deepEqual(await fill(false), {refused: undefined, filled: {filled: true, submitted, stage: 'done'}, secret, page: ['bind', 'cred.prepare', 'cred.fill']});
 });

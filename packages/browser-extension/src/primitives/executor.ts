@@ -279,6 +279,8 @@ export function createPrimitiveExecutor(options: ExecutorOptions): PrimitiveExec
     const chromeTab = async (tab: OwnedTab) => { try { return await chrome.tabs.get(tab.chromeId); } catch { if (!hiddenTabs.has(tab)) tab.state = 'closed'; throw new Refusal('tab-gone'); } };
     /** Checks 3 to 6 in the worker, then one injection at exactly the bound document. */
     async function inject(step: Step, doc: BoundDocument, world: 'ISOLATED' | 'MAIN', request: Record<string, unknown>, acting: boolean): Promise<unknown> {
+        // No saved password goes into an emulated tab: `fillPrepared` refuses it too.
+        if (request.op === 'cred.prepare' && hiddenTabs.has(doc.tab)) throw new Refusal('unauthorized-action', 'none');
         const current = await chromeTab(doc.tab);
         if (current.pendingUrl) throw new Refusal('document-changed');
         if (originOf(current.url) !== doc.origin) throw new Refusal('document-changed');
@@ -388,6 +390,8 @@ export function createPrimitiveExecutor(options: ExecutorOptions): PrimitiveExec
         'tab.retain': async (step, p: {tab: string; purpose: string; profile: string}) => {
             if (!options.leases) throw new Refusal('unauthorized-action', 'none');
             const tab = ownedTab(step.grant, p.tab), value = await chromeTab(tab);
+            // Adopted later, an emulated tab would pass for an ordinary one.
+            if (hiddenTabs.has(tab)) throw new Refusal('unauthorized-action', 'none');
             if (value.pendingUrl || !value.url || !documentOriginAllowed(policy, value.url)) throw new Refusal('document-changed', 'none');
             const origin = originOf(value.url)!, probe = await probeDocument(tab.chromeId, origin);
             step.dispatched = true;
@@ -395,7 +399,6 @@ export function createPrimitiveExecutor(options: ExecutorOptions): PrimitiveExec
                 grant: step.grant.id, chromeTabId: tab.chromeId, ...tab.windowId !== undefined ? {windowId: tab.windowId} : {}, documentId: probe.documentId, origin});
             if ('refused' in kept || !isId(kept.resource)) throw new Refusal('unauthorized-action', 'none');
             // The tab leaves this grant: grant close no longer closes it.
-            if (emulated.has(tab)) detach(tab);
             retireTab(step.grant, tab); step.grant.tabs.delete(tab.handle); byChrome.delete(tab.chromeId);
             return {resource: kept.resource};
         },
@@ -610,7 +613,7 @@ export function createPrimitiveExecutor(options: ExecutorOptions): PrimitiveExec
             const refused: FillResult = {filled: false, submitted: 'not-dispatched', stage: 'refused'};
             const grant = grants.get(request.grant);
             const prepared = grant?.prepared.get(request.targets);
-            if (disposed || !grant || grant.closed || !prepared || prepared.factsDigest !== request.factsDigest || grant.uncertain || !grant.classes.has('credential') || now() >= grant.deadline) {
+            if (disposed || !grant || grant.closed || !prepared || prepared.factsDigest !== request.factsDigest || grant.uncertain || !grant.classes.has('credential') || now() >= grant.deadline || hiddenTabs.has(prepared.document.tab)) {
                 if (request.secret.password !== undefined) request.secret.password = '';
                 if (request.secret.username !== undefined) request.secret.username = '';
                 return refused;

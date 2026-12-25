@@ -156,7 +156,8 @@ Hilton is not on the list: its ordinary reads already use inactive tabs.
   front turn and never shows a tab. IHG's final account check runs in its hidden tab.
 - A site can redirect a hidden tab to a sign-in page at its own address, with the
   debugger still attached. No password is filled in a hidden tab: the saved one is
-  filled only during sign-in, before the read.
+  filled only during sign-in, before the read. The extension itself also refuses to
+  fill one in a hidden tab.
 - A hidden read needs an open normal Chrome window. It does not open its own.
 - If the person presses Cancel on Chrome's debugging bar, the hidden tabs attached
   at that moment stop drawing. The search goes on, and tabs opened later draw again.
