@@ -786,16 +786,16 @@ if (typeof document !== 'undefined') (() => {
     state.retryTimer = 0;
   }
 
-  // Read the open chat again shortly, because a read or a join of its running reply failed.
+  // Read the open chat again shortly, because reading it or joining its running reply failed.
   function retrySoon(id, token) {
     stopRetry();
     state.retryTimer = setTimeout(() => {
-      if (token === state.token) loadConversation(id, token, { quiet: true });
+      if (token === state.token) loadConversation(id, token);
     }, RETRY_MS);
   }
 
   // Read the open chat and follow the reply it shows running, if this page is not already.
-  async function loadConversation(id, token = state.token, { quiet = false } = {}) {
+  async function loadConversation(id, token = state.token) {
     stopRetry();
     const wasRunning = isRunning(state.conv);
     const epoch = state.settingsEpoch;
@@ -814,12 +814,11 @@ if (typeof document !== 'undefined') (() => {
         showBanner('This chat no longer exists.');
         return;
       }
-      if (!quiet) showBanner(error.message);
-      // The reply goes on without this page, and reading is safe to repeat until its outcome is known.
-      if (state.conv && state.conv.id === id && isRunning(state.conv)) {
-        renderMain();
-        retrySoon(id, token);
-      }
+      // Reading is safe to repeat until it succeeds. What is wrong is said in place, so it goes
+      // when the chat arrives and never replaces a message about something the user did.
+      if (!state.conv) ui.sub.textContent = `${error.message} Trying again…`;
+      else if (isRunning(state.conv)) renderMain();
+      retrySoon(id, token);
       return;
     }
     // A save that got no answer is confirmed only by a read, begun after it, that shows the
@@ -888,7 +887,7 @@ if (typeof document !== 'undefined') (() => {
       retire(live);
       live.joinedAt = 0;
     }
-    loadConversation(id, state.token, { quiet: true });
+    loadConversation(id);
   }
 
   // After a read of the open chat: follow the reply it shows running, or let go of one that is over.
@@ -926,6 +925,7 @@ if (typeof document !== 'undefined') (() => {
   // the outcome. Text already shown stays until this stream's own text replaces it.
   async function readReply(id, live, controller, response, silence) {
     let text = '';
+    let ended = false;
     try {
       if (response) await readEvents(response, (name, data) => {
         if (live.controller !== controller || controller.signal.aborted) return;
@@ -948,13 +948,16 @@ if (typeof document !== 'undefined') (() => {
         } else if (name === 'tool_result') {
           live.ready.delete(data.call_id);
           renderMain();
+        } else if (['turn_completed', 'turn_failed', 'turn_cancelled'].includes(name)) {
+          ended = true;
         }
       }, silence.heard);
     } catch { /* the connection was lost, or this page closed it */ }
     silence.stop();
     if (live.controller !== controller) return;
     live.controller = null;
-    loadConversation(id, state.token, { quiet: true });
+    if (response && !ended) renderMain();  // says that the connection was lost
+    loadConversation(id);
   }
 
   // ---------- sending ----------
@@ -1037,10 +1040,11 @@ if (typeof document !== 'undefined') (() => {
       if (viewing(id)) giveBack(text);
       showBanner(error.code !== 'network' ? error.message
         : 'The agent server did not answer, so your message may or may not have arrived. Check this chat before sending it again.');
+      if (viewing(id)) renderMain();  // no longer sending, even if the read below fails
       renderList();
       if (viewing(id)) loadConversation(id);
       else updateComposer();
-      refreshList();
+      refreshList({ quiet: true });
       return;
     }
     live.acknowledged = true;
@@ -1119,7 +1123,7 @@ if (typeof document !== 'undefined') (() => {
       // A chat already deleted elsewhere is gone all the same.
       if (error.status !== 404) {
         showBanner(error.status ? error.message : `The server did not confirm the delete. ${error.message}`);
-        if (viewing(id)) loadConversation(id, state.token, { quiet: true });
+        if (viewing(id)) loadConversation(id);
         return;
       }
     } finally {
@@ -1184,7 +1188,7 @@ if (typeof document !== 'undefined') (() => {
       if (viewing(id)) {
         state.saved = { id, state: 'checking', message: '' };
         renderSettings();
-        loadConversation(id, state.token, { quiet: true });
+        loadConversation(id);
       } else {
         showBanner('A model or effort change in another chat could not be confirmed. Open that chat to check it.');
       }
@@ -1202,7 +1206,7 @@ if (typeof document !== 'undefined') (() => {
       syncSettings(state.conv);
       state.saved = { id, state: meta ? 'saved' : 'failed', message: meta ? '' : failure.message };
       renderSettings();
-      if (failure && failure.code === 'turn_in_progress') loadConversation(id, state.token, { quiet: true });
+      if (failure && failure.code === 'turn_in_progress') loadConversation(id);
     } else if (failure) {
       showBanner(`A model or effort change in another chat was not saved. ${failure.message}`);
     }

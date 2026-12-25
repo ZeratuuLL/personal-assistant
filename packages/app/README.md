@@ -52,8 +52,8 @@ The page follows the running reply's event stream. Task progress, sign-in readin
 completion arrive without an extra assistant turn. Opening a chat whose reply is running
 shows the text so far and then the rest, whichever device started it. After a lost
 connection the page shows `Reconnecting`, reads the chat and follows the reply again, every
-2 seconds until it knows the outcome. Rejoining only reads: no message is sent again. Only
-the open chat is followed.
+2 seconds until it knows the outcome. A chat that cannot be read is tried again the same
+way. Rejoining only reads: no message is sent again. Only the open chat is followed.
 
 Stop ends the reply shown and no later one. A server stop is shown as `Interrupted`, and an
 outstanding write then remains uncertain. The chat list marks running replies; while it is
