@@ -2,7 +2,7 @@
  * prices were read for. Only a proven sign-in for the requested profile is `signed_in`; everything
  * else is a visitor's price, said in one plain sentence. Expedia is never member-priced. */
 export type PricingState = 'signed_in' | 'signed_out' | 'not_member_priced';
-export type PricingReason = 'profile_verified' | 'no_profile' | 'sign_in_failed' | 'service_access';
+export type PricingReason = 'profile_verified' | 'no_profile' | 'visitor_requested' | 'sign_in_failed' | 'service_access';
 export type SignInCause = 'not_set_up' | 'tab_closed' | 'timed_out' | 'not_accepted' | 'other_account' | 'unknown';
 export interface PricingSession {
   state: PricingState;
@@ -13,7 +13,9 @@ export interface PricingSession {
   site_shows_signed_in?: true;
 }
 export const signedIn: PricingSession = Object.freeze({state: 'signed_in', reason: 'profile_verified'});
+/** No profile named and none saved for the source. */
 export const noProfile: PricingSession = Object.freeze({state: 'signed_out', reason: 'no_profile'});
+export const visitorRequested: PricingSession = Object.freeze({state: 'signed_out', reason: 'visitor_requested'});
 export const memberPricingUnavailable: PricingSession = Object.freeze({state: 'not_member_priced', reason: 'service_access'});
 export function signInFailed(cause: SignInCause, siteShowsSignedIn = false): PricingSession {
   return {state: 'signed_out', reason: 'sign_in_failed', cause, ...(siteShowsSignedIn ? {site_shows_signed_in: true as const} : {})};
@@ -27,7 +29,8 @@ export function pricingNote(session: PricingSession): string | undefined {
   if (session.state === 'signed_in') return undefined;
   if (session.state === 'not_member_priced') return 'Expedia verified access to its search service; these prices are not presented as member prices.';
   let note = 'These prices were read without a confirmed sign-in, so treat them as prices for a visitor who is not signed in.';
-  if (session.reason === 'no_profile') note += ' No account profile was given.';
+  if (session.reason === 'no_profile') note += ' No account for this site is set up on this Mac.';
+  if (session.reason === 'visitor_requested') note += ' Visitor prices were requested.';
   if (session.reason === 'sign_in_failed') note += ' Sign-in did not complete' + causes[session.cause ?? 'unknown'] + '.';
   if (session.site_shows_signed_in) note += ' The site appeared to be signed in to an account, so the prices may be that account\'s.';
   return note;

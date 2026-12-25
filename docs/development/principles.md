@@ -6,9 +6,11 @@
    fallback; the calling agent does not build a competing recovery loop. The
    person has two minutes for a manual sign-in, counted from when its tab is
    actually shown, and at most three minutes from the handoff; closing the tab
-   ends the wait at once. When no profile is given, or the fallback ends without
-   a sign-in, the tool searches as a visitor who is not signed in and says so in
-   its result. Only a sign-in proven for the requested profile is labelled signed
+   ends the wait at once. A search that names no profile uses the source's one
+   saved profile; with several saved, the tool asks for one instead of choosing.
+   When none is saved, a visitor search is asked for, or the fallback ends
+   without a sign-in, the tool searches as a visitor who is not signed in and
+   says so in its result. Only a sign-in proven for the requested profile is labelled signed
    in. Site blocks, network failures and cancelled calls stay errors. Keychain
    is the current macOS choice. Keep passwords, verification codes, tokens, and
    other secrets out of chat, logs, and Git. Authenticated state is set up per

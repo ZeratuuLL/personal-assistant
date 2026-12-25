@@ -7,10 +7,14 @@ description: Search IHG, Hilton, Marriott and Expedia hotels; read chain hotel a
 
 Use the registered `hotel` tool with its declared schema.
 Supported sources are IHG, Hilton, Marriott and Expedia.
-Every request selects `accounts` explicitly: a source, and the saved profile to
-sign in with when the user or established context names one. Do not infer a
-different account or enroll one. Without a profile, the hotels, details and rates
-views read as a visitor who is not signed in; `points` needs a profile.
+Every request lists its sources in `accounts`. Leave `profile` out: each source
+then uses its one saved account, in every view, and the result names it. A chain
+with none saved is read as a visitor who is not signed in; `points` then fails.
+If a source has several, it returns `PROFILE_CHOICE_REQUIRED` with the names as
+`choices`: use the one the user or established context means, else ask. Set
+`"profile": "@visitor"` only for visitor prices the user asked for, or after a
+failed sign-in as described below. It is not available for Expedia or `points`.
+Do not enroll an account.
 
 Scope is one room for one to three adults, no children, with cash prices in USD.
 For chain sources, payments can include cash and points; cash-plus-points is
@@ -96,10 +100,13 @@ account prices. Expedia prices are always `not_member_priced`. A room's
 `points_note` says why a signed-out read has no points prices: pass it on as
 written, and never claim the hotel has no points rates for a signed-in member.
 
-After a source fell back to visitor prices (`reason` `sign_in_failed`), leave that
-source's profile out of later details and rates requests for the same stay, so
-the person is not asked to sign in again. Use the profile again only when the
-user asks.
+After a source fell back to visitor prices (`reason` `sign_in_failed`), set that
+source's profile to `@visitor` in later details and rates requests for the same
+stay, so the person is not asked to sign in again. Leaving the profile out would
+start another sign-in. Use the saved account again only when the user asks.
+
+Keep one account through a stay's hotels, details and rates requests: repeat
+`@visitor`, or the name you chose, in each one.
 
 ## Freshness, coverage and retries
 

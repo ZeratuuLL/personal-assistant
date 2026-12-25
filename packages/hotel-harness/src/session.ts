@@ -7,7 +7,7 @@ import {FlightError} from '../../flight-harness/src/errors.js';
 import {hotelBridgeNamespace,hotelBridgeRoot} from '../../hotel-state/src/bridge.js';
 import {assertInstallationTarget,readInstallationConnection,type InstallationTarget} from '../../browser-extension/src/installation-target.js';
 import {assertJointHotelProof,readJointHotelProof,type JointHotelProof} from './connector/installation.js';
-import {hotelProfilePattern,isChainSource,isHotelSource,validateHotelProfile as validate} from './sources.js';
+import {hotelProfilePattern,isChainSource,isHotelSource,validateHotelProfile as validate,type ChainSource} from './sources.js';
 export const profilesRoot=profilesDir;
 export {HotelError} from './errors.js';
 import {HotelError} from './errors.js';
@@ -150,6 +150,12 @@ export class Sessions {
     const name=names.find(name=>fs.existsSync(hotelBridgeRoot(this.root,name,this.target)));
     if(name===undefined)throw new HotelError('HOTEL_BROWSER_SETUP_REQUIRED');
     return name;
+  }
+  /** The chain's profiles a request naming none can use, as `list` names them: those whose Hotels
+   * connection (`hotels/<storage key>`) this installation has. No other profile can be read or signed in
+   * here, so a leftover folder without a connection is not a second account to choose from. */
+  connectedProfiles(source:ChainSource):string[] {
+    return this.list(source).filter(name=>fs.existsSync(hotelBridgeRoot(this.root,this.select(source,name).profile,this.target)));
   }
   /** `<root>/<source>/.signed-out`: a source's signed-out work and captures, outside every saved-profile
    * directory (a profile name never starts with a dot). */

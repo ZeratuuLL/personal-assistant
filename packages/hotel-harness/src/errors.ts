@@ -49,6 +49,8 @@ const explanations = {
   INVALID_SEARCH: 'Use valid check-in and later checkout dates within the available calendar.',
   SITE_CHANGED: 'The hotel provider search controls or results did not match the expected state. No results are claimed.',
   INVALID_INPUT: 'Specify --source ihg|hilton|marriott|expedia and a profile of 1–32 lowercase letters, digits, underscores, or hyphens.',
+  PROFILE_CHOICE_REQUIRED:'Several profiles are saved for this source and none was named. Nothing was loaded. Name one with --profile, or use --profile @visitor.',
+  ACCOUNT_REQUIRED:'The points balance is an account\'s. No profile is saved for this source, or a visitor was asked for. Nothing was loaded.',
   PROFILE_MISMATCH:'The saved profile or browser connection does not match the requested source and profile.',
   PROFILE_BUSY: 'This profile is already in use. Wait for the other operation to finish.',
   ACCESS_DENIED: 'The hotel provider denied browser access. This does not establish whether login expired. Stop automated retries and check access manually.',

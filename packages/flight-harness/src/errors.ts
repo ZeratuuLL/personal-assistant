@@ -1,5 +1,5 @@
 export const exitCodes = {
-  SELECTION_UNAVAILABLE:72, RESULTS_NOT_LOADED:73,
+  SELECTION_UNAVAILABLE:72, RESULTS_NOT_LOADED:73, PROFILE_CHOICE_REQUIRED:74,
   EXPEDIA_UNSUPPORTED:58, EXPEDIA_STORE_FAILED:59, EXPEDIA_VERIFICATION_FAILED:60, EXPEDIA_RATE_LIMITED:61,
   EXPEDIA_ACCESS_REFUSED:62, EXPEDIA_UNAVAILABLE:63, EXPEDIA_NETWORK_ERROR:64, EXPEDIA_VERIFICATION_PENDING:65, EXPEDIA_EMAIL_CHECK_REQUIRED:66,
   EXPEDIA_GOOGLE_SIGN_IN_UNFINISHED:67, EXPEDIA_MAILBOX_REQUIRED:68, EXPEDIA_CODE_EMAIL_NOT_FOUND:69, EXPEDIA_MAILBOX_UNREADABLE:70, EXPEDIA_CODE_EMAIL_UNREADABLE:71,
@@ -40,7 +40,7 @@ export const humanLoginWindowMs = 2 * 60 * 1000;
 // a front turn, then the sign-in window. Its end is a timeout too.
 export const signInHandoffCapMs = 3 * 60 * 1000;
 const messages: Record<ErrorCode, string> = {
-  EXPEDIA_UNSUPPORTED:"Expedia supports cash searches for adults only, one way or as complete round trips, with no cabin or exactly the Main or First cabin. Children, points, Saver, cabin ranges and a chosen outbound flight are not available. No search was performed.",
+  EXPEDIA_UNSUPPORTED:"Expedia supports cash searches for adults only, one way or as complete round trips, with no cabin or exactly the Main or First cabin. A visitor search, children, points, Saver, cabin ranges and a chosen outbound flight are not available. No search was performed.",
   EXPEDIA_STORE_FAILED:"The saved Expedia access on this device could not be read or updated reliably. Nothing further was saved and no results are claimed.",
   EXPEDIA_VERIFICATION_FAILED:"Expedia verification did not succeed. No new access was saved and no results are claimed.",
   EXPEDIA_VERIFICATION_PENDING:"Another request for this Expedia account is still verifying its access; try again in a few minutes.",
@@ -97,6 +97,7 @@ const messages: Record<ErrorCode, string> = {
   PROFILE_SOURCE_MISMATCH: "The profile metadata does not match the selected source and alias. Use a profile configured for this source.",
   INVALID_INPUT: "Invalid options. Run flight --help for usage.",
   PROFILE_NOT_FOUND: "The selected profile does not exist. Create it with profile add.",
+  PROFILE_CHOICE_REQUIRED: "Several profiles are saved for this source and none was named. No search was performed. Name one with --profile, or use --profile @visitor.",
   PROFILE_BUSY: "This profile is in use. Close its active harness session before retrying.",
   TERMINAL_REQUIRED: "The agent must run auth login in an interactive terminal (TTY) and relay the browser sign-in prompt to the user.",
   AUTH_FAILED: "The source did not confirm sign-in. Inspect the diagnostic steps before requesting another login.",

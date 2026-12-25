@@ -98,7 +98,14 @@ scope.
 
 ## Execution
 
-The CLI validates the request and selected profile. Chain sources run all
+The CLI validates the request, then settles each source's account the same way for
+every command (`settled` in `src/layers/dispatch.ts`): the named profile, else the
+one saved profile, else a visitor. Several saved profiles refuse that source and
+list them. A chain profile counts as saved only when its Hotels connection exists
+(`Sessions.connectedProfiles`). `--profile @visitor` asks for a visitor's read.
+Signed-in results and visitor results are saved in separate files, so neither
+answers for the other. `open` and `rooms` may take hotel and room names from
+either; prices are always read again in the current state. Chain sources run all
 provider-specific logic locally: selectors, page rules, parsers, session proof and
 sign-in decisions. The extension is only a channel to ordinary Chrome. On an
 installation that advertises `browser-primitives.v1`, each provider works through
@@ -140,7 +147,7 @@ owns and reports whether cleanup was confirmed, including on failure or
 cancellation. The incumbent installation keeps its own window, selection and IHG
 anchor behaviour. The extension cleans up only tabs owned by the current
 operation. It does not launch a dedicated
-browser profile or silently fall back to public prices. Session proof, login
+browser profile. A read that ends up signed out says so. Session proof, login
 completion and successful price retrieval are separate claims.
 
 The [shared accessor](../credential-accessor/README.md) owns Keychain access and

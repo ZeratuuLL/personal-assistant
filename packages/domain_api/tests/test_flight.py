@@ -57,9 +57,12 @@ class FlightTest(unittest.TestCase):
         self.assertEqual(self.check({"operation": "login", "source": "alaska", "profile": "home"}), results.unsupported_operation())
 
     def test_a_search_may_leave_out_the_profile_but_the_connection_check_needs_it(self):
-        # Without a profile the search runs as a visitor who is not signed in: no --profile is passed.
+        # The utility settles a search without a profile: no --profile is passed.
         bare = {key: value for key, value in SEARCH.items() if key != "profile"}
         self.assertNotIn("--profile", self.words(bare))
+        visitor = self.words({**bare, "profile": "@visitor"})
+        self.assertEqual(visitor[visitor.index("--profile"):][:2], ["--profile", "@visitor"])
+        self.assertEqual(self.check({**bare, "profile": "@home"})["parameter"], "profile")
         self.assertIsInstance(self.check({**bare, "outbound_flight": "AS123", "outbound_fare": "Main"}), Request)
         self.assertEqual(self.check({"operation": "connection_status", "source": "alaska"})["parameter"], "profile")
         description = self.flight.operations["search"].description

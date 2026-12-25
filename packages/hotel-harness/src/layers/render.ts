@@ -4,7 +4,7 @@ import { hotelCapabilities,hotelSourceCatalog,type HotelSource } from '../source
 import { unread,type Part,type Section } from './dispatch.js';
 import { hotelLabels,rateLabels,roomLabels,type Label } from './names.js';
 import type { HotelPage,PointsBalance,RoomPage,SearchPage,ShownAmount } from './reader.js';
-import { commandLine,type HotelEntry,type LayerCommand,type LayerQuery,type LayerTarget,type RoomEntry } from './request.js';
+import { commandLine,targetOf,type HotelEntry,type LayerCommand,type LayerQuery,type LayerTarget,type RoomEntry } from './request.js';
 
 // Text for an agent reader: every name is printed exactly as the next command takes it.
 const amount=(shown:ShownAmount)=>`${shown.amount} ${shown.unit}${shown.taxes?', '+shown.taxes:''} (${shown.label})`;
@@ -59,7 +59,7 @@ export function nextLines(command:LayerCommand,sections:Section[]):string[] {
   const picks=sections.flatMap(section=>{
    if(!hotelCapabilities[section.source].views.includes(following))return [];
    const part=section.parts.find(part=>JSON.stringify(part.query)===JSON.stringify(query));
-   const target={source:section.source,profile:section.profile},source=section.source;
+   const target=targetOf(section),source=section.source;
    if(command==='search'){const hotel=hotelLabels((part?.result as SearchPage|undefined)?.hotels??[]).find(label=>!label.ambiguous);return hotel?[{target,entry:{source,hotel:hotel.label} as HotelEntry}]:[];}
    for(const page of (part?.result??[]) as (HotelPage|RoomPage)[]){
     if(page.status!=='read')continue;
@@ -86,7 +86,7 @@ export function retryLines(command:LayerCommand,sections:Section[]):string[] {
   if(!missed.length)continue;
   const key=JSON.stringify(part.query),entry=byQuery.get(key)??{query:part.query!,targets:[],entries:[],late:false};
   entry.late||=missed.some(page=>'timedOut' in page&&page.timedOut===true);
-  entry.targets.push({source:section.source,...section.profile===undefined?{}:{profile:section.profile}});
+  entry.targets.push(targetOf(section));
   entry.entries.push(...missed.map(page=>'room' in page?{source:section.source,hotel:page.hotel,room:page.room,...page.verify.length?{verify:page.verify}:{}}:{source:section.source,hotel:page.hotel}));
   byQuery.set(key,entry);
  }
@@ -95,7 +95,7 @@ export function retryLines(command:LayerCommand,sections:Section[]):string[] {
 export function renderLayer(command:LayerCommand,sections:Section[]):string {
  const lines:string[]=[];
  for(const section of sections){
-  lines.push(`## ${hotelSourceCatalog[section.source].label} (${section.profile===undefined?'no profile':`profile ${section.profile}`})`);
+  lines.push(`## ${hotelSourceCatalog[section.source].label} (${section.profile!==undefined?`profile ${section.profile}`:section.visitor?'visitor':'no saved profile'})`);
   for(const part of section.parts){
    const query=part.query as LayerQuery;
    // The signed-out fallback's sentence, before the prices it is about.
