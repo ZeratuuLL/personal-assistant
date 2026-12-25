@@ -158,9 +158,10 @@ const inTurn = (turn: FrontTurn) => Math.max(1, turn.until - Date.now() - 1000);
 /** One front turn (r30 shared contract) for one visible stretch, taken between page steps, never inside
  * a running step clock: with it the tab is shown, as before; with none (its wait ran out, or a sign-in
  * holds the front) nothing is shown and the page is read hidden, its coverage notes standing. The
- * caller gives it back in its `finally`. */
-async function frontTurn(b: MarriottBrowser, operation: Shown['operation'] | 'search'): Promise<FrontTurn> {
-    return frontTurns.take({source: 'marriott', operation, stage: 'read'}, {signal: b.op.signal});
+ * caller gives it back in its `finally`. A hidden operation takes none: nothing is shown, and what
+ * its page drew is known only from the reads themselves. */
+export async function frontTurn(b: Pick<MarriottBrowser, 'op'>, operation: Shown['operation'] | 'search'): Promise<FrontTurn> {
+    return b.op.hidden ? noTurn : frontTurns.take({source: 'marriott', operation, stage: 'read'}, {signal: b.op.signal});
 }
 /** One new paced tab on `href`, within one page step; the complete document read twice identically.
  * A page that `shown` names takes a front turn before its step clock and is shown first in it; the
@@ -642,13 +643,16 @@ export const marriottLayers: LayerReader = {
     points: (input, context) => run(input.profile, context, async (b, tabs) => {
         // Live 2026-12-24: the figure counts up from 0 only while the page is drawn (its tab shown and the
         // display on); hidden, it stays 0 or freezes partway. So it is read only in a front turn, on a
-        // visible tab, once settled (`settledPoints`); anything else is not read.
+        // visible tab, once settled (`settledPoints`); anything else is not read. A hidden operation has no
+        // turn; the other checks stand as they are, and the page step's end alone bounds the read. Its page
+        // reports `visible` only while focus emulation lasts, which says less than a tab really in front.
         const {tab, state, turn} = await openPage(b, tabs, 'https://www.marriott.com/loyalty/myAccount/default.mi', () => true, {operation: 'account', page: 'account-page'});
         try {
-            if (!turn.got) throw new HotelError('HOTEL_PAGE_NOT_RENDERED', 'marriott-points-no-front-turn');
+            const hidden = b.op.hidden, end = hidden ? b.stepEnd! : Math.min(b.stepEnd!, turn.until);
+            if (!hidden && !turn.got) throw new HotelError('HOTEL_PAGE_NOT_RENDERED', 'marriott-points-no-front-turn');
             const reads: {at: number; read: PointsRead | null}[] = [];
             let balance: string | null = null;
-            while (!balance && turn.held() && Date.now() + 2000 < Math.min(b.stepEnd!, turn.until)) {
+            while (!balance && (hidden || turn.held()) && Date.now() + 2000 < end) {
                 if (await b.visibility(tab, 1000) !== 'visible') throw new HotelError('HOTEL_PAGE_NOT_RENDERED', 'marriott-points-hidden');
                 const document = state.document as DocumentHandle;
                 reads.push({at: Date.now(), read: accountPoints(await rows(b, document, '.points_wrapper', 4), await rows(b, document, '.points_wrapper [class*="points-balance-value"]', 4))});
