@@ -1,0 +1,53 @@
+// A hidden read's small parts: what its grant changes and records, and IHG's first page without a tab.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import type {PrimitiveGrant} from '../../browser-extension/src/primitives/client.js';
+import {hiddenGrant} from '../src/connector/hidden-grant.js';
+import {traceSeams, type TraceRecord} from '../src/connector/trace.js';
+import {IhgTab, type IhgPage} from '../src/providers/ihg/primitive/session.js';
+
+const create = {url: 'https://www.ihg.com/', placement: 'inactive-tab'} as const;
+
+test('outside the read a hidden operation\'s tabs are ordinary; in it they are emulated and never shown', async () => {
+    const sent: unknown[] = [];
+    let reading = false;
+    const grant = hiddenGrant({id: 'grant-2', deadline: 1, epoch: 'epoch', onEvent: () => () => {},
+        call: async (command: string, params: unknown) => { sent.push([command, params]); return {tab: 'tab-1'}; }} as unknown as PrimitiveGrant, 'ihg', () => reading);
+    await grant.call('tab.create', create);
+    await grant.call('tab.present', {tab: 'tab-1'});
+    reading = true;
+    await grant.call('tab.create', create);
+    await assert.rejects(grant.call('tab.present', {tab: 'tab-1'}), {code: 'unauthorized-action', effect: 'none'});
+    await grant.call('tab.state', {tab: 'tab-1'});
+    assert.deepEqual(sent, [['tab.create', create], ['tab.present', {tab: 'tab-1'}], ['tab.create', {...create, focus: 'emulated'}], ['tab.state', {tab: 'tab-1'}]]);
+});
+
+test('a hidden grant\'s close returns the extension\'s summary and records it beside the creates that gave a tab', async t => {
+    const records: TraceRecord[] = [], hidden = {created: 2, removed: 1, front: 0, presented: 0, detached: 0, replaced: 0, childFront: 0, complete: true};
+    traceSeams.observe = record => { records.push(record); };
+    t.after(() => { traceSeams.observe = undefined; });
+    let creates = 0;
+    const grant = hiddenGrant({id: 'grant-1', deadline: 1, epoch: 'epoch', onEvent: () => () => {},
+        call: async () => { if (++creates === 2) throw new Error('no tab'); return {tab: 'tab-1'}; },
+        close: async () => ({cleanup: 'confirmed', hidden})} as unknown as PrimitiveGrant, 'ihg', () => true);
+    await grant.call('tab.create', create);
+    await assert.rejects(grant.call('tab.create', create));
+    assert.deepEqual(await grant.close(), {cleanup: 'confirmed', hidden});
+    assert.deepEqual(records.map(({step, counts}) => ({step, counts})), [{step: 'hidden-tabs', counts: {requested: 1, 'cleanup-confirmed': 1,
+        created: 2, removed: 1, front: 0, presented: 0, detached: 0, replaced: 0, 'child-front': 0, complete: 1}}]);
+});
+
+test('an IHG read without a tab opens one at its first page, reports it and navigates it after that', async () => {
+    const sent: unknown[] = [], opened: string[] = [], session = {tab: '', opened: (tab: string) => opened.push(tab)};
+    const page = {session, guard: {pause: async () => {}}, call: async (command: string, params: unknown) => {
+        if (command === 'tab.state') return {pending: false, page: 'policy', status: 'complete'};
+        if (command === 'document.bind') return {document: 'document-1', readyState: 'complete'};
+        sent.push([command, params]);
+        return {tab: 'tab-1'};
+    }} as unknown as IhgPage;
+    const tab = new IhgTab(session.tab), first = 'https://www.ihg.com/', second = 'https://www.ihg.com/hotels/us/en/find-hotels/hotel-search';
+    assert.equal(await tab.open(page, first), 'document-1');
+    await tab.open(page, second);
+    assert.deepEqual(sent, [['tab.create', {url: first, placement: 'inactive-tab'}], ['tab.navigate', {tab: 'tab-1', url: second}]]);
+    assert.deepEqual([session.tab, opened], ['tab-1', ['tab-1']]);
+});

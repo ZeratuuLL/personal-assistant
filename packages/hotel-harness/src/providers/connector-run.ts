@@ -12,7 +12,6 @@ import { LocalHotelState } from '../connector/state.js';
 import { currentPage,isPageTimeout,timedOutReason } from '../connector/page-budget.js';
 import { HotelError } from '../errors.js';
 import { Sessions } from '../session.js';
-import { isShadow,shadowStop } from '../shadow.js';
 import { hotelSourceCatalog,type ChainSource } from '../sources.js';
 
 /** A page over its step (HOTEL_PAGE_TIMEOUT) leaves only this hotel (or pair) not read, as timed out, while
@@ -215,8 +214,6 @@ async function runConnector<T>(run: ConnectorRun, body: (operation: LocalHotelOp
  try {
   // A target whose authentication already failed in this invocation stops before admission.
   invocation.assertOpen();
-  // A shadow has one attempt: no sign-in, and no second read signed out.
-  if (isShadow()) return await execute(run, body, 'search', deadline, invocation).catch(error => { throw shadowStop(error, error instanceof InitialRecovery || error instanceof SignedOutRetry); });
   // The sign-in ended, or the session was lost, without a proven session (the invocation records why):
   // the work runs once more, signed out, in a fresh shared operation; the person's time stays outside
   // the deadline. The signed-out run itself never retries (its policy runs no proof).

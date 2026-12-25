@@ -6,8 +6,7 @@ import {createHash,createPublicKey} from 'node:crypto';
 import {directory, extensionId, flightLanesBytes, newConnection, outsideCheckout, readDeviceConnectionRecord, withInstallLock, type Connection} from '../install.js';
 import {parseFlightLanes} from '../flight/lanes-config.js';
 import {flightLaneSources} from '../../../flight-transport/src/lane-sources.js';
-import {installationInstance} from '../installation-instance.mjs';
-import {assertInstallationTarget, installationRoot, type InstallationTarget} from '../installation-target.js';
+import {assertInstallationTarget, installationRoot, jointExtensionName, type InstallationTarget} from '../installation-target.js';
 import {exactKeys} from '../protocol.js';
 import {encodeFlightBridgeConfig} from '../flight/bridge-config.js';
 import {DeviceError} from './errors.js';
@@ -27,7 +26,7 @@ const equal = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b
 const entries = (files: File[]): st.Entry[] => files.map(({name, sha256, role}) => ({name, sha256, role}));
 function releaseOK(release: DeviceRelease): void {
   if (!(release?.files instanceof Map) || verifyReleaseFiles(release.files, release.build) !== release.release) fail();
-  if((JSON.parse(release.files.get('manifest.json')!.toString('utf8')) as {name?:unknown}).name!==installationInstance().extensionName)fail();
+  if((JSON.parse(release.files.get('manifest.json')!.toString('utf8')) as {name?:unknown}).name!==jointExtensionName)fail();
 }
 function validConnection(value: unknown): value is Connection {
   if (!exactKeys(value, ['version','token','port','publicKey','extensionId','extensionDirectory']) || value.version !== 2 ||
