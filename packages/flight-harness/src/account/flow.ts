@@ -238,7 +238,7 @@ function primitiveDriver(request: PrimitiveAccountRequest, adapter: AirlineAccou
     // handle that matched a saved proof or was read after a dispatched password.
     const identities = new Map<Id, {digests: Map<string, string>; afterPassword: boolean; matched: boolean}>();
     let passwordDispatched = false, switched = false, proofGranted = false, lastState: PageState = 'unknown';
-    let submittedStep: CredentialStep | undefined, rememberedDocument: string | undefined;
+    let submittedStep: CredentialStep | undefined;
     const entries = channel ? new CredentialEntries(channel, {source: request.source, profile: request.profile, operation: options.operation}) : undefined;
     const current = async (): Promise<BoundPage> => tab.page() ?? tab.ready(10000);
     const directory = () => profiles.directory(request.source, request.profile);
@@ -280,13 +280,13 @@ function primitiveDriver(request: PrimitiveAccountRequest, adapter: AirlineAccou
         return outcome;
     };
     /** One credential entry; a dispatched submission is followed, an uncertain one ends the flow. */
-    const enter = async (page: BoundPage, step: CredentialStep, targets: Pick<AirlineAccountAdapter, 'targets'> = adapter): Promise<PageState> => {
+    const enter = async (page: BoundPage, step: CredentialStep): Promise<PageState> => {
         if (!entries) throw new AccountTabError('contract-unobserved');
         tab.markSubmitted();
         // Held before the password leaves, so no later search repeats it when the answer is lost.
         if (step !== 'identifier') holdSavedLogin(directory(), 'unclear');
         let outcome: EntryOutcome | undefined;
-        try { outcome = await watched(page, () => entries.enter(page, targets, step, signal)); }
+        try { outcome = await watched(page, () => entries.enter(page, adapter, step, signal)); }
         finally {
             if (outcome === 'dispatched' && step !== 'identifier') passwordDispatched = true;
             // Nothing was sent (the page changed, a refusal before dispatch): the saved login stays usable.
@@ -334,21 +334,6 @@ function primitiveDriver(request: PrimitiveAccountRequest, adapter: AirlineAccou
             if (action === 'sign-out') return await adapter.control?.(page, action) === 'performed' ? 'submitted' : 'unknown';
             throw new AccountTabError('contract-unobserved');
         },
-        ...(adapter.rememberedTargets ? {
-            rememberedAccount: async (proof: AccountProof) => {
-                rememberedDocument = undefined;
-                const page = await current(), remembered = await adapter.rememberedTargets!(page, proof);
-                if ('refused' in remembered) return remembered.refused;
-                rememberedDocument = page.document; return 'bound-match' as const;
-            },
-            rememberedPassword: async (proof: AccountProof) => {
-                const permit = rememberedDocument; rememberedDocument = undefined;
-                const page = await tab.ready(10000);
-                if (!permit || page.document !== permit) throw new AccountTabError('injection-failed');
-                // The account is proven again with the very fields the password goes into.
-                return enter(page, 'password', {targets: async bound => { const again = await adapter.rememberedTargets!(bound, proof); return 'refused' in again ? {refused: 'changed'} : again; }});
-            },
-        } : {}),
         ...(adapter.numberFieldEmpty ? {numberFieldEmpty: async () => adapter.numberFieldEmpty!(await current())} : {}),
         formShape: () => null,
         // r37, Delta only (live real-fl4: its saved password went into a hidden tab and the form came

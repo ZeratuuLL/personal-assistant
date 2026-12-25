@@ -44,8 +44,6 @@ export interface AccountDriver {
  /** Before the one password entry. `handoff`: the driver could not prepare the submission (r37:
   * no front turn in time to show the tab), so the person is asked and nothing is entered. */
  beforePassword():Promise<void|'handoff'>;
- rememberedAccount?(proof:AccountProof):Promise<'bound-match'|'no-match'|'not-recognized'>;
- rememberedPassword?(proof:AccountProof,password:string):Promise<PageState>;
  /** After the account switch (United): whether the form now shown has a number field proven empty. */
  numberFieldEmpty?():Promise<boolean>;
  /** `alreadySignedIn`: the first poll after the show already matched, so no poll saw the account
@@ -401,7 +399,7 @@ async function accountFlow(request:Exclude<AccountRequest,{action:'diagnose'}>,d
    }
    if(!cleared)return await timedOut('sign-out-not-cleared');
   }
-  let identifierSubmitted=false,opened=false,openAttempted=false,accountSelectionAttempted=false,rememberedAttempted=false,identityReadAt=0;
+  let identifierSubmitted=false,opened=false,openAttempted=false,accountSelectionAttempted=false,identityReadAt=0;
   let firstUnknownAt:number|undefined;
   let passwordPageSince:number|undefined,switchedAt:number|undefined;
   // r35 (option (a) and the 30 s notice): a sign-in context is positively established once this
@@ -457,23 +455,9 @@ async function accountFlow(request:Exclude<AccountRequest,{action:'diagnose'}>,d
      if(request.action==='recover'&&Date.now()-passwordPageSince>=postSubmissionPasswordMs&&canHandoff())return networkFailed()?fail('network-error'):await handoff(state==='password'||state==='credentials'?'password-page-after-submission':'login-page-after-submission');
     }else passwordPageSince=undefined;
    } else if(state==='password'||state==='credentials'){
-    // A displayed full account target can authorize one bound password attempt;
-    // it never counts as an identifier submission or authenticated identity.
+    // United masks the number of the account this form remembers, so the form proves no account and
+    // never gets the password: the account switch leads to the ordinary form.
     if(request.source==='united'&&state==='password'&&!identifierSubmitted){
-     if(!rememberedAttempted&&request.expected&&driver.rememberedAccount&&driver.rememberedPassword){
-      rememberedAttempted=true;
-      // r35: value-free record of the remembered-account outcome (bound-match, no-match, not-recognized).
-      const remembered=await driver.rememberedAccount(request.expected);
-      flightTrace('sign-in','remembered-account','point',{source:request.source,outcome:remembered==='bound-match'?'completed':'refused',cause:remembered});
-      if(remembered==='bound-match'){
-       stage='password';
-       if(await driver.beforePassword()==='handoff')return canHandoff()?await handoff('no-front-turn'):fail('flow-timeout');
-       progress.passwordSubmission='unknown';
-       const submitted=await driver.rememberedPassword(request.expected,request.credential.password);
-       if(submitted!=='submitted')return await finish(stateFailure(submitted)??'contract-unobserved');
-       progress.passwordSubmission=true;progress.passwordAttempted=passwordAttempted=true;await driver.wait();continue;
-      }
-     }
      if(!accountSelectionAttempted){
       accountSelectionAttempted=true;stage='identifier';
       const selected=await driver.page('select-account');
@@ -622,7 +606,6 @@ export async function performAccount(request:AccountRequest,port:FlightPort,sign
   const identityRequests:number[]=[],sent=()=>{identityRequests.push(Date.now());};
   // Delta and United only: Alaska took its own driver above.
   const wireSource=request.source as 'delta'|'united';
-  let rememberedDocument:Id|undefined;
   const driver:AccountDriver={
    ...identityDriver(owned),
    observeIdentity:request.source==='delta'?()=>airlineIdentity(owned,'delta','observe'):undefined,
@@ -653,24 +636,6 @@ export async function performAccount(request:AccountRequest,port:FlightPort,sign
     // A credential travels only with the fill actions; the wire checks the pair.
     const args=(credential?[wireSource,action,credential]:[wireSource,action]) as PortPageArgs<'account-page'>;
     return owned.run('account-page',...args) as Promise<PageState>;
-   },
-   rememberedAccount:async proof=>{
-    rememberedDocument=undefined;
-    const document=owned.currentDocument();
-    // The browser compares the page's remembered account with the saved proof
-    // and returns only the comparison.
-    const comparison=await owned.run('account-page',wireSource,'remembered-proof',null,{salt:proof.salt,identityDigest:proof.identityDigest});
-    if(comparison===null)return 'not-recognized';
-    if(comparison!=='match')return 'no-match';
-    if(!document||owned.currentDocument()!==document)throw new AccountTabError('injection-failed');
-    rememberedDocument=document;return 'bound-match';
-   },
-   rememberedPassword:async(proof,password)=>{
-    const permit=rememberedDocument;rememberedDocument=undefined;
-    await owned.ready(10000);
-    if(!permit||owned.currentDocument()!==permit)throw new AccountTabError('injection-failed');
-    owned.markSubmitted();
-    return owned.run('account-page',wireSource,'remembered-password',null,{salt:proof.salt,identityDigest:proof.identityDigest,password}) as Promise<PageState>;
    },
    formShape:()=>lastFormShape,
    diagnostic:async()=>{

@@ -102,12 +102,4 @@ export const unitedAccountAdapter:AirlineAccountAdapter<'united'>={
   }
   return 'absent';
  }),
-
- // The remembered account on the password-only form, compared with the saved proof, and the fields
- // the password goes into only while it matches.
- rememberedTargets:(page,proof)=>settle(async()=>{
-  const account=pageOf(page),found=await account.rememberedTargets(proof);
-  if(account.structure.length)noteStructure(page,account.structure);
-  return 'refused' in found?found:{targets:{password:found.password,submit:found.submit},mode:'native-set',submit:'click',world:'ISOLATED'};
- }),
 };
