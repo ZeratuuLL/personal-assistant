@@ -50,12 +50,12 @@ export class MarriottPrimitiveOperation {
     private readonly routes = new Map<string, ReturnType<typeof marriottRouteOf>>();
     /** Tabs created without a page kind. */
     private readonly unrouted = new Set<string>();
-    constructor(readonly grant: PrimitiveGrant, private readonly inner: Pick<MarriottOperationLike, 'check' | 'signal' | 'remaining' | 'hidden' | 'isShadow'>) {}
+    constructor(readonly grant: PrimitiveGrant, private readonly inner: Pick<MarriottOperationLike, 'check' | 'signal' | 'remaining'>) {}
     get signal(): AbortSignal | undefined { return this.inner.signal; }
     remaining(): number { return this.inner.remaining?.() ?? Infinity; }
     check(): void { this.inner.check(); }
-    get hidden(): boolean { return this.inner.hidden === true; }
-    get isShadow(): boolean { return this.inner.isShadow === true; }
+    get hidden(): boolean { return (this.inner as MarriottOperationLike).hidden === true; }
+    get isShadow(): boolean { return (this.inner as MarriottOperationLike).isShadow === true; }
 
     private async prim<C extends GrantCommand>(command: C, params: CommandParams[C], timeoutMs?: number, actionId?: string): Promise<CommandResults[C]> {
         try { return await this.grant.call(command, params, {...timeoutMs ? {timeoutMs: Math.min(30_000, Math.max(1, timeoutMs))} : {}, ...actionId ? {actionId} : {}}); }
