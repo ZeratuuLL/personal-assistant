@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import {evidenceRead,worthKeepingAfterPassword} from '../src/account/evidence.js';
 import {deltaAlertClass} from '../src/providers/delta/account.js';
 import {accountSwitchMs,afterSwitch} from '../src/extension-runtime/account-flow.js';
-import {emptyInput,pressSwitch,switchRefusal} from '../src/providers/united/account.js';
+import {createHash} from 'node:crypto';
+import {UnitedAccountPage,numberEmptySteps,passwordNotSendable,pressSwitch,shownNumber,switchRefusal} from '../src/providers/united/account.js';
 
 test('Delta: an alert that matches no known kind is named as such, not as no alert',()=>{
  assert.equal(deltaAlertClass(''),'none');
@@ -35,12 +36,55 @@ test('United: the account switch is pressed only as itself and where it is known
  assert.equal(switchRefusal({...button,besideSignInForm:false}),'switch-placement');
 });
 
-test('United: the switch is the only control pressed, after the password is proven empty in the same step',()=>{
- const steps=pressSwitch('button','form'),press=steps.findIndex(step=>step.op==='act'),empty=steps.findIndex(step=>step.op==='expect'&&step.label==='password-not-proven-empty');
+test('United: the switch is the only control pressed, after no password can be sent in the same step',()=>{
+ const steps=pressSwitch('button','form'),press=steps.findIndex(step=>step.op==='act'),safe=steps.findIndex(step=>step.op==='expect'&&step.label==='password-could-be-sent');
  assert.equal(steps.filter(step=>step.op==='act').length,1);
  assert.equal(press,steps.length-1);
- assert.ok(empty>=0&&empty<press);
- assert.ok(emptyInput('input').split(',input').every(css=>css.includes(':autofill')));
+ assert.ok(safe>=0&&safe<press);
+ // An invalid field alone proves nothing: the form and the switch must both keep the browser's own check on.
+ const [placeholder,refused]=passwordNotSendable.split(/,(?=form)/);
+ assert.match(placeholder!,/:placeholder-shown:not\(:is\(:autofill/);
+ assert.match(refused!,/^form:not\(\[novalidate\]\).*:not\(:has\([^)]*\[formnovalidate\]\)\) .*\[required\]:invalid:not\(:is\(:autofill/);
+});
+
+test('United: the number field is empty only by its value, never by being invalid',()=>{
+ const steps=numberEmptySteps('input','form');
+ assert.ok(steps.some(step=>step.op==='expect'&&step.prop?.name==='value'&&step.prop.equals===''));
+ assert.ok(!steps.some(step=>step.op==='act'||step.op==='read'));
+ assert.ok(!JSON.stringify(steps).includes('invalid'));
+});
+
+const salt='c'.repeat(64),proof={salt,identityDigest:createHash('sha256').update(`${salt}\0AB123456`).digest('hex')} as Parameters<typeof shownNumber>[1];
+test('United: the account display is the saved one only by its full number, and by nothing else that could be a number',()=>{
+ /** One leaf per entry; `own`: direct text of the display itself. */
+ const judge=(texts:string[],own='')=>{
+  const inner=texts.map((text,i)=>({node:`n${i}`,visible:true,text}));
+  return shownNumber({display:{node:'d',visible:true,text:[own,...texts].join(' ')},inner,leaves:new Set(inner.map(r=>r.node))},proof);
+ };
+ assert.equal(judge(['MileagePlus number','AB123456','Switch accounts']),'saved');
+ for(const text of ['•••• 9876','XXXXX 9999','AB999999','9876','AB123456 Robin']){
+  assert.equal(judge(['AB123456',text]),'number-beside',text);
+  assert.equal(judge(['AB123456'],text),'number-beside',`${text} as direct text of the display`);
+ }
+ assert.equal(judge(['AB123456','AB123456']),'number-repeated');
+ assert.equal(judge(['AB999999']),'number-differs');
+ for(const text of ['•••• 3456','*****456','robin@example.com'])assert.equal(judge(['MileagePlus number',text]),'number-unreadable',text);
+});
+
+test('United: a password step that shows an account is a password target only for the saved account',async()=>{
+ const seen=(number:string|null,switches=0,bound=true)=>{
+  const display={node:'d',tag:'div',visible:true,text:number??''},inner={node:'n',tag:'p',visible:true,text:number??''},rows=number===null?[]:[display];
+  let reads=0;
+  return new UnitedAccountPage({query:async()=>reads++?[{count:1,rows},{count:1,rows:[inner]},{count:1,rows:[{node:'n'}]}]:
+   [{count:rows.length,rows},{count:switches,rows:Array.from({length:switches},()=>({visible:true}))}]} as unknown as ConstructorParameters<typeof UnitedAccountPage>[0]).shownAccount(bound?proof:undefined);
+ };
+ assert.equal(await seen('AB123456',1),'saved');
+ // The remembered page back after the number was entered.
+ assert.equal(await seen('*****456',1),'number-unreadable');
+ assert.equal(await seen('AB999999',1),'number-differs');
+ assert.equal(await seen('AB123456',1,false),'account-unbound');
+ assert.equal(await seen(null,1),'switch-without-display');
+ assert.equal(await seen(null),'none');
 });
 
 test('after the account switch only the ordinary form goes on',()=>{

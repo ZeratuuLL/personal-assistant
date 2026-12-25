@@ -286,7 +286,7 @@ function primitiveDriver(request: PrimitiveAccountRequest, adapter: AirlineAccou
         // Held before the password leaves, so no later search repeats it when the answer is lost.
         if (step !== 'identifier') holdSavedLogin(directory(), 'unclear');
         let outcome: EntryOutcome | undefined;
-        try { outcome = await watched(page, () => entries.enter(page, adapter, step, signal)); }
+        try { outcome = await watched(page, () => entries.enter(page, {targets: (bound, at) => adapter.targets(bound, at, expected)}, step, signal)); }
         finally {
             if (outcome === 'dispatched' && step !== 'identifier') passwordDispatched = true;
             // Nothing was sent (the page changed, a refusal before dispatch): the saved login stays usable.
@@ -334,6 +334,7 @@ function primitiveDriver(request: PrimitiveAccountRequest, adapter: AirlineAccou
             if (action === 'sign-out') return await adapter.control?.(page, action) === 'performed' ? 'submitted' : 'unknown';
             throw new AccountTabError('contract-unobserved');
         },
+        ...(adapter.shownAccount ? {shownAccount: async () => { const page = await current(); return watched(page, () => adapter.shownAccount!(page, expected)); }} : {}),
         ...(adapter.numberFieldEmpty ? {numberFieldEmpty: async () => adapter.numberFieldEmpty!(await current())} : {}),
         formShape: () => null,
         // r37, Delta only (live real-fl4: its saved password went into a hidden tab and the form came

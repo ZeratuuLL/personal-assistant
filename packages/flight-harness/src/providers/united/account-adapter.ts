@@ -38,11 +38,15 @@ export const unitedAccountAdapter:AirlineAccountAdapter<'united'>={
 
  signInTexts:async(page,shown)=>{
   const account=pageOf(page);
-  noteStructure(page,[...new Set([...structureOf(page),...await account.fieldTexts()])]);
+  // Read for the record itself, with no proof: only what kind of text the account display shows.
+  await account.shownAccount(undefined);
+  noteStructure(page,[...new Set([...structureOf(page),...account.structure,...await account.fieldTexts()])]);
   return account.signInTexts(shown);
  },
 
  numberFieldEmpty:page=>settle(()=>pageOf(page).numberFieldEmpty()),
+
+ shownAccount:(page,proof)=>settle(()=>pageOf(page).shownAccount(proof)),
 
  // Saved United proofs hash only the MyUnited account number's own text node; the
  // page digests it with `ownText` and the full-number `require` shape.
@@ -58,9 +62,13 @@ export const unitedAccountAdapter:AirlineAccountAdapter<'united'>={
   return state==='identifier'||state==='password'||state==='credentials'?{state:'signed-out'}:{state:'unavailable'};
  }),
 
- targets:async(page,step):Promise<SignInTargets|TargetRefusal>=>{
+ targets:async(page,step,proof):Promise<SignInTargets|TargetRefusal>=>{
   let found;
-  try{found=await pageOf(page).credentialTargets();}
+  try{
+   found=await pageOf(page).credentialTargets();
+   // The very page that gets the password is judged once more: an account it shows must be the saved one.
+   if(step==='password'&&!['none','saved'].includes(await pageOf(page).shownAccount(proof)))return {refused:'unusable'};
+  }
   catch(error){if(error instanceof UnitedStaleError)return {refused:'changed'};throw error;}
   if(!found||found.state!==stepState[step])return {refused:'unusable'};
   // United's identifier step has no password field.

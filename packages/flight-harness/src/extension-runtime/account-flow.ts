@@ -44,7 +44,9 @@ export interface AccountDriver {
  /** Before the one password entry. `handoff`: the driver could not prepare the submission (r37:
   * no front turn in time to show the tab), so the person is asked and nothing is entered. */
  beforePassword():Promise<void|'handoff'>;
- /** After the account switch (United): whether the form now shown has a number field proven empty. */
+ /** United: whose account the password step shows, `none`, `saved` or why the page proves none. */
+ shownAccount?():Promise<string>;
+ /** After the account switch (United): whether the form now shown has an empty number field. */
  numberFieldEmpty?():Promise<boolean>;
  /** `alreadySignedIn`: the first poll after the show already matched, so no poll saw the account
   * signed out or another account (waitForHumanVerification): nobody had to act. */
@@ -468,6 +470,14 @@ async function accountFlow(request:Exclude<AccountRequest,{action:'diagnose'}>,d
       switchedAt=Date.now();
      }
      await driver.wait();continue;
+    }
+    // By United's own page script (a copy of 2026-09-06; this step was never seen live) the step after the
+    // number shows that number in full, in the same display in which the remembered page masks one. So a
+    // page that shows an account gets the password only when its full number is the saved one.
+    if(request.source==='united'&&state==='password'){
+     const seen=await driver.shownAccount?.()??'account-not-read',proven=seen==='none'||seen==='saved';
+     flightTrace('sign-in','united-shown-account','point',{source:request.source,outcome:proven?'completed':'refused',cause:seen});
+     if(!proven)return canHandoff()?await handoff(`password-step-${seen}`):fail('contract-unobserved');
     }
     // Alaska types a password only beside the identifier it submitted in this flow,
     // or in the same form as that identifier ('credentials'). Its proof is a server

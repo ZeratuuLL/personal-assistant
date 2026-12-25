@@ -124,9 +124,11 @@ browser without opening it. Generic unknown pages and network failures are not s
 When the sign-in state cannot be confirmed, a recognized login entry or full
 sign-in form gets the one saved attempt if enough time remains for it. A
 password-only form gets the saved password only when it follows the saved username
-the tool just entered. On United's remembered-account page the tool therefore
-presses "Switch accounts" once, only when the password field is proven empty, and
-makes the saved attempt on the ordinary form that follows. If that does not work,
+the tool just entered, and on United only if any account number that form shows is
+the saved account's, in full. United's remembered-account page masks its number, so
+the tool presses "Switch accounts" there once, only when the password field shows
+its placeholder or the browser itself would refuse to send the form, and makes the
+saved attempt on the ordinary form that follows. If that does not work,
 and on any other password-only form or other page reached during sign-in, the
 person is asked if the account has a verified binding. A network failure or a site
 block ends the call with its own error.

@@ -85,7 +85,11 @@ export interface AirlineAccountAdapter<S extends 'alaska' | 'delta' | 'united' =
      * need, e.g. `observe` and `request` for an identity check made through site responses. */
     readonly classes?: readonly PrimitiveClass[];
     control?(page: BoundPage, control: AccountControl): Promise<'performed' | 'absent' | 'password'>;
-    /** United, after the account switch: whether the form's number field is proven empty. Read-only. */
+    /** `proof`: the saved account's. United names no password target on a page that shows any other account. */
+    targets(page: BoundPage, step: CredentialStep, proof?: AccountProof): Promise<SignInTargets | TargetRefusal>;
+    /** United: whose account a password step shows (`none`, `saved`, or why the page proves none). Read-only. */
+    shownAccount?(page: BoundPage, proof: AccountProof | undefined): Promise<string>;
+    /** United, after the account switch: whether the form's number field is empty. Read-only. */
     numberFieldEmpty?(page: BoundPage): Promise<boolean>;
     /** The visible texts of the page's sign-in part, added to the ones recognition noted. For the evidence
      * only (account/evidence.ts): read when a record is about to be written, bounded there. */
