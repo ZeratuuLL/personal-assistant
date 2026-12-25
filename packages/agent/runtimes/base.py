@@ -6,6 +6,7 @@ classified. The driver never reads a vendor format and never infers success from
 reply text; only an explicit ``Final`` from ``parse`` can complete a turn.
 """
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 import threading
@@ -186,22 +187,31 @@ def tool_outcome(result) -> str:
     return "completed"
 
 
+def shown_outcome(result) -> str:
+    """The outcome shown to the person for a task call: a success only when the result confirms it."""
+    if (not isinstance(result, dict) or result.get("uncertain")
+            or result.get("status") not in ("ok", "error", "rejected")):
+        return "uncertain"
+    return tool_outcome(result)
+
+
 def printed_outcome(content) -> str:
     """How a task call ended, by the result content a CLI printed: a string, or a list of blocks.
 
     Only our server's own JSON body says so. Anything else, such as the CLI's notice of a lost
     connection, leaves the outcome unknown.
     """
-    if isinstance(content, list):
-        content = "".join(block["text"] for block in content
-                          if isinstance(block, dict) and isinstance(block.get("text"), str))
     try:
-        body = json.loads(content)
-    except (TypeError, ValueError, RecursionError):
+        if isinstance(content, list):
+            content = "".join(block["text"] if block["type"] == "text" else None for block in content)
+        return shown_outcome(json.loads(content))
+    except (KeyError, TypeError, ValueError, RecursionError):
         return "uncertain"
-    if not isinstance(body, dict) or body.get("uncertain") or body.get("status") not in ("ok", "error", "rejected"):
-        return "uncertain"
-    return tool_outcome(body)
+
+
+def usable(value) -> bool:
+    """Whether a call ID or tool name a CLI printed is plain text that can be saved."""
+    return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.:-]+", value) is not None
 
 
 @dataclass(frozen=True)

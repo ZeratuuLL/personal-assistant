@@ -52,11 +52,17 @@ class CallsTests(unittest.TestCase):
 
     def test_an_api_turn_counts_whole_segments_only(self):
         records = self.records(
+            ("user", {"runtime": "openai-api"}),
             ("assistant_fragment", {"text": "Che"}), ("assistant_fragment", {"text": "cking."}),
+            ("tool_call", {"call_id": "a", "name": "weather", "arguments": {}}),
+            ("tool_result", {"call_id": "a", "result": "Plain text", "outcome": "completed"}))
+        first = {"tool": "Weather", "outcome": "uncertain", "at": 0}
+        self.assertEqual(calls(records), {1: [first]})
+        records += self.records(
             ("assistant", {"text": "Checking."}),
-            ("tool_call", {"call_id": "a", "name": "invented", "arguments": {}}),
-            ("tool_result", {"call_id": "a", "result": {}}))
-        self.assertEqual(calls(records), {1: [{"tool": "Unknown tool", "outcome": "uncertain", "at": 9}]})
+            ("tool_call", {"call_id": "b", "name": "invented", "arguments": {}}),
+            ("tool_result", {"call_id": "b", "result": {"status": "rejected"}, "outcome": "failed"}))
+        self.assertEqual(calls(records), {1: [first, {"tool": "Unknown tool", "outcome": "failed", "at": 9}]})
 
 
 class CallPlaceTests(unittest.TestCase):
@@ -67,6 +73,7 @@ class CallPlaceTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, root)
         store = Store(root)
         turn = _Turn(store.create(runtime, "m", "low")["id"], 1)
+        store.append(turn.conversation_id, 1, "user", text="", runtime=runtime)
         vars(turn).update(kind)
         turns = Turns(store, "", None)
         for item in items:

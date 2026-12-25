@@ -10,7 +10,7 @@ import threading
 
 from .. import assistant_mode
 from .base import (CatalogFailed, CatalogModel, Final, Launch, Native, Text, ToolCall, ToolResult, TurnContext,
-                   printed_outcome)
+                   printed_outcome, usable)
 
 DENIED_TOOLS = ("mcp__claude_ai_*", "Bash", "Read", "Edit", "Write", "NotebookEdit")
 DESCRIPTION_LIMIT = 20_000
@@ -29,15 +29,6 @@ SESSION_LOST = "No conversation found with session ID:"
 def _top_level(event):
     return (event.get("parent_tool_use_id") is None and event.get("agent_id") is None
             and event.get("isSynthetic", False) is False and event.get("isMeta", False) is False)
-
-
-def _blocks(event, kind):
-    """The content blocks of one kind in a top-level, non-replayed message; none for another shape."""
-    message = event.get("message")
-    content = message.get("content") if isinstance(message, dict) else None
-    if not _top_level(event) or event.get("isReplay", False) is not False or not isinstance(content, list):
-        return []
-    return [block for block in content if isinstance(block, dict) and block.get("type") == kind]
 
 
 class ClaudeCodeLocal:
@@ -107,28 +98,29 @@ class ClaudeCodeLocal:
                 self._reader.text_blocks.remove(item["index"])
                 return [Text(MESSAGE_END)]
             return []
-        if kind == "assistant":
+        if kind in ("assistant", "user"):
             if not _top_level(event) or event.get("isReplay", False) is not False:
                 return []
             message = event.get("message")
             message = message if isinstance(message, dict) else {}
             content = message.get("content")
-            content = content if isinstance(content, list) else []
+            blocks = [block for block in content if isinstance(block, dict)] if isinstance(content, list) else []
+            if kind == "user":
+                return [ToolResult(block["tool_use_id"], None, printed_outcome(block.get("content")))
+                        for block in blocks if block.get("type") == "tool_result" and usable(block.get("tool_use_id"))]
             streamed = getattr(self._reader, "streamed", set())
             message_id = message.get("id") if isinstance(message.get("id"), str) else None
-            said = [] if message_id in streamed else [
-                Text(block["text"] + MESSAGE_END) for block in content
-                if isinstance(block, dict) and block.get("type") == "text" and type(block.get("text")) is str]
+            items = []
+            for block in blocks:
+                text, name = block.get("text"), block.get("name")
+                if block.get("type") == "text" and type(text) is str and message_id not in streamed:
+                    items.append(Text(text + MESSAGE_END))
+                elif (block.get("type") == "tool_use" and usable(block.get("id")) and usable(name)
+                      and name.startswith(TOOL_PREFIX) and name != TOOL_PREFIX + assistant_mode.SKILL_TEXT):
+                    items.append(ToolCall(block["id"], name.removeprefix(TOOL_PREFIX), {}))
             streamed.discard(message_id)
-            calls = [ToolCall(block["id"], block["name"].removeprefix(TOOL_PREFIX), {})
-                     for block in _blocks(event, "tool_use")
-                     if isinstance(block.get("id"), str) and isinstance(block.get("name"), str)
-                     and block["name"].startswith(TOOL_PREFIX) and block["name"] != TOOL_PREFIX + assistant_mode.SKILL_TEXT]
             failure = FAILURES.get(event.get("error"))
-            return [*said, *calls, *([Final(False, failure)] if failure else [])]
-        if kind == "user":
-            return [ToolResult(block["tool_use_id"], None, printed_outcome(block.get("content")))
-                    for block in _blocks(event, "tool_result") if isinstance(block.get("tool_use_id"), str)]
+            return [*items, Final(False, failure)] if failure else items
         if kind == "result":
             completed = (event.get("subtype") == "success" and event.get("is_error") is False
                          and event.get("terminal_reason") == "completed")

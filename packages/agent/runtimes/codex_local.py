@@ -52,7 +52,7 @@ import json
 
 from .. import assistant_mode
 from .base import (CatalogFailed, CatalogModel, Final, Launch, Native, Text, ToolCall, ToolResult, TurnContext,
-                   printed_outcome)
+                   printed_outcome, usable)
 
 # Codex's own tools that run commands, and the sources of other tools and skills.
 DISABLED_FEATURES = ("shell_tool", "unified_exec", "apps", "plugins", "code_mode_host", "multi_agent",
@@ -140,7 +140,7 @@ class CodexLocal:
             return [Text(item["text"] + MESSAGE_END)]
         if kind in ("item.started", "item.completed"):
             if (item.get("type") != "mcp_tool_call" or item.get("server") != assistant_mode.SERVER_NAME
-                    or not isinstance(item.get("id"), str) or not isinstance(item.get("tool"), str)
+                    or not usable(item.get("id")) or not usable(item.get("tool"))
                     or item["tool"] == assistant_mode.SKILL_TEXT):
                 return []
             if kind == "item.started":

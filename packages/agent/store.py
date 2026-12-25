@@ -45,6 +45,7 @@ from pathlib import Path
 
 from .assistant_mode import SKILL_TEXT as HIDDEN_TOOL  # reading instructions is not shown as a tool call
 from .model_catalog import family as stated_family
+from .runtimes.base import shown_outcome
 
 HOME_SETTING = "PA_AGENT_HOME"
 DEFAULT_HOME = Path.home() / "Library" / "Application Support" / "Personal Assistant" / "agent"
@@ -367,19 +368,20 @@ def calls(records: list[dict]) -> dict[int, list[dict]]:
     ``at`` is how many UTF-16 code units of the turn's reply came before the call.
     """
     ended = {record["turn"] for record in records if record["type"] == "end"}
-    segmented = {record["turn"] for record in records if record["type"] == "assistant"}
+    api = {record["turn"] for record in records if str(record.get("runtime")).endswith("-api")}
     said: dict[int, int] = {}
     found: dict[int, dict[str, dict]] = {}
     for record in records:
         turn, kind = record["turn"], record["type"]
-        if kind == ("assistant" if turn in segmented else "assistant_fragment"):
+        if kind == ("assistant" if turn in api else "assistant_fragment"):
             said[turn] = said.get(turn, 0) + utf16_length(record["text"])
         elif kind == "tool_call" and record["name"] != HIDDEN_TOOL:
             found.setdefault(turn, {})[record["call_id"]] = {
                 "tool": tool_label(record["name"]), "outcome": "uncertain" if turn in ended else None,
                 "at": said.get(turn, 0)}
         elif kind == "tool_result" and record["call_id"] in found.get(turn, {}):
-            found[turn][record["call_id"]]["outcome"] = record.get("outcome") or "uncertain"
+            found[turn][record["call_id"]]["outcome"] = (shown_outcome(record["result"]) if turn in api
+                                                          else record.get("outcome") or "uncertain")
     return {turn: list(by_id.values()) for turn, by_id in found.items()}
 
 

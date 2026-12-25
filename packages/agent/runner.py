@@ -20,7 +20,7 @@ from .context import NativeHistoryUnavailable, owned_clocks, public_history
 from .model_catalog import family as model_family
 from .runtimes.base import (RUNTIME_ERROR_CODES, AssistantMessage, Cancellation, Continuation, Final,
                             Launch, ManagedCallbacks, ManagedRequest, Native, Text, ToolCall, ToolResult,
-                            TurnContext, Usage)
+                            TurnContext, Usage, shown_outcome)
 from .store import HIDDEN_TOOL, Store, open_turn, tool_label, utf16_length
 
 STDERR_KEPT_CHARS = 65536
@@ -526,7 +526,8 @@ class Turns:
                                   result=item.result, outcome=item.outcome)
                 turn.pending.remove(item.call_id)
                 turn.events.put(("call_ended", {"turn": turn.number, "call_id": item.call_id,
-                                                "outcome": item.outcome}))
+                                                "outcome": item.outcome if turn.ordinary
+                                                else shown_outcome(item.result)}))
             elif isinstance(item, Usage):
                 self.store.append(turn.conversation_id, turn.number, "usage", data=item.data)
             elif isinstance(item, Continuation):

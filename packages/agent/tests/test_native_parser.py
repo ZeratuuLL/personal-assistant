@@ -3,7 +3,7 @@ import json
 import unittest
 from packages.agent.runtimes.claude_code_local import ClaudeCodeLocal
 from packages.agent.runtimes.codex_local import CodexLocal
-from packages.agent.runtimes.base import Text, ToolCall, ToolResult, tool_outcome
+from packages.agent.runtimes.base import Text, ToolCall, ToolResult, shown_outcome, tool_outcome
 
 class NativeParserTests(unittest.TestCase):
     def emit(self,reader,event):
@@ -58,21 +58,21 @@ class ToolCallTests(unittest.TestCase):
     def test_claude_call(self):
         block = {"type": "tool_use", "id": "toolu_1", "name": "mcp__pa__weather", "input": {"date": "tomorrow"}}
         self.assertEqual(self.claude("assistant", block), [ToolCall("toolu_1", "weather", {})])
-        for name in ("Bash", "mcp__pa__expand_skill_details", None, ["mcp__pa__weather"]):
+        for name in ("Bash", "mcp__pa__expand_skill_details", "mcp__pa__\ud800", None, ["mcp__pa__weather"]):
             self.assertEqual(self.claude("assistant", {**block, "name": name}), [])
         self.assertEqual(self.claude("assistant", block, parent_tool_use_id="toolu_0"), [])
 
     def test_an_unusable_claude_block_is_skipped_without_its_neighbours(self):
         good = {"type": "tool_use", "id": "toolu_1", "name": "mcp__pa__weather"}
-        content = [{"type": "text", "text": "Before"}, {**good, "id": 7}, None, {"type": "tool_use"}, good,
+        content = [{"type": "text", "text": "Before"}, {**good, "id": 7}, None, {**good, "id": "\ud800"}, {"type": "tool_use"}, good,
                    {"type": "text", "text": "After"}]
         line = {"type": "assistant", "message": {"id": ["odd"], "content": content}}
-        items = ClaudeCodeLocal().parse(json.dumps(line))
-        self.assertEqual("".join(i.text for i in items if isinstance(i, Text)), "Before\n\nAfter\n\n")
-        self.assertEqual([i for i in items if not isinstance(i, Text)], [ToolCall("toolu_1", "weather", {})])
+        self.assertEqual(ClaudeCodeLocal().parse(json.dumps(line)),
+                         [Text("Before\n\n"), ToolCall("toolu_1", "weather", {}), Text("After\n\n")])
         for message in (None, [], {"content": None}, {"content": [{"type": "tool_result", "tool_use_id": {}}]}):
             self.assertEqual(ClaudeCodeLocal().parse(json.dumps({"type": "user", "message": message})), [])
-        for content in (None, 5, [None, {"text": 5}]):
+        ok = {"type": "text", "text": '{"status":"ok"}'}
+        for content in (None, 5, [ok, None], [ok, {"type": "text"}], [ok, {"type": "image", "text": ""}]):
             self.assertEqual(self.claude("user", {"type": "tool_result", "tool_use_id": "toolu_1", "content": content}),
                              [ToolResult("toolu_1", None, "uncertain")])
 
@@ -86,7 +86,7 @@ class ToolCallTests(unittest.TestCase):
 
     def test_codex_call(self):
         self.assertEqual(self.codex("item.started"), [ToolCall("item_2", "weather", {})])
-        for odd in ({"server": "other"}, {"tool": "expand_skill_details"}, {"tool": None}, {"id": 2}):
+        for odd in ({"server": "other"}, {"tool": "expand_skill_details"}, {"tool": None}, {"id": 2}, {"id": "\ud800"}):
             self.assertEqual(self.codex("item.started", **odd), [])
         for item in (None, [], {}, {"type": "mcp_tool_call"}):
             self.assertEqual(CodexLocal().parse(json.dumps({"type": "item.completed", "item": item})), [])
@@ -112,6 +112,13 @@ class ToolCallTests(unittest.TestCase):
         ]:
             with self.subTest(result=result):
                 self.assertEqual(tool_outcome(result), outcome)
+
+    def test_only_a_confirmed_result_is_shown_as_a_success(self):
+        for result, outcome in [({"status": "ok"}, "completed"), ({"status": "ok", "uncertain": True}, "uncertain"),
+                                ({"status": "error", "error": "cancelled"}, "cancelled"), ({}, "uncertain"),
+                                ({"status": "rejected"}, "failed"), ("Plain text", "uncertain"), (None, "uncertain")]:
+            with self.subTest(result=result):
+                self.assertEqual(shown_outcome(result), outcome)
 
 
 if __name__ == "__main__":
