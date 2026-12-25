@@ -60,7 +60,8 @@ export function traceDirectory(): string {
 
 let call: string | undefined, sequence = 0, written = 0, truncated = false, ready = false;
 
-function callId(): string {
+/** This call's ID: the dispatcher's, or one made here for a direct CLI run. */
+export function callId(): string {
     if (call === undefined) {
         const given = process.env.PA_TRACE_ID;
         call = given && CALL_ID.test(given) ? given : 'c-' + randomBytes(8).toString('hex');
@@ -133,6 +134,27 @@ function append(r: TraceRecord): void {
     if (!ready) { fs.mkdirSync(directory, {recursive: true, mode: 0o700}); ready = true; }
     fs.appendFileSync(path.join(directory, id + '.jsonl'), text, {mode: 0o600});
     sequence++; written++;
+    noteSignInStep(r);
+}
+
+/* The sign-in steps this process traced, for the evidence record (sign-in-evidence.ts). Single page
+ * reads and span starts are left out; a repeated step is counted, not repeated. */
+export const SIGN_IN_STEPS = 60;
+type SignInStep = {source: string; at: number; text: string; times: number};
+const signInSteps: SignInStep[] = [], PAGE_READ = /^(?:prim|sdk|tab|document|proof)\.|\.dom\./;
+function noteSignInStep(r: TraceRecord): void {
+    if (!plain(r) || r.stage !== 'sign-in' || r.phase === 'start' && r.step !== 'account-recover' || typeof r.step !== 'string' || PAGE_READ.test(r.step)) return;
+    const counts = Object.entries(r.counts ?? {}).map(([key, value]) => `${key}=${value}`).join(' ');
+    const text = [r.step, ...r.phase === 'start' ? ['start'] : [], r.outcome, r.error, r.cause, counts].filter(Boolean).join(' '), last = signInSteps.at(-1);
+    if (last && last.source === r.source && last.text === text) { last.times++; return; }
+    signInSteps.push({source: r.source, at: r.at ?? Date.now(), text, times: 1});
+    if (signInSteps.length > SIGN_IN_STEPS) signInSteps.shift();
+}
+/** Takes the source's steps noted since the last call, oldest first, as `<UTC time> <step> <facts>`. */
+export function takeSignInSteps(source: string): string[] {
+    const taken = signInSteps.filter(step => step.source === source);
+    signInSteps.splice(0, signInSteps.length, ...signInSteps.filter(step => step.source !== source));
+    return taken.map(({at, text, times}) => `${new Date(at).toISOString().slice(11)} ${text}${times > 1 ? ` (${times} times)` : ''}`);
 }
 
 /* Record budget for routine reads.
