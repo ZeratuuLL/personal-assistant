@@ -14,7 +14,9 @@ account check.
 There is no first sign-up yet for a new Delta or United profile. Such a profile
 has no saved account proof, so it cannot be associated: its searches run signed
 out and say so with the signed-out note, until a later change adds sign-up.
-Existing profiles keep their association. A profile with an earlier account
+Existing profiles keep their association. A search that names no profile uses the
+airline's one saved profile, and stops to ask when several are saved; the profile
+`@visitor` searches signed out. A profile with an earlier account
 binding from the older extension can still be associated from it, and Alaska's
 managed-browser identity still proves its association.
 

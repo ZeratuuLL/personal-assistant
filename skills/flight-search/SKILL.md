@@ -1,6 +1,6 @@
 ---
 name: flight-search
-description: Search Alaska, Delta, United and Expedia flights with explicit accounts; read saved connection status. Not for booking or general travel planning.
+description: Search Alaska, Delta, United and Expedia flights with the saved accounts; read saved connection status. Not for booking or general travel planning.
 ---
 
 # Flight search
@@ -10,10 +10,14 @@ The backend owns provider access, identity checks, credential recovery, parsing,
 filters and saved results. Do not access the provider site yourself, inspect
 private connection state or call a separate login/setup operation.
 
-Choose `source` explicitly, and `profile` from the user or established context.
-There is no default source; `list_sources` reports installed support and
-`list_profiles` lists saved aliases for a source. A search may leave the profile
-out to search as a visitor who is not signed in; `connection_status` needs it. An alias is source-specific and remains bound to its verified account.
+Choose `source` explicitly. There is no default source; `list_sources` reports
+installed support. Leave `profile` out of a search: it then uses the source's one
+saved account, and the result names it. An airline with none saved is searched as
+a visitor who is not signed in. With several saved, the search returns
+`PROFILE_CHOICE_REQUIRED`: choose from `list_profiles` the one the user or
+established context means, else ask. Set `"profile": "@visitor"` only for visitor
+prices the user asked for, or after a failed sign-in as described below; Expedia
+does not take it. `connection_status` needs an alias from `list_profiles`. An alias is source-specific and remains bound to its verified account.
 Do not create, migrate, delete or rebind profiles through a task request.
 
 The sources are Alaska, Delta, United and Expedia. Searches remain experimental;
@@ -56,10 +60,10 @@ Use the requested route and dates. Omit `return` for one way. An example shape
 with near-term dates is:
 
 ```json
-{"operation":"search","source":"alaska","profile":"lifeng.wei","origin":"SEA","destination":"SFO","depart":"2026-12-20","return":"2026-12-23","cabin_at_most":"main","sort":"price","max_stops":0,"limit":10,"fresh":true}
+{"operation":"search","source":"alaska","origin":"SEA","destination":"SFO","depart":"2026-12-20","return":"2026-12-23","cabin_at_most":"main","sort":"price","max_stops":0,"limit":10,"fresh":true}
 ```
 
-Replace the profile and dates with the user's actual inputs. Defaults are one
+Replace the route and dates with the user's actual inputs. Defaults are one
 adult and no children, at most six passengers subject to source support.
 For different arrival and return airports, use two independent one-way searches;
 do not invent a multi-city operation. Preserve each requested airport and count
@@ -179,10 +183,13 @@ the next line is the pricing note: pass it on to the user with the options that
 follow. Never present prices whose state is not `signed_in` as member prices or
 as the person's account prices. Expedia prices are always `not_member_priced`.
 
-After a search fell back to visitor prices (reason `sign_in_failed`), leave the
-profile out of that source's later steps for the same trip, such as the return
-step, so the person is not asked to sign in again. Use the profile again only when
-the user asks.
+After a search fell back to visitor prices (reason `sign_in_failed`), set the
+profile to `@visitor` in that source's later steps for the same trip, such as the
+return step, so the person is not asked to sign in again. Leaving the profile out
+would start another sign-in. Use the saved account again only when the user asks.
+
+Keep one account through a trip's outbound and return steps: repeat `@visitor`,
+or the alias you chose, in each one.
 
 ## Failures
 
