@@ -95,6 +95,8 @@ export interface InstallerOptions {
     boundary?: Boundary;
     /** Test-only: the joint migration's port selection (default `selectOrdinaryPorts`), so tests see its exclusions. */
     selectPorts?: typeof selectOrdinaryPorts;
+    /** The target's own hello. An unfinished upgrade may be turned back only to the build whose hello it recorded. */
+    connector?: ConnectorHello;
     /** The single Chrome-loaded device. The hotel extension remains private staging. */
     device?: {root: string; release: DeviceRelease;installation:'joint';excludedPorts?:readonly number[]};
 }
@@ -169,7 +171,7 @@ function inventoryOf(files: ReadonlyMap<string, string>): Inventory {
     return [...files].map(([name, contents]) => ({name, sha256: sha256(contents)})).sort((a, b) => a.name < b.name ? -1 : 1);
 }
 const sameJSON = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
-const helloDigest = (hello: ConnectorHello) => sha256(JSON.stringify([hello.release, hello.build, hello.protocol.major, hello.protocol.minor, hello.capabilities, hello.registryVersion]));
+export const helloDigest = (hello: ConnectorHello) => sha256(JSON.stringify([hello.release, hello.build, hello.protocol.major, hello.protocol.minor, hello.capabilities, hello.registryVersion]));
 
 /** The existing root must be a real owned directory at exact 0700; links are never followed. */
 function requireRoot(root: string): void {
@@ -245,6 +247,20 @@ function verifyInstalled(extension: string, release: Inventory, configuration: I
         present.add(key);
     }
     for (const key of expected.keys()) if (!present.has(key) && !optional.has(key)) throw new ReleaseError('verification-failed');
+}
+
+/** An unfinished upgrade turned back to the complete build it started from, proved by the hello digest it recorded
+ * then; undefined for any other target. The same transaction writes that build again from the start: the files and the
+ * published configuration on disk may be of either build, each exactly as one of the two recorded inventories. */
+export function turnBack(root: string, existing: InstallTransition, options: Pick<InstallerOptions, 'mode' | 'connector'>, target: {release: string; build: string}): InstallTransition | undefined {
+    const connector = options.connector, previous = existing.jointUpdate?.publication;
+    if (options.mode !== 'upgrade' || !connector || !previous || existing.target.build === target.build || connector.build !== target.build ||
+        connector.release !== target.release || helloDigest(connector) !== previous.connectorDigest) return undefined;
+    const known = [...existing.retainedConfiguration ?? [], ...existing.configurationInventory ?? []], extension = path.join(root, extensionName);
+    const retainedConfiguration = [...new Set(known.map(entry => entry.name))].sort().filter(name => fs.lstatSync(path.join(extension, name), {throwIfNoEntry: false}))
+        .map(name => ({name, sha256: sha256(readExtensionFile(path.join(extension, name)))}));
+    if (retainedConfiguration.some(found => !known.some(entry => sameJSON(entry, found)))) throw new ReleaseError('verification-failed');
+    return {...existing, sequence: existing.sequence + 1, phase: 'prepared', target, releaseInventory: null, configurationInventory: null, publication: null, retainedConfiguration};
 }
 
 /** Ambiguous legacy lock state surfaces as its own fixed, actionable code. */
@@ -399,6 +415,13 @@ export class ConnectorInstaller {
                     // Rollback markers (any phase) belong to N9a-7's reviewed handoff.
                     if (existing && existing.kind !== 'install') throw new ReleaseError('transition-active');
                     if (existing && existing.phase !== 'complete') {
+                        const turned = turnBack(root, existing, options, target);
+                        if (turned) {
+                            writeTransition(root, turned); boundary('marker:turned-back');
+                            const installer = new ConnectorInstaller(options, turned);
+                            installer.validate(); await installer.prepareJointUpdate();
+                            return installer;
+                        }
                         // Resume only the same deliberate transaction shape; never adopt a foreign one.
                         if (existing.mode !== options.mode || existing.target.release !== target.release || existing.target.build !== target.build) throw new ReleaseError('transition-active');
                         const installer = new ConnectorInstaller(options, existing);

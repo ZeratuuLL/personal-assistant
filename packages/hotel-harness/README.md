@@ -73,6 +73,26 @@ No manual reload or pairing step is required; an opener failure or mismatched
 hello stops the update without a manual fallback. Joint upgrade rejects
 `--worker` and `--worker-sha256`.
 
+### Go back, or recover an unfinished update
+
+Run both directions from the newer checkout: `upgrade` with the older build's
+`BUILD` and `RELEASE_DIR` goes back to it. Before going to a build older than 1.0.5,
+empty `hiddenSources` in `packages/domain_api/tab-placement.ts` in every checkout
+that searches; IHG and Marriott reads fail on the older extension while it is filled,
+and 1.0.5 also works with it empty.
+
+Hotel searches are refused while an update is unfinished, and flight searches from its
+first file write. The error names the stage it stopped at and the next command:
+
+- To finish, run the same command again.
+- To go back, run the command for the last build that was complete. No other build is
+  accepted before the update is finished.
+- If going back answers `state-invalid` because only the last step is missing, repeat
+  the upgrade first, then go back.
+- If Chrome turned the extension off, neither direction can finish. Open
+  `chrome://extensions`, turn on **Developer mode** at the top right and the switch on
+  **Personal Assistant Joint**, then run the same command again.
+
 An interrupted update retains its transaction and blocks ordinary joint calls.
 Preserve that state and resolve the reported failure before rerunning the same
 command with the same target artifact. Do not reset the installation or select a
@@ -179,7 +199,8 @@ Hilton is not on the list: its ordinary reads already use inactive tabs.
   creation succeeded, for example in a sign-in step; a failed one can still have
   opened a tab. A missing step proves nothing.
 - To return a source to visible reading, remove it from `hiddenSources`. Do this
-  for every source before installing an extension older than 1.0.5.
+  for every source before [going back](#go-back-or-recover-an-unfinished-update) to an
+  extension older than 1.0.5.
 
 The [shared accessor](../credential-accessor/README.md) owns Keychain access and
 passes credentials to the worker over a private pipe. Keep its signed identity

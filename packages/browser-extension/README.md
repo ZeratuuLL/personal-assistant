@@ -110,8 +110,9 @@ native helper.
 Update a completed installation with `npm run hotel-connector -- upgrade`. Its
 folder, connection token, port and extension ID remain stable. The command reloads
 the same extension and verifies the authenticated target build before completing;
-if Chrome did not load the update, reload the matching extension in
-`chrome://extensions`. Ordinary repeated commands need no Reload. The next
+if it stops, see
+[recover an unfinished update](../hotel-harness/README.md#go-back-or-recover-an-unfinished-update).
+Ordinary repeated commands need no Reload. The next
 connection verifies its capability handshake. Do not delete connection state to
 repair an error or create a different profile silently.
 
@@ -211,8 +212,8 @@ The harness chooses the sources; see the
   cannot show that a tab stayed hidden. `src/primitives/hidden-life.ts` records
   Chrome's own tab events instead, and `grant.close` returns their summary.
 - An extension older than 1.0.5 refuses these tabs. Before going back to one,
-  empty `hiddenSources` in `packages/domain_api/tab-placement.ts`, then run the
-  upgrade command from a checkout that matches the older build.
+  empty `hiddenSources` in `packages/domain_api/tab-placement.ts`, then follow
+  [Go back](../hotel-harness/README.md#go-back-or-recover-an-unfinished-update).
 
 ### Account checks and troubleshooting
 

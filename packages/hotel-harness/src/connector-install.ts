@@ -25,6 +25,7 @@ import {completeJointDevice} from '../../browser-extension/src/device/writer.js'
 import {installationRoot,jointExtensionName,type InstallationTarget} from '../../browser-extension/src/installation-target.js';
 import {bounds, connectorProtocol, coreContract, credentialLaneCapability} from '../../browser-extension/src/hotel/connector/core-contract.js';
 import {canonical} from '../../browser-extension/src/hotel/connector/credentials/crypto.js';
+import {primitiveV12Capability} from '../../browser-extension/src/primitives/wire.js';
 import {connectorSites, randomHex, sourceSlots, type ConnectorHello, type Discovery} from '../../browser-extension/src/hotel/connector/transport/wire.js';
 import {createConnectorHost} from '../../browser-extension/src/hotel/connector/transport/host.js';
 import {composedCapabilities, connectorHello} from '../../browser-extension/src/hotel/connector/runtime/hello.js';
@@ -35,6 +36,7 @@ import {PairingIngressError} from '../../browser-extension/src/hotel/connector/r
 import {PairingWorkerError, workerLaunch} from '../../browser-extension/src/hotel/connector/release/pairing-worker.js';
 import {ReleaseError} from '../../browser-extension/src/hotel/connector/release/errors.js';
 import {maxExtensionFileBytes} from '../../browser-extension/src/hotel/connector/release/modes.js';
+import {readTransition} from '../../browser-extension/src/hotel/connector/release/transition.js';
 import {listenerPorts, verifySidecar} from '../../browser-extension/src/hotel/connector/release/sidecar.js';
 import {hotelBridgeNamespace,createHotelBridgeState} from '../../hotel-state/src/bridge.js';
 import {readConnectorDiscovery} from './connector/client-discovery.js';
@@ -99,7 +101,7 @@ export const connectorComposition: ConnectorComposition = {
     configuration: browserTransportConfiguration,
     async verifyHandshake(discovery, signal, root) {
         const client = await HotelConnectorClient.connect({enabled: true, root, signal,
-            hello: {clientId: randomHex(), logicVersion: discovery.connector.release, protocols: [{major: connectorProtocol.major, minMinor: connectorProtocol.minor, maxMinor: connectorProtocol.minor}], requiredCapabilities: [...composedCapabilities]}});
+            hello: {clientId: randomHex(), logicVersion: discovery.connector.release, protocols: [{major: connectorProtocol.major, minMinor: connectorProtocol.minor, maxMinor: connectorProtocol.minor}], requiredCapabilities: [...discovery.connector.capabilities]}});
         let hello: ConnectorHello;
         try { hello = structuredClone((await client.host.ready(Date.now() + bounds.admissionDefaultMs, signal)).hello); }
         finally { await client.close(); }
@@ -235,6 +237,17 @@ function describeError(error: unknown): string {
     }
     return 'internal-error: The command failed unexpectedly; nothing further was attempted.';
 }
+const stagingRoot = (root: string, profile: string) => path.join(root, 'hotels', profile, '.hotel-browser-bridge-joint');
+/** Where an unfinished upgrade stopped and the command to run next; empty when none is unfinished. */
+function nextStep(args: Arguments, error: unknown): string {
+    if (args.mode !== 'upgrade' || error instanceof CommandError) return '';
+    try {
+        const {mode, phase, target} = readTransition(stagingRoot(args.root, new Sessions(args.root).select(hotelBridgeNamespace, args.profile).profile))!, last = phase === 'complete';
+        if (mode !== 'upgrade' || last && !(error instanceof ReleaseError && error.code === 'state-invalid')) return '';
+        return `\nThe change to ${target.release} stopped at ${last ? 'its last step' : phase}. Check that the extension is on in chrome://extensions, then run the upgrade command for ${target.release} again` +
+            (last ? ' before going back.' : ', or, to go back, for the last build that was complete.');
+    } catch { return ''; }
+}
 
 /** The release's own files: every top-level regular file of the built directory. */
 function readRelease(directory: string, build: string): ReleaseArtifact {
@@ -346,7 +359,7 @@ async function installOrUpgrade(args: Arguments, deps: CommandDependencies, sign
     const upgrade=args.mode==='upgrade';
     // No joint identity exists yet. Select only its fixed staging namespace;
     // account aliases and their locks keep the original storage keys.
-    const root = path.join(args.root,'hotels',profile,'.hotel-browser-bridge-joint');
+    const root = stagingRoot(args.root, profile);
     io.out(`Target: profile ${selection.canonicalAlias}, connection root ${root}`);
     // Refuse before any write when the runtime composition or the inputs are missing.
     const composition = deps.composition;
@@ -354,12 +367,14 @@ async function installOrUpgrade(args: Arguments, deps: CommandDependencies, sign
     const verifySignature = deps.verifyWorkerSignature ?? verifySignedWorker;
     if(!upgrade)await verifyWorkerBundle(args.worker!, args.workerSha256!, verifySignature);
     const artifact = readRelease(args.releaseDir, args.build);
-    // The one composed capability list (runtime/hello.ts), exactly what the worker advertises.
-    const hello: ConnectorHello = connectorHello(artifact.build, artifact.release);
+    // The one composed capability list (runtime/hello.ts), exactly what the worker advertises. A build from before the
+    // v1.2 primitives does not name them, so that the way back runs from this checkout too.
+    const hello: ConnectorHello = connectorHello(artifact.build, artifact.release,
+        composedCapabilities.filter(name => name !== primitiveV12Capability || artifact.files.get('worker.js')!.includes(name)));
     const verifyHandshake = (discovery: Discovery, handshakeSignal: AbortSignal) => composition.verifyHandshake(discovery, handshakeSignal, root);
     const profileLock = <T>(work: () => Promise<T>) => sessions.locked(hotelBridgeNamespace, profile, () => work());
     const device = {root: args.deviceRoot, release: {...artifact, files: new Map([...artifact.files].map(([name, bytes]) => [name, Buffer.from(bytes)]))},installation:'joint' as const,excludedPorts:await incumbentHotelPorts(args.root)};
-    const installer = await ConnectorInstaller.begin({root, mode: upgrade ? 'upgrade' : 'first-install', profileLock, device}, {release: artifact.release, build: artifact.build});
+    const installer = await ConnectorInstaller.begin({root, mode: upgrade ? 'upgrade' : 'first-install', profileLock, connector: hello, device}, {release: artifact.release, build: artifact.build});
     // A resumed transaction keeps its own publication identity.
     const expectedInstallationId = installer.transition.publication?.installationId??installer.transition.jointUpdate?.publication.installationId;
     if (upgrade && expectedInstallationId === undefined) throw new CommandError('identity-required');
@@ -463,7 +478,7 @@ export async function runConnectorCommand(argv: readonly string[], deps: Command
         await installOrUpgrade(args, deps, controller.signal);
         return 0;
     } catch (error) {
-        deps.io.err('hotel-connector: ' + describeError(error));
+        deps.io.err('hotel-connector: ' + describeError(error) + nextStep(args, error));
         return 1;
     } finally { deps.signal?.removeEventListener('abort', abort); }
 }

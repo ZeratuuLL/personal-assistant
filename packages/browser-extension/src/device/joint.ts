@@ -226,9 +226,14 @@ export async function beginJointDeviceUpdate(input: JointDeviceUpdate): Promise<
   if (!st.validOwner(input.owner) || input.owner === null || !/^[a-f0-9]{32}$/.test(input.transaction) ||
       input.expectedCompletion !== undefined && !/^[a-f0-9]{64}$/.test(input.expectedCompletion)) fail();
   return underLock(false, async root => {
-    const saved = read(root);
+    let saved = read(root);
     if (saved.owner !== input.owner || saved.connection.extensionId !== input.expectedExtensionId) fail();
-    if (saved.update?.transaction === input.transaction) {
+    // The same unfinished update turned back to the build it replaced (installer.ts turnBack): the interrupted write
+    // ends first, then the previous build is written as any other update.
+    const turnedBack = saved.update?.transaction === input.transaction && saved.phase !== 'complete' && saved.build !== input.release.build &&
+      saved.update.build === input.release.build && saved.update.release === input.release.release && saved.update.completion === input.expectedCompletion;
+    if (turnedBack) saved = finishWrite(root, saved);
+    else if (saved.update?.transaction === input.transaction) {
       compatible(saved, input.release, input.owner, input.expectedExtensionId);
       if (input.expectedCompletion !== undefined && input.expectedCompletion !== saved.update.completion) fail();
       if (saved.phase === 'complete') {
@@ -237,9 +242,8 @@ export async function beginJointDeviceUpdate(input: JointDeviceUpdate): Promise<
       }
       return result(root, finishWrite(root, saved), false, saved.phase === 'writing');
     }
-    if (saved.phase !== 'complete' || input.expectedCompletion === undefined ||
-        completedJointDeviceStamp({kind:'joint',extensionId:input.expectedExtensionId}) !== input.expectedCompletion) fail();
-    if (saved.build === input.release.build && saved.release === input.release.release) return result(root, saved, false, false);
+    if (input.expectedCompletion === undefined || !turnedBack && (saved.phase !== 'complete' ||
+        completedJointDeviceStamp({kind:'joint',extensionId:input.expectedExtensionId}) !== input.expectedCompletion)) fail();
     const hotel: HotelMirror = {owner:input.owner,expectedOwner:input.owner,configuration:new Map(saved.intended
       .filter(file=>file.role==='hotel-config').map(file=>[file.name,Buffer.from(file.data,'base64').toString('utf8')]))};
     const writing: Bootstrap = {...saved, phase:'writing', release:input.release.release, build:input.release.build,

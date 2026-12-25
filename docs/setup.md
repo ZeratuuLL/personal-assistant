@@ -32,8 +32,9 @@ data; see [saved device state](device-local-state.md).
 For an already completed joint installation, use the
 [joint upgrade command](../packages/hotel-harness/README.md#update-the-joint-installation).
 It automatically reloads the same extension ID and verifies the authenticated
-target build before completing. A partial update remains unavailable to tasks;
-preserve its transaction and resolve the failure before resuming the same target.
+target build before completing. A partial update remains unavailable to tasks until
+the same command is repeated or
+[turned back](../packages/hotel-harness/README.md#go-back-or-recover-an-unfinished-update).
 This command does not deploy the shared signed helper or copy an existing
 installation's state.
 
