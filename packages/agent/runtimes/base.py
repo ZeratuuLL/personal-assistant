@@ -5,6 +5,7 @@ launch or resume it, what its output lines mean, and how a failed exit is
 classified. The driver never reads a vendor format and never infers success from
 reply text; only an explicit ``Final`` from ``parse`` can complete a turn.
 """
+import json
 from dataclasses import dataclass, field
 from pathlib import Path
 import threading
@@ -144,8 +145,11 @@ class Runtime(Protocol):
         one and never starts a fresh session for an existing conversation.
         """
 
-    def parse(self, line: str) -> list[Text | Native | Final]:
-        """Meaning of one stdout line, without its newline."""
+    def parse(self, line: str) -> list["Text | Native | Final | ToolCall | ToolResult"]:
+        """Meaning of one stdout line, without its newline.
+
+        A call of our tool server is given without its arguments, and its result as an outcome only.
+        """
 
     def exit_error(self, exit_code: int, stderr: str) -> str:
         """Error code for a turn that ended without one clean ``Final``."""
@@ -167,10 +171,41 @@ class ToolCall:
 
 @dataclass(frozen=True)
 class ToolResult:
-    """The full public result and its completed, failed, cancelled or uncertain outcome."""
+    """The full public result (None from a CLI) and its completed, failed, cancelled or uncertain outcome."""
     call_id: str
     result: object
     outcome: str = "completed"
+
+
+def tool_outcome(result) -> str:
+    """How a call ended, by the result our dispatcher gave."""
+    if isinstance(result, dict) and result.get("status") in ("error", "rejected"):
+        return ("uncertain" if result.get("uncertain") else
+                "cancelled" if result.get("error") == "cancelled" else "failed")
+    return "completed"
+
+
+def printed_outcome(text: str, is_error: bool) -> str:
+    """How a call ended, by the result text a CLI printed.
+
+    An error that is not our server's own JSON body is the CLI's, such as a lost connection or a
+    timeout, and leaves the tool's outcome unknown.
+    """
+    try:
+        body = json.loads(text)
+    except ValueError:
+        body = None
+    if isinstance(body, dict) and "status" in body:
+        return tool_outcome(body)
+    return "uncertain" if is_error else "completed"
+
+
+def content_text(content) -> str:
+    """The text of a tool result's content: a string, or a list of blocks."""
+    if isinstance(content, list):
+        return "".join(block["text"] for block in content
+                       if isinstance(block, dict) and isinstance(block.get("text"), str))
+    return content if isinstance(content, str) else ""
 
 
 @dataclass(frozen=True)

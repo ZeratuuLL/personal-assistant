@@ -4,7 +4,7 @@ import unittest
 import uuid
 from pathlib import Path
 
-from packages.agent.store import Missing, Store, shorten
+from packages.agent.store import Missing, Store, calls, shorten
 
 WORK = Path(__file__).resolve().parents[3] / ".dev" / "test-store"
 
@@ -28,6 +28,33 @@ class PreviewTests(unittest.TestCase):
         ]:
             with self.subTest(text=text, limit=limit):
                 self.assertEqual(shorten(text, limit), expected)
+
+
+class CallsTests(unittest.TestCase):
+    def records(self, *rows):
+        return [{"turn": 1, "type": kind, **fields} for kind, fields in rows]
+
+    def test_a_stopped_cli_turn_places_each_call_after_the_text_before_it(self):
+        records = self.records(
+            ("tool_call", {"call_id": "s", "name": "expand_skill_details", "arguments": {}}),
+            ("tool_result", {"call_id": "s", "result": None, "outcome": "completed"}),
+            ("assistant_fragment", {"text": "\U0001f642 Rain.\n\n"}),
+            ("tool_call", {"call_id": "w", "name": "weather", "arguments": {}}),
+            ("tool_result", {"call_id": "w", "result": None, "outcome": "completed"}),
+            ("tool_call", {"call_id": "h", "name": "hotel", "arguments": {}}))
+        weather = {"tool": "Weather", "outcome": "completed", "at": 10}
+        hotel = {"tool": "Hotel search", "outcome": None, "at": 10}
+        self.assertEqual(calls(records), {1: [weather, hotel]})
+        records.append({"turn": 1, "type": "end", "status": "cancelled"})
+        self.assertEqual(calls(records), {1: [weather, {**hotel, "outcome": "uncertain"}]})
+
+    def test_an_api_turn_counts_whole_segments_only(self):
+        records = self.records(
+            ("assistant_fragment", {"text": "Che"}), ("assistant_fragment", {"text": "cking."}),
+            ("assistant", {"text": "Checking."}),
+            ("tool_call", {"call_id": "a", "name": "invented", "arguments": {}}),
+            ("tool_result", {"call_id": "a", "result": {}}))
+        self.assertEqual(calls(records), {1: [{"tool": "Unknown tool", "outcome": "uncertain", "at": 9}]})
 
 
 class DeleteTests(unittest.TestCase):

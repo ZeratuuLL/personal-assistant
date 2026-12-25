@@ -2,7 +2,8 @@
 import json
 import unittest
 from packages.agent.runtimes.claude_code_local import ClaudeCodeLocal
-from packages.agent.runtimes.base import Text
+from packages.agent.runtimes.codex_local import CodexLocal
+from packages.agent.runtimes.base import Text, ToolCall, ToolResult, tool_outcome
 
 class NativeParserTests(unittest.TestCase):
     def emit(self,reader,event):
@@ -28,6 +29,66 @@ class NativeParserTests(unittest.TestCase):
             {"type":"text","text":"First"},{"type":"text","text":"Second"}]}}
         self.assertEqual(self.emit(reader,full),[])
         self.assertEqual("".join(e.text for e in outputs),"First\n\nSecond\n\n")
+
+
+# Result text printed for a call, whether it is flagged as an error, and the call's outcome.
+RESULTS = [
+    ('{"status":"ok","data":{"schema_version":"weather.v1"}}', False, "completed"),
+    ('{"status":"error","error":"invalid_input","message":"Not accepted."}', True, "failed"),
+    ('{"status":"error","error":"unknown_error","uncertain":true}', True, "uncertain"),
+    ("Connection closed", True, "uncertain"),
+    ("---\nname: weather", False, "completed"),
+]
+
+
+class ToolCallTests(unittest.TestCase):
+    """Lines as printed by Claude Code 2.1.346 and codex-cli 0.175.0, shortened."""
+
+    def claude(self, kind, block, **fields):
+        return ClaudeCodeLocal().parse(json.dumps({"type": kind, "parent_tool_use_id": None, **fields,
+                                                   "message": {"id": "msg_1", "role": kind, "content": [block]}}))
+
+    def codex(self, kind, **fields):
+        return CodexLocal().parse(json.dumps({"type": kind, "item": {
+            "id": "item_2", "type": "mcp_tool_call", "server": "pa", "tool": "weather",
+            "arguments": {"date": "tomorrow"}, "result": None, "error": None, "status": "in_progress", **fields}}))
+
+    def test_claude_call(self):
+        block = {"type": "tool_use", "id": "toolu_1", "name": "mcp__pa__weather", "input": {"date": "tomorrow"}}
+        self.assertEqual(self.claude("assistant", block), [ToolCall("toolu_1", "weather", {})])
+        self.assertEqual(self.claude("assistant", {**block, "name": "Bash"}), [])
+        self.assertEqual(self.claude("assistant", block, parent_tool_use_id="toolu_0"), [])
+
+    def test_claude_results(self):
+        for text, is_error, outcome in RESULTS:
+            with self.subTest(text=text):
+                block = {"type": "tool_result", "tool_use_id": "toolu_1",
+                         **({"content": text, "is_error": True} if is_error
+                            else {"content": [{"type": "text", "text": text}]})}
+                self.assertEqual(self.claude("user", block), [ToolResult("toolu_1", None, outcome)])
+
+    def test_codex_call(self):
+        self.assertEqual(self.codex("item.started"), [ToolCall("item_2", "weather", {})])
+        self.assertEqual(self.codex("item.started", server="other"), [])
+        self.assertEqual(CodexLocal().parse(json.dumps({"type": "item.completed", "item": {
+            "id": "item_0", "type": "error", "message": "Code Mode is unavailable"}})), [])
+
+    def test_codex_results(self):
+        for text, is_error, outcome in RESULTS:
+            with self.subTest(text=text):
+                self.assertEqual(self.codex("item.completed", status="failed" if is_error else "completed",
+                                            result={"content": [{"type": "text", "text": text}]}),
+                                 [ToolResult("item_2", None, outcome)])
+
+    def test_outcome_of_a_dispatched_result(self):
+        for result, outcome in [
+            ({"status": "error", "error": "cancelled", "uncertain": True}, "uncertain"),
+            ({"status": "error", "error": "cancelled"}, "cancelled"),
+            ({"status": "rejected", "error": "invalid_parameter"}, "failed"),
+            ({"status": "ok"}, "completed"), ("Skill text", "completed"),
+        ]:
+            with self.subTest(result=result):
+                self.assertEqual(tool_outcome(result), outcome)
 
 
 if __name__ == "__main__":

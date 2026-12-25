@@ -9,7 +9,8 @@ import json
 import threading
 
 from .. import assistant_mode
-from .base import (CatalogFailed, CatalogModel, Final, Launch, Native, Text, TurnContext)
+from .base import (CatalogFailed, CatalogModel, Final, Launch, Native, Text, ToolCall, ToolResult, TurnContext,
+                   content_text, printed_outcome)
 
 DENIED_TOOLS = ("mcp__claude_ai_*", "Bash", "Read", "Edit", "Write", "NotebookEdit")
 DESCRIPTION_LIMIT = 20_000
@@ -18,6 +19,7 @@ DESCRIPTION_LIMIT = 20_000
 # A turn may hold several whole messages, such as a note before a tool call and the
 # answer after it. The driver joins text as given, so each message ends its own paragraph.
 MESSAGE_END = "\n\n"
+TOOL_PREFIX = f"mcp__{assistant_mode.SERVER_NAME}__"
 # ``error`` on the assistant event that carries Claude Code's notice of a failed request.
 FAILURES = {"authentication_failed": "runtime_not_logged_in", "model_not_found": "model_or_effort_rejected"}
 # Claude Code's stderr when the session to resume is missing from its own storage.
@@ -27,6 +29,15 @@ SESSION_LOST = "No conversation found with session ID:"
 def _top_level(event):
     return (event.get("parent_tool_use_id") is None and event.get("agent_id") is None
             and event.get("isSynthetic", False) is False and event.get("isMeta", False) is False)
+
+
+def _blocks(event, kind):
+    """The content blocks of one kind in a top-level, non-replayed message; none for another shape."""
+    message = event.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    if not _top_level(event) or event.get("isReplay", False) is not False or not isinstance(content, list):
+        return []
+    return [block for block in content if isinstance(block, dict) and block.get("type") == kind]
 
 
 class ClaudeCodeLocal:
@@ -69,7 +80,7 @@ class ClaudeCodeLocal:
         # Runtime objects are shared; each stdout reader owns its stream state.
         self._reader = threading.local()
 
-    def parse(self, line: str) -> list[Text | Native | Final]:
+    def parse(self, line: str) -> list[Text | Native | Final | ToolCall | ToolResult]:
         event = json.loads(line)
         kind = event.get("type")
         if kind == "system" and event.get("subtype") == "init":
@@ -108,8 +119,15 @@ class ClaudeCodeLocal:
                 Text(block["text"] + MESSAGE_END) for block in content
                 if isinstance(block, dict) and block.get("type") == "text" and type(block.get("text")) is str]
             streamed.discard(message.get("id"))
+            calls = [ToolCall(block["id"], block["name"].removeprefix(TOOL_PREFIX), {})
+                     for block in _blocks(event, "tool_use")
+                     if isinstance(block.get("id"), str) and str(block.get("name")).startswith(TOOL_PREFIX)]
             failure = FAILURES.get(event.get("error"))
-            return [*said, Final(False, failure)] if failure else said
+            return [*said, *calls, *([Final(False, failure)] if failure else [])]
+        if kind == "user":
+            return [ToolResult(block["tool_use_id"], None,
+                               printed_outcome(content_text(block.get("content")), block.get("is_error") is True))
+                    for block in _blocks(event, "tool_result") if isinstance(block.get("tool_use_id"), str)]
         if kind == "result":
             completed = (event.get("subtype") == "success" and event.get("is_error") is False
                          and event.get("terminal_reason") == "completed")
