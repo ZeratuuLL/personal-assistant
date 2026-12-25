@@ -13,6 +13,7 @@
  * loader (the UX-0 audit refuses those imports in provider directories). */
 import type {PrimitiveGrant} from '../../../browser-extension/src/primitives/client.js';
 import type {CommandClass, CredentialTargets} from '../../../browser-extension/src/primitives/wire.js';
+import type {AccountProof} from '../../../flight-transport/src/account-protocol.js';
 
 /** A command class a grant may hold (tab, read, act, observe, request, credential). */
 export type PrimitiveClass = CommandClass;
@@ -83,9 +84,9 @@ export interface AirlineAccountAdapter<S extends 'alaska' | 'delta' | 'united' =
      * need, e.g. `observe` and `request` for an identity check made through site responses. */
     readonly classes?: readonly PrimitiveClass[];
     control?(page: BoundPage, control: AccountControl): Promise<'performed' | 'absent' | 'password'>;
-    /** United: the digest of the remembered account a password-only form shows, or null when the
-     * page shows none. A match authorizes one bound password attempt. */
-    rememberedIdentity?(page: BoundPage, salt: string): Promise<string | null>;
+    /** United: whether the account a password-only form shows is the saved one; null when the page
+     * shows no readable account. A match authorizes one bound password attempt. */
+    rememberedIdentity?(page: BoundPage, proof: AccountProof): Promise<'match' | 'no-match' | null>;
     /** Alaska: one value-free trace point (the URL path and the recognizer counts) when an
      * account flow ends on a page it did not recognize. Read-only. */
     traceUnrecognized?(page: BoundPage): Promise<void>;

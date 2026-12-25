@@ -319,9 +319,8 @@ function primitiveDriver(request: PrimitiveAccountRequest, adapter: AirlineAccou
         ...(adapter.rememberedIdentity ? {
             rememberedAccount: async (proof: AccountProof) => {
                 rememberedDocument = undefined;
-                const page = await current(), digest = await adapter.rememberedIdentity!(page, proof.salt);
-                if (digest === null) return 'not-recognized' as const;
-                if (!sameDigest(digest, proof.identityDigest)) return 'no-match' as const;
+                const page = await current(), remembered = await adapter.rememberedIdentity!(page, proof);
+                if (remembered !== 'match') return remembered ?? 'not-recognized' as const;
                 rememberedDocument = page.document; return 'bound-match' as const;
             },
             rememberedPassword: async () => {

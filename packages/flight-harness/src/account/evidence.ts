@@ -11,6 +11,10 @@ const noted = new WeakMap<BoundPage, ShownFacts>();
 /** An adapter's recognition read of this page: visible texts only, the sign-in form's buttons first. */
 export function noteShownPage(page: BoundPage, facts: ShownFacts | undefined): void { if (facts) noted.set(page, facts); }
 
+const structure = new WeakMap<BoundPage, readonly string[]>();
+/** Value-free structure of a page part an adapter could not recognize, for that page's next record. */
+export function noteStructure(page: BoundPage, facts: readonly string[]): void { structure.set(page, facts); }
+
 /** After the password went in, a page that is still a sign-in page is evidence. */
 const signInPages: readonly PageState[] = ['login-entry', 'identifier', 'password', 'credentials', 'submitted', 'credential-field-unusable', 'verification-required', 'credential-rejected', 'site-error'];
 export const worthKeepingAfterPassword = (state: PageState, facts: ShownFacts | undefined): boolean => signInPages.includes(state) || !!facts?.alerts?.length;
@@ -19,10 +23,12 @@ export const worthKeepingAfterPassword = (state: PageState, facts: ShownFacts | 
 export class SignInWatch {
     private last: {state: PageState; page: SignInPageFacts; httpStatus: number | null} | undefined;
     private kept = '';
+    private bound: BoundPage | undefined;
     constructor(private readonly source: string) {}
     /** A page the flow just recognized. `after`: written now, since its alert may not stay. */
     seen(bound: BoundPage, state: PageState, shown: {url: string | null; status: number | null}, after?: 'after-password' | 'human-wait'): void {
         const facts = noted.get(bound);
+        this.bound = bound;
         this.last = {state, page: {...facts, url: shown.url}, httpStatus: shown.status};
         if (!after || !(after === 'human-wait' ? facts?.alerts?.length : worthKeepingAfterPassword(state, facts))) return;
         // The polls see one page many times: it is written again only when what it says changes.
@@ -33,6 +39,6 @@ export class SignInWatch {
     }
     /** The page last seen, with why the flow asked for the person or ended. */
     write(step: string, reason: string, details: readonly string[] = []): void {
-        writeSignInEvidence({source: this.source, step, reason, ...(this.last ?? {}), details});
+        writeSignInEvidence({source: this.source, step, reason, ...(this.last ?? {}), details: [...details, ...this.bound && structure.get(this.bound) || []]});
     }
 }

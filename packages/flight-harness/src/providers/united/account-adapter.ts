@@ -6,7 +6,7 @@
 import type {CredentialTargets} from '../../../../browser-extension/src/primitives/wire.js';
 import {AccountTabError} from '../../extension-runtime/account-tabs.js';
 import type {AccountControl,AirlineAccountAdapter,BoundPage,CredentialStep,IdentityObservation,SignInPage,SignInTargets,SubmissionOutcome,TargetRefusal} from '../../account/sign-in.js';
-import {noteShownPage} from '../../account/evidence.js';
+import {noteShownPage,noteStructure} from '../../account/evidence.js';
 import {UnitedAccountPage} from './account.js';
 import {UnitedStaleError,UnitedTab,UnitedTabError,pause} from './page.js';
 
@@ -95,9 +95,11 @@ export const unitedAccountAdapter:AirlineAccountAdapter<'united'>={
   return 'absent';
  }),
 
- // The remembered account on the password-only form, as a digest under the saved
- // proof's salt. A match authorizes one bound password attempt in the flow.
- // The remembered number is digested with `ownText` and its `require` shape, and only
- // when its element has no child elements, as the former page required.
- rememberedIdentity:(page,salt)=>settle(()=>pageOf(page).rememberedProof(salt)),
+ // The remembered account on the password-only form, compared with the saved proof. A match
+ // authorizes one bound password attempt in the flow.
+ rememberedIdentity:(page,proof)=>settle(async()=>{
+  const account=pageOf(page),seen=await account.rememberedMatch(proof);
+  if(account.structure.length)noteStructure(page,account.structure);
+  return seen;
+ }),
 };

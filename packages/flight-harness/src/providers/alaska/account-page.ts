@@ -54,8 +54,8 @@ export async function alaskaAccountState(tab: AlaskaTab): Promise<AlaskaPageRead
         .filter(r => (attr(r, 'type') ?? 'submit') === 'submit' && !hidden.has(r.node) && submitName.test(clean((r.tag ?? '').toLowerCase() === 'input' ? attr(r, 'value') : r.text)));
     const invalid = (await visible(tab, 'input[aria-invalid="true"]')).length;
     const controls = await visible(tab, 'button,a,[role="button"]');
-    shown.buttons = [...submits.map(r => clean((r.tag ?? '').toLowerCase() === 'input' ? attr(r, 'value') : r.text) + (r.props?.disabled === true ? ' (disabled)' : '')),
-        ...controls.filter(r => (r.tag ?? '').toLowerCase() === 'button').map(r => clean(r.text))];
+    shown.buttons = submits.length ? submits.map(r => clean((r.tag ?? '').toLowerCase() === 'input' ? attr(r, 'value') : r.text) + (r.props?.disabled === true ? ' (disabled)' : ''))
+        : controls.filter(r => (r.tag ?? '').toLowerCase() === 'button').map(r => clean(r.text));
     const logout = controls.filter(r => /^(?:sign out|log out)$/i.test(clean(r.text))), signIn = controls.filter(r => /^sign in$/i.test(clean(r.text)));
     // Value-free recogniser counts, for the trace of a page left unrecognized.
     const counts = {users: users.length, passwords: passwords.length, 'any-passwords': anyPasswords.length, submits: submits.length, invalid,

@@ -21,7 +21,8 @@ export interface DeltaCredentialTargets {username?: string; password?: string; s
  * neither field (`no-entry`). Diagnostics only; the state alone decides. */
 export type DeltaUnknownReason = 'origin' | 'fields-multiple' | 'field-unusable' | 'no-entry' | 'modal-split' | 'form' | 'submit-count';
 /** The visible texts recognition read, for the sign-in evidence (account/evidence.ts): alerts, the
- * headings of the page and its sign-in screen, and button labels, the sign-in form's first. */
+ * headings of the page and its sign-in screen, and the sign-in form's button labels (the page's
+ * when there is no form). */
 export interface DeltaShownTexts {alerts: string[]; headings: string[]; buttons: string[]}
 export interface DeltaAccountPage {shown?: DeltaShownTexts; state: DeltaAccountState; targets?: DeltaCredentialTargets; reason?: DeltaUnknownReason; counts?: Record<string, number>; signals?: DeltaPageSignals}
 /** Value-free page signals for diagnostics (real-fl4: what the form showed after the submission).
@@ -33,7 +34,7 @@ const verificationAlert = /(?:enter|send).{0,30}(?:verification|security|one.tim
 export type DeltaAlertClass = 'none' | 'rejected' | 'site-error' | 'verification' | 'other';
 /** Which known kind of message Delta's visible alert text is. */
 export function deltaAlertClass(alerts: string): DeltaAlertClass {
-    if (/incorrect|invalid (?:password|credentials)|password.{0,20}incorrect|account.{0,20}locked/i.test(alerts)) return 'rejected';
+    if (/incorrect|invalid (?:password|credentials)|password.{0,20}incorrect|account.{0,20}locked|weren.t able to log you in|check your login details/i.test(alerts)) return 'rejected';
     if (/something went wrong|try again later|temporarily unavailable|unable to sign in/i.test(alerts)) return 'site-error';
     if (verificationAlert.test(alerts)) return 'verification';
     return alerts ? 'other' : 'none';
@@ -58,15 +59,16 @@ const buttonLabel = (e: El) => (e.tag === 'input' ? String(e.props.value ?? '') 
 async function inspectDeltaPage(dom: DeltaDom, signals: DeltaPageSignals, shown: DeltaShownTexts): Promise<DeltaAccountPage> {
     const page = await dom.page();
     if (!(deltaAccountOrigins as readonly string[]).includes(page.origin)) return {state: 'unknown', reason: 'origin'};
-    const [alertNodes, otp, challenge, controls, users, passwords, anyPasswords, inputs, entries, loginHost, headings, screenHeadings] = await dom.queryMany([
+    const [alertNodes, otp, challenge, controls, users, passwords, anyPasswords, inputs, entries, loginHost, headings, screenHeadings, screenButtons] = await dom.queryMany([
         '[role="alert"],.error-message,[aria-live="assertive"]', 'input[autocomplete="one-time-code"],input[name="otp"]', 'iframe[title*="challenge" i]',
         'button,a,[role="button"]', usernameSelector, passwordSelector, 'input[type="password"]', 'input', '#login-trigger', 'idp-root idp-login-wrapper idp-login', 'h1',
-        'idp-login-authentication-screen h2,idp-login-authentication-screen h3']);
+        'idp-login-authentication-screen h2,idp-login-authentication-screen h3', 'idp-login-authentication-screen button']);
     const visible = (list: El[] | undefined) => (list ?? []).filter(e => e.visible);
     const alerts = visible(alertNodes).map(e => e.text).join(' ').slice(0, 8000);
     shown.alerts = visible(alertNodes).map(e => e.text);
     shown.headings = [...visible(headings), ...visible(screenHeadings)].map(e => e.text);
-    shown.buttons = visible(controls).filter(e => e.tag === 'button' || attr(e, 'role') === 'button').map(buttonLabel);
+    const screen = visible(screenButtons);
+    shown.buttons = (screen.length ? screen : visible(controls).filter(e => e.tag === 'button' || attr(e, 'role') === 'button')).map(buttonLabel);
     signals.alertClass = deltaAlertClass(alerts);
     const verification = visible(challenge).length > 0 || verificationAlert.test(alerts);
     signals.counts = {alerts: Math.min(visible(alertNodes).length, 99), 'alert-chars': alerts.length, otp: Math.min(visible(otp).length, 99), challenges: Math.min(visible(challenge).length, 99)};
@@ -111,7 +113,7 @@ async function inspectDeltaPage(dom: DeltaDom, signals: DeltaPageSignals, shown:
     for (const f of forms) if ((await dom.query('input', f)).some(e => e.node === target.node)) { form = f; break; }
     if (!form || /create (?:an )?account|reset password|change password/i.test(attr(form, 'aria-label') ?? '') || (await dom.query('input[autocomplete="new-password"]', form)).length) return {state: 'unknown', reason: 'form'};
     const buttons = (await dom.query('button,input[type="submit"]', form)).filter(e => e.visible);
-    shown.buttons = [...buttons.map(buttonLabel), ...shown.buttons];
+    shown.buttons = buttons.map(buttonLabel);
     const labelled = buttons.filter(e => submitText.test(e.tag === 'input' ? String(e.props.value ?? '') : e.text)), submits = labelled.filter(e => e.props.disabled !== true);
     signals.counts = {...signals.counts, buttons: Math.min(buttons.length, 99), disabled: Math.min(buttons.filter(e => e.props.disabled === true).length, 99), 'label-match': Math.min(labelled.length, 99)};
     if (submits.length !== 1) return {state: 'unknown', reason: 'submit-count'};
