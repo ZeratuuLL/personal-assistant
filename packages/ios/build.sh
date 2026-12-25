@@ -28,6 +28,10 @@ plutil -replace DTPlatformName -string iphoneos "$app/Info.plist"
 plutil -replace DTPlatformVersion -string "$sdk" "$app/Info.plist"
 plutil -replace DTSDKName -string "iphoneos$sdk" "$app/Info.plist"
 plutil -replace DTSDKBuild -string "$(xcrun --sdk iphoneos --show-sdk-build-version)" "$app/Info.plist"
+# UTC date and time as two numbers, so that every build is newer than the one before.
+now=$(date -u +%y%m%d.%H%M%S)
+plutil -replace CFBundleVersion -string "${now%.*}.$((10#${now#*.}))" "$app/Info.plist"
+echo "Version $(plutil -extract CFBundleShortVersionString raw "$app/Info.plist"), build $(plutil -extract CFBundleVersion raw "$app/Info.plist")"
 plutil -convert binary1 "$app/Info.plist"
 printf 'APPL????' >"$app/PkgInfo"
 

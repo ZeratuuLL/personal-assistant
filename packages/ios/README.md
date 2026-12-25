@@ -11,14 +11,31 @@ choices. It uses the same HTTP interface and rules as the
 packages/ios/build.sh
 ```
 
-It writes an unsigned `packages/ios/dist/PersonalAssistant.ipa` (ignored by Git).
+It writes an unsigned `packages/ios/dist/PersonalAssistant.ipa` (ignored by Git) and
+prints its version and build number, which Settings in the app also shows.
 It needs Xcode's iOS SDK only. There is no Xcode project: the script compiles
 `Sources/` directly, so a new source file needs no registration. The app declares
 no entitlements, so a free Apple account can sign it. The tool that installs it
 adds the signature.
 
-`packages/ios/test.sh` checks event parsing, decoding, addresses, model search and
+`packages/ios/test.sh` checks event parsing, a live turn's state, decoding, addresses, model search and
 Markdown on the Mac. It does not run the app.
+
+## Publish a release for Sidelight
+
+1. Raise `CFBundleShortVersionString` in `Info.plist`. The tag, the version and the
+   build number always go up together; `build.sh` stamps the build number from the
+   UTC date and time.
+2. On `main`, run `packages/ios/build.sh`, then publish the file under the tag for that
+   version, not as a draft or pre-release:
+
+   ```bash
+   gh release create ios-v1.1 packages/ios/dist/PersonalAssistant.ipa --title "iPhone app 1.1" --notes "What changed"
+   ```
+
+Sidelight takes the newest release that holds an `.ipa` and installs it only when its
+version, then its build number, is greater than what is on the phone. It ignores the
+tag. It looks every 6 hours, or at once with Check Now, and never goes back a version.
 
 ## Connect
 
@@ -29,11 +46,16 @@ The address stays on the device. iOS refuses plain `http://` addresses here.
 
 ## Behavior to know
 
-- The server stops a turn when its stream closes, and iOS suspends an app soon
-  after it leaves the screen. While a reply streams, the app keeps the screen on
-  and asks iOS for a short grace period, but a long turn needs the app open.
-- After a lost connection the app reads the chat back and shows what the server
-  saved, usually `Interrupted`. It never sends a message again by itself.
+- A reply keeps running on the Mac when the phone locks, the app closes or the
+  connection drops. It ends when it finishes, when someone taps Stop or when the
+  server stops, which the app shows as `Interrupted`.
+- An open chat joins its running reply again by itself: at once when the app returns to
+  the foreground, otherwise every 2 seconds. It shows the text so far, then the rest.
+  The app never sends a message again by itself.
+- The chat list marks running chats, whichever device started them. It refreshes every
+  5 seconds while it is on screen.
+- An older agent server stops a turn when its stream closes. The app notices such a
+  server and keeps the screen on while a reply streams, but a long turn needs the app open.
 - Swipe a chat left in the list and tap Delete. There is no confirmation: the chat
   leaves the list at once, and the server moves its files to its `trash` folder on
   the Mac. The app cannot restore it yet. If the server refuses, for example while
@@ -46,7 +68,8 @@ The address stays on the device. iOS refuses plain `http://` addresses here.
 ## Layout
 
 - `Sources/API.swift`: requests, event stream parsing and error wording
+- `Sources/LiveTurn.swift`: a turn shown live, across the streams that carry it
 - `Sources/Markdown.swift`: a reply as blocks, from Foundation's Markdown parser
-- `Sources/Model.swift`: app and chat state, sending and reading back
+- `Sources/Model.swift`: app and chat state, sending, joining and reading back
 - the other sources: screens
 - `Info.plist`, `Assets.xcassets`: bundle settings and icon

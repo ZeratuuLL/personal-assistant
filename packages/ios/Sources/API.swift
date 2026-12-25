@@ -49,6 +49,7 @@ struct Conversation: Decodable, Identifiable, Equatable {
     var effort: String
     let createdAt: String
     var preview: String?
+    var running: Bool?  // a turn is in progress on the server; absent on older servers
 
     var title: String { preview.flatMap { $0.isEmpty ? nil : $0 } ?? "No messages yet" }
 
@@ -56,6 +57,12 @@ struct Conversation: Decodable, Identifiable, Equatable {
         let style = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
         return (try? style.parse(createdAt)) ?? (try? Date.ISO8601FormatStyle().parse(createdAt))
     }
+}
+
+struct ConversationList: Decodable, Equatable {
+    let conversations: [Conversation]
+    /// The server keeps a turn running without a listener and lets clients join it. Absent on older ones.
+    let follow: Bool?
 }
 
 struct Message: Decodable, Equatable {
@@ -79,6 +86,9 @@ struct Transcript: Decodable, Equatable {
     var effort: String
     let messages: [Message]
     let turns: [TurnInfo]
+
+    /// The message whose reply the server is still working on.
+    var running: Message? { messages.last { $0.role == "user" && $0.status == "running" } }
 }
 
 enum TurnEvent: Equatable {
@@ -191,9 +201,8 @@ struct AgentAPI {
                        body: refresh ? [:] : nil, as: Catalog.self)
     }
 
-    func conversations() async throws -> [Conversation] {
-        struct Body: Decodable { let conversations: [Conversation] }
-        return try await call("v1/conversations", timeout: 15, as: Body.self).conversations
+    func conversations() async throws -> ConversationList {
+        try await call("v1/conversations", timeout: 15, as: ConversationList.self)
     }
 
     func create(runtime: String, model: String, effort: String) async throws -> Conversation {
@@ -202,7 +211,7 @@ struct AgentAPI {
     }
 
     func transcript(_ id: String) async throws -> Transcript {
-        try await call("v1/conversations/\(id)", as: Transcript.self)
+        try await call("v1/conversations/\(id)", timeout: 10, as: Transcript.self)
     }
 
     func saveSettings(_ id: String, model: String, effort: String) async throws -> Conversation {
@@ -210,9 +219,10 @@ struct AgentAPI {
                        as: Conversation.self)
     }
 
-    func cancel(_ id: String) async throws {
+    /// Stop that turn and no other. Older servers ignore the number.
+    func cancel(_ id: String, turn: Int) async throws {
         struct Body: Decodable {}
-        _ = try await call("v1/conversations/\(id)/cancel", body: [:], as: Body.self)
+        _ = try await call("v1/conversations/\(id)/cancel", body: ["turn": turn], timeout: 20, as: Body.self)
     }
 
     func delete(_ id: String) async throws {
@@ -230,7 +240,17 @@ struct AgentAPI {
     /// Throws only when the turn was refused or got no answer at all. A stream that breaks
     /// later just returns: what the server saved is read back either way.
     func turn(_ id: String, text: String, onEvent: @MainActor (TurnEvent) -> Void) async throws {
-        var request = try makeRequest("v1/conversations/\(id)/turns", body: ["text": text])
+        try await stream(makeRequest("v1/conversations/\(id)/turns", body: ["text": text]), onEvent)
+    }
+
+    /// Join the turn in progress: its text so far, its open tool calls, then the rest as it happens.
+    /// Only reads. Throws when the server refused or did not answer; the chat itself says why.
+    func follow(_ id: String, onEvent: @MainActor (TurnEvent) -> Void) async throws {
+        try await stream(makeRequest("v1/conversations/\(id)/events", body: nil), onEvent)
+    }
+
+    private func stream(_ request: URLRequest, _ onEvent: @MainActor (TurnEvent) -> Void) async throws {
+        var request = request
         // The server writes a keepalive every 2 seconds, so silence this long is a dead connection.
         request.timeoutInterval = 20
         let bytes: URLSession.AsyncBytes, response: URLResponse
