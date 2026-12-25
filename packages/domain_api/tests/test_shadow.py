@@ -24,7 +24,7 @@ def call(**changes):
     return {"arguments": {"view": "hotels", "accounts": [{"source": "ihg", "profile": "personal"}]},
             "response": response(hotel("One", "101"), hotel("Two", "102")), "call_id": "real-1", "shadow_call_id": "c-1",
             "started": "2026-12-24T10:00:00.000+00:00", "ended": "2026-12-24T10:00:20.000+00:00",
-            "checkout": "/checkout", "commit": "abc", "proof": proof(), "page_text": [[], []],
+            "checkout": "/checkout", "commit": "abc", "proof": proof(), "page_text": [[], []], "reads": [[], []], "texts": [[], []],
             "shadow": {"started": "2026-12-24T10:00:20.500+00:00", "ended": "2026-12-24T10:00:40.500+00:00",
                        "response": response(hotel("One", "101"), hotel("Two", "102"))}, **changes}
 
@@ -102,6 +102,34 @@ class Report(unittest.TestCase):
         same = shadow.render("run", [call(page_text=[arm("sha256.a", 31200), arm("sha256.a", 28900)])])
         self.assertIn("page text behind `information`: identical; extraction seconds: visible 31.2, hidden 28.9", same)
         self.assertIn("page text behind `information`: not identical", shadow.render("run", [call(page_text=[arm("sha256.a", 1), arm("sha256.b", 1)])]))
+
+    def test_the_information_of_one_extraction_only_is_not_compared(self):
+        arm = [{"step": "hotel-info", "phase": "end", "cause": "sha256.a", "dur": 1}]
+        self.assertIn("page text behind `information`: not compared, no extraction recorded for hidden",
+                      shadow.render("run", [call(page_text=[arm, []])]))
+
+    def text_lines(self, visible, hidden, reads=((), ())):
+        text = shadow.render("run", [call(arguments={"view": "details", "accounts": [{"source": "marriott"}]},
+                                          texts=[visible, hidden], reads=reads)])
+        return text.split("hidden proof: shadow proven hidden\n")[1].split("\ndifferences:")[0].split("\n")
+
+    def test_the_page_text_lines_only_one_call_has_are_listed_in_order(self):
+        self.assertEqual(self.text_lines(["Pool\nParking 40\nPets\nPets"], ["Pool\nParking 45\nPets"]), [
+            "page text 1: visible 4 lines, 25 characters; hidden 3 lines, 20 characters; differing lines: 2",
+            "  line 2 / 2 (visible / hidden)", '    visible: "Parking 40"', '    hidden:  "Parking 45"',
+            "  line 4 / none (visible / hidden)", '    visible: "Pets"', "    hidden:  (absent)"])
+        self.assertEqual(self.text_lines(["Pool\nPets"], ["Pool\nPets"], [[{"sections": 2, "complete": 1}], [{"sections": 2, "complete": 0}]]), [
+            "sections read, visible: sections 2, complete 1", "sections read, hidden: sections 2, complete 0",
+            "page text 1: visible 2 lines, 9 characters; hidden 2 lines, 9 characters; every line identical"])
+
+    def test_a_missing_capture_or_a_cut_line_is_said(self):
+        self.assertEqual(self.text_lines([], []), ["page text lines: not captured for either call, so the same input is not established"])
+        self.assertEqual(self.text_lines(["Pool"], []),
+                         ["page text 1: visible 1 lines, 4 characters; hidden not captured; the same input is not established"])
+        lines = self.text_lines(["Pool\n" + "a" * 2000], ["Pool\n" + "a" * 1999])
+        self.assertIn("(at the 2000-character read limit: line 2); hidden", lines[0])
+        self.assertTrue(lines[2].endswith("whole in real-1-page-text.jsonl, page 1)"), lines[2][-80:])
+        self.assertIn("numbered by extraction order", self.text_lines(["a", "b"], ["a", "b"])[0])
 
     def test_a_secret_is_not_printed(self):
         text = shadow.render("run", [call(response={"status": "ok", "token": "abc123xyz"})])

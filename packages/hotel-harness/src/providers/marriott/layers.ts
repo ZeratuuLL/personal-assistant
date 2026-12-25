@@ -243,7 +243,12 @@ async function readOverview(b: MarriottBrowser, tabs: Tabs, link: string): Promi
                 // r30: with no front turn the page is read hidden; one that drew neither block there was not
                 // read (not "none listed"), as the other hidden reads say.
                 if (!amenities.length && !information.length && !turn.got) return {hidden: true};
-                const gettingHere = await rows(b, document, '[class*="getting-here__left"] p', 20), sections = await rows(b, document, `main .aem-GridColumn:not(.responsivegrid)${notMember}`);
+                const gettingHere = await rows(b, document, '[class*="getting-here__left"] p', 20);
+                const read = await b.call('dom.read', {document, selector: `main .aem-GridColumn:not(.responsivegrid)${notMember}`, fields: ['text'], limit: 200, maxTextPerRow: 2000, maxNodes});
+                const sections = read.rows.map(row => clean(row.text ?? '')).filter(Boolean);
+                // Whether the extractor's source text is all of the page's sections: counts only.
+                trace({source: 'marriott', operation: 'open', stage: 'read', step: 'overview-text', phase: 'point',
+                    counts: {sections: sections.length, total: read.total, visited: read.visitedNodes, complete: Number(read.complete)}});
                 return overviewOf(amenities, information, gettingHere, sections);
             }
             await b.pause(1000);

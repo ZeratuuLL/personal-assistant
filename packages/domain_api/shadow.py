@@ -11,11 +11,15 @@ earlier ones saved.
 prints every difference, with no tolerance, and whether the shadow was proven hidden.
 
 Private run record, ``<application folder>/runs/shadow/RUN/``: ``calls.jsonl`` (one line per real call,
-written before its answer is returned), ``NNN-shadow.json`` (what its shadow returned) and
-``NNN-proof.jsonl`` (what the harness wrote about the shadow's tabs, hotel-harness/src/shadow.ts).
+written before its answer is returned), ``NNN-shadow.json`` (what its shadow returned),
+``NNN-proof.jsonl`` (what the harness wrote about the shadow's tabs, hotel-harness/src/shadow.ts) and
+``<call id>-page-text.jsonl`` (the whole page text of each details extraction of either call,
+hotel-harness/src/layers/hotel-info.ts).
 """
 import argparse
 import datetime
+import difflib
+import itertools
 import json
 import os
 import shutil
@@ -35,6 +39,7 @@ CHAINS = ("ihg", "hilton", "marriott")
 BLOCKED_CODES = ("ACCESS_DENIED", "VERIFICATION_REQUIRED")
 NOT_IN_FRONT = ("front", "presented", "detached", "replaced", "childFront")
 PRINTED_VALUE_LIMIT = 2_000
+READ_TEXT_LIMIT = 2_000     # characters the hotel readers take of one page element
 ABSENT = object()
 
 
@@ -67,6 +72,7 @@ class Shadow:
             for cache in (device_root() / "browser-profiles").glob(f"*/*/.hotel-cache/joint/{self._extension_id}"):
                 shutil.rmtree(cache)
             private_directory(self._folder, boundary=self._folder.parent)
+        os.environ["PA_SHADOW_RUN"] = str(self._folder)  # both arms' commands keep their page text there
         commit = subprocess.run(["git", "describe", "--always", "--dirty", "--abbrev=40", "--exclude=*"], cwd=execute.REPO_ROOT,
                                 capture_output=True, text=True, check=True).stdout.strip()
         self._server = {"checkout": str(execute.REPO_ROOT), "commit": commit, "server_pid": os.getpid()}
@@ -228,7 +234,8 @@ def render(run_id: str, calls: list) -> str:
     """The report: the answer for each call and source first, then each call's evidence.
 
     Each call is its ``calls.jsonl`` record with ``shadow`` (its result, or None), ``proof`` (its proof
-    lines) and ``page_text`` (each arm's page-text trace records) added.
+    lines), ``page_text`` (each arm's extraction trace records), ``reads`` (the counts of each arm's
+    section reads) and ``texts`` (each arm's page texts, in extraction order) added.
     """
     answer, details = [], []
     for number, call in enumerate(calls, 1):
@@ -256,7 +263,8 @@ def render(run_id: str, calls: list) -> str:
             tally = f" ({', '.join(f'{field} {times}' for field, times in fields.most_common())})" if group else ""
             answer.append(f"{title}, {source}: {'DIFFERENT' if group else 'MATCH'}, {count}{tally}; {verdict}{note}")
         details += [f"hidden: {_arm(shadow, call['shadow_call_id'])}; started {_seconds(call['ended'], shadow['started'])} after the visible call ended",
-                    f"hidden proof: {verdict}{note}", *_page_text(call["page_text"]), f"differences: {len(found)}"]
+                    f"hidden proof: {verdict}{note}", *_page_text(call["page_text"]),
+                    *(_text_lines(call) if arguments["view"] == "details" else []), f"differences: {len(found)}"]
         for path, visible, hidden in found:
             key = next((part for part in reversed(path) if isinstance(part, str)), "")
             apart = f" ({_seconds(visible, hidden)} apart)" if key == "observedAt" and ABSENT not in (visible, hidden) else ""
@@ -279,10 +287,47 @@ def _page_text(arms: list) -> list[str]:
     page text's digest, `dur` the time the extraction took."""
     if not any(arms):
         return []
+    if not all(arms):
+        return [f"page text behind `information`: not compared, no extraction recorded for {'hidden' if arms[0] else 'visible'}"]
     visible, hidden = (sorted(str(record.get("cause")) for record in arm) for arm in arms)
-    times = ["/".join(f"{record.get('dur', 0) / 1000:.1f}" for record in arm) or "none" for arm in arms]
+    times = ["/".join(f"{record.get('dur', 0) / 1000:.1f}" for record in arm) for arm in arms]
     return [f"page text behind `information`: {'identical' if visible == hidden else 'not identical'}; "
             f"extraction seconds: visible {times[0]}, hidden {times[1]}"]
+
+
+def _text_lines(call: dict) -> list[str]:
+    """Each captured page's size in both arms, then every line, in order, that is not in both.
+
+    The captures do not name their hotel, so pages are paired by extraction order only.
+    """
+    files = [f"{call[key]}-page-text.jsonl" for key in ("call_id", "shadow_call_id")]
+    pages = [[text.split("\n") for text in arm] for arm in call["texts"]]
+    printed = [f"sections read, {arm}: " + ", ".join(f"{key} {value}" for key, value in counts.items())
+               for arm, reads in zip(("visible", "hidden"), call["reads"]) for counts in reads]
+    if not any(pages):
+        return [*printed, "page text lines: not captured for either call, so the same input is not established"]
+    if max(map(len, pages)) > 1:
+        printed.append("page text lines: several pages, numbered by extraction order; the same number may be another hotel")
+    for index in range(max(map(len, pages))):
+        arms = [arm[index] if index < len(arm) else None for arm in pages]
+        sizes = []
+        for arm, lines in zip(("visible", "hidden"), arms):
+            cut = [str(at) for at, line in enumerate(lines or [], 1) if len(line) == READ_TEXT_LIMIT]
+            sizes.append(f"{arm} not captured" if lines is None else
+                         f"{arm} {len(lines)} lines, {len(chr(10).join(lines))} characters"
+                         + (f" (at the {READ_TEXT_LIMIT}-character read limit: line {', '.join(cut)})" if cut else ""))
+        if None in arms:
+            printed.append(f"page text {index + 1}: {'; '.join(sizes)}; the same input is not established")
+            continue
+        found = [pair for tag, a, b, c, d in difflib.SequenceMatcher(None, *arms, autojunk=False).get_opcodes() if tag != "equal"
+                 for pair in itertools.zip_longest(range(a, b), range(c, d))]
+        printed.append(f"page text {index + 1}: {'; '.join(sizes)}; {f'differing lines: {len(found)}' if found else 'every line identical'}")
+        for pair in found:
+            printed.append(f"  line {' / '.join('none' if at is None else str(at + 1) for at in pair)} (visible / hidden)")
+            for arm, lines, at, file in zip(("visible:", "hidden: "), arms, pair, files):
+                value = ABSENT if at is None else lines[at]
+                printed.append(f"    {arm} {_value(value, whole=f'{file}, page {index + 1}')}")
+    return printed
 
 
 def _path(path) -> str:
@@ -291,11 +336,11 @@ def _path(path) -> str:
     return trace.redact(text.removeprefix(".")) or "response"
 
 
-def _value(value, key: str = "") -> str:
+def _value(value, key: str = "", whole: str = "the run record") -> str:
     if value is ABSENT:
         return "(absent)"
     text = json.dumps(trace.redact({key: value})[key], ensure_ascii=False)
-    return text if len(text) <= PRINTED_VALUE_LIMIT else f"{text[:PRINTED_VALUE_LIMIT]}… ({len(text)} characters; whole in the run record)"
+    return text if len(text) <= PRINTED_VALUE_LIMIT else f"{text[:PRINTED_VALUE_LIMIT]}… ({len(text)} characters; whole in {whole})"
 
 
 def _alive(pid: int) -> bool:
@@ -318,8 +363,11 @@ def report(run_id: str) -> str:
             time.sleep(1)
         call["shadow"] = json.loads(result.read_text(encoding="utf-8")) if result.exists() else None
         call["proof"] = _lines(folder / f"{number:03}-proof.jsonl")
-        call["page_text"] = [[record for record in _lines(request_trace.directory() / f"{call[key]}.jsonl")
-                              if record.get("step") == "hotel-info" and record.get("phase") == "end"] for key in ("call_id", "shadow_call_id")]
+        ids = [call["call_id"], call["shadow_call_id"]]
+        records = [_lines(request_trace.directory() / f"{call_id}.jsonl") for call_id in ids]
+        call["page_text"] = [[record for record in arm if record.get("step") == "hotel-info" and record.get("phase") == "end"] for arm in records]
+        call["reads"] = [[record["counts"] for record in arm if record.get("step") == "overview-text"] for arm in records]
+        call["texts"] = [[line["text"] for line in _lines(folder / f"{call_id}-page-text.jsonl")] for call_id in ids]
     return render(run_id, calls)
 
 
