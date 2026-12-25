@@ -143,7 +143,8 @@ struct ListNotice: Equatable {
         } catch {}
     }
 
-    /// Keep the list current while it is on screen: replies start and finish on other devices too.
+    /// Keep the list current while the app is in front: replies start and finish on other devices
+    /// too, and an open chat learns from it that one began there.
     /// An older server does not say which chats are running, so there one answer is enough.
     func watchList() async {
         await refresh()
@@ -368,7 +369,9 @@ struct Exchange: Identifiable {
         while !Task.isCancelled {
             try? await Task.sleep(for: .seconds(2))
             if Task.isCancelled || gone { return }
-            if (live == nil && savedRunning) || notice == Chat.unseen || live?.ended == true || loadError != nil { await catchUp() }
+            // The list may still say running just after a reply ended; that costs a read or two.
+            let startedElsewhere = follows && live == nil && info.running == true
+            if startedElsewhere || (live == nil && savedRunning) || notice == Chat.unseen || live?.ended == true || loadError != nil { await catchUp() }
         }
     }
 

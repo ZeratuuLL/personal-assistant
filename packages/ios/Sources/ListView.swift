@@ -50,7 +50,7 @@ struct ChatList: View {
         }
         .task(id: Watching(server: app.server, active: phase == .active, listShown: app.path.isEmpty)) {
             guard phase == .active else { return }
-            if app.path.isEmpty { await app.watchList() } else { await app.refresh() }
+            await app.watchList()
         }
     }
 
