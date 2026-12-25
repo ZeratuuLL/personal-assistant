@@ -6,6 +6,8 @@ import {installationInstance,installationInstances,selectTestInstance} from '../
 import {installationArguments,installationRoot,testPinDirectory} from '../../browser-extension/src/installation-target.js';
 import {hotelBridgeRoot} from '../../hotel-state/src/bridge.js';
 import {hotelInstallationArguments} from '../src/connector/installation.js';
+import {HotelError} from '../src/errors.js';
+import {renderedHotelMessage} from '../src/rendered-message.js';
 
 // One file is one process: it starts on the installed instance and can move to the test one only
 // here, where nothing has read the instance yet. joint-target.test.ts covers the installed side.
@@ -17,6 +19,7 @@ test('--installation test moves the process to folders the installed extension n
   assert.equal(installationRoot('joint'),path.join(support,'browser-bridge-test'));
   assert.equal(hotelBridgeRoot('/profiles','fixture',selected.target),'/profiles/hotels/fixture/.hotel-browser-bridge-test');
   assert.equal(testPinDirectory('c'.repeat(64)),path.join(support,'hidden-test','pin','c'.repeat(64)));
+  assert.ok(renderedHotelMessage(new HotelError('HOTEL_EXTENSION_NOT_STARTED').message).includes('Reload on Personal Assistant Hidden Test.'));
   // The arguments for the Keychain accessor and the signed worker do not exist for the test extension.
   assert.throws(()=>installationArguments(selected.target!),{code:'INVALID_INPUT'});
 });
