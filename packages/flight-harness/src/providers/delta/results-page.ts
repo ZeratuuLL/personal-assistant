@@ -200,7 +200,9 @@ export async function deltaResultsPage(dom: DeltaDom, action: DeltaDomPageAction
         // response that says another currency. Until a row shows, the missing tabs are still loading.
         const fromPage = currencyFailure?.state === 'error' && ['fare-currency-widget-absent', 'fare-currency-widget-hidden', 'fare-currency-tabs-absent'].includes(currencyFailure.reason);
         if (currencyFailure && (!fromPage || !currency?.flightRows)) return currencyFailure;
-        if (fromPage && input.responseNotUsd) return error('fare-currency');
+        // Also with $USD selected: in every traced search that captured its response (20, Dec 2026) that
+        // response was all USD, so one in another currency contradicts the page.
+        if (input.responseNotUsd) return error('fare-currency');
         const milesShown = async (root: El, selector = '*:not(:has(*))') => /miles/i.test(root.text) && (await s.allFacts(selector, root)).some(e => /miles/i.test(e.text));
         if (phase === 'return') {
             const selected = input.selected, bar = await s.one('[data-testid="selected-flight-bar"]');
