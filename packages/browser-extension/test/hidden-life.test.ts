@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type {ChromeApi, ChromeTab} from '../src/chrome/api.js';
 import {tabScopes} from '../src/chrome/tab-scope.js';
+import {lanePrimitiveChrome} from '../src/flight/primitive-executor.js';
 import {createPrimitiveExecutor, type PrimitiveChrome} from '../src/primitives/executor.js';
 import {connectorSession} from '../src/primitives/handshake.js';
 import {acceptPolicy, policyDigest} from '../src/primitives/policy.js';
@@ -22,7 +23,8 @@ type Events = ReturnType<typeof events>;
 const events = () => ({onCreated: event<[ChromeTab]>(), onUpdated: event<[number, object, ChromeTab]>(), onRemoved: event<[number]>(), onActivated: event<[{tabId: number; windowId: number}]>(),
     onReplaced: event<[number, number]>(), onDetach: event<[{tabId?: number}, string]>()});
 
-async function lane(steps: Steps = {}) {
+/** `view`: how a connection hands Chrome to the executor; hotels pass it whole. */
+async function lane(steps: Steps = {}, view = (chrome: ChromeApi) => chrome as unknown as PrimitiveChrome) {
     const e = events(), {onDetach, ...tabEvents} = e, calls: unknown[][] = [];
     const chrome = {
         tabs: {...tabEvents,
@@ -38,7 +40,7 @@ async function lane(steps: Steps = {}) {
     const session = connectorSession({installation: 'installation', epoch: 'epoch', session: hex(16), lane: 'hilton'}), policy = hiltonPolicy();
     const accepted = await acceptPolicy({session, envelope: {type: 'policy', source: 'hilton', policy, digest: await policyDigest(policy)}, hostPermissions});
     assert.ok(accepted.ok);
-    const executor = createPrimitiveExecutor({chrome: chrome as unknown as PrimitiveChrome, session, policy: accepted.policy, maxReplyBytes: 100_000, suppression: {async has() { return false; }, async add() {}},
+    const executor = createPrimitiveExecutor({chrome: view(chrome), session, policy: accepted.policy, maxReplyBytes: 100_000, suppression: {async has() { return false; }, async add() {}},
         emit() {}, openTab: tabScopes(chrome).placement('hilton')});
     let grant: string | undefined;
     const send = async (command: CommandName, params: object, acts = false): Promise<any> => {
@@ -57,6 +59,15 @@ test('an emulated tab opens blank and hidden, is emulated before it navigates, a
     l.e.onActivated.fire({tabId: 99, windowId: 1});
     assert.deepEqual(l.calls, [['create', {windowId: 1, url: 'about:blank', active: false}], ['attach', {tabId}], ['Emulation.setFocusEmulationEnabled', {enabled: true}], ['update', tabId, {url}]]);
     assert.deepEqual(await l.close(), {cleanup: 'confirmed', hidden: clean});
+});
+
+test('a flight lane opens an ordinary tab with the same single Chrome call, and can emulate one', async () => {
+    const ordinary = await lane({}, lanePrimitiveChrome), hidden = await lane({}, lanePrimitiveChrome);
+    await ordinary.create(false); await hidden.create();
+    assert.deepEqual(ordinary.calls, [['create', {windowId: 1, url, active: false}]]);
+    assert.deepEqual(await ordinary.close(), {cleanup: 'confirmed'});
+    assert.deepEqual(hidden.calls.map(c => c[0]), ['create', 'attach', 'Emulation.setFocusEmulationEnabled', 'update']);
+    assert.deepEqual(await hidden.close(), {cleanup: 'confirmed', hidden: clean});
 });
 
 test('an ordinary tab.create makes the same single Chrome call, and its grant reports nothing hidden', async () => {
