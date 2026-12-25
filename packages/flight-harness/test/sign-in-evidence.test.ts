@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {callId,trace,traceDirectory} from '../../domain_api/request-trace.js';
+import {SignInWatch,noteShownPage} from '../src/account/evidence.js';
+import type {BoundPage} from '../src/account/sign-in.js';
 import {redactPageText,redactPageUrl,writeSignInEvidence} from '../../domain_api/sign-in-evidence.js';
 
 const store=()=>path.join(traceDirectory(),`${callId()}.sign-in.jsonl`);
@@ -17,7 +19,7 @@ test('page texts keep what the site says and lose who the account belongs to',()
   ['Welcome back, Robin','Welcome back, [word]'],
   ['welcome back, robin','welcome back, [word]'],
   ['ROBIN EXAMPLE','[word] [word]'],
-  ['李小明，请登录','[word]，[word]'],
+  ['李小明，请登录','[word],[word]'],
   ['Not Robin?','Not [word]?'],
   ['Continue as robin','Continue as [word]'],
   ['We sent a code to r***n@e***.com','We sent a code to [email]'],
@@ -43,6 +45,17 @@ test('page texts keep what the site says and lose who the account belongs to',()
   ['First name: robin','First name: [word]'],
   ['Cookie: sid=abcxyz123','Cookie: [value]'],
   ['session abcdEfGhijkLMNopQrStUvWxYz','session [token]'],
+  ['Your verification code: １２３４５６','Your verification code: [value]'],
+  ['Your security code is ١٢٣٤٥٦','Your security code is [value]'],
+  ['Member number: １２３４５６７８','Member number: [number]'],
+  ['A code was sent to +١٨٠٠٥٥٥٠١٠٠','A code was sent to +[number]'],
+  ['Authorization: Bearer abcdefghijk','Authorization: [value]'],
+  ['X-Auth-Token: abcdefghijk','[word]: [value]'],
+  ['invalid bearer abcdefghijk','invalid bearer [value]'],
+  ['Your username, robin.smith, is not recognized.','Your username, [word], is not recognized.'],
+  ['robin_smith and robin-smith','[word] and [word]'],
+  ['Sign in at united.com with your one-time code','Sign in at united.com with your one-time code'],
+  ['Your code is invalid.','Your code is invalid.'],
  ];
  for(const [given,expected] of rows)assert.equal(redactPageText(given),expected);
 });
@@ -76,6 +89,21 @@ test('a trace record outside the closed contract never reaches the evidence',()=
  trace({source:'alaska',operation:'search',stage:'sign-in',step:'Robin Example',phase:'point'} as Parameters<typeof trace>[0]);
  writeSignInEvidence({source:'alaska',step:'sign-in-end',reason:'flow-timeout'});
  assert.deepEqual(JSON.parse(fs.readFileSync(store(),'utf8').trim().split('\n').at(-1)!).steps,[]);
+});
+
+test('more of the page is read only for a record, and a page an adapter refused is the one recorded',async()=>{
+ const page=(document:string)=>({document}) as BoundPage,at=(path:string)=>({url:`https://www.united.com/${path}`,status:200});
+ let reads=0;
+ const watch=new SignInWatch('united',async(_page,shown)=>{reads++;return {...shown,headings:['Sign in',...shown.headings??[]]};});
+ const last=()=>JSON.parse(fs.readFileSync(store(),'utf8').trim().split('\n').at(-1)!);
+ const form=page('form');noteShownPage(form,{alerts:[],headings:[],buttons:['Continue']});
+ await watch.seen(form,'password',at('login'));assert.equal(reads,0);
+ await watch.write('handoff','saved-login-held');assert.equal(reads,1);
+ assert.deepEqual([last().url,last().headings,last().buttons],['https://www.united.com/login',['Sign in'],['Continue']]);
+ const denied=page('denied');noteShownPage(denied,{alerts:[],headings:['Access Denied'],buttons:[]});
+ await assert.rejects(watch.on(denied,()=>at('account'),async()=>{throw new Error('access-blocked');}));
+ await watch.write('sign-in-end','access-blocked');
+ assert.deepEqual([last().url,last().headings,last().state],['https://www.united.com/account',['Sign in','Access Denied'],undefined]);
 });
 
 test('one record is bounded however much the page shows',()=>{

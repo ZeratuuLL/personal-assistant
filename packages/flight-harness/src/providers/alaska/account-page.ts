@@ -33,6 +33,8 @@ const attr = (row: {attributes?: {name: string; value: string | null}[]}, name: 
 /** `shown`: the visible texts recognition read, for the sign-in evidence (account/evidence.ts). */
 export type AlaskaPageReading = {shown?: {alerts: string[]; headings: string[]; buttons: string[]}; state: PageState; formShape: FormShape | null; blocked?: true; submit?: string; username?: string; password?: string; counts?: Record<string, number>};
 
+export const alaskaHeadings = async (tab: AlaskaTab): Promise<string[]> => (await visible(tab, 'h1')).map(r => clean(r.text));
+
 /** The page state, as the extension's recogniser reported it for `inspect`. Off the
  * two Alaska origins nothing is read. */
 export async function alaskaAccountState(tab: AlaskaTab): Promise<AlaskaPageReading> {
@@ -43,8 +45,8 @@ export async function alaskaAccountState(tab: AlaskaTab): Promise<AlaskaPageRead
     const verification = challenge.length > 0 || /verify (?:your identity|you(?:'|’)re human)|confirm you(?:'|’)re human|enter (?:the )?(?:verification|security) code/i.test(alerts + ' ' + page);
     // The standard site block page (account/site-block.ts): its own failure, never the person's.
     // Positive verification evidence wins over the heading: that page stays with the person (r35 review).
-    // On a verification page the heading is read for the evidence only, so a failed read is no failure.
-    const headings = await (verification ? visible(tab, 'h1').catch(() => []) : visible(tab, 'h1'));
+    // There the heading is evidence only: read when a record is written (account.ts `signInTexts`).
+    const headings = verification ? [] : await visible(tab, 'h1');
     const shown = {alerts: alertTexts, headings: headings.map(r => clean(r.text)), buttons: [] as string[]};
     if (!verification && accessDeniedHeading(headings)) return {state: 'unknown', formShape: null, blocked: true, shown};
     const users = await visible(tab, usernameSelector), passwords = await visible(tab, passwordSelector), anyPasswords = await visible(tab, 'input[type="password"]');

@@ -9,6 +9,7 @@ import type {IdentityRequirement,ReadRow} from '../../../../browser-extension/sr
 import type {AccountMenuDiagnostic,AccountProof,FormShape,PageState} from '../../../../flight-transport/src/account-protocol.js';
 import {readEvery,unitedOrigin,UnitedStaleError,type QueryResult,type UnitedTab} from './page.js';
 import {flightTrace} from '../../flight-trace.js';
+import type {ShownFacts} from '../../account/evidence.js';
 import {visitorControl,visitorPage,type VisitorSample} from '../visitor-sample.js';
 import {accessBlocked,accessDeniedHeading} from '../../account/site-block.js';
 /** r35: which structural check refused the remembered account or the account switch, as a closed
@@ -108,16 +109,16 @@ export class UnitedAccountPage {
    inputs:inner[i*5]!.rows,passwords:inner[i*5+1]!.rows,newPassword:inner[i*5+2]!.count,submits:inner[i*5+3]!.rows,required:inner[i*5+4]!.rows}));
  }
 
- /** `shown` with the sign-in container's own alerts first (the page keeps a screen-sharing dialog marked
+ /** `before` with the sign-in container's own alerts first (the page keeps a screen-sharing dialog marked
   * as an alert), its headings, and its buttons in place of the whole page's. For the evidence only:
   * read apart from recognition, which it can neither fail nor change. */
- async signInTexts():Promise<UnitedAccountPage['shown']>{
+ async signInTexts(before:ShownFacts):Promise<ShownFacts>{
   const [headings,buttons,alerts]=await this.tab.query([
    {css:`${S.ciam} h2,${S.ciam} h3`,fields:['text','visible']},{css:`${S.ciam} button`,fields:['tag','text','visible','props'],props:['disabled','value']},
    {css:S.alerts.split(',').map(s=>`${S.ciam} ${s}`).join(','),fields:['text','visible']},
   ]) as QueryResult[] as [QueryResult,QueryResult,QueryResult];
   const texts=(rows:readonly ReadRow[])=>shown(rows).map(r=>clean(r.text)),own=shown(buttons.rows).map(r=>label(r)+(r.props?.disabled===true?' (disabled)':''));
-  return {alerts:[...texts(alerts.rows),...this.shown.alerts],headings:[...this.shown.headings,...texts(headings.rows)],buttons:own.length?own:this.shown.buttons};
+  return {alerts:[...texts(alerts.rows),...before.alerts??[]],headings:[...before.headings??[],...texts(headings.rows)],buttons:own.length?own:before.buttons};
  }
 
  /** United's page state, as the former page function classified it. `nodes`
