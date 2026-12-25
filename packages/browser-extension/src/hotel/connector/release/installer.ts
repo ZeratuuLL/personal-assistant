@@ -250,8 +250,9 @@ function verifyInstalled(extension: string, release: Inventory, configuration: I
 }
 
 /** An unfinished upgrade turned back to the complete build it started from, proved by the hello digest it recorded
- * then; undefined for any other target. The same transaction writes that build again from the start: the files and the
- * published configuration on disk may be of either build, each exactly as one of the two recorded inventories. */
+ * then; undefined for any other target. The same transaction writes that build again from the start, its release files
+ * from the verified artifact. Only the configuration files kept until then are checked here: each may be of either
+ * build, exactly as one of the two recorded inventories. */
 export function turnBack(root: string, existing: InstallTransition, options: Pick<InstallerOptions, 'mode' | 'connector'>, target: {release: string; build: string}): InstallTransition | undefined {
     const connector = options.connector, previous = existing.jointUpdate?.publication;
     if (options.mode !== 'upgrade' || !connector || !previous || existing.target.build === target.build || connector.build !== target.build ||

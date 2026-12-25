@@ -84,7 +84,9 @@ and 1.0.5 also works with it empty.
 Hotel searches are refused while an update is unfinished, and flight searches from its
 first file write. The error names the stage it stopped at and the next command:
 
-- To finish, run the same command again.
+- To finish, run the same command again. If it stops at the same stage, run the command
+  for the last build that was complete, then for the wanted build. An update started
+  from the wrong checkout has published settings that repeating cannot replace.
 - To go back, run the command for the last build that was complete. No other build is
   accepted before the update is finished.
 - If going back answers `state-invalid` because only the last step is missing, repeat

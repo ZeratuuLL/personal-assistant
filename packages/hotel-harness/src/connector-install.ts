@@ -240,12 +240,11 @@ function describeError(error: unknown): string {
 const stagingRoot = (root: string, profile: string) => path.join(root, 'hotels', profile, '.hotel-browser-bridge-joint');
 /** Where an unfinished upgrade stopped and the command to run next; empty when none is unfinished. */
 function nextStep(args: Arguments, error: unknown): string {
-    if (args.mode !== 'upgrade' || error instanceof CommandError) return '';
     try {
-        const {mode, phase, target} = readTransition(stagingRoot(args.root, new Sessions(args.root).select(hotelBridgeNamespace, args.profile).profile))!, last = phase === 'complete';
+        const {mode, phase, target: {release}} = readTransition(stagingRoot(args.root, new Sessions(args.root).select(hotelBridgeNamespace, args.profile).profile))!, last = phase === 'complete';
         if (mode !== 'upgrade' || last && !(error instanceof ReleaseError && error.code === 'state-invalid')) return '';
-        return `\nThe change to ${target.release} stopped at ${last ? 'its last step' : phase}. Check that the extension is on in chrome://extensions, then run the upgrade command for ${target.release} again` +
-            (last ? ' before going back.' : ', or, to go back, for the last build that was complete.');
+        return `\nThe change to ${release} stopped at ${last ? 'its last step' : phase}. Check that the extension is on in chrome://extensions, then run the upgrade command for ${release} again` +
+            (last ? ' before going back.' : `. If it stops at the same stage, run it for the last build that was complete, then for ${release}.`);
     } catch { return ''; }
 }
 
