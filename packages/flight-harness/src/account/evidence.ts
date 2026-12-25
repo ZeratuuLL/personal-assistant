@@ -15,6 +15,7 @@ export function noteShownPage(page: BoundPage, facts: ShownFacts | undefined): v
 const structure = new WeakMap<BoundPage, readonly string[]>();
 /** Value-free structure of a page part an adapter could not recognize, for that page's next record. */
 export function noteStructure(page: BoundPage, facts: readonly string[]): void { structure.set(page, facts); }
+export const structureOf = (page: BoundPage): readonly string[] => structure.get(page) ?? [];
 
 /** After the password went in, a page that is still a sign-in page is evidence. */
 const signInPages: readonly PageState[] = ['login-entry', 'identifier', 'password', 'credentials', 'submitted', 'credential-field-unusable', 'verification-required', 'credential-rejected', 'site-error'];
@@ -39,16 +40,17 @@ export class SignInWatch {
     /** `more`: the adapter's own read of the sign-in part of a page, added to what recognition noted. */
     constructor(private readonly source: string, private readonly more?: (page: BoundPage, shown: ShownFacts) => Promise<ShownFacts>) {}
     /** A page the flow just recognized. `after`: written now, since its alert may not stay. */
-    async seen(bound: BoundPage, state: PageState, shown: {url: string | null; status: number | null}, after?: 'after-password' | 'human-wait'): Promise<void> {
+    async seen(bound: BoundPage, state: PageState, shown: {url: string | null; status: number | null}, after?: 'after-password' | 'after-switch' | 'human-wait'): Promise<void> {
         const facts = noted.get(bound);
         this.bound = bound;
         this.last = {state, page: {...facts, url: shown.url}, httpStatus: shown.status};
-        if (!after || !(after === 'human-wait' ? facts?.alerts?.length : worthKeepingAfterPassword(state, facts))) return;
+        // After the account switch every new page is kept, with what recognition read and no more reads.
+        if (!after || after !== 'after-switch' && !(after === 'human-wait' ? facts?.alerts?.length : worthKeepingAfterPassword(state, facts))) return;
         // The polls see one page many times: it is written again only when what it says changes.
-        const said = JSON.stringify([after, state, facts?.alerts, facts?.headings]);
+        const said = JSON.stringify([after, state, facts?.alerts, facts?.headings, after === 'after-switch' && structureOf(bound)]);
         if (said === this.kept) return;
         this.kept = said;
-        await this.write(after, `page-${state}`);
+        await this.write(after, `page-${state}`, [], after !== 'after-switch');
     }
     /** Runs one adapter read of a page. When it throws (a site block), that page is the one last seen. */
     async on<T>(bound: BoundPage, shown: () => {url: string | null; status: number | null}, work: () => Promise<T>): Promise<T> {
@@ -61,8 +63,8 @@ export class SignInWatch {
         }
     }
     /** The page last seen, with why the flow asked for the person or ended. */
-    async write(step: string, reason: string, details: readonly string[] = []): Promise<void> {
-        const {bound, last, more} = this, facts = bound && more ? await evidenceRead(() => more(bound, noted.get(bound) ?? {})) : undefined;
-        writeSignInEvidence({source: this.source, step, reason, ...last, ...last && facts ? {page: {...last.page, ...facts}} : {}, details: [...details, ...bound && structure.get(bound) || []]});
+    async write(step: string, reason: string, details: readonly string[] = [], read = true): Promise<void> {
+        const {bound, last, more} = this, facts = read && bound && more ? await evidenceRead(() => more(bound, noted.get(bound) ?? {})) : undefined;
+        writeSignInEvidence({source: this.source, step, reason, ...last, ...last && facts ? {page: {...last.page, ...facts}} : {}, details: [...details, ...bound ? structureOf(bound) : []]});
     }
 }
