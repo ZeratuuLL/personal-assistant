@@ -28,8 +28,10 @@ export interface PairingDriverOptions {
     expectedInstallationId?: string;
     /** The signed worker: required by the installed extension, refused by the test installation. */
     worker?: {bundle: string; verifyBundle(bundle: string): Promise<void>;target?:InstallationTarget};
-    /** The test installation's in-process peer: required there, refused everywhere else. */
-    peer?: PairingPeer;
+    /** The test installation's in-process peer: required there, refused everywhere else. `port` is its
+     * own hotel connection's: a port the system picks could be one the installed extension polls while
+     * idle, and any answer there wakes that extension. */
+    peer?: {pair: PairingPeer; port: number};
     configuration: BrowserTransportConfiguration;
     /** Opens exactly chrome-extension://<id>/install.html, with no parameters.
      * The callback must stop pending interaction when its signal aborts. */
@@ -50,7 +52,7 @@ export async function pairAndPublishInstallation(installer: ConnectorInstaller, 
     const before = installer.transition;
     if (installer.phase !== 'release-written' || !options || !connectorHelloSchema.check(options.target) ||
         options.target.build !== before.target.build || options.target.release !== before.target.release ||
-        (installationInstance().id === 'test' ? typeof options.peer !== 'function' || options.worker !== undefined :
+        (installationInstance().id === 'test' ? typeof options.peer?.pair !== 'function' || !Number.isInteger(options.peer.port) || options.worker !== undefined :
             options.peer !== undefined || !options.worker || typeof options.worker.bundle !== 'string' || typeof options.worker.verifyBundle !== 'function') ||
         typeof options.openInstallationPage !== 'function' || typeof options.verifyHandshake !== 'function' ||
         typeof options.configuration?.files !== 'function' ||
@@ -74,7 +76,7 @@ export async function pairAndPublishInstallation(installer: ConnectorInstaller, 
         // The test peer's key lives only as long as this process, so a rerun after an interruption has
         // another one: the extension must replace the pin it kept from the interrupted run.
         const signedWorker = peer ? undefined : await openSignedWorkerPairingIngress(request);
-        const listener = signedWorker ?? await openPairingIngress({...request, intent: 're-pair'});
+        const listener = signedWorker ?? await openPairingIngress({...request, intent: 're-pair', port: peer!.port});
         const deadline = (JSON.parse(listener.files[installationCapabilityFile]!) as {expiresAt: number}).expiresAt;
         let rejectEnd!: (error: PairingDriverError) => void;
         const ended = new Promise<never>((_resolve, reject) => { rejectEnd = reject; });
@@ -108,7 +110,7 @@ export async function pairAndPublishInstallation(installer: ConnectorInstaller, 
             // This awaits both acceptances and pinsAgree, including normal worker
             // termination, before any publication is permitted.
             acceptance = signedWorker ? await signedWorker.pairWithSignedWorker({...selectedWorker!, ...installation, deadline, signal: controller.signal}) :
-                await guard(() => peer!(exchange));
+                await guard(() => peer!.pair(exchange));
             live();
         } finally {
             clearTimeout(timer); controller.signal.removeEventListener('abort', cancelled);
