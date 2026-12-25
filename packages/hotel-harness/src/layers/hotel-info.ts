@@ -2,10 +2,6 @@
 // Reads a hotel's general-information page text and answers a question about it.
 // `method` selects the backend; a new backend is one more case in extractHotelInfo.
 import {spawn} from 'node:child_process';
-import {createHash} from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
-import {elapsedSince, hotelTrace} from '../connector/trace.js';
 
 export type HotelInfoMethod = 'cli-prompt';
 export type HotelInfoSource = {text?: string; capturedAt: string};
@@ -38,27 +34,12 @@ export const hotelInfoLimitMs = 300_000;
 export const hotelInfoClaudeArgs = ['-p', '--model', 'sonnet', '--output-format', 'text', '--no-session-persistence',
   '--tools', '', '--strict-mcp-config', '--safe-mode'];
 
-/** Validation only (domain_api/shadow.py): in a shadow run, the visible and the hidden call each keep the
- * whole page text in the run's private folder, to compare what was read. Never changes the call. */
-export function keepPageText(text: string): void {
-  const {PA_SHADOW_RUN: folder, PA_TRACE_ID: call} = process.env;
-  if (!folder || !call) return;
-  try { fs.appendFileSync(path.join(folder, `${call}-page-text.jsonl`), JSON.stringify({text}) + '\n', {mode: 0o600}); }
-  catch { /* diagnostics only */ }
-}
-
 export async function extractHotelInfo(source: HotelInfoSource, options: HotelInfoOptions = {}): Promise<HotelInfoResult> {
   if (!source.text?.trim()) return {status: 'unknown'};
-  keepPageText(source.text);
   switch (options.method ?? 'cli-prompt') {
     case 'cli-prompt': {
       const prompt = `${options.question ?? defaultHotelInfoQuestion}\nAnswer only from the page text below; say what the page does not state.\n\n${source.text}`;
-      // The page text's digest and the time its extraction took: two reads of one page can be compared by
-      // what was read, not by how the model worded it.
-      const page = `sha256.${createHash('sha256').update(source.text).digest('hex').slice(0, 32)}`, started = performance.now();
-      hotelTrace({stage: 'read', step: 'hotel-info', phase: 'start', cause: page, counts: {chars: source.text.length}});
       const ended = await runClaude(prompt, options);
-      hotelTrace({stage: 'read', step: 'hotel-info', phase: 'end', cause: page, outcome: 'text' in ended ? 'completed' : ended.kind === 'timeout' ? 'timeout' : 'failed', dur: elapsedSince(started)});
       if ('text' in ended) return {status: 'ok', text: ended.text, capturedAt: source.capturedAt};
       console.error(`hotel-info: extraction ${ended.kind}${ended.detail ? ': ' + ended.detail : ''}`);
       return {status: 'failed', reason: hotelInfoFailures[ended.kind]};

@@ -147,8 +147,7 @@ export class IhgPrimitiveAccount implements AccountDriver {
             // session restored in place is read once more on a fresh home page before it counts. Live r5e
             // (2026-12-20): the home page was opened again about 350 ms after the click whatever the tab
             // showed, and the proof read signed out.
-            // A shadow never clicks it.
-            let restored = !first || op.isShadow, inPlace = false;
+            let restored = !first, inPlace = false;
             for (;;) {
                 const settled = await this.settled(page, tab);
                 if (inPlace && this.inPlace) this.inPlace.end ??= {mono: pageSeams.clock.mono(), looks: this.lookCount};
@@ -251,9 +250,9 @@ export class IhgPrimitiveAccount implements AccountDriver {
     /** The tab the work navigates: the proved one when it belongs to this operation's grant, else a
      * fresh home tab on it (a rotated operation). A hidden read gets none: the ordinary proved tab closes
      * first, so that its closing cannot bring the reading tab forward, and the read's first page opens its
-     * own (`IhgTab.open`). A shadow's proved tab is already emulated. */
+     * own (`IhgTab.open`). */
     async lend(op: LocalHotelOperation): Promise<string> {
-        if (op.hidden && !op.isShadow) {
+        if (op.hidden) {
             const {tab} = this.session(op);
             if (tab) await this.step(op, 'search', async page => {
                 if (!(await page.call('tab.close', {tab})).confirmed) throw new HotelError('UNEXPECTED_RESPONSE', 'ihg-account-tab-close');

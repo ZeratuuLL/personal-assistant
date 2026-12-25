@@ -21,7 +21,7 @@ import {traceCall} from './trace.js';
 import {traceChildTab} from '../../../domain_api/request-trace.js';
 import {frontTurns} from '../../../domain_api/front-turn.js';
 import {hiddenTabs} from '../../../domain_api/tab-placement.js';
-import {hiddenGrant, isShadow} from '../shadow.js';
+import {hiddenGrant} from './hidden-grant.js';
 import type {HumanProofTrigger} from './primitive-human.js';
 
 /** The pseudo-method every hotel run requires: the connector's `primitive` method
@@ -194,7 +194,7 @@ export class LocalHotelOperation {
                 const client = await marked(op.bounded(() => op.raw!.primitive!(options.state.source, call.operation)), {at: 'admission'});
                 const {classes} = (await loadSourcePolicy(options.state.source)).policy;
                 const grant = await marked(op.bounded(() => client.open({classes, ttlMs: Math.max(1, Math.min(primitiveLimits.grantMaxMs, op.referenceValue.deadline - Date.now()))})), {at: 'admission'});
-                op.primitiveValue = op.hidden ? hiddenGrant(grant, options.state.source, () => op.reading || isShadow()) : grant;
+                op.primitiveValue = op.hidden ? hiddenGrant(grant, options.state.source, () => op.reading) : grant;
                 // The grant's child-tab ancestry, for the whole grant (until its close): evidence for the
                 // request trace's child-tab check, never a decision here.
                 op.primitiveValue.onEvent(event => traceChildTab(call, event));
@@ -244,8 +244,6 @@ export class LocalHotelOperation {
         this.reading = true;
         try { return await work(); } finally { this.reading = false; }
     }
-    /** The process is a shadow (shadow.ts): besides reading hidden, it does nothing toward a sign-in. */
-    get isShadow(): boolean { return isShadow(); }
     /** The attempt ID this operation reserved before its one credential dispatch. */
     get reservedAttempt(): string | undefined { return this.reserved; }
     /** The installation pin (the connection file and each profile's joint proof) is still the one this

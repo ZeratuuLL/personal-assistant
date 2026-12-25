@@ -10,10 +10,8 @@ import {canonical} from '../credentials/crypto.js';
 import type {PairingAcceptance} from '../pairing.js';
 import {ConnectorInstaller, type BrowserTransportConfiguration} from './installer.js';
 import {ReleaseError} from './errors.js';
-import {openPairingIngress, PairingIngressError} from './pairing-ingress.js';
+import {PairingIngressError} from './pairing-ingress.js';
 import {openSignedWorkerPairingIngress, PairingWorkerError} from './pairing-worker.js';
-import type {PairingPeer} from './test-pairing-peer.js';
-import {installationInstance} from '../../../installation-instance.mjs';
 import type {InstallationTarget} from '../../../installation-target.js';
 
 export type PairingDriverErrorCode = 'invalid-input' | 'cancelled' | 'timeout' | 'page-failed' | 'build-mismatch' | 'handshake-failed';
@@ -26,12 +24,7 @@ export interface PairingDriverOptions {
     /** Mandatory on upgrade, from the authorized installer's expected identity.
      * The new publication always uses the actual authenticated connector offer. */
     expectedInstallationId?: string;
-    /** The signed worker: required by the installed extension, refused by the test installation. */
-    worker?: {bundle: string; verifyBundle(bundle: string): Promise<void>;target?:InstallationTarget};
-    /** The test installation's in-process peer: required there, refused everywhere else. `port` is its
-     * own hotel connection's: a port the system picks could be one the installed extension polls while
-     * idle, and any answer there wakes that extension. */
-    peer?: {pair: PairingPeer; port: number};
+    worker: {bundle: string; verifyBundle(bundle: string): Promise<void>;target?:InstallationTarget};
     configuration: BrowserTransportConfiguration;
     /** Opens exactly chrome-extension://<id>/install.html, with no parameters.
      * The callback must stop pending interaction when its signal aborts. */
@@ -52,14 +45,13 @@ export async function pairAndPublishInstallation(installer: ConnectorInstaller, 
     const before = installer.transition;
     if (installer.phase !== 'release-written' || !options || !connectorHelloSchema.check(options.target) ||
         options.target.build !== before.target.build || options.target.release !== before.target.release ||
-        (installationInstance().id === 'test' ? typeof options.peer?.pair !== 'function' || !Number.isInteger(options.peer.port) || options.worker !== undefined :
-            options.peer !== undefined || !options.worker || typeof options.worker.bundle !== 'string' || typeof options.worker.verifyBundle !== 'function') ||
+        !options.worker || typeof options.worker.bundle !== 'string' || typeof options.worker.verifyBundle !== 'function' ||
         typeof options.openInstallationPage !== 'function' || typeof options.verifyHandshake !== 'function' ||
         typeof options.configuration?.files !== 'function' ||
         (before.mode === 'upgrade' ? !s.installationId.check(options.expectedInstallationId) : options.expectedInstallationId !== undefined)) throw new PairingDriverError('invalid-input');
     const target = structuredClone(options.target);
-    const {worker, peer, configuration, openInstallationPage, verifyHandshake, expectedInstallationId, signal} = options;
-    const selectedWorker = worker && {...worker,...worker.target?{target:Object.freeze({...worker.target})}:{}};
+    const {worker, configuration, openInstallationPage, verifyHandshake, expectedInstallationId, signal} = options;
+    const selectedWorker = {...worker,...worker.target?{target:Object.freeze({...worker.target})}:{}};
     const controller = new AbortController();
     const abort = () => controller.abort();
     signal?.addEventListener('abort', abort, {once: true});
@@ -71,12 +63,8 @@ export async function pairAndPublishInstallation(installer: ConnectorInstaller, 
         // A resumed marker owns any stale files. No replay of their capability.
         await installer.cleanupPairing();
         assertLive();
-        const request = {extensionId: before.extensionId!, expectedBuild: target.build, targetArtifact: target.build,
-            transactionId: installer.transaction, transitionMarker: installer.transitionDigest, phase: 'pairing' as const, installation: before.mode};
-        // The test peer's key lives only as long as this process, so a rerun after an interruption has
-        // another one: the extension must replace the pin it kept from the interrupted run.
-        const signedWorker = peer ? undefined : await openSignedWorkerPairingIngress(request);
-        const listener = signedWorker ?? await openPairingIngress({...request, intent: 're-pair', port: peer!.port});
+        const listener = await openSignedWorkerPairingIngress({extensionId: before.extensionId!, expectedBuild: target.build, targetArtifact: target.build,
+            transactionId: installer.transaction, transitionMarker: installer.transitionDigest, phase: 'pairing', installation: before.mode});
         const deadline = (JSON.parse(listener.files[installationCapabilityFile]!) as {expiresAt: number}).expiresAt;
         let rejectEnd!: (error: PairingDriverError) => void;
         const ended = new Promise<never>((_resolve, reject) => { rejectEnd = reject; });
@@ -103,14 +91,13 @@ export async function pairAndPublishInstallation(installer: ConnectorInstaller, 
                 if (error instanceof PairingDriverError || error instanceof PairingIngressError) throw error;
                 throw new PairingDriverError('page-failed');
             }
-            const exchange = await guard(() => accepted);
+            await guard(() => accepted);
             const installation = before.mode === 'upgrade'
                 ? {installation: 'upgrade' as const, expectedInstallationId: expectedInstallationId!}
                 : {installation: 'first-install' as const};
             // This awaits both acceptances and pinsAgree, including normal worker
             // termination, before any publication is permitted.
-            acceptance = signedWorker ? await signedWorker.pairWithSignedWorker({...selectedWorker!, ...installation, deadline, signal: controller.signal}) :
-                await guard(() => peer!.pair(exchange));
+            acceptance = await listener.pairWithSignedWorker({...selectedWorker, ...installation, deadline, signal: controller.signal});
             live();
         } finally {
             clearTimeout(timer); controller.signal.removeEventListener('abort', cancelled);

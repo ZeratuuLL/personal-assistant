@@ -276,8 +276,6 @@ export class MarriottAccountDriver implements AccountDriver {
         if (page.sessionEnded && !await this.sameHome(browser, document)) return {status: 'context-changed'};
         if (first.kind === 'unavailable' || first.kind === 'context-changed') return {status: first.kind};
         page.usable();
-        // A shadow opens no sign-in page: one nonconfirming read signs nothing out, so it ends unknown.
-        if (first.kind === 'nonconfirming' && browser.op.isShadow) return {status: 'unavailable'};
         // The sign-in tab is opened (or reused) only when userDetails does not confirm. A definite
         // non-form landing is positive absence; a failed or timed-out form read is not (veto).
         const page1 = first.kind === 'nonconfirming' ? await this.loginSample(browser, page) : null;

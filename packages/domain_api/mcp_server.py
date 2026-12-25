@@ -107,17 +107,15 @@ class ToolServer:
     """The tools, the calls in progress and the protocol server built from them.
 
     ``definitions`` and ``root`` are passed to the dispatcher and default to the repository's
-    own; ``sink`` is given every event and defaults to the environment's. ``shadow`` is only given
-    to a validation server (``--shadow-run``, shadow.py): it repeats each hotel call hidden after its answer.
+    own; ``sink`` is given every event and defaults to the environment's.
     """
 
-    def __init__(self, *, definitions: dict | None = None, root=None, sink=None, browser_installation=None, shadow=None):
+    def __init__(self, *, definitions: dict | None = None, root=None, sink=None, browser_installation=None):
         self.registry = invoke.Registry(definitions=definitions, root=root, browser_installation=browser_installation)
         self._sink = sink if sink is not None else Sink(os.environ.get(SINK_ENV), os.environ.get(TOKEN_ENV))
         # Whether an app sink was configured at all (injected, or named by the environment): then
         # readiness is the app's alone, even after that sink fails, and never goes to the host.
         self._private_sink = sink is not None or bool(os.environ.get(SINK_ENV))
-        self._shadow = shadow
         self._active: dict = {}     # each call in progress -> an event set when its command has ended
         self.server = self._build()
 
@@ -128,7 +126,7 @@ class ToolServer:
         later from this process. A server that is itself stopping passes ``STOP_SECONDS`` so it
         is still here to do that.
         """
-        active = [*self._active.items(), *(self._shadow.close() if self._shadow is not None else ())]
+        active = list(self._active.items())
         for call, _ in active:
             call.cancel()
         deadline = time.monotonic() + wait
@@ -171,17 +169,12 @@ class ToolServer:
         progress = self._host_progress(context)
         sink = progress if progress is not None else self._sink
         try:
-            if self._shadow is not None:
-                await anyio.to_thread.run_sync(self._shadow.wait_for, arguments, abandon_on_cancel=True)
             call = await anyio.to_thread.run_sync(lambda: self.registry.begin(name, arguments, sink, host_id))
             ended = self._active[call] = threading.Event()
 
             def wait() -> dict:
                 try:
-                    result = call.wait()
-                    if self._shadow is not None:
-                        self._shadow.follow(call, arguments, result)
-                    return result
+                    return call.wait()
                 finally:
                     self._active.pop(call, None)
                     ended.set()
@@ -218,17 +211,12 @@ def main(argv=None) -> int:
     from .browser_installation import add_arguments, from_arguments
     parser = argparse.ArgumentParser(prog="bin/pa-tools", allow_abbrev=False)
     add_arguments(parser)
-    parser.add_argument("--shadow-run", metavar="RUN", help="validation only: repeat each hotel call in hidden tabs (shadow.py)")
     args = parser.parse_args(argv)
     try:
         installation = from_arguments(args)
     except ValueError as error:
         parser.error(str(error))
-    shadow = None
-    if args.shadow_run is not None:
-        from .shadow import Shadow
-        shadow = Shadow(args.shadow_run)
-    tool_server = ToolServer(browser_installation=installation, shadow=shadow)
+    tool_server = ToolServer(browser_installation=installation)
 
     def stop(*_) -> None:
         tool_server.cancel_all(STOP_SECONDS)

@@ -4,8 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
-import {installationInstance,selectTestInstance,type InstallationInstance} from '../../../browser-extension/src/installation-instance.mjs';
-import {assertInstallationTarget,readInstallationConnection,testPinDirectory,type InstallationTarget} from '../../../browser-extension/src/installation-target.js';
+import {assertInstallationTarget,readInstallationConnection,type InstallationTarget} from '../../../browser-extension/src/installation-target.js';
 import {assertCompletedJointDevice} from '../../../browser-extension/src/device/writer.js';
 import {directory,privateRead,type Connection} from '../../../browser-extension/src/install.js';
 import {pinSchema,validIdentity} from '../../../browser-extension/src/hotel/connector/credentials/crypto.js';
@@ -19,8 +18,7 @@ import {readConnectorDiscovery,connectorSidecarName} from './client-discovery.js
 import {HotelError} from '../errors.js';
 
 export type JointHotelTarget=Extract<InstallationTarget,{kind:'joint'}>;
-/** `--installation test` moves this process to the test installation, which keeps the joint kind. */
-export function hotelInstallationArguments(argv:readonly string[]):{args:string[];target?:JointHotelTarget;instance:InstallationInstance}{
+export function hotelInstallationArguments(argv:readonly string[]):{args:string[];target?:JointHotelTarget}{
     const selected=new Map<string,string>(),args:string[]=[];
     for(let index=0;index<argv.length;index++){
         const flag=argv[index]!;
@@ -29,13 +27,11 @@ export function hotelInstallationArguments(argv:readonly string[]):{args:string[
         if(selected.has(flag)||value===undefined||value.startsWith('--'))throw new HotelError('INVALID_INPUT');
         selected.set(flag,value);
     }
-    if(!selected.size)return {args,instance:installationInstance()};
-    const installation=selected.get('--installation');
-    if(selected.size!==2||installation!=='joint'&&installation!=='test')throw new HotelError('INVALID_INPUT');
+    if(!selected.size)return {args};
+    if(selected.size!==2||selected.get('--installation')!=='joint')throw new HotelError('INVALID_INPUT');
     const target={kind:'joint' as const,extensionId:selected.get('--extension-id')!};
     try{assertInstallationTarget(target);}catch{throw new HotelError('INVALID_INPUT');}
-    if(installation==='test')selectTestInstance();
-    return {args,target:Object.freeze(target),instance:installationInstance()};
+    return {args,target:Object.freeze(target)};
 }
 
 /** Private immutable continuity proof, never a tool result or log. Only public
@@ -52,7 +48,7 @@ export interface JointHotelProof {
 const hash=(bytes:string)=>createHash('sha256').update(bytes).digest('hex');
 function invalid():never{throw new HotelError('HOTEL_BROWSER_STATE_INVALID');}
 function publicPin(target:JointHotelTarget,installationId:string):unknown{
-    const root=installationInstance().id==='test'?testPinDirectory(installationId):workerIdentityDirectory(target,installationId);
+    const root=workerIdentityDirectory(target,installationId);
     if(fs.realpathSync(root)!==root)invalid();
     for(const item of [path.dirname(path.dirname(root)),path.dirname(root),root])directory(item);
     return JSON.parse(privateRead(path.join(root,'pin.json'),65536));
