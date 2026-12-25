@@ -71,6 +71,30 @@ def visible_tools(provider, public):
              "input_schema": copy.deepcopy(item["input_schema"]), "strict": False} for item in definitions]
 
 
+def request_tools(provider, public):
+    """The request's ``tools``. Claude's stay as first sent; ``offer_loaded_tools`` adds the rest."""
+    return visible_tools(provider, public if provider == "openai" else [])
+
+
+def offer_loaded_tools(provider, wire, public):
+    """Give Claude the tools of skills loaded since the last request, in a message at the end.
+
+    Changing ``tools`` would invalidate all earlier thinking. Called where a request ends, and at
+    the same places when a saved chat is rendered again, so what was sent never changes.
+    https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/change-tools-or-instructions
+    """
+    if provider == "openai":
+        return
+    offered = {tool["name"] for tool in request_tools(provider, public)}
+    offered.update(block["tool"]["definition"]["name"] for message in wire
+                   if message["role"] == "system" and isinstance(message["content"], list)
+                   for block in message["content"])
+    added = [tool for tool in visible_tools(provider, public) if tool["name"] not in offered]
+    if added:
+        wire.append({"role": "system", "content": [
+            {"type": "tool_addition", "tool": {"type": "tool_definition", "definition": tool}} for tool in added]})
+
+
 def encoded(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
 
@@ -147,12 +171,13 @@ def initial(provider, history, continuation, *, target, bootstrap, context_updat
                      [{"turn": u["turn"], "text": u["item"]["content"]} for u in old["updates"]])
             if any(updates.get(u["turn"]) != u["text"] for u in prior):
                 _unavailable()
-            if old["target"] != target:
-                opaque = any(b["type"] in ("reasoning", "thinking", "redacted_thinking")
-                             for r in old["responses"] for b in r["output"])
-                if opaque or {k: v for k, v in old["target"].items() if k != "model"} != {
-                        k: v for k, v in target.items() if k != "model"}:
-                    _unavailable()
+            # The model may change between turns. Private reasoning still goes back unchanged: each
+            # provider ignores what the selected model cannot read, without an error or a charge.
+            # https://platform.claude.com/docs/en/build-with-claude/preserved-thinking#switch-models-and-back
+            # https://developers.openai.com/api/docs/guides/reasoning#reasoning-item-removal-across-requests
+            if {k: v for k, v in old["target"].items() if k != "model"} != {
+                    k: v for k, v in target.items() if k != "model"}:
+                _unavailable()
             state["responses"] = [{k: copy.deepcopy(r[k]) for k in ("anchor", "output", "output_digest")}
                                   for r in old["responses"]]
         native = copy.deepcopy(bootstrap.get("prefix", []))
@@ -181,6 +206,8 @@ def initial(provider, history, continuation, *, target, bootstrap, context_updat
                 witness = old["responses"][index]
                 if encoded(witness["public"]) != encoded(projected) or encoded(witness["input"]) != encoded(native):
                     _unavailable()
+            else:
+                offer_loaded_tools(provider, native, public[:cursor])
             calls = {e["call_id"]: e for e in projected if e["type"] == "tool_call"}
             ids = [e["call_id"] for e in projected if e["type"] == "tool_call"]
             if len(calls) != len(ids) or seen.intersection(ids):
@@ -223,6 +250,7 @@ def initial(provider, history, continuation, *, target, bootstrap, context_updat
             cursor += 1
         if old is not None and old["version"] == 3 and encoded(native[:len(old["input"])]) != encoded(old["input"]):
             _unavailable()
+        offer_loaded_tools(provider, native, public)
         return public, native, state
     except (KeyError, TypeError, ValueError, AttributeError, ProviderError):
         _unavailable()
@@ -265,8 +293,12 @@ def payload(provider, model, effort, wire, bootstrap, max_output, *, tools):
                 "service_tier": "default",
                 "include": ["reasoning.encrypted_content"], "reasoning": {"effort": effort},
                 "max_output_tokens": max_output, "tools": copy.deepcopy(tools)}
+    # Requests only grow, so thinking stays valid. A chat can still outlive a release that changes a
+    # tool, or predate offer_loaded_tools: current models refuse it unless its old thinking is dropped.
+    # https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks
     return {"model": model, "system": bootstrap["system"], "messages": wire, "stream": True,
-            "max_tokens": max_output, "thinking": {"type": "adaptive"},
+            "max_tokens": max_output,
+            "thinking": {"type": "adaptive", "block_binding": {"prefix_mismatch_behavior": "drop_block"}},
             "service_tier": "standard_only", "speed": "standard",
             "output_config": {"effort": effort}, "tool_choice": {"type": "auto"},
             "tools": copy.deepcopy(tools)}

@@ -152,6 +152,8 @@ h1, h2, p { margin: 0; }
   white-space: nowrap;
 }
 
+.delete { flex: none; margin-left: auto; }
+
 .main-sub {
   font-size: 14px;
   color: var(--muted);

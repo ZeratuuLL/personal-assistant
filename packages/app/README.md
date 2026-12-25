@@ -31,6 +31,16 @@ step. See the [local setup guide](../agent/README.md) for backend login, saved
 sessions and private phone access. Both packages use the existing checkout-based
 execution model.
 
+## Models no longer offered
+
+A chat saved on such a model keeps working, and its effort can change. Switching it to
+an offered model asks first, because the server does not allow switching back.
+
+## Deleting a chat
+
+Delete, at the top of an open chat, asks first and then moves the chat's files to the
+server's `trash` folder. It is hidden while a reply runs. The page cannot restore a chat.
+
 ## Live task progress
 
 The page follows the running turn's event stream. Task progress, sign-in

@@ -59,7 +59,8 @@ def normalize(provider, raw, model=None):
         for category, tokens in categories.items():
             if not tokens:
                 continue
-            multiplier = (Decimal("1.5") if category == "output" else Decimal(2)) if long else Decimal(1)
+            multiplier = Decimal(1) if not long else (
+                model.long_output_multiplier if category == "output" else model.long_input_multiplier)
             cost += Decimal(tokens) * model.rates[category] * multiplier / Decimal(1_000_000)
     return {"input_tokens": ordinary, "cache_read_tokens": read, "cache_write_tokens": write,
             "output_tokens": output, "reasoning_tokens": reasoning,

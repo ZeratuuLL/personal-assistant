@@ -3,13 +3,16 @@
 A catalog is read from the runtime itself and never from a file another program
 left behind. ``Catalogs.get(name)`` answers, for one runtime description::
 
-    {"runtime": name, "status": "ok" | "unavailable" | "unsupported", "reason": ..., "models": [...]}
+    {"runtime": name, "status": "ok" | "unavailable" | "unsupported", "reason": ...,
+     "models": [...], "older": [...]}
 
-- ``ok``: ``models`` is the whole catalog, each ``{id, label, resolved_id, family, efforts,
-  default_effort}``. ``efforts`` is null when the runtime did not say which efforts
-  the model takes. ``family`` is null unless explicitly known from canonical metadata.
+- ``ok``: ``models`` is every listed model that meets ``MINIMUM_VERSIONS``, possibly none, and
+  ``older`` the other listed ones, which only a chat already on one may keep. Each is
+  ``{id, label, resolved_id, family, efforts, default_effort}``. ``efforts`` is null when
+  the runtime did not say which efforts the model takes. ``family`` is what the canonical
+  ID states, else null.
 - ``unavailable``: the catalog could not be read, and ``reason`` is one of
-  ``REASONS``. ``models`` is empty.
+  ``REASONS``. Both lists are empty.
 - ``unsupported``: the description offers no catalog at all. ``reason`` is null.
 
 How a catalog is obtained belongs to the description (see ``runtimes.base``): a
@@ -36,6 +39,7 @@ refused whole, and a failure is reported only as one of the fixed ``REASONS``.
 """
 import os
 import queue
+import re
 import select
 import shutil
 import signal
@@ -60,19 +64,21 @@ MAX_EFFORTS = 32
 MAX_EFFORT_CHARS = 40
 REAP_SECONDS = 2.0
 
-# Exact canonical IDs only; aliases use the runtime's resolved_id, never their label.
-# Sources: API models.py and https://code.claude.com/docs/en/model-config.
-MODEL_FAMILIES = {
-    "gpt-6.2-sol": "gpt",
-    "claude-sonnet-5-5": "claude", "claude-opus-5-5": "claude", "claude-haiku-5-5": "claude",
-    "claude-fable-5-2": "claude", "claude-fable-5-1": "claude", "claude-fable-5": "claude",
-}
+# The oldest version offered for a new selection, the same for every runtime. A saved chat keeps
+# running on the older model it has.
+MINIMUM_VERSIONS = {"claude": (5, 0), "gpt": (6, 2)}
+# Family and version as a canonical ID states them: claude-opus-5-6, claude-haiku-4-5-20251001,
+# gpt-6.3-astra. A missing second number is 0.
+_CANONICAL = re.compile(r"(claude|gpt)-(?:[a-z]+-)?(\d{1,2})(?:[.-](\d{1,2}))?(?!\w)")
 
 _OVERFLOW = object()
 
 
-def _answer(runtime: str, status: str, reason: str | None = None, models: list[dict] | None = None) -> dict:
-    return {"runtime": runtime, "status": status, "reason": reason, "models": models or []}
+def _answer(runtime: str, status: str, reason: str | None = None, models=()) -> dict:
+    """An answer whose cleaned models are divided by ``MINIMUM_VERSIONS``."""
+    return {"runtime": runtime, "status": status, "reason": reason,
+            "models": [model for model in models if _offered(model)],
+            "older": [model for model in models if not _offered(model)]}
 
 
 def _unavailable(runtime: str, reason: str) -> dict:
@@ -101,6 +107,17 @@ def _shown(value, limit: int) -> str | None:
     return text or None
 
 
+def _parsed(model_id: str) -> tuple[str, tuple[int, int]] | None:
+    stated = _CANONICAL.match(model_id)
+    return (stated[1], (int(stated[2]), int(stated[3] or 0))) if stated else None
+
+
+def family(model_id: str) -> str | None:
+    """The family a canonical ID states, whatever its version; None for a plain name or another ID."""
+    parsed = _parsed(model_id)
+    return parsed[0] if parsed else None
+
+
 def _clean(models) -> list[dict]:
     """The catalog as passed on; ``ValueError`` or ``TypeError`` for a malformed one.
 
@@ -113,11 +130,11 @@ def _clean(models) -> list[dict]:
             raise ValueError("malformed catalog")
         model_id = _token(model.id, MAX_ID_CHARS)
         resolved = None if model.resolved_id is None else _token(model.resolved_id, MAX_ID_CHARS)
-        family = model.family
-        if family is not None:
-            family = _token(family, MAX_ID_CHARS)
-        known = MODEL_FAMILIES.get(resolved or model_id)
-        if known is not None and family not in (None, known):
+        declared = model.family
+        if declared is not None:
+            declared = _token(declared, MAX_ID_CHARS)
+        known = family(resolved or model_id)
+        if known is not None and declared not in (None, known):
             raise ValueError("conflicting model family")
         efforts = model.efforts
         if efforts is not None:
@@ -129,12 +146,19 @@ def _clean(models) -> list[dict]:
             "id": model_id,
             "label": _shown(model.label, MAX_LABEL_CHARS) or model_id,
             "resolved_id": resolved,
-            "family": family or known,
+            "family": declared or known,
             "efforts": efforts,
             # A default the model does not list is not a choice, so it is not passed on.
             "default_effort": default if efforts and isinstance(default, str) and default in efforts else None,
         })
     return list(cleaned.values())
+
+
+def _offered(model: dict) -> bool:
+    """Whether a cleaned model is new enough for a new selection. An alias counts as what it resolves
+    to, and an ID that states no version does not count: it cannot be shown to meet the minimum."""
+    parsed = _parsed(model["resolved_id"] or model["id"])
+    return parsed is not None and parsed[1] >= MINIMUM_VERSIONS[parsed[0]]
 
 
 def _read_lines(stream, lines: queue.Queue) -> None:
