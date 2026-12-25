@@ -437,7 +437,7 @@ async function installOrUpgrade(args: Arguments, deps: CommandDependencies, sign
     });
     if (installer.phase === 'release-written') {
         await pairAndPublishInstallation(installer, {target: hello, expectedInstallationId: undefined,
-            ...test ? {peer: testPairingPeer()} : {worker: {bundle: args.worker!,target, verifyBundle: bundle => verifyWorkerBundle(bundle, args.workerSha256!, verifySignature)}},
+            ...test ? {peer: {pair: testPairingPeer(), port: readDeviceConnection(root).port}} : {worker: {bundle: args.worker!,target, verifyBundle: bundle => verifyWorkerBundle(bundle, args.workerSha256!, verifySignature)}},
             configuration: composition.configuration, openInstallationPage, verifyHandshake, signal});
         io.out('Paired, published discovery and verified the loaded build.');
     } else if (installer.phase === 'discovery-publishing' || installer.phase === 'discovery-published') {
