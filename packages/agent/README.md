@@ -281,9 +281,9 @@ there is no conversation rollup. Accounting never becomes model history.
 Ordinary vendor CLIs receive app policy/model/effort and a private MCP connection
 with all public tools. Generic coding tools are disabled and ambient API-key
 variables removed for app invocations; standalone preferences remain untouched.
-The app saves visible text/status and one session ID, not full native tool history
-or delivery acknowledgements. Resume sends only the current question using that
-ID; no history import, backend handoff, silent reset or replay occurs.
+The app saves visible text/status, one session ID and each tool call's name and
+outcome, not its arguments, its result or delivery acknowledgements.
+Resume sends only the current question using that ID; no history import, backend handoff, silent reset or replay occurs.
 A missing vendor session reports `session_unavailable` rather than being replaced.
 
 Missing executables report `runtime_not_installed`; recognized login/model
@@ -302,6 +302,16 @@ processes/output remain; clean stops finish promptly. It does not certify durabl
 native effects or late vendor delivery. Never replay an uncertain action.
 Providers keep their own deadlines, including the 600-second human-login window.
 
+#### Tool calls in a chat
+
+Every backend's calls are saved in `turns.jsonl` in place among the reply text, and
+clients show them as bubbles. A chat read gives them as `turns[].calls`; a stream
+gives `call_started` and `call_ended`. The [server](server.py) module text has the fields.
+For Codex and Claude Code they are read from the CLI's own output: a record of an
+unknown shape shows no bubble and never fails the reply, and only a result our tool
+server confirmed as `ok` counts as a success. After Stop, an unfinished
+CLI call is saved as `uncertain`: what the CLI then prints is not the tool's outcome.
+
 ## Where the transcript is saved
 
 The server saves each conversation under its storage folder, shown in the
@@ -313,13 +323,13 @@ The server saves each conversation under its storage folder, shown in the
   conversations/
     chat-id/       one folder per chat, named by its id
       meta.json    fixed runtime/family, current model/effort, native SID, dismissed turns
-      turns.jsonl  visible messages/status/settings; owned API calls/results/usage
+      turns.jsonl  visible messages/status/settings; tool calls; owned API results/usage
   trash/           deleted chats, one folder each, kept until you remove them
   turns/           private per-turn launch configuration
 ```
 
 Only completed turns save a reply. Failed/cancelled turns retain the message and
-status; native partial text may be kept locally. Owned API records also retain
+status; native partial text and tool calls may be kept locally. Owned API records also retain
 full skill results and typed outcomes. Missing replies never authorize replay.
 Native full history stays with the vendor; chats never import another backend's history.
 

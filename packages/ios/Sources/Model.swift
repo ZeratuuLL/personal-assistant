@@ -241,6 +241,7 @@ struct LiveTurn {
     let after: Int  // the last saved turn when this was sent
     var ready: (call: String, message: String)?
     var tools: Set<String> = []
+    var bubbles: [ToolCall] = []
     var finished = false  // the final event arrived
     var ended = false     // the stream is over; the saved record decides what is shown next
 }
@@ -251,6 +252,7 @@ struct Exchange: Identifiable {
     var status = "running"
     var reason: String?
     var reply: String?
+    var calls: [ToolCall] = []
     var live: LiveTurn?
     var model: String?
     var effort: String?
@@ -426,6 +428,9 @@ struct Exchange: Identifiable {
         case .toolEnded(let call):
             live?.tools.remove(call)
             if live?.ready?.call == call { live?.ready = nil }
+        case .callStarted, .callEnded:
+            flushText()  // what came before the call is shown before it
+            live?.bubbles.apply(event)
         case .finished: live?.finished = true
         }
     }
@@ -500,7 +505,7 @@ struct Exchange: Identifiable {
         for message in saved?.messages ?? [] where turns[message.turn]?.dismissed != true {
             if message.role == "user" {
                 list.append(Exchange(turn: message.turn, user: message.text, status: message.status ?? "running",
-                                     reason: message.reason, model: turns[message.turn]?.model, effort: turns[message.turn]?.effort))
+                                     reason: message.reason, calls: turns[message.turn]?.calls ?? [], model: turns[message.turn]?.model, effort: turns[message.turn]?.effort))
             } else if list.last?.turn == message.turn {
                 list[list.count - 1].reply = message.text
             }

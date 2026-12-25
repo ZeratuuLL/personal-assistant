@@ -7,7 +7,7 @@ import copy
 import threading
 
 from .. import assistant_mode, credentials
-from ..runtimes.base import AssistantMessage, Continuation, Final, ToolCall, ToolResult, Usage
+from ..runtimes.base import AssistantMessage, Continuation, Final, ToolCall, ToolResult, Usage, tool_outcome
 from . import usage, wire
 from .anthropic import AnthropicStream
 from .models import MODELS
@@ -137,10 +137,7 @@ class APIRuntime:
                     public.append({"type": "tool_call", "call_id": event.call_id,
                                    "name": event.name, "arguments": copy.deepcopy(event.arguments)})
                     result = self._invoke(event, callbacks, cancel, registry)
-                    outcome = "completed"
-                    if isinstance(result, dict) and result.get("status") in ("error", "rejected"):
-                        outcome = ("uncertain" if result.get("uncertain") else
-                                   "cancelled" if result.get("error") == "cancelled" else "failed")
+                    outcome = tool_outcome(result)
                     # The runner accepts one settled result for a pending call
                     # even after Stop, until this driver returns. Preserve facts
                     # and partial writes; this cannot publish a reply or continue.

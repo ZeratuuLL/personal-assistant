@@ -20,8 +20,8 @@ from .context import NativeHistoryUnavailable, owned_clocks, public_history
 from .model_catalog import family as model_family
 from .runtimes.base import (RUNTIME_ERROR_CODES, AssistantMessage, Cancellation, Continuation, Final,
                             Launch, ManagedCallbacks, ManagedRequest, Native, Text, ToolCall, ToolResult,
-                            TurnContext, Usage)
-from .store import Store, open_turn
+                            TurnContext, Usage, shown_outcome)
+from .store import HIDDEN_TOOL, Store, open_turn, tool_label, utf16_length
 
 STDERR_KEPT_CHARS = 65536
 SINK_ENV, TOKEN_ENV = "PA_EVENT_SINK", "PA_EVENT_TOKEN"
@@ -74,6 +74,7 @@ class _Turn:
         self.ordinary = False
         self.launch_acknowledged = False
         self.reply = []
+        self.said = 0                   # UTF-16 units of the reply before the next call, as ``store.calls`` counts
         self.done = threading.Event()
         self.token = None
         self.files = ()
@@ -488,19 +489,26 @@ class Turns:
         with turn.guard:
             if turn.settled or turn.driver_done:
                 return
-            # Results of already dispatched calls remain evidence during cancellation.
-            if turn.stop and not (isinstance(item, (Continuation, Usage)) or
+            # Results of already dispatched calls remain evidence during cancellation. What a stopped
+            # CLI prints for one is not the tool's own outcome.
+            if turn.stop and not (isinstance(item, (Continuation, Usage)) or not turn.ordinary and
                                   isinstance(item, ToolResult) and item.call_id in turn.pending):
                 return
-            if turn.ordinary and not isinstance(item, (Text, Usage)):
-                raise ValueError("ordinary CLI tool events must use the invocation channel")
+            if turn.ordinary and not isinstance(item, (Text, Usage, ToolCall, ToolResult)):
+                raise ValueError("unsupported ordinary CLI event")
+            # A CLI's printed calls are for display and never fail its reply.
+            if turn.ordinary and (isinstance(item, ToolCall) and item.call_id in turn.called or
+                                  isinstance(item, ToolResult) and item.call_id not in turn.pending):
+                return
             if isinstance(item, Text):
                 if turn.ordinary or turn.managed:
                     self.store.append(turn.conversation_id, turn.number, "assistant_fragment", text=item.text)
                 turn.events.put(("text", {"turn": turn.number, "text": item.text}))
                 turn.reply.append(item.text)
+                turn.said += 0 if turn.managed else utf16_length(item.text)
             elif isinstance(item, AssistantMessage):
                 self.store.append(turn.conversation_id, turn.number, "assistant", text=item.text)
+                turn.said += utf16_length(item.text)
             elif isinstance(item, ToolCall):
                 if item.call_id in turn.called:
                     raise ValueError("duplicate tool call")
@@ -508,12 +516,18 @@ class Turns:
                                   name=item.name, arguments=item.arguments)
                 turn.pending.add(item.call_id)
                 turn.called.add(item.call_id)
+                if item.name != HIDDEN_TOOL:
+                    turn.events.put(("call_started", {"turn": turn.number, "call_id": item.call_id,
+                                                      "tool": tool_label(item.name), "at": turn.said}))
             elif isinstance(item, ToolResult):
                 if item.call_id not in turn.pending:
                     raise ValueError("unmatched tool result")
                 self.store.append(turn.conversation_id, turn.number, "tool_result", call_id=item.call_id,
                                   result=item.result, outcome=item.outcome)
                 turn.pending.remove(item.call_id)
+                turn.events.put(("call_ended", {"turn": turn.number, "call_id": item.call_id,
+                                                "outcome": item.outcome if turn.ordinary
+                                                else shown_outcome(item.result)}))
             elif isinstance(item, Usage):
                 self.store.append(turn.conversation_id, turn.number, "usage", data=item.data)
             elif isinstance(item, Continuation):

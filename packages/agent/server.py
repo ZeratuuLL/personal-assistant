@@ -25,6 +25,15 @@ turn's ``status`` and, when the turn did not complete, the ``error_code`` and
 ``store.messages``). ``turns`` lists, per turn, the model and effort that turn was
 accepted with (legacy records may lack these settings) and whether it was dismissed.
 
+Each of ``turns`` also has ``calls``, its tool calls in order as ``{tool, outcome, at}``:
+the tool's display name; ``completed``, ``failed``, ``cancelled`` or ``uncertain``, null while
+the call runs; and how many UTF-16 code units of the turn's reply came before it. The stream
+carries the same calls as ``call_started`` ``{turn, call_id, tool, at}`` and ``call_ended``
+``{turn, call_id, outcome}``. A call still open when the turn ends gets no ``call_ended``.
+These ``call_id`` values may differ from those of the ``tool_progress``, ``tool_readiness``
+and ``tool_result`` events, so the two sets are never matched. Loading a skill's
+instructions is not listed; a ``call_ended`` without a ``call_started`` is one, to be ignored.
+
 A runtime's models are its catalog (see ``model_catalog``), read from the runtime
 only when asked for, never as part of ``GET /v1/runtimes``. ``status`` is ``ok``,
 ``unavailable`` (``reason`` then says why: ``runtime_not_installed``,
@@ -261,12 +270,13 @@ class Handler(BaseHTTPRequestHandler):
             meta = store.meta(parts[2])
             if method == "GET" and len(parts) == 3:
                 records = store.records(meta["id"])
-                usage = summarize(records)
+                usage, calls = summarize(records), storage.calls(records)
                 saved_turns = storage.turns(records, meta.get("dismissed", ()),
                                             default_runtime=meta.get("original_runtime", meta["runtime"]))
                 return self._json(200, {**_public(meta), "next_actor": storage.next_actor(records),
                                         "messages": storage.messages(records),
-                                        "turns": [{**turn, "usage": usage.get(turn["turn"])}
+                                        "turns": [{**turn, "usage": usage.get(turn["turn"]),
+                                                   "calls": calls.get(turn["turn"], [])}
                                                   for turn in saved_turns]})
             if method == "POST" and parts[3:] == ["turns"]:
                 return self._turn(meta["id"], self._body())

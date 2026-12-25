@@ -18,9 +18,11 @@ and the runtime's own session data stays where it is.
 A turn's records, in order: ``user`` (``text``, ``next_actor``), ``launch`` when a
 runtime was started, and ``end`` (``status``, ``next_actor``, the ``error_code`` and
 ``reason`` of a turn that did not complete, the ``reply`` of one that did). Reply
-text is saved only in a completed ``end``, whose optional ``history`` retains
-ordered assistant segments and tools. Tool calls, full public results and usage
-also append during execution, preserving evidence even if a turn never completes.
+text is also saved as it arrives (``assistant_fragment``), and an older ``end`` may hold a
+``history`` of ordered assistant segments and tools. ``tool_call`` and ``tool_result``
+records append between the text pieces as calls start and end, so an unfinished turn keeps
+them: with arguments and full public result on the API backends, with name and outcome only
+on the CLIs, whose skill loads are left out. API turns also append their usage.
 
 ``meta.json`` holds the conversation's runtime, its *current* model and effort
 (``set_settings``), the runtime's own session state (``native``) and, once a turn
@@ -41,11 +43,15 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .assistant_mode import SKILL_TEXT as HIDDEN_TOOL  # reading instructions is not shown as a tool call
 from .model_catalog import family as stated_family
+from .runtimes.base import shown_outcome
 
 HOME_SETTING = "PA_AGENT_HOME"
 DEFAULT_HOME = Path.home() / "Library" / "Application Support" / "Personal Assistant" / "agent"
 PREVIEW_CHARS = 80
+TOOL_LABELS = {"calendar": "Calendar", "flight": "Flight search", "gmail": "Gmail", "hotel": "Hotel search",
+               "map": "Maps", "notion": "Notion", "slack": "Slack", "todo": "To-do list", "weather": "Weather"}
 # A word cut by the preview's end. Chinese and Japanese are written without spaces, so their
 # characters are not part of one and the preview may end between any two of them.
 _CUT_WORD = re.compile(r"(?:[^\W\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]|['\u2019-])+$")
@@ -344,6 +350,39 @@ def turns(records: list[dict], dismissed=(), *, default_runtime: str | None = No
             if "runtime" in record:
                 result[record["turn"]]["runtime"] = record["runtime"]
     return list(result.values())
+
+
+def utf16_length(text: str) -> int:
+    """Length as JavaScript and Swift's ``utf16`` count it."""
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2
+
+
+def tool_label(name: str) -> str:
+    return TOOL_LABELS.get(name, "Unknown tool")
+
+
+def calls(records: list[dict]) -> dict[int, list[dict]]:
+    """Per turn, its tool calls in order as ``{tool, outcome, at}``.
+
+    ``outcome`` is None while a call's turn runs and ``uncertain`` when the turn ended without one.
+    ``at`` is how many UTF-16 code units of the turn's reply came before the call.
+    """
+    ended = {record["turn"] for record in records if record["type"] == "end"}
+    api = {record["turn"] for record in records if str(record.get("runtime")).endswith("-api")}
+    said: dict[int, int] = {}
+    found: dict[int, dict[str, dict]] = {}
+    for record in records:
+        turn, kind = record["turn"], record["type"]
+        if kind == ("assistant" if turn in api else "assistant_fragment"):
+            said[turn] = said.get(turn, 0) + utf16_length(record["text"])
+        elif kind == "tool_call" and record["name"] != HIDDEN_TOOL:
+            found.setdefault(turn, {})[record["call_id"]] = {
+                "tool": tool_label(record["name"]), "outcome": "uncertain" if turn in ended else None,
+                "at": said.get(turn, 0)}
+        elif kind == "tool_result" and record["call_id"] in found.get(turn, {}):
+            found[turn][record["call_id"]]["outcome"] = (shown_outcome(record["result"]) if turn in api
+                                                          else record.get("outcome") or "uncertain")
+    return {turn: list(by_id.values()) for turn, by_id in found.items()}
 
 
 def status(records: list[dict], turn: int) -> str | None:
