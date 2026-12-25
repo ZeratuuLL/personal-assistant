@@ -6,7 +6,7 @@
 import type {CredentialTargets} from '../../../../browser-extension/src/primitives/wire.js';
 import {AccountTabError} from '../../extension-runtime/account-tabs.js';
 import type {AccountControl,AirlineAccountAdapter,BoundPage,CredentialStep,IdentityObservation,SignInPage,SignInTargets,SubmissionOutcome,TargetRefusal} from '../../account/sign-in.js';
-import {noteShownPage,noteStructure} from '../../account/evidence.js';
+import {evidenceRead,noteShownPage,noteStructure} from '../../account/evidence.js';
 import {UnitedAccountPage} from './account.js';
 import {UnitedStaleError,UnitedTab,UnitedTabError,pause} from './page.js';
 
@@ -16,7 +16,11 @@ export const unitedAccountUrls={entry:'https://www.united.com/en/us/myunited',lo
 const pageOf=(page:BoundPage)=>new UnitedAccountPage(UnitedTab.attach(page));
 /** Recognition of the bound page; its visible texts are noted for the sign-in evidence. */
 async function inspect(account:UnitedAccountPage,page:BoundPage){
- try{return await account.inspect();}finally{noteShownPage(page,account.shown);}
+ let state;
+ try{state=await account.inspect();}finally{noteShownPage(page,account.shown);}
+ // Only a page that is or answers a sign-in is worth the second read.
+ if(account.shown.alerts.length||['identifier','password','credentials'].includes(state))noteShownPage(page,await evidenceRead(()=>account.signInTexts()));
+ return state;
 }
 /** A replaced document is the flow's cue to bind again; other failures keep their cause. */
 async function settle<T>(work:()=>Promise<T>):Promise<T>{
@@ -95,11 +99,11 @@ export const unitedAccountAdapter:AirlineAccountAdapter<'united'>={
   return 'absent';
  }),
 
- // The remembered account on the password-only form, compared with the saved proof. A match
- // authorizes one bound password attempt in the flow.
- rememberedIdentity:(page,proof)=>settle(async()=>{
-  const account=pageOf(page),seen=await account.rememberedMatch(proof);
+ // The remembered account on the password-only form, compared with the saved proof, and the fields
+ // the password goes into only while it matches.
+ rememberedTargets:(page,proof)=>settle(async()=>{
+  const account=pageOf(page),found=await account.rememberedTargets(proof);
   if(account.structure.length)noteStructure(page,account.structure);
-  return seen;
+  return 'refused' in found?found:{targets:{password:found.password,submit:found.submit},mode:'native-set',submit:'click',world:'ISOLATED'};
  }),
 };

@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import {holdAfterSignIn,holdSavedLogin,releaseSavedLogin,savedLoginHold} from '../src/account/saved-login.js';
+import {holdSavedLogin,releaseSavedLogin,savedLoginHold,settleSavedLogin} from '../src/account/saved-login.js';
 import {pricingHeader,pricingNote,savedLoginRefused,signedIn,signInFailed} from '../src/pricing.js';
 
 test('the hold stays in the profile directory until it is released',()=>{
@@ -17,11 +17,10 @@ test('the hold stays in the profile directory until it is released',()=>{
  releaseSavedLogin(directory);assert.equal(savedLoginHold(directory),undefined);
 });
 
-test('a sign-in by the person clears an unclear answer, not a refusal',()=>{
- assert.equal(holdAfterSignIn('unclear',false),undefined);
- assert.equal(holdAfterSignIn('unclear',true),undefined);
- assert.equal(holdAfterSignIn('rejected',false),'rejected');
- assert.equal(holdAfterSignIn('rejected',true),undefined);
+test('a session found signed in settles an unclear answer, not a refusal',()=>{
+ const directory=scratch('saved-login-settled');
+ holdSavedLogin(directory,'unclear');settleSavedLogin(directory);assert.equal(savedLoginHold(directory),undefined);
+ holdSavedLogin(directory,'rejected');settleSavedLogin(directory);assert.equal(savedLoginHold(directory),'rejected');
 });
 
 test('the result says the saved login was refused and how to save it again',()=>{

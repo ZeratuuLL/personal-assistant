@@ -5,6 +5,7 @@
 // sign-in orchestration (M-account) and proves the account by digest. No input
 // value, account identifier or page text leaves this module; identifiers are
 // hashed in the page and only compared here.
+import {createHash} from 'node:crypto';
 import type {IdentityRequirement,ReadRow} from '../../../../browser-extension/src/primitives/wire.js';
 import type {AccountMenuDiagnostic,AccountProof,FormShape,PageState} from '../../../../flight-transport/src/account-protocol.js';
 import {readEvery,unitedOrigin,UnitedStaleError,type QueryResult,type UnitedTab} from './page.js';
@@ -60,6 +61,20 @@ export function displayTextKind(text:string):'empty'|'number'|'masked'|'words'|'
  return /\d{3}/.test(text)?'words-and-number':'words';
 }
 const leaf=':not(:has(*))';
+/** Whether a text of the account display may show an account number: a run of 5 or more digits (spaces
+ * and hyphens between digits aside), a masked number, or a token of a full number's length with a
+ * digit. A word, a year or a short count is none. */
+export function mayShowNumber(text:string):boolean{
+ const t=text.replace(/(\d)[ -](?=\d)/g,'$1');
+ return /\d{5}/.test(t)||/(?:[*•●·∙＊]|x{3})[a-z]*\d{2}/i.test(t)||(t.match(/[a-z0-9]+/gi)??[]).some(token=>token.length>=8&&token.length<=11&&/\d/.test(token));
+}
+/** Whether any visible text of the display may show another number than the saved account's, which the
+ * element `matched` shows. */
+export function anotherNumberShown(rows:readonly ReadRow[],matched:string,proof:AccountProof):boolean{
+ const digest=(token:string)=>createHash('sha256').update(`${proof.salt}\0${token}`).digest('hex');
+ const number=clean(rows.find(r=>r.node===matched)?.text).match(/[a-z0-9]+/gi)?.find(token=>equalDigest(digest(token),proof.identityDigest));
+ return !number||shown(rows).some(r=>mayShowNumber(clean(r.text).replaceAll(number,' ')));
+}
 /** Of one digest read: the visible nodes whose text has a full number's shape, and those that show
  * the account of `identityDigest`. */
 export function shownNumbers(rows:readonly ReadRow[],identityDigest:string):{shaped:string[];matched:string[]}{
@@ -94,12 +109,24 @@ export class UnitedAccountPage {
    inputs:inner[i*5]!.rows,passwords:inner[i*5+1]!.rows,newPassword:inner[i*5+2]!.count,submits:inner[i*5+3]!.rows,required:inner[i*5+4]!.rows}));
  }
 
+ /** `shown` with the sign-in container's own alerts first (the page keeps a screen-sharing dialog marked
+  * as an alert), its headings, and its buttons in place of the whole page's. For the evidence only:
+  * read apart from recognition, which it can neither fail nor change. */
+ async signInTexts():Promise<UnitedAccountPage['shown']>{
+  const [headings,buttons,alerts]=await this.tab.query([
+   {css:`${S.ciam} h2,${S.ciam} h3`,fields:['text','visible']},{css:`${S.ciam} button`,fields:['tag','text','visible','props'],props:['disabled','value']},
+   {css:S.alerts.split(',').map(s=>`${S.ciam} ${s}`).join(','),fields:['text','visible']},
+  ]) as QueryResult[] as [QueryResult,QueryResult,QueryResult];
+  const texts=(rows:readonly ReadRow[])=>shown(rows).map(r=>clean(r.text)),own=shown(buttons.rows).map(r=>label(r)+(r.props?.disabled===true?' (disabled)':''));
+  return {alerts:[...texts(alerts.rows),...this.shown.alerts],headings:[...this.shown.headings,...texts(headings.rows)],buttons:own.length?own:this.shown.buttons};
+ }
+
  /** United's page state, as the former page function classified it. `nodes`
   * also returns the handles of controls the next action may click. */
  private async view(nodes=false):Promise<View>{
   const unknown:View={state:'unknown',logout:[],signIn:[]};
   const at=await this.onUnited();if(!at)return unknown;
-  const [otp,alerts,challenge,users,passwords,allPasswords,legacy,containers,headings,signInHeadings,signInButtons,signInAlerts]=await this.tab.query([
+  const [otp,alerts,challenge,users,passwords,allPasswords,legacy,containers,headings]=await this.tab.query([
    {css:S.otp,fields:['visible']},{css:S.alerts,fields:['text','visible']},{css:S.challenge,fields:['visible']},
    {css:S.user,fields:['node','visible','props'],props:['disabled','readOnly']},
    {css:`${S.ciam} ${S.password}:not([autocomplete="new-password"])`,fields:['node','visible','props'],props:['disabled','readOnly']},
@@ -107,13 +134,9 @@ export class UnitedAccountPage {
    {css:S.legacyUser,fields:['node','visible','props','attributes'],props:['disabled','readOnly','type'],attributes:['autocomplete','required','maxlength']},
    {css:S.ciam,fields:['node','visible']},
    {css:'h1',fields:['text','visible']},
-   {css:`${S.ciam} h2,${S.ciam} h3`,fields:['text','visible']},{css:`${S.ciam} button`,fields:['tag','text','visible','props'],props:['disabled','value']},
-   {css:S.alerts.split(',').map(s=>`${S.ciam} ${s}`).join(','),fields:['text','visible']},
-  ]) as QueryResult[] as [QueryResult,QueryResult,QueryResult,QueryResult,QueryResult,QueryResult,QueryResult,QueryResult,QueryResult,QueryResult,QueryResult,QueryResult];
+  ]) as QueryResult[] as [QueryResult,QueryResult,QueryResult,QueryResult,QueryResult,QueryResult,QueryResult,QueryResult,QueryResult];
   const texts=(rows:readonly ReadRow[])=>shown(rows).map(r=>clean(r.text));
-  // The sign-in container's own alerts first: the page keeps a screen-sharing dialog marked as an alert.
-  this.shown={alerts:[...texts(signInAlerts.rows),...texts(alerts.rows)],headings:[...texts(headings.rows),...texts(signInHeadings.rows)],
-   buttons:shown(signInButtons.rows).map(r=>label(r)+(r.props?.disabled===true?' (disabled)':''))};
+  this.shown={alerts:texts(alerts.rows),headings:texts(headings.rows),buttons:[]};
   const alertText=shown(alerts.rows).map(r=>clean(r.text)).join(' ').slice(0,8000);
   const verification=shown(challenge.rows).length>0||/(?:enter|send).{0,30}(?:verification|security|one.time) code|verify (?:it.s|your identity)|complete the captcha/i.test(alertText);
   // The standard site block page (account/site-block.ts): its own failure, never the person's.
@@ -125,7 +148,7 @@ export class UnitedAccountPage {
   if(/something went wrong|try again later|temporarily unavailable|unable to sign in/i.test(alertText))return {...unknown,state:'site-error'};
   if(verification)return {...unknown,state:'verification-required'};
   const controls=shown(await readEvery(this.tab,S.controls,nodes?['node','text','visible','tag','attributes']:['text','visible','tag'],200,nodes?['href']:undefined));
-  if(!this.shown.buttons.length)this.shown.buttons=controls.filter(c=>c.tag==='button').map(label);
+  this.shown.buttons=controls.filter(c=>c.tag==='button').map(label);
   const logout=controls.filter(c=>/^(?:sign out|log out)$/i.test(clean(c.text))),signIn=controls.filter(c=>/^(?:sign in|log in)$/i.test(clean(c.text)));
   const base={logout,signIn};
   const username=shown(users.rows),visiblePasswords=shown(passwords.rows);
@@ -305,7 +328,7 @@ export class UnitedAccountPage {
 
  /** United's password step with one remembered account on display: one visible section holding the
   * sign-in form and the account display, and no other field to fill. Which account it is, only
-  * `rememberedMatch` says. */
+  * `rememberedTargets` says. */
  private async remembered():Promise<{display:string;password:string;submit:string}|null>{
   const view=await this.view();
   const no=(cause:string,counts?:Record<string,number>)=>{refused('united-remembered',cause,counts);return null;};
@@ -332,31 +355,34 @@ export class UnitedAccountPage {
   return {display:display[0]!.node!,password:view.password.node!,submit:submits[0]!.node!};
  }
 
- /** Whether the account on display is the saved one: exactly one visible element inside the display
-  * shows the saved account's full number, wherever United places it (live c-cf71c041ff856ad0: three
-  * parts where there had been two). The page hashes each text under the proof's salt and only the
-  * digests are compared; all of it is read twice and must name the same nodes. `null`: nothing on
-  * display has a full number's shape, or the page is not that step. */
- async rememberedMatch(proof:AccountProof):Promise<'match'|'no-match'|null>{
+ /** The password step's targets, only while the account on display is the saved one: exactly one
+  * visible element inside the display shows the saved account's full number, wherever United places it
+  * (live c-cf71c041ff856ad0: three parts where there had been two), and nothing else there may show
+  * another. The page hashes each text under the proof's salt and the digests are compared; all of it is
+  * read twice and must name the same nodes. `not-recognized`: nothing on display has a full number's
+  * shape, or the page is not that step. */
+ async rememberedTargets(proof:AccountProof):Promise<{password:string;submit:string}|{refused:'no-match'|'not-recognized'}>{
   this.structure=[];
-  if(!/^[a-f0-9]{64}$/.test(proof.salt)){refused('united-remembered','salt-invalid');return null;}
-  const before=await this.remembered();if(!before)return null;
+  const unknown={refused:'not-recognized'} as const;
+  if(!/^[a-f0-9]{64}$/.test(proof.salt)){refused('united-remembered','salt-invalid');return unknown;}
+  const before=await this.remembered();if(!before)return unknown;
   const first=await this.numbers(before.display,proof);
-  if(!first){refused('united-remembered','unstable');return null;}
-  if(first.matched.length!==1){
-   refused('united-remembered',first.matched.length?'number-repeated':first.shaped?'number-differs':'number-unreadable',{shaped:first.shaped,matched:first.matched.length});
+  if(!first){refused('united-remembered','unstable');return unknown;}
+  if(first.matched.length!==1||first.another){
+   refused('united-remembered',first.matched.length>1?'number-repeated':first.another&&first.matched.length?'number-beside':first.shaped?'number-differs':'number-unreadable',{shaped:first.shaped,matched:first.matched.length});
    this.structure=await this.displayStructure(before.display);
-   return first.shaped?'no-match':null;
+   return first.shaped?{refused:'no-match'}:unknown;
   }
-  const after=await this.remembered();if(!after)return null;
+  const after=await this.remembered();if(!after)return unknown;
   const second=await this.numbers(after.display,proof);
-  if(!second||second.matched.length!==1||second.matched[0]!==first.matched[0]||after.password!==before.password||after.submit!==before.submit){refused('united-remembered','unstable');return null;}
-  return 'match';
+  if(!second||second.matched.length!==1||second.another||second.matched[0]!==first.matched[0]||after.password!==before.password||after.submit!==before.submit){refused('united-remembered','unstable');return unknown;}
+  return {password:after.password,submit:after.submit};
  }
  /** Visible elements of the display whose text has a full number's shape, and the nodes among them
   * that show the saved account's: an element's one own text, or a leaf's whole text (React may split
-  * one number into several text nodes). */
- private async numbers(display:string,proof:AccountProof):Promise<{shaped:number;matched:string[]}|null>{
+  * one number into several text nodes). `another`: beside the one match, a text that may show a
+  * different number; the display's texts are read for that alone and go nowhere. */
+ private async numbers(display:string,proof:AccountProof):Promise<{shaped:number;matched:string[];another:boolean}|null>{
   const shaped=new Set<string>(),matched=new Set<string>();
   try{
    for(const [css,of] of [['*','ownText'],[leaf,'text']] as const){
@@ -365,8 +391,10 @@ export class UnitedAccountPage {
     for(const node of found.shaped)shaped.add(node);
     for(const node of found.matched)matched.add(node);
    }
+   const only=matched.size===1?[...matched][0]!:undefined;
+   const another=only!==undefined&&anotherNumberShown((await this.tab.read('*',['node','text','visible'],{root:display,maxText:2000,text:'rendered'})).rows,only,proof);
+   return {shaped:shaped.size,matched:[...matched],another};
   }catch(error){if(error instanceof UnitedStaleError)return null;throw error;}
-  return {shaped:shaped.size,matched:[...matched]};
  }
  /** Value-free facts of a display that showed no matching number, for the sign-in evidence: each
   * leaf's tag, visibility and kind of text. The text is reduced to its kind here and goes nowhere. */

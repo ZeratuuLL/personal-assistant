@@ -84,9 +84,9 @@ export interface AirlineAccountAdapter<S extends 'alaska' | 'delta' | 'united' =
      * need, e.g. `observe` and `request` for an identity check made through site responses. */
     readonly classes?: readonly PrimitiveClass[];
     control?(page: BoundPage, control: AccountControl): Promise<'performed' | 'absent' | 'password'>;
-    /** United: whether the account a password-only form shows is the saved one; null when the page
-     * shows no readable account. A match authorizes one bound password attempt. */
-    rememberedIdentity?(page: BoundPage, proof: AccountProof): Promise<'match' | 'no-match' | null>;
+    /** United: the password step's targets, only while the account a password-only form shows is the
+     * saved one. The flow asks once to decide and once more for the entry itself. */
+    rememberedTargets?(page: BoundPage, proof: AccountProof): Promise<SignInTargets | {refused: 'no-match' | 'not-recognized'}>;
     /** Alaska: one value-free trace point (the URL path and the recognizer counts) when an
      * account flow ends on a page it did not recognize. Read-only. */
     traceUnrecognized?(page: BoundPage): Promise<void>;

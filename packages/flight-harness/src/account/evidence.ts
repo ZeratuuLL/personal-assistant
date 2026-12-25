@@ -19,9 +19,20 @@ export function noteStructure(page: BoundPage, facts: readonly string[]): void {
 const signInPages: readonly PageState[] = ['login-entry', 'identifier', 'password', 'credentials', 'submitted', 'credential-field-unusable', 'verification-required', 'credential-rejected', 'site-error'];
 export const worthKeepingAfterPassword = (state: PageState, facts: ShownFacts | undefined): boolean => signInPages.includes(state) || !!facts?.alerts?.length;
 
+/** How long a read made only for the evidence may take. */
+export const evidenceReadMs = 500;
+/** A read made only for the evidence, after the page is recognized: its failure or slowness is no
+ * failure of the sign-in. */
+export async function evidenceRead<T>(work: () => Promise<T>): Promise<T | undefined> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try { return await Promise.race([work(), new Promise<undefined>(resolve => { timer = setTimeout(resolve, evidenceReadMs, undefined); })]); }
+    catch { return undefined; }
+    finally { clearTimeout(timer); }
+}
+
 /** One sign-in's evidence: the page last seen, and the moments it is written. */
 export class SignInWatch {
-    private last: {state: PageState; page: SignInPageFacts; httpStatus: number | null} | undefined;
+    private last: {state?: PageState; page: SignInPageFacts; httpStatus: number | null} | undefined;
     private kept = '';
     private bound: BoundPage | undefined;
     constructor(private readonly source: string) {}
@@ -36,6 +47,16 @@ export class SignInWatch {
         if (said === this.kept) return;
         this.kept = said;
         this.write(after, `page-${state}`);
+    }
+    /** Runs one adapter read of a page. When it throws (a site block), that page is the one last seen. */
+    async on<T>(bound: BoundPage, shown: () => {url: string | null; status: number | null}, work: () => Promise<T>): Promise<T> {
+        try { return await work(); }
+        catch (error) {
+            const {url, status} = shown();
+            this.last = {...this.bound === bound && this.last ? {state: this.last.state} : {}, page: {...noted.get(bound), url}, httpStatus: status};
+            this.bound = bound;
+            throw error;
+        }
     }
     /** The page last seen, with why the flow asked for the person or ended. */
     write(step: string, reason: string, details: readonly string[] = []): void {

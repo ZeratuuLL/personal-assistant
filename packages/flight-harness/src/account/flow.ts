@@ -19,7 +19,7 @@ import type {ProofOutcome} from '../extension-runtime/port.js';
 import {AssociationRefusal, observeAssociation, type AssociationInput, type AssociationProof} from '../extension-runtime/associate-account.js';
 import {CredentialEntries, preDispatchRefusal, type CredentialChannel, type EntryOutcome} from './credential-entry.js';
 import {SignInWatch} from './evidence.js';
-import {holdAfterSignIn, holdSavedLogin, releaseSavedLogin, savedLoginHold} from './saved-login.js';
+import {holdSavedLogin, releaseSavedLogin, savedLoginHold} from './saved-login.js';
 import {profiles} from '../profile.js';
 import {PrimitiveAccountTab} from './primitive-tab.js';
 import {flightTrace} from '../flight-trace.js';
@@ -137,10 +137,6 @@ export async function performPrimitiveAccount(request: PrimitiveAccountRequest, 
             // The shared state machine reads a credential only to pass it to `page`, which ignores it here.
             const flowRequest = request.action === 'recover' ? {...request, credential: {username: '', password: ''}} : request;
             result = await runAccountFlowTracked(flowRequest, driver, run.signal, 45000, false, progress, options.bind && request.action === 'recover' ? {bind: true} : {});
-        }
-        if (request.action === 'recover' && 'status' in result && result.status === 'authenticated') {
-            const directory = profiles.directory(request.source, request.profile);
-            if (!holdAfterSignIn(savedLoginHold(directory), progress.passwordSubmission === true && progress.human === 'none')) releaseSavedLogin(directory);
         }
         // A flow that ended on an unrecognized page leaves the adapter's value-free description of it.
         const last = tab.page();
@@ -282,13 +278,13 @@ function primitiveDriver(request: PrimitiveAccountRequest, adapter: AirlineAccou
         return outcome;
     };
     /** One credential entry; a dispatched submission is followed, an uncertain one ends the flow. */
-    const enter = async (page: BoundPage, step: CredentialStep): Promise<PageState> => {
+    const enter = async (page: BoundPage, step: CredentialStep, targets: Pick<AirlineAccountAdapter, 'targets'> = adapter): Promise<PageState> => {
         if (!entries) throw new AccountTabError('contract-unobserved');
         tab.markSubmitted();
         // Held before the password leaves, so no later search repeats it when the answer is lost.
         if (step !== 'identifier') holdSavedLogin(directory(), 'unclear');
         let outcome: EntryOutcome | undefined;
-        try { outcome = await entries.enter(page, adapter, step, signal); }
+        try { outcome = await watch.on(page, () => tab.shown, () => entries.enter(page, targets, step, signal)); }
         finally {
             if (outcome === 'dispatched' && step !== 'identifier') passwordDispatched = true;
             // Nothing was sent (the page changed, a refusal before dispatch): the saved login stays usable.
@@ -314,11 +310,11 @@ function primitiveDriver(request: PrimitiveAccountRequest, adapter: AirlineAccou
                 const page = await tab.ready(10000);
                 // After a submission the adapter classifies the result until the site settles.
                 if (submittedStep) {
-                    const outcome = await adapter.classifySubmission(page, submittedStep);
+                    const step = submittedStep, outcome = await watch.on(page, () => tab.shown, () => adapter.classifySubmission(page, step));
                     if (outcome !== 'pending') { submittedStep = undefined; await releaseSubmitTurn(); }
                     if (outcome !== 'next-step') return look(page, settled[outcome]);
                 }
-                return look(page, await adapter.recognize(page));
+                return look(page, await watch.on(page, () => tab.shown, () => adapter.recognize(page)));
             }
             if (action === 'identifier') return enter(await current(), 'identifier');
             if (action === 'password') return enter(await current(), lastState === 'credentials' ? 'credentials' : 'password');
@@ -335,18 +331,19 @@ function primitiveDriver(request: PrimitiveAccountRequest, adapter: AirlineAccou
             if (action === 'sign-out') return await adapter.control?.(page, action) === 'performed' ? 'submitted' : 'unknown';
             throw new AccountTabError('contract-unobserved');
         },
-        ...(adapter.rememberedIdentity ? {
+        ...(adapter.rememberedTargets ? {
             rememberedAccount: async (proof: AccountProof) => {
                 rememberedDocument = undefined;
-                const page = await current(), remembered = await adapter.rememberedIdentity!(page, proof);
-                if (remembered !== 'match') return remembered ?? 'not-recognized' as const;
+                const page = await current(), remembered = await adapter.rememberedTargets!(page, proof);
+                if ('refused' in remembered) return remembered.refused;
                 rememberedDocument = page.document; return 'bound-match' as const;
             },
-            rememberedPassword: async () => {
+            rememberedPassword: async (proof: AccountProof) => {
                 const permit = rememberedDocument; rememberedDocument = undefined;
                 const page = await tab.ready(10000);
                 if (!permit || page.document !== permit) throw new AccountTabError('injection-failed');
-                return enter(page, 'password');
+                // The account is proven again with the very fields the password goes into.
+                return enter(page, 'password', {targets: async bound => { const again = await adapter.rememberedTargets!(bound, proof); return 'refused' in again ? {refused: 'changed'} : again; }});
             },
         } : {}),
         formShape: () => null,
@@ -392,7 +389,7 @@ function primitiveDriver(request: PrimitiveAccountRequest, adapter: AirlineAccou
                 try {
                     return await waitForHumanVerification({
                         ready: async () => !!await tab.humanPageReady(),
-                        inspect: async () => { const page = await current(), state = await adapter.recognize(page); watch.seen(page, state, tab.shown, 'human-wait'); return state; },
+                        inspect: async () => { const page = await current(), state = await watch.on(page, () => tab.shown, () => adapter.recognize(page)); watch.seen(page, state, tab.shown, 'human-wait'); return state; },
                         identity, classify, wait: () => pause(1000, signal), source: request.source,
                     }, signal, humanWaitMs(handoffEnd), want ?? undefined, secondary);
                 } finally { await protection.release(); }
