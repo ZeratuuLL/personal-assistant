@@ -69,7 +69,12 @@ verified policy: tabs it creates, bounded reads, guarded actions, network
 observation and credential fill. The harness also chooses an attribute to set on an
 element, the events a credential fill fires, and when the fields it prepared are cleared.
 The extension refuses HTML's script and address attributes and any attribute on a credential
-field; its list does not cover SVG presentation attributes that can hold a `url(...)`. It reports
+field; its list does not cover SVG presentation attributes that can hold a `url(...)`. Setting
+`data-pa-private` on an element withholds the inputs on or under it from reads and refuses typing
+into them, like a password field; submit, button, reset, image, checkbox and radio inputs stay
+readable. It does not cover shadow trees, frames, text areas, selects, editable elements or page
+text that repeats a value, a new document has no mark, and a CSS selector can still test an
+input's HTML `value` attribute, as with a password field. The extension reports
 how the browser would send a prepared form and holds the page to it until the click; the
 harness decides whether that method will do. Selectors, page
 rules and parsers live in the harness, so a provider page change needs no extension

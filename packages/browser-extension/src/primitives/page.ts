@@ -52,7 +52,18 @@ export function primitivePage(request: PageRequest): PageReply | Promise<PageRep
     };
     const nodeOf = (id: string): Element | null => { const el = own.nodes.get(id); return el && el.isConnected && el.ownerDocument === document ? el : null; };
     const isInput = (el: Element): el is HTMLInputElement => el instanceof HTMLInputElement;
-    const redacted = (el: Element) => store.redacted.has(el) || isInput(el) && el.type === 'password';
+    /** Prepared or filled fields and password inputs are withheld. A `data-pa-private`
+     * mark also withholds inputs on or under the marked element except submit, button,
+     * reset, image, checkbox and radio inputs. The attribute action remembers existing
+     * fields immediately. Later additions are remembered when checked under the mark.
+     * Remembered fields stay withheld for this document, even after removal or replacement.
+     * The mark does not cross shadow or frame boundaries or cover textarea, select,
+     * contenteditable or page text repeating a value. CSS selectors can still test the
+     * HTML value attribute, as with password inputs. */
+    const redacted = (el: Element) => {
+        if (isInput(el) && !/^(?:submit|button|reset|image|checkbox|radio)$/.test(el.type) && el.closest('[data-pa-private]')) store.redacted.add(el);
+        return store.redacted.has(el) || isInput(el) && el.type === 'password';
+    };
     const collapse = (text: string) => text.replace(/\s+/g, ' ').trim();
     const nativeValue = (el: Element): string | null => {
         for (const proto of [HTMLInputElement.prototype, HTMLTextAreaElement.prototype, HTMLSelectElement.prototype]) {
@@ -197,7 +208,11 @@ export function primitivePage(request: PageRequest): PageReply | Promise<PageRep
             el.dispatchEvent(new KeyboardEvent('keyup', {key: action.key, bubbles: true, composed: true}));
         } else if (action.kind === 'scroll') { el.scrollIntoView({block: action.block}); }
         else if (action.kind === 'focus') { if (!(el instanceof HTMLElement)) return 'invalid-input'; el.focus(); }
-        else if (action.kind === 'attribute') el.setAttribute(action.name, action.value);
+        else if (action.kind === 'attribute') {
+            el.setAttribute(action.name, action.value);
+            // The fields already there stay withheld even if the page takes them out before the next read.
+            if (el.hasAttribute('data-pa-private')) for (const field of [el, ...el.querySelectorAll('input')]) redacted(field);
+        }
         else fire(el, action.event);
         return {performed: true, urlChanged: location.href !== before};
     };
