@@ -84,8 +84,10 @@ struct ModelAndEffort: View {
         let model = catalog.model(choice.model) ?? older
         Button { picking = true } label: {
             LabeledContent("Model") {
-                Text(model?.title ?? (choice.model.isEmpty ? "Choose" : choice.model))
-                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                HStack {
+                    Text(model?.title ?? (choice.model.isEmpty ? "Choose" : choice.model))
+                    Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                }
             }
         }
         .foregroundStyle(.primary)
