@@ -18,6 +18,7 @@ struct ChatList: View {
                     }
                     .swipeActions(allowsFullSwipe: false) {
                         Button("Delete", systemImage: "trash", role: .destructive) { app.delete(item.id) }
+                            .tint(.red)  // the app-wide tint would replace the red of its role
                     }
                 }
             }
