@@ -47,7 +47,7 @@ tag. It looks every 6 hours, or at once with Check Now, and never goes back a ve
 To try a change on a phone before it is merged, build it as a separate app:
 
 ```bash
-packages/ios/build-test.sh [checkout] [version]
+packages/ios/build-test.sh [checkout]
 ```
 
 It builds the app of the given checkout, by default this one, without changing that
