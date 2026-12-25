@@ -430,7 +430,8 @@ struct Exchange: Identifiable {
             if live?.ready?.call == call { live?.ready = nil }
         case .callStarted, .callEnded:
             flushText()  // what came before the call is shown before it
-            live?.bubbles.apply(event, at: live?.text.utf16.count ?? 0)
+            let at = live?.text.utf16.count ?? 0  // read first: Swift aborts on reading `live` while changing it
+            live?.bubbles.apply(event, at: at)
         case .finished: live?.finished = true
         }
     }
