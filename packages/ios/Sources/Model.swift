@@ -65,14 +65,21 @@ struct Choice: Equatable {
     }
 }
 
+struct ListNotice: Equatable {
+    let title: String
+    let text: String
+}
+
 @MainActor @Observable final class AppModel {
     private(set) var server: URL?
     private(set) var runtimes: [Runtime] = []
-    private(set) var conversations: [Conversation] = []
+    private var all: [Conversation] = []       // as the server last listed them, newest first
+    private var deleting: Set<String> = []     // hidden while the server is asked to delete them
+    var conversations: [Conversation] { all.filter { !deleting.contains($0.id) } }
     private(set) var catalogs: [String: CatalogState] = [:]
     private(set) var listLoaded = false
     private(set) var listError: String?
-    var listNotice: String?  // why the last delete did not happen
+    var listNotice: ListNotice?  // why the last delete did not happen
     var path: [Route] = []
     @ObservationIgnored private var loadingCatalogs: Set<String> = []
     @ObservationIgnored private var listEpoch = 0  // bumps when this app adds or removes a chat
@@ -87,7 +94,8 @@ struct Choice: Equatable {
         guard address != server else { return }
         server = address
         runtimes = found
-        conversations = []
+        all = []
+        deleting = []
         catalogs = [:]
         chats = [:]
         listLoaded = false
@@ -106,9 +114,9 @@ struct Choice: Equatable {
             // A list read from before a chat was added or removed here would undo that on screen.
             guard epoch == listEpoch else { return await refresh() }
             self.runtimes = found
-            conversations = list.sorted { ($0.createdAt, $0.id) > ($1.createdAt, $1.id) }
-            for item in conversations { chats[item.id]?.update(item) }
-            for (id, chat) in chats where chat.live == nil && !conversations.contains(where: { $0.id == id }) {
+            all = list.sorted { ($0.createdAt, $0.id) > ($1.createdAt, $1.id) }
+            for item in all { chats[item.id]?.update(item) }
+            for (id, chat) in chats where chat.live == nil && !all.contains(where: { $0.id == id }) {
                 chats[id] = nil  // deleted elsewhere
             }
             listLoaded = true
@@ -127,30 +135,35 @@ struct Choice: Equatable {
         return chat
     }
 
-    /// Delete a chat: the server moves its files to a trash folder on the Mac.
-    func delete(_ id: String) async {
-        guard let api else { return }
-        do {
-            try await api.delete(id)
-            forget(id)
-            path.removeAll { $0 == .chat(id) }
-            await refresh()
-        } catch {
-            let failure = error as? APIError
-            // What the server lists now decides what is said about a delete it did not confirm.
-            await refresh()
-            let listed = conversations.contains { $0.id == id }
+    /// Delete a chat: the server moves its files to a trash folder on the Mac. The row goes at
+    /// once and comes back, with the reason, when the server refuses or does not confirm.
+    @discardableResult func delete(_ id: String) -> Task<Void, Never>? {
+        guard let api, deleting.insert(id).inserted else { return nil }
+        return Task {
+            var failure: APIError?
+            do { try await api.delete(id) } catch { failure = error as? APIError }
+            var gone = failure == nil
+            var listed: Bool?  // what the server lists now, when its answer left that open
+            if let failure, failure.status == 404 || !(failure.refused || failure.neverSent) {
+                listed = try? await api.conversations().contains { $0.id == id }
+                gone = listed == false
+            }
+            guard api.server == server else { return }
+            if gone {
+                forget(id)
+                path.removeAll { $0 == .chat(id) }
+                deleting.remove(id)
+                return
+            }
+            withAnimation { _ = deleting.remove(id) }
             if failure?.code == "turn_in_progress" {
-                listNotice = "This chat is still replying. Stop the reply or wait for it, then delete the chat."
-            } else if failure?.status == 404 {
-                // Already deleted elsewhere, unless it is still listed: then the server lacks this request.
-                if listError != nil { forget(id) } else if listed {
-                    listNotice = "The agent server on the Mac is an older version that cannot delete chats. Update and restart it."
-                }
-            } else if listError != nil, failure?.neverSent != true, failure?.refused != true {
-                listNotice = "The server did not confirm this, so the chat may or may not be deleted. The list will show which once it reloads."
-            } else if listed {
-                listNotice = "The chat was not deleted. \(failure?.message ?? "")"
+                listNotice = ListNotice(title: "Chat not deleted", text: "This chat is still replying. Stop the reply or wait for it, then delete the chat.")
+            } else if failure?.status == 404, listed == true {
+                listNotice = ListNotice(title: "Chat not deleted", text: "The agent server on the Mac is an older version that cannot delete chats. Update and restart it.")
+            } else if listed == true || failure?.neverSent == true || (failure?.refused == true && failure?.status != 404) {
+                listNotice = ListNotice(title: "Chat not deleted", text: failure?.message ?? "")
+            } else {
+                listNotice = ListNotice(title: "Delete not confirmed", text: "The agent server did not confirm this, so the chat may or may not be deleted. The list will show which once it reloads.")
             }
         }
     }
@@ -158,7 +171,7 @@ struct Choice: Equatable {
     /// Drop a chat that no longer exists. A chat on screen says so itself.
     func forget(_ id: String) {
         listEpoch += 1
-        conversations.removeAll { $0.id == id }
+        all.removeAll { $0.id == id }
         chats[id] = nil
     }
 
@@ -176,7 +189,7 @@ struct Choice: Equatable {
             let chat = Chat(item, api: api, app: self)
             listEpoch += 1
             chats[item.id] = chat
-            conversations.insert(item, at: 0)
+            all.insert(item, at: 0)
             return chat
         } catch let error as APIError {
             if error.staleCatalog { Task { await loadCatalog(runtime) } }

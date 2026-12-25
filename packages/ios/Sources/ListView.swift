@@ -4,7 +4,6 @@ struct ChatList: View {
     @Environment(AppModel.self) private var app
     @Environment(\.scenePhase) private var phase
     @State private var showSettings = false
-    @State private var deleting: Conversation?
 
     var body: some View {
         @Bindable var app = app
@@ -18,7 +17,7 @@ struct ChatList: View {
                         ChatRow(item: item, running: app.isStreaming(item.id))
                     }
                     .swipeActions(allowsFullSwipe: false) {
-                        Button("Delete", systemImage: "trash") { deleting = item }.tint(.red)
+                        Button("Delete", systemImage: "trash", role: .destructive) { app.delete(item.id) }
                     }
                 }
             }
@@ -40,21 +39,14 @@ struct ChatList: View {
                 case .chat(let id): ChatScreen(chat: app.chat(id))
                 }
             }
-            .alert("Delete this chat?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
-                   presenting: deleting) { item in
-                Button("Delete", role: .destructive) { Task { await app.delete(item.id) } }
-                Button("Cancel", role: .cancel) {}
-            } message: { item in
-                Text("\(item.preview?.isEmpty == false ? "“\(item.title)”" : "This empty chat") will leave the list on all your devices. Its files move to a trash folder on the Mac. This app cannot restore it.")
-            }
             .sheet(isPresented: $showSettings) {
                 NavigationStack { ServerForm(first: false) }
             }
         }
-        .alert("Not deleted", isPresented: Binding(get: { app.listNotice != nil }, set: { if !$0 { app.listNotice = nil } })) {
+        .alert(app.listNotice?.title ?? "", isPresented: Binding(get: { app.listNotice != nil }, set: { if !$0 { app.listNotice = nil } })) {
             Button("OK") {}
         } message: {
-            Text(app.listNotice ?? "")
+            Text(app.listNotice?.text ?? "")
         }
         .task(id: app.server) { await app.refresh() }
         .onChange(of: phase) { if phase == .active { Task { await app.refresh() } } }

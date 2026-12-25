@@ -193,7 +193,7 @@ struct AgentAPI {
 
     func conversations() async throws -> [Conversation] {
         struct Body: Decodable { let conversations: [Conversation] }
-        return try await call("v1/conversations", as: Body.self).conversations
+        return try await call("v1/conversations", timeout: 15, as: Body.self).conversations
     }
 
     func create(runtime: String, model: String, effort: String) async throws -> Conversation {
@@ -217,7 +217,7 @@ struct AgentAPI {
 
     func delete(_ id: String) async throws {
         struct Body: Decodable {}
-        _ = try await call("v1/conversations/\(id)/delete", body: [:], as: Body.self)
+        _ = try await call("v1/conversations/\(id)/delete", body: [:], timeout: 15, as: Body.self)
     }
 
     func dismiss(_ id: String, turn: Int) async throws {
@@ -270,8 +270,10 @@ struct AgentAPI {
         return request
     }
 
-    private func call<T: Decodable>(_ path: String, body: [String: Any]? = nil, as type: T.Type) async throws -> T {
-        let request = try makeRequest(path, body: body)
+    private func call<T: Decodable>(_ path: String, body: [String: Any]? = nil, timeout: TimeInterval = 60,
+                                    as type: T.Type) async throws -> T {
+        var request = try makeRequest(path, body: body)
+        request.timeoutInterval = timeout
         let data: Data, response: URLResponse
         do {
             (data, response) = try await Self.session.data(for: request)

@@ -16,6 +16,14 @@ Future work that is agreed but not scheduled.
   procedures in [agent sessions](docs/development/agent-sessions.md), and check
   them against the real CLIs.
 
+## iPhone app
+
+- **Add a bottom bar with Chats, Profiles and Restore.** Restore lists deleted
+  chats and can recover them for 7 days, after which they are permanently
+  removed. Today a deleted chat's files stay in the server's `trash` folder
+  until someone removes them by hand, and the app cannot bring a chat back.
+  What Profiles shows is still to be defined with the user.
+
 ## Hotel and flight search
 
 Mostly left over from the unified Chrome extension (#62).

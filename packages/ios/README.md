@@ -34,8 +34,10 @@ The address stays on the device. iOS refuses plain `http://` addresses here.
   and asks iOS for a short grace period, but a long turn needs the app open.
 - After a lost connection the app reads the chat back and shows what the server
   saved, usually `Interrupted`. It never sends a message again by itself.
-- Swipe a chat in the list to delete it. The server moves its files to its `trash`
-  folder; the app has no way to restore it. A chat cannot be deleted while it replies.
+- Swipe a chat left in the list and tap Delete. There is no confirmation: the chat
+  leaves the list at once, and the server moves its files to its `trash` folder on
+  the Mac. The app cannot restore it yet. If the server refuses, for example while
+  the chat is replying, or does not confirm, the chat comes back with the reason.
 - The backend is fixed per chat. Model and effort changes apply to the next message.
 - A chat saved on a model that is no longer offered keeps working, and its effort can
   change. Switching it to another model asks first, because there is no way back.
