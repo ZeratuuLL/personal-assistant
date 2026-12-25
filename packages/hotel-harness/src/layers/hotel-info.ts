@@ -3,6 +3,8 @@
 // `method` selects the backend; a new backend is one more case in extractHotelInfo.
 import {spawn} from 'node:child_process';
 import {createHash} from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import {elapsedSince, hotelTrace} from '../connector/trace.js';
 
 export type HotelInfoMethod = 'cli-prompt';
@@ -36,8 +38,18 @@ export const hotelInfoLimitMs = 300_000;
 export const hotelInfoClaudeArgs = ['-p', '--model', 'sonnet', '--output-format', 'text', '--no-session-persistence',
   '--tools', '', '--strict-mcp-config', '--safe-mode'];
 
+/** Validation only (domain_api/shadow.py): in a shadow run, the visible and the hidden call each keep the
+ * whole page text in the run's private folder, to compare what was read. Never changes the call. */
+export function keepPageText(text: string): void {
+  const {PA_SHADOW_RUN: folder, PA_TRACE_ID: call} = process.env;
+  if (!folder || !call) return;
+  try { fs.appendFileSync(path.join(folder, `${call}-page-text.jsonl`), JSON.stringify({text}) + '\n', {mode: 0o600}); }
+  catch { /* diagnostics only */ }
+}
+
 export async function extractHotelInfo(source: HotelInfoSource, options: HotelInfoOptions = {}): Promise<HotelInfoResult> {
   if (!source.text?.trim()) return {status: 'unknown'};
+  keepPageText(source.text);
   switch (options.method ?? 'cli-prompt') {
     case 'cli-prompt': {
       const prompt = `${options.question ?? defaultHotelInfoQuestion}\nAnswer only from the page text below; say what the page does not state.\n\n${source.text}`;
