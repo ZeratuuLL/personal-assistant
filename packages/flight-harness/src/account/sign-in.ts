@@ -13,6 +13,7 @@
  * loader (the UX-0 audit refuses those imports in provider directories). */
 import type {PrimitiveGrant} from '../../../browser-extension/src/primitives/client.js';
 import type {CommandClass, CredentialTargets} from '../../../browser-extension/src/primitives/wire.js';
+import type {ShownFacts} from './evidence.js';
 import type {AccountProof} from '../../../flight-transport/src/account-protocol.js';
 
 /** A command class a grant may hold (tab, read, act, observe, request, credential). */
@@ -87,6 +88,9 @@ export interface AirlineAccountAdapter<S extends 'alaska' | 'delta' | 'united' =
     /** United: the password step's targets, only while the account a password-only form shows is the
      * saved one. The flow asks once to decide and once more for the entry itself. */
     rememberedTargets?(page: BoundPage, proof: AccountProof): Promise<SignInTargets | {refused: 'no-match' | 'not-recognized'}>;
+    /** The visible texts of the page's sign-in part, added to the ones recognition noted. For the evidence
+     * only (account/evidence.ts): read when a record is about to be written, bounded there. */
+    signInTexts?(page: BoundPage, shown: ShownFacts): Promise<ShownFacts>;
     /** Alaska: one value-free trace point (the URL path and the recognizer counts) when an
      * account flow ends on a page it did not recognize. Read-only. */
     traceUnrecognized?(page: BoundPage): Promise<void>;

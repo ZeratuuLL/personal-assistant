@@ -8,7 +8,7 @@ import {sameDigest, type AirlineAccountAdapter, type BoundPage, type SignInPage,
 import {flightTrace} from '../../flight-trace.js';
 import {accessBlocked} from '../../account/site-block.js';
 import {deltaHomeUrl, deltaIdentity, deltaLoginUrl, deltaPopupTexts, inspectDeltaAccount, openDeltaLogin, signOutDelta, type DeltaAccountPage} from './account.js';
-import {evidenceRead, noteShownPage} from '../../account/evidence.js';
+import {noteShownPage} from '../../account/evidence.js';
 import {primitiveDom, type DeltaDom} from './dom.js';
 import type {DeltaAccountChecks} from './search.js';
 import type {DeltaTab} from './session.js';
@@ -24,10 +24,8 @@ function pageDom(page: BoundPage): DeltaDom {
 }
 /** Recognition of the bound page; its visible texts are noted for the sign-in evidence. */
 async function inspect(page: BoundPage): Promise<DeltaAccountPage> {
-    const dom = pageDom(page), seen = await inspectDeltaAccount(dom), shown = seen.shown;
-    noteShownPage(page, shown);
-    // Only a page that is or answers a sign-in is worth the second read.
-    if (shown && (shown.alerts.length || seen.targets)) noteShownPage(page, await evidenceRead(() => deltaPopupTexts(dom, shown)));
+    const seen = await inspectDeltaAccount(pageDom(page));
+    noteShownPage(page, seen.shown);
     return seen;
 }
 /** Delta's login popup holds the identifier and the password in one form: the combined form
@@ -58,6 +56,7 @@ export const deltaAccountAdapter: AirlineAccountAdapter<'delta'> & {readonly cla
         if (shown === 'unknown') flightTrace('sign-in', 'delta-page-unknown', 'point', {source: 'delta', cause: seen.reason ?? 'entry-unavailable', ...(seen.counts ? {counts: seen.counts} : {})});
         return shown;
     },
+    signInTexts: (page, shown) => deltaPopupTexts(pageDom(page), shown),
     async identity(page, salts) {
         return deltaIdentity(page.grant, page.document, salts);
     },

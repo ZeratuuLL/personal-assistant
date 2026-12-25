@@ -3,6 +3,7 @@
  * The shared sign-in orchestration (when to fill, recovery, the human handoff, tab outcomes)
  * belongs to the account flow; this file only answers what Delta's page shows and performs the
  * one named act. The local successor of the Delta parts of the extension's `account-page.ts`. */
+import type {ShownFacts} from '../../account/evidence.js';
 import type {IdentityRequirement} from '../../../../browser-extension/src/primitives/wire.js';
 import {closedLabel, errorSlug, flightTrace} from '../../flight-trace.js';
 import {attr, primitiveFailure, type DeltaDom, type El, type PrimitiveGrantLike} from './dom.js';
@@ -120,9 +121,9 @@ async function inspectDeltaPage(dom: DeltaDom, signals: DeltaPageSignals, shown:
 
 /** `shown` with the sign-in popup's own headings, and its buttons in place of the whole page's. For the
  * evidence only: read apart from recognition, which it can neither fail nor change. */
-export async function deltaPopupTexts(dom: DeltaDom, shown: DeltaShownTexts): Promise<DeltaShownTexts> {
+export async function deltaPopupTexts(dom: DeltaDom, shown: ShownFacts): Promise<ShownFacts> {
     const screen = 'idp-login-authentication-screen ', [headings, buttons] = (await dom.queryMany([screen + 'h2,' + screen + 'h3', screen + 'button'])).map(list => list.filter(e => e.visible));
-    return {...shown, headings: [...shown.headings, ...headings!.map(e => e.text)], ...(buttons!.length ? {buttons: buttons!.map(buttonLabel)} : {})};
+    return {...shown, headings: [...shown.headings ?? [], ...headings!.map(e => e.text)], ...(buttons!.length ? {buttons: buttons!.map(buttonLabel)} : {})};
 }
 
 /** Opens Delta's login popup from the homepage entry, once. */

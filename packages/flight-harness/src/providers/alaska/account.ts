@@ -5,7 +5,7 @@ import type {AccountControl, AirlineAccountAdapter, BoundPage, CredentialStep, I
 import {AlaskaTab} from './page.js';
 import {noteShownPage} from '../../account/evidence.js';
 import {accessBlocked} from '../../account/site-block.js';
-import {alaskaAccountState, alaskaIdentityDigests, alaskaSignOut, alaskaTraceUnrecognized} from './account-page.js';
+import {alaskaAccountState, alaskaHeadings, alaskaIdentityDigests, alaskaSignOut, alaskaTraceUnrecognized} from './account-page.js';
 
 export const alaskaEntryUrl = 'https://www.alaskaair.com/search/';
 export const alaskaLoginUrl = 'https://www.alaskaair.com/account/login';
@@ -32,6 +32,7 @@ export const alaskaAccountAdapter: AirlineAccountAdapter<'alaska'> = {
     async recognize(page: BoundPage): Promise<SignInPage> {
         return (await shownPage(page)).page;
     },
+    signInTexts: async (page, shown) => ({...shown, headings: shown.headings?.length ? shown.headings : await alaskaHeadings(AlaskaTab.fromPage(page))}),
     /** personId from the sealed /search/__data.json, one salted digest per salt, through
      * the `person` digest field declared in the Alaska policy, after the `user` field is
      * classified. 'signed-out' is only an explicit null user: the flow confirms its first read
