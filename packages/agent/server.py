@@ -28,11 +28,10 @@ accepted with (legacy records may lack these settings) and whether it was dismis
 Each of ``turns`` also has ``calls``, its tool calls in order as ``{tool, outcome, at}``:
 the tool's display name; ``completed``, ``failed``, ``cancelled`` or ``uncertain``, null while
 the call runs; and how many UTF-16 code units of the turn's reply came before it. The stream
-carries the same calls as ``call_started`` ``{turn, call_id, tool}``, in place among the
-``text`` events, and ``call_ended`` ``{turn, call_id, outcome}``. A call still open when the
+carries the same calls as ``call_started`` ``{turn, call_id, tool, at}`` and ``call_ended`` ``{turn, call_id, outcome}``. A call still open when the
 turn ends gets no ``call_ended``. These ``call_id`` values are not those of the
 ``tool_progress``, ``tool_readiness`` and ``tool_result`` events. Loading a skill's
-instructions is not listed; its ``call_ended`` has no ``call_started`` and is ignored.
+instructions is not listed; a ``call_ended`` without a ``call_started`` is one, to be ignored.
 
 A runtime's models are its catalog (see ``model_catalog``), read from the runtime
 only when asked for, never as part of ``GET /v1/runtimes``. ``status`` is ``ok``,

@@ -148,7 +148,8 @@ class Runtime(Protocol):
     def parse(self, line: str) -> list["Text | Native | Final | ToolCall | ToolResult"]:
         """Meaning of one stdout line, without its newline.
 
-        A call of our tool server is given without its arguments, and its result as an outcome only.
+        A task call of our tool server is given without its arguments, and its result as an outcome
+        only. Skill loads are left out. A tool record of an unknown shape is skipped, never raised.
         """
 
     def exit_error(self, exit_code: int, stderr: str) -> str:
@@ -185,27 +186,22 @@ def tool_outcome(result) -> str:
     return "completed"
 
 
-def printed_outcome(text: str, is_error: bool) -> str:
-    """How a call ended, by the result text a CLI printed.
+def printed_outcome(content) -> str:
+    """How a task call ended, by the result content a CLI printed: a string, or a list of blocks.
 
-    An error that is not our server's own JSON body is the CLI's, such as a lost connection or a
-    timeout, and leaves the tool's outcome unknown.
+    Only our server's own JSON body says so. Anything else, such as the CLI's notice of a lost
+    connection, leaves the outcome unknown.
     """
-    try:
-        body = json.loads(text)
-    except ValueError:
-        body = None
-    if isinstance(body, dict) and "status" in body:
-        return tool_outcome(body)
-    return "uncertain" if is_error else "completed"
-
-
-def content_text(content) -> str:
-    """The text of a tool result's content: a string, or a list of blocks."""
     if isinstance(content, list):
-        return "".join(block["text"] for block in content
-                       if isinstance(block, dict) and isinstance(block.get("text"), str))
-    return content if isinstance(content, str) else ""
+        content = "".join(block["text"] for block in content
+                          if isinstance(block, dict) and isinstance(block.get("text"), str))
+    try:
+        body = json.loads(content)
+    except (TypeError, ValueError, RecursionError):
+        return "uncertain"
+    if not isinstance(body, dict) or body.get("uncertain") or body.get("status") not in ("ok", "error", "rejected"):
+        return "uncertain"
+    return tool_outcome(body)
 
 
 @dataclass(frozen=True)

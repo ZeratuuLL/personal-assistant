@@ -307,8 +307,9 @@ Providers keep their own deadlines, including the 600-second human-login window.
 Every backend's calls are saved in `turns.jsonl` in place among the reply text, and
 clients show them as bubbles. A chat read gives them as `turns[].calls`; a stream
 gives `call_started` and `call_ended`. The [server](server.py) module text has the fields.
-For Codex and Claude Code they are read from the CLI's own output, so output of an
-unknown shape shows no bubble and never fails the reply. After Stop, an unfinished
+For Codex and Claude Code they are read from the CLI's own output: a record of an
+unknown shape shows no bubble and never fails the reply, and only a result our tool
+server confirmed as `ok` counts as a success. After Stop, an unfinished
 CLI call is saved as `uncertain`: what the CLI then prints is not the tool's outcome.
 
 ## Where the transcript is saved

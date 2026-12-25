@@ -31,13 +31,15 @@ class NativeParserTests(unittest.TestCase):
         self.assertEqual("".join(e.text for e in outputs),"First\n\nSecond\n\n")
 
 
-# Result text printed for a call, whether it is flagged as an error, and the call's outcome.
+# Result text printed for a task call, whether it is flagged as an error, and the call's outcome.
 RESULTS = [
     ('{"status":"ok","data":{"schema_version":"weather.v1"}}', False, "completed"),
     ('{"status":"error","error":"invalid_input","message":"Not accepted."}', True, "failed"),
     ('{"status":"error","error":"unknown_error","uncertain":true}', True, "uncertain"),
     ("Connection closed", True, "uncertain"),
-    ("---\nname: weather", False, "completed"),
+    ("Plain text", False, "uncertain"),
+    ('{"status":"new"}', False, "uncertain"),
+    ("[" * 100_000, False, "uncertain"),
 ]
 
 
@@ -56,8 +58,23 @@ class ToolCallTests(unittest.TestCase):
     def test_claude_call(self):
         block = {"type": "tool_use", "id": "toolu_1", "name": "mcp__pa__weather", "input": {"date": "tomorrow"}}
         self.assertEqual(self.claude("assistant", block), [ToolCall("toolu_1", "weather", {})])
-        self.assertEqual(self.claude("assistant", {**block, "name": "Bash"}), [])
+        for name in ("Bash", "mcp__pa__expand_skill_details", None, ["mcp__pa__weather"]):
+            self.assertEqual(self.claude("assistant", {**block, "name": name}), [])
         self.assertEqual(self.claude("assistant", block, parent_tool_use_id="toolu_0"), [])
+
+    def test_an_unusable_claude_block_is_skipped_without_its_neighbours(self):
+        good = {"type": "tool_use", "id": "toolu_1", "name": "mcp__pa__weather"}
+        content = [{"type": "text", "text": "Before"}, {**good, "id": 7}, None, {"type": "tool_use"}, good,
+                   {"type": "text", "text": "After"}]
+        line = {"type": "assistant", "message": {"id": ["odd"], "content": content}}
+        items = ClaudeCodeLocal().parse(json.dumps(line))
+        self.assertEqual("".join(i.text for i in items if isinstance(i, Text)), "Before\n\nAfter\n\n")
+        self.assertEqual([i for i in items if not isinstance(i, Text)], [ToolCall("toolu_1", "weather", {})])
+        for message in (None, [], {"content": None}, {"content": [{"type": "tool_result", "tool_use_id": {}}]}):
+            self.assertEqual(ClaudeCodeLocal().parse(json.dumps({"type": "user", "message": message})), [])
+        for content in (None, 5, [None, {"text": 5}]):
+            self.assertEqual(self.claude("user", {"type": "tool_result", "tool_use_id": "toolu_1", "content": content}),
+                             [ToolResult("toolu_1", None, "uncertain")])
 
     def test_claude_results(self):
         for text, is_error, outcome in RESULTS:
@@ -69,7 +86,13 @@ class ToolCallTests(unittest.TestCase):
 
     def test_codex_call(self):
         self.assertEqual(self.codex("item.started"), [ToolCall("item_2", "weather", {})])
-        self.assertEqual(self.codex("item.started", server="other"), [])
+        for odd in ({"server": "other"}, {"tool": "expand_skill_details"}, {"tool": None}, {"id": 2}):
+            self.assertEqual(self.codex("item.started", **odd), [])
+        for item in (None, [], {}, {"type": "mcp_tool_call"}):
+            self.assertEqual(CodexLocal().parse(json.dumps({"type": "item.completed", "item": item})), [])
+        for result in (None, "text", {"content": 5}):
+            self.assertEqual(self.codex("item.completed", status="completed", result=result),
+                             [ToolResult("item_2", None, "uncertain")])
         self.assertEqual(CodexLocal().parse(json.dumps({"type": "item.completed", "item": {
             "id": "item_0", "type": "error", "message": "Code Mode is unavailable"}})), [])
 

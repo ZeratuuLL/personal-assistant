@@ -10,7 +10,7 @@ import threading
 
 from .. import assistant_mode
 from .base import (CatalogFailed, CatalogModel, Final, Launch, Native, Text, ToolCall, ToolResult, TurnContext,
-                   content_text, printed_outcome)
+                   printed_outcome)
 
 DENIED_TOOLS = ("mcp__claude_ai_*", "Bash", "Read", "Edit", "Write", "NotebookEdit")
 DESCRIPTION_LIMIT = 20_000
@@ -103,7 +103,7 @@ class ClaudeCodeLocal:
                 return [Text(text)] if text else []
             elif item_type == "content_block_delta" and item.get("delta", {}).get("type") == "text_delta":
                 return [Text(item["delta"]["text"])]
-            elif item_type == "content_block_stop" and item["index"] in self._reader.text_blocks:
+            elif item_type == "content_block_stop" and item.get("index") in self._reader.text_blocks:
                 self._reader.text_blocks.remove(item["index"])
                 return [Text(MESSAGE_END)]
             return []
@@ -115,18 +115,19 @@ class ClaudeCodeLocal:
             content = message.get("content")
             content = content if isinstance(content, list) else []
             streamed = getattr(self._reader, "streamed", set())
-            said = [] if message.get("id") in streamed else [
+            message_id = message.get("id") if isinstance(message.get("id"), str) else None
+            said = [] if message_id in streamed else [
                 Text(block["text"] + MESSAGE_END) for block in content
                 if isinstance(block, dict) and block.get("type") == "text" and type(block.get("text")) is str]
-            streamed.discard(message.get("id"))
+            streamed.discard(message_id)
             calls = [ToolCall(block["id"], block["name"].removeprefix(TOOL_PREFIX), {})
                      for block in _blocks(event, "tool_use")
-                     if isinstance(block.get("id"), str) and str(block.get("name")).startswith(TOOL_PREFIX)]
+                     if isinstance(block.get("id"), str) and isinstance(block.get("name"), str)
+                     and block["name"].startswith(TOOL_PREFIX) and block["name"] != TOOL_PREFIX + assistant_mode.SKILL_TEXT]
             failure = FAILURES.get(event.get("error"))
             return [*said, *calls, *([Final(False, failure)] if failure else [])]
         if kind == "user":
-            return [ToolResult(block["tool_use_id"], None,
-                               printed_outcome(content_text(block.get("content")), block.get("is_error") is True))
+            return [ToolResult(block["tool_use_id"], None, printed_outcome(block.get("content")))
                     for block in _blocks(event, "tool_result") if isinstance(block.get("tool_use_id"), str)]
         if kind == "result":
             completed = (event.get("subtype") == "success" and event.get("is_error") is False

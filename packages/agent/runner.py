@@ -21,7 +21,7 @@ from .model_catalog import family as model_family
 from .runtimes.base import (RUNTIME_ERROR_CODES, AssistantMessage, Cancellation, Continuation, Final,
                             Launch, ManagedCallbacks, ManagedRequest, Native, Text, ToolCall, ToolResult,
                             TurnContext, Usage)
-from .store import HIDDEN_TOOL, Store, open_turn, tool_label
+from .store import HIDDEN_TOOL, Store, open_turn, tool_label, utf16_length
 
 STDERR_KEPT_CHARS = 65536
 SINK_ENV, TOKEN_ENV = "PA_EVENT_SINK", "PA_EVENT_TOKEN"
@@ -74,6 +74,7 @@ class _Turn:
         self.ordinary = False
         self.launch_acknowledged = False
         self.reply = []
+        self.said = 0                   # UTF-16 units of the reply before the next call, as ``store.calls`` counts
         self.done = threading.Event()
         self.token = None
         self.files = ()
@@ -504,8 +505,10 @@ class Turns:
                     self.store.append(turn.conversation_id, turn.number, "assistant_fragment", text=item.text)
                 turn.events.put(("text", {"turn": turn.number, "text": item.text}))
                 turn.reply.append(item.text)
+                turn.said += 0 if turn.managed else utf16_length(item.text)
             elif isinstance(item, AssistantMessage):
                 self.store.append(turn.conversation_id, turn.number, "assistant", text=item.text)
+                turn.said += utf16_length(item.text)
             elif isinstance(item, ToolCall):
                 if item.call_id in turn.called:
                     raise ValueError("duplicate tool call")
@@ -515,7 +518,7 @@ class Turns:
                 turn.called.add(item.call_id)
                 if item.name != HIDDEN_TOOL:
                     turn.events.put(("call_started", {"turn": turn.number, "call_id": item.call_id,
-                                                      "tool": tool_label(item.name)}))
+                                                      "tool": tool_label(item.name), "at": turn.said}))
             elif isinstance(item, ToolResult):
                 if item.call_id not in turn.pending:
                     raise ValueError("unmatched tool result")

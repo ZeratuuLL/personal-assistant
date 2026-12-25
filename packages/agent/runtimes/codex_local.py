@@ -40,7 +40,7 @@ Output is one JSON event per stdout line (shapes observed with codex-cli 0.153.4
 
 - ``thread.started`` carries the session id, saved as ``native["thread_id"]``;
 - ``item.completed`` with an ``agent_message`` item is reply text, a whole message at a time;
-- ``item.started`` and ``item.completed`` with an ``mcp_tool_call`` item of our server are a tool call
+- ``item.started`` and ``item.completed`` with an ``mcp_tool_call`` item of our server are a task call
   and its result (seen with codex-cli 0.175.0);
 - ``turn.completed`` ends a successful turn and ``turn.failed`` a failed one.
 
@@ -52,7 +52,7 @@ import json
 
 from .. import assistant_mode
 from .base import (CatalogFailed, CatalogModel, Final, Launch, Native, Text, ToolCall, ToolResult, TurnContext,
-                   content_text, printed_outcome)
+                   printed_outcome)
 
 # Codex's own tools that run commands, and the sources of other tools and skills.
 DISABLED_FEATURES = ("shell_tool", "unified_exec", "apps", "plugins", "code_mode_host", "multi_agent",
@@ -135,18 +135,19 @@ class CodexLocal:
         kind = event.get("type")
         if kind == "thread.started":
             return [Native({"thread_id": event["thread_id"]})]
-        if kind == "item.completed" and event["item"]["type"] == "agent_message":
-            return [Text(event["item"]["text"] + MESSAGE_END)]
+        item = event.get("item") if isinstance(event.get("item"), dict) else {}
+        if kind == "item.completed" and item.get("type") == "agent_message":
+            return [Text(item["text"] + MESSAGE_END)]
         if kind in ("item.started", "item.completed"):
-            item = event["item"]
-            if (item["type"] != "mcp_tool_call" or item.get("server") != assistant_mode.SERVER_NAME
-                    or not isinstance(item.get("id"), str) or not isinstance(item.get("tool"), str)):
+            if (item.get("type") != "mcp_tool_call" or item.get("server") != assistant_mode.SERVER_NAME
+                    or not isinstance(item.get("id"), str) or not isinstance(item.get("tool"), str)
+                    or item["tool"] == assistant_mode.SKILL_TEXT):
                 return []
             if kind == "item.started":
                 return [ToolCall(item["id"], item["tool"], {})]
             result = item.get("result")
-            text = content_text(result.get("content") if isinstance(result, dict) else None)
-            return [ToolResult(item["id"], None, printed_outcome(text, item.get("status") != "completed"))]
+            return [ToolResult(item["id"], None,
+                               printed_outcome(result.get("content") if isinstance(result, dict) else None))]
         if kind == "turn.completed":
             return [Final(True)]
         if kind == "turn.failed":

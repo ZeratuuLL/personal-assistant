@@ -22,7 +22,7 @@ text is also saved as it arrives (``assistant_fragment``), and an older ``end`` 
 ``history`` of ordered assistant segments and tools. ``tool_call`` and ``tool_result``
 records append between the text pieces as calls start and end, so an unfinished turn keeps
 them: with arguments and full public result on the API backends, with name and outcome only
-on the CLIs. API turns also append their usage.
+on the CLIs, whose skill loads are left out. API turns also append their usage.
 
 ``meta.json`` holds the conversation's runtime, its *current* model and effort
 (``set_settings``), the runtime's own session state (``native``) and, once a turn
@@ -351,6 +351,11 @@ def turns(records: list[dict], dismissed=(), *, default_runtime: str | None = No
     return list(result.values())
 
 
+def utf16_length(text: str) -> int:
+    """Length as JavaScript and Swift's ``utf16`` count it."""
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2
+
+
 def tool_label(name: str) -> str:
     return TOOL_LABELS.get(name, "Unknown tool")
 
@@ -368,7 +373,7 @@ def calls(records: list[dict]) -> dict[int, list[dict]]:
     for record in records:
         turn, kind = record["turn"], record["type"]
         if kind == ("assistant" if turn in segmented else "assistant_fragment"):
-            said[turn] = said.get(turn, 0) + len(record["text"].encode("utf-16-le", "surrogatepass")) // 2
+            said[turn] = said.get(turn, 0) + utf16_length(record["text"])
         elif kind == "tool_call" and record["name"] != HIDDEN_TOOL:
             found.setdefault(turn, {})[record["call_id"]] = {
                 "tool": tool_label(record["name"]), "outcome": "uncertain" if turn in ended else None,
