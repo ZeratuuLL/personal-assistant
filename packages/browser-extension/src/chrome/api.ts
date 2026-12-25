@@ -78,6 +78,14 @@ export interface ChromeApi {
     scripting: {
         executeScript<T>(options: ChromeScript<T>): Promise<ChromeScriptResult<T>[]>;
     };
+    /** Used only to give an emulated tab Chrome's focus emulation (primitives/executor.ts). */
+    debugger: {
+        attach(target: {tabId: number}, version: '1.3'): Promise<void>;
+        sendCommand(target: {tabId: number}, method: 'Emulation.setFocusEmulationEnabled', params: {enabled: true}): Promise<unknown>;
+        detach(target: {tabId: number}): Promise<void>;
+        /** Chrome ended the session itself: `target_closed`, or `canceled_by_user` from its bar. */
+        onDetach: ChromeEvent<(source: {tabId?: number}, reason: string) => void>;
+    };
     permissions: {
         contains(options: {permissions?: string[]; origins?: string[]}): Promise<boolean>;
         request(options: {permissions?: string[]; origins?: string[]}): Promise<boolean>;

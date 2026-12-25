@@ -6,6 +6,7 @@
   "description": "Airline and hotel access through fixed website operations.",
   "permissions": [
     "alarms",
+    "debugger",
     "offscreen",
     "scripting",
     "storage"

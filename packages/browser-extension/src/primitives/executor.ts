@@ -8,16 +8,17 @@
  * F1 (flight transport) and H1 (connector) construct it after their handshake and route
  * `primitive` frames to `execute`; K calls `fillPrepared` with an unsealed secret. */
 import {commandActs, errorCodes, frameBytes, parseCommand, primitiveLimits, commandNames,
-    type CommandFrame, type CommandName, type Effect, type ExtensionAdmissionEvent, type PrimitiveErrorCode, type PrimitiveEvent, type ReplyFrame, type ReplyMeta, type VisibilityState} from './wire.js';
+    type CommandFrame, type CommandName, type Effect, type ExtensionAdmissionEvent, type HiddenSummary, type PrimitiveErrorCode, type PrimitiveEvent, type ReplyFrame, type ReplyMeta, type VisibilityState} from './wire.js';
 import {deniedHeaderName, isVerifiedPolicy, pathMatches, sha256Hex, type ObserveRule, type RequestRule, type VerifiedPolicy} from './policy.js';
 import {isAuthenticated, type AuthenticatedSession} from './handshake.js';
 import {admitCommand, documentOriginAllowed, grantClasses, originOf, pageValueAllowed, type BoundDocument, type Grant, type OwnedObserver, type OwnedTab} from './grant.js';
 import {runCredentialFill, type FillRequest, type FillResult, type SuppressionStore} from './credential.js';
+import {HiddenLives} from './hidden-life.js';
 import {primitivePage, type PageReply} from './page.js';
 import {primitiveMain, type MainReply} from './main-page.js';
 
 type Listener<A extends unknown[]> = {addListener(l: (...args: A) => void): void; removeListener(l: (...args: A) => void): void};
-export interface PrimitiveChromeTab {id?: number; windowId?: number; openerTabId?: number; url?: string; pendingUrl?: string; status?: string; frozen?: boolean; discarded?: boolean}
+export interface PrimitiveChromeTab {id?: number; windowId?: number; openerTabId?: number; url?: string; pendingUrl?: string; status?: string; active?: boolean; frozen?: boolean; discarded?: boolean}
 export interface PrimitiveChrome {
     tabs: {
         create(options: {windowId?: number; url: string; active: false}): Promise<PrimitiveChromeTab>;
@@ -39,6 +40,13 @@ export interface PrimitiveChrome {
     };
     scripting: {executeScript(options: {target: {tabId: number; documentIds?: string[]; frameIds?: number[]}; injectImmediately: true; world: 'ISOLATED' | 'MAIN';
         func: (...args: any[]) => unknown; args: unknown[]}): Promise<{result?: unknown; documentId?: string; frameId?: number}[]>};
+    /** Focus emulation; without it an emulated tab is refused. */
+    debugger?: {
+        attach(target: {tabId: number}, version: '1.3'): Promise<void>;
+        sendCommand(target: {tabId: number}, method: 'Emulation.setFocusEmulationEnabled', params: {enabled: true}): Promise<unknown>;
+        detach(target: {tabId: number}): Promise<void>;
+        onDetach: Listener<[{tabId?: number}, string]>;
+    };
 }
 /** H1's lease-transfer store (R8), injected. It binds a retained tab to the installation, the
  * saved profile and the retaining lease; it owns single ownership, fencing of the old lease until
@@ -56,8 +64,9 @@ export interface ExecutorOptions {
     maxReplyBytes: number;
     /** Pushes an event or admission frame; `false` when it could not be delivered. */
     emit(frame: ExecutorFrame): boolean | void;
-    /** W1's placement implementation; the default creates an inactive tab or an unfocused window. */
-    openTab?(placement: 'inactive-tab' | 'own-window', url: string): Promise<{tabId: number; windowId?: number; ownWindow: boolean}>;
+    /** W1's placement implementation; the default creates an inactive tab or an unfocused window.
+     * `existingOnly` (emulated tabs): undefined, and nothing created, when no window can hold it. */
+    openTab?(placement: 'inactive-tab' | 'own-window', url: string, existingOnly?: boolean): Promise<{tabId: number; windowId?: number; ownWindow: boolean; active?: boolean} | undefined>;
     now?(): number; newId?(): string;
     /** H1's lease store; without it `tab.retain` and `tab.adopt` are refused. */
     leases?: LeaseStore;
@@ -113,20 +122,37 @@ export function createPrimitiveExecutor(options: ExecutorOptions): PrimitiveExec
     /** Tabs opened by an owned tab of a live grant, keyed by Chrome tab id; only the random `child`
      * token and the opener's handle ever leave the executor. */
     const children = new Map<number, {child: string; grant: Grant; opener: OwnedTab}>();
+    const lives = new HiddenLives();
+    /** Tabs holding this executor's debugger session after their first navigation. */
+    const emulated = new Set<OwnedTab>();
+    /** Ends a tab's debugger session early; it is never attached again. */
+    const detach = (tab: OwnedTab) => {
+        emulated.delete(tab); lives.detached(tab.chromeId);
+        void chrome.debugger!.detach({tabId: tab.chromeId}).catch(() => {});
+    };
+    const onDetach = (source: {tabId?: number}, reason: string) => {
+        if (source.tabId === undefined || reason === 'target_closed') return;
+        lives.detached(source.tabId);
+        const entry = byChrome.get(source.tabId); if (entry) emulated.delete(entry.tab);
+    };
     const onCreated = (value: PrimitiveChromeTab) => {
+        lives.opened(value);
         const id = value.id, opener = value.openerTabId === undefined ? undefined : byChrome.get(value.openerTabId);
         if (!Number.isSafeInteger(id) || !opener || opener.grant.closed || opener.tab.state !== 'open' || byChrome.has(id!) || children.has(id!)) return;
         const entry = {child: newId(), grant: opener.grant, opener: opener.tab};
         children.set(id!, entry);
         pushEvent(entry.grant, {kind: 'child-created', lane, child: entry.child, tab: entry.opener.handle});
     };
-    const onUpdated = (id: number, change: {url?: string; status?: string}) => {
+    const onUpdated = (id: number, change: {url?: string; status?: string}, value: PrimitiveChromeTab) => {
         const entry = byChrome.get(id);
+        // The debugger stays only on the lane's own pages; Chrome gives no URL for a site this extension may not read.
+        if (entry && emulated.has(entry.tab) && !value.pendingUrl && !(value.url && documentOriginAllowed(policy, value.url))) detach(entry.tab);
         if (!entry || entry.grant.closed || (!change.url && !change.status)) return;
         if (change.url) retireTab(entry.grant, entry.tab);
         pushEvent(entry.grant, {kind: 'tab.updated', tab: entry.tab.handle, ...change.status ? {status: change.status === 'loading' || change.status === 'complete' ? change.status : 'other'} : {}, urlChanged: !!change.url});
     };
     const onRemoved = (id: number) => {
+        lives.removed(id);
         const child = children.get(id);
         if (child) { children.delete(id); if (!child.grant.closed) pushEvent(child.grant, {kind: 'child-removed', lane, child: child.child, tab: child.opener.handle}); }
         const entry = byChrome.get(id); if (!entry) return;
@@ -134,9 +160,10 @@ export function createPrimitiveExecutor(options: ExecutorOptions): PrimitiveExec
         retireTab(entry.grant, entry.tab);
         if (!entry.grant.closed) pushEvent(entry.grant, {kind: 'tab.removed', tab: entry.tab.handle});
     };
-    const onActivated = (info: {tabId: number}) => { const entry = byChrome.get(info.tabId); if (entry && !entry.grant.closed) pushEvent(entry.grant, {kind: 'tab.activated', tab: entry.tab.handle}); };
+    const onActivated = (info: {tabId: number}) => { lives.activated(info.tabId); const entry = byChrome.get(info.tabId); if (entry && !entry.grant.closed) pushEvent(entry.grant, {kind: 'tab.activated', tab: entry.tab.handle}); };
     /** Only a tab this executor owns moves to its replacement; ownership evidence is the executor's own map. */
     const onReplaced = (added: number, removed: number) => {
+        lives.replaced(added, removed);
         const child = children.get(removed);
         if (child && !children.has(added)) { children.delete(removed); children.set(added, child); }
         const entry = byChrome.get(removed);
@@ -148,9 +175,10 @@ export function createPrimitiveExecutor(options: ExecutorOptions): PrimitiveExec
     chrome.tabs.onUpdated?.addListener(onUpdated); chrome.tabs.onRemoved?.addListener(onRemoved); chrome.tabs.onActivated?.addListener(onActivated);
     chrome.tabs.onReplaced?.addListener(onReplaced);
     chrome.tabs.onCreated?.addListener(onCreated);
+    chrome.debugger?.onDetach.addListener(onDetach);
 
-    async function closeGrant(grant: Grant, outcome: 'completed' | 'cancelled' | 'timeout'): Promise<'confirmed' | 'unconfirmed'> {
-        if (grant.closed) return 'confirmed';
+    async function closeGrant(grant: Grant, outcome: 'completed' | 'cancelled' | 'timeout'): Promise<{cleanup: 'confirmed' | 'unconfirmed'; hidden?: HiddenSummary}> {
+        if (grant.closed) return {cleanup: 'confirmed'};
         grant.closed = true;
         clearTimeout(timers.get(grant.id)); timers.delete(grant.id);
         // Handoff is judged as the grant ends, before its own cleanup: the opener is still open and
@@ -159,9 +187,10 @@ export function createPrimitiveExecutor(options: ExecutorOptions): PrimitiveExec
         let confirmed = true;
         for (const tab of grant.tabs.values()) {
             if (tab.state === 'closed') continue;
-            try { await chrome.tabs.remove(tab.chromeId); tab.state = 'closed'; byChrome.delete(tab.chromeId); }
+            try { await chrome.tabs.remove(tab.chromeId); closed(tab); }
             catch { tab.state = 'uncertain'; confirmed = false; }
         }
+        const hidden = lives.end(grant.id);
         for (const [id, child] of children) {
             if (child.grant !== grant) continue;
             children.delete(id);
@@ -171,7 +200,25 @@ export function createPrimitiveExecutor(options: ExecutorOptions): PrimitiveExec
         for (const wake of grant.waiters.splice(0)) wake();
         grants.delete(grant.id); grantLanes.delete(grant.id);
         admission({type: 'release', lane, outcome: confirmed ? outcome : 'failed', at: now()});
-        return confirmed ? 'confirmed' : 'unconfirmed';
+        return {cleanup: confirmed ? 'confirmed' : 'unconfirmed', ...hidden ? {hidden} : {}};
+    }
+    const closed = (tab: OwnedTab) => { tab.state = 'closed'; byChrome.delete(tab.chromeId); emulated.delete(tab); lives.removed(tab.chromeId); };
+    /** Removes one owned tab; `false` when it may still be open. */
+    async function removeTab(tab: OwnedTab): Promise<boolean> {
+        try { await chrome.tabs.remove(tab.chromeId); }
+        catch { if (await chrome.tabs.get(tab.chromeId).catch(() => undefined)) { tab.state = 'uncertain'; return false; } }
+        closed(tab);
+        return true;
+    }
+    /** Turns Chrome's focus emulation on for a new tab still on about:blank. On any failure, or when
+     * the command or grant ended meanwhile, the tab is removed, and the debugger session with it. */
+    async function emulateFocus(step: Step, tab: OwnedTab): Promise<void> {
+        const target = {tabId: tab.chromeId}, live = () => { if (step.grant.closed || now() >= step.deadline) throw new Refusal('timeout'); };
+        try {
+            live(); await chrome.debugger!.attach(target, '1.3');
+            live(); await chrome.debugger!.sendCommand(target, 'Emulation.setFocusEmulationEnabled', {enabled: true});
+            live();
+        } catch { throw new Refusal('internal-error', await removeTab(tab) ? 'none' : 'unknown'); }
     }
 
     const ownedTab = (grant: Grant, handle: string): OwnedTab => {
@@ -238,14 +285,18 @@ export function createPrimitiveExecutor(options: ExecutorOptions): PrimitiveExec
     }
 
     const handlers: {[C in Exclude<CommandName, 'grant.open'>]: (step: Step, params: any) => Promise<unknown>} = {
-        'grant.close': async step => ({cleanup: await closeGrant(step.grant, 'completed')}),
-        'tab.create': async (step, p: {url: string; placement: 'inactive-tab' | 'own-window'}) => {
+        'grant.close': step => closeGrant(step.grant, 'completed'),
+        'tab.create': async (step, p: {url: string; placement: 'inactive-tab' | 'own-window'; focus?: 'emulated'}) => {
             if (!documentOriginAllowed(policy, p.url)) throw new Refusal('unauthorized-origin');
             if ([...step.grant.tabs.values()].filter(t => t.state !== 'closed').length >= primitiveLimits.tabsPerGrant) throw new Refusal('limit');
+            const openTab = options.openTab;
+            if (p.focus && !(chrome.debugger && openTab)) throw new Refusal('unauthorized-action');
             step.dispatched = true;
-            let opened: {tabId: number; windowId?: number; ownWindow: boolean};
-            if (options.openTab) opened = await options.openTab(p.placement, p.url);
-            else if (p.placement === 'own-window') {
+            let opened: {tabId: number; windowId?: number; ownWindow: boolean} | undefined;
+            if (openTab) {
+                opened = p.focus ? await lives.create(step.grant.id, () => openTab(p.placement, 'about:blank', true)) : await openTab(p.placement, p.url);
+                if (!opened) throw new Refusal('tab-gone', 'none');
+            } else if (p.placement === 'own-window') {
                 const window = await chrome.windows.create({url: p.url, focused: false, type: 'normal'});
                 const id = window.tabs?.[0]?.id;
                 if (!Number.isSafeInteger(id)) throw new Refusal('internal-error');
@@ -259,6 +310,11 @@ export function createPrimitiveExecutor(options: ExecutorOptions): PrimitiveExec
             }
             const owned: OwnedTab = {handle: newId(), chromeId: opened.tabId, ...opened.windowId !== undefined ? {windowId: opened.windowId} : {}, ownWindow: opened.ownWindow, state: 'open'};
             step.grant.tabs.set(owned.handle, owned); byChrome.set(owned.chromeId, {grant: step.grant, tab: owned});
+            if (p.focus) {
+                await emulateFocus(step, owned);
+                await chrome.tabs.update(owned.chromeId, {url: p.url});
+                emulated.add(owned);
+            }
             if (step.grant.closed) void chrome.tabs.remove(owned.chromeId).catch(() => {});
             return {tab: owned.handle};
         },
@@ -290,6 +346,7 @@ export function createPrimitiveExecutor(options: ExecutorOptions): PrimitiveExec
         'tab.present': async (step, p: {tab: string}) => {
             const tab = ownedTab(step.grant, p.tab), value = await chromeTab(tab);
             step.dispatched = true;
+            lives.presented(tab.chromeId);
             await chrome.tabs.update(tab.chromeId, {active: true});
             tab.presented = true;
             if (Number.isSafeInteger(value.windowId)) await chrome.windows.update(value.windowId!, {focused: true});
@@ -298,12 +355,7 @@ export function createPrimitiveExecutor(options: ExecutorOptions): PrimitiveExec
         'tab.close': async (step, p: {tab: string}) => {
             const tab = ownedTab(step.grant, p.tab);
             retireTab(step.grant, tab);
-            try { await chrome.tabs.remove(tab.chromeId); tab.state = 'closed'; byChrome.delete(tab.chromeId); return {confirmed: true}; }
-            catch {
-                const remaining = await chrome.tabs.get(tab.chromeId).catch(() => undefined);
-                if (!remaining) { tab.state = 'closed'; byChrome.delete(tab.chromeId); return {confirmed: true}; }
-                tab.state = 'uncertain'; return {confirmed: false};
-            }
+            return {confirmed: await removeTab(tab)};
         },
         'document.bind': async (step, p: {tab: string}) => {
             const tab = ownedTab(step.grant, p.tab), value = await chromeTab(tab);
@@ -325,6 +377,7 @@ export function createPrimitiveExecutor(options: ExecutorOptions): PrimitiveExec
                 grant: step.grant.id, chromeTabId: tab.chromeId, ...tab.windowId !== undefined ? {windowId: tab.windowId} : {}, documentId: probe.documentId, origin});
             if ('refused' in kept || !isId(kept.resource)) throw new Refusal('unauthorized-action', 'none');
             // The tab leaves this grant: grant close no longer closes it.
+            if (emulated.has(tab)) detach(tab);
             retireTab(step.grant, tab); step.grant.tabs.delete(tab.handle); byChrome.delete(tab.chromeId);
             return {resource: kept.resource};
         },
@@ -568,6 +621,7 @@ export function createPrimitiveExecutor(options: ExecutorOptions): PrimitiveExec
             chrome.tabs.onUpdated?.removeListener(onUpdated); chrome.tabs.onRemoved?.removeListener(onRemoved); chrome.tabs.onActivated?.removeListener(onActivated);
             chrome.tabs.onReplaced?.removeListener(onReplaced);
             chrome.tabs.onCreated?.removeListener(onCreated);
+            chrome.debugger?.onDetach.removeListener(onDetach);
             await Promise.all([...grants.values()].map(grant => closeGrant(grant, 'cancelled')));
         },
     };
