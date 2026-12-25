@@ -43,7 +43,10 @@ const shownAmount = (v: string): number | null => !v || v.startsWith('$') && !/^
 /** A fixed label of the page (never an amount) as a trace word: lower case, a space as `.`, any other
  * mark as `-`, so `One-Way` and `One Way` stay apart; `absent` when nothing is shown. */
 export const labelWord = (v: string, most = 24): string => v.toLowerCase().replace(/ /g, '.').replace(/[^a-z0-9.]/g, '-').slice(0, most) || 'absent';
-/** Trace words for a fare cell that shows none of its known fields (live c-8ab1511e): its own text with
+/** Delta's label for a cabin this flight does not have (live c-adeb626d: First cells, SEA to JFK one way).
+ * Only a cell whose whole text is this label counts, so one with an amount or anything else never does. */
+export const cabinNotOffered = (cellText: string): boolean => /^not\s*offered$/i.test(cellText.trim());
+/** Trace words for any other fare cell that shows none of its known fields: its own text with
  * every digit as `n`, so no amount is kept, and each child's tag and classes. */
 export const emptyCellWords = (text: string, children: readonly El[]): {text: string; children: string[]} => ({
     text: labelWord(text.replace(/\d/g, 'n'), 40),
@@ -340,6 +343,8 @@ export async function deltaResultsPage(dom: DeltaDom, action: DeltaDomPageAction
                 if (skipped.has(code)) continue;
                 const c = cells[i]!;
                 if (!(await Promise.all(cellSelectors.map(f => s.allFacts(f.facts, c)))).flat().some(e => e.text)) {
+                    // The flight has no such cabin: left out of its cabins, like a column that is not there.
+                    if (cabinNotOffered(c.text)) continue;
                     empty.push({row: index, code, cell: c, asked: !input.outsideCabins?.includes(code)});
                     continue;
                 }

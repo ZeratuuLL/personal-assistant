@@ -201,7 +201,7 @@ export async function performDeltaPrimitiveSearch(request: DeltaDomSearchRequest
         };
         const read = async (action: DeltaDomPageAction, input: DeltaDomPageInput, expected: 'rows' | 'details' | 'fares', loading = false): Promise<DeltaDomPageResult> => {
             const started = Date.now(); let end = started + (loading || expected === 'fares' ? 20000 : 5000), last = new SearchFailure('timed-out');
-            // Fare cells without content (live c-8ab1511e): the page's own time to fill them, then once with
+            // Fare cells without a known field or a "Not offered" label: the page's own time to fill them, then once with
             // the tab in front and the cell scrolled into view, all within the results page's 20 s.
             let emptySince = 0, emptyKey = '', turn: FrontTurn | undefined;
             const paginationCounts = new Set<number>(); let previousPageCount = 0, previousState = '', unchanged = 0;

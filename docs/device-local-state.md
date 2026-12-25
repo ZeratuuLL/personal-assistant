@@ -245,8 +245,9 @@ rules.
 
 Chrome draws only the selected tab of a window, and all sources share one window.
 A source that must show its tab takes a turn: the IHG hotel list and points, the
-Marriott pages it reads visibly, and any sign-in that needs the person. All other
-work stays parallel. The rules and timings live in `packages/domain_api/front-turn.ts`:
+Marriott pages it reads visibly, Delta's results page (only when fare cells the
+search asked for stay empty), and any sign-in that needs the person. All other work
+stays parallel. The rules and timings live in `packages/domain_api/front-turn.ts`:
 
 - An ordinary turn waits up to 18 seconds and holds the front for up to 20 seconds.
   Without a turn, the source reads its hidden tab and reports partial coverage.

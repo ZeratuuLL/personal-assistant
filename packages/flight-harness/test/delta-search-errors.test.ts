@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import {deltaFormUnrecognized,deltaSearchFailure} from '../src/providers/delta-dom-search.js';
 import {deltaDomSearchFailures} from '../src/providers/delta/dom-protocol.js';
 import type {El} from '../src/providers/delta/dom.js';
-import {emptyCellWords,labelWord} from '../src/providers/delta/results-page.js';
+import {cabinNotOffered,emptyCellWords,labelWord} from '../src/providers/delta/results-page.js';
 import {deltaOutsideCabins} from '../src/providers/delta/search.js';
 import {RouteSearchError,classifyRouteError,pageSearchError} from '../src/route-errors.js';
 import {signedOutFailure} from '../src/route-search.js';
@@ -44,7 +44,12 @@ test('a failed visitor search keeps its detail and the sign-in that failed befor
  assert.equal(classifyRouteError(new PageRefusalError('RESULTS_UNREADABLE'),true).detail,'RESULTS_UNREADABLE');
 });
 
-// Live c-8ab1511e (2026-12-24): a one-way fare cell showed none of its known fields, and nothing said what it held.
+// Live c-8ab1511e, c-adeb626d (2026-12-24): First cells of flights without a First cabin say only "Not offered".
+test('only a cell that says nothing but "Not offered" is a cabin the flight does not have',()=>{
+ for(const text of ['Not offered','NOT OFFERED',' not  offered ','Notoffered'])assert.ok(cabinNotOffered(text),text);
+ for(const text of ['','Sold Out','Not available','Not offered $202','$202','Not offered on this flight','Delta First Not offered'])assert.equal(cabinNotOffered(text),false,text);
+});
+
 test('an empty fare cell is described by its labels, tags and classes, never by an amount',()=>{
  const el=(tag:string,className:string|null):El=>({node:'',tag,text:'',visible:true,attrs:{class:className},props:{}});
  assert.deepEqual(emptyCellWords('Not Available',[el('div','fare-cell-na text-disabled'),el('idp-skeleton',null)]),
