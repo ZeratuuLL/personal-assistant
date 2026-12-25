@@ -90,7 +90,7 @@ enum TurnEvent: Equatable {
     case readiness(call: String, message: String)
     case toolEnded(call: String)
     /// A tool call as the reply records it. Its ID is not the one the three cases above use.
-    case callStarted(call: String, tool: String)
+    case callStarted(call: String, tool: String, at: Int)
     case callEnded(call: String, outcome: String)
     case finished
 }
@@ -143,7 +143,7 @@ struct SSEParser {
 extension TurnEvent {
     init?(name: String, data: String) {
         struct Body: Decodable { let turn: Int?; let text: String?; let callId: String?; let message: String?
-                                let tool: String?; let outcome: String? }
+                                let tool: String?; let outcome: String?; let at: Int? }
         guard let body = try? AgentAPI.decoder.decode(Body.self, from: Data(data.utf8)) else { return nil }
         let call = body.callId ?? ""
         switch name {
@@ -152,7 +152,7 @@ extension TurnEvent {
         case "tool_progress": self = .toolStarted(call: call)
         case "tool_readiness": self = .readiness(call: call, message: body.message ?? "")
         case "tool_result": self = .toolEnded(call: call)
-        case "call_started": self = .callStarted(call: call, tool: body.tool ?? "")
+        case "call_started": self = .callStarted(call: call, tool: body.tool ?? "", at: body.at ?? 0)
         case "call_ended": self = .callEnded(call: call, outcome: body.outcome ?? "uncertain")
         case "turn_completed", "turn_failed", "turn_cancelled": self = .finished
         default: return nil
@@ -181,10 +181,10 @@ struct ToolCall: Decodable, Equatable {
 }
 
 extension [ToolCall] {
-    /// Follow a live turn. `at` is the length of all the text received so far.
-    mutating func apply(_ event: TurnEvent, at: Int) {
+    /// Follow a live turn.
+    mutating func apply(_ event: TurnEvent) {
         switch event {
-        case .callStarted(let call, let tool): append(ToolCall(id: call, tool: tool, at: at))
+        case .callStarted(let call, let tool, let at): append(ToolCall(id: call, tool: tool, at: at))
         case .callEnded(let call, let outcome):
             if let index = lastIndex(where: { $0.id == call }) { self[index].outcome = outcome }
         default: break

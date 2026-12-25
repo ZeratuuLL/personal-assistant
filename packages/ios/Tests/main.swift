@@ -123,16 +123,18 @@ let called = try AgentAPI.decoder.decode(TurnInfo.self, from: Data("""
 check(called.calls == [rain, call("Hotel search", nil, 9)], "a turn's saved calls")
 
 let callEvents = events("""
-event: call_started\ndata: {"turn": 1, "call_id": "a", "tool": "Weather"}\n
-event: call_started\ndata: {"turn": 1, "call_id": "b", "tool": "Maps"}\n
+event: call_started\ndata: {"turn": 1, "call_id": "a", "tool": "Weather", "at": 4}\n
+event: call_started\ndata: {"turn": 1, "call_id": "b", "tool": "Maps", "at": 6}\n
 event: call_ended\ndata: {"turn": 1, "call_id": "a", "outcome": "failed"}\n
 event: call_ended\ndata: {"turn": 1, "call_id": "unseen", "outcome": "completed"}\n\n
 """)
 check(callEvents.count == 4, "both call events")
 var bubbles: [ToolCall] = []
-for event in callEvents { bubbles.apply(event, at: 7) }
-check(bubbles == [ToolCall(id: "a", tool: "Weather", outcome: "failed", at: 7), ToolCall(id: "b", tool: "Maps", at: 7)],
-      "a live call gets its own outcome, and an unseen one is ignored")
+for event in callEvents { bubbles.apply(event) }
+check(bubbles == [ToolCall(id: "a", tool: "Weather", outcome: "failed", at: 4), ToolCall(id: "b", tool: "Maps", at: 6)],
+      "a live call has the server's place and its own outcome, and an unseen one is ignored")
+check(replyParts("ab🙂cd", bubbles) == [.text("ab🙂"), .call(bubbles[0], count: 1), .text("cd"), .call(bubbles[1], count: 1)],
+      "a live call is placed even when later text came first")
 
 print(failures == 0 ? "All checks passed." : "\(failures) failed.")
 exit(failures == 0 ? 0 : 1)
