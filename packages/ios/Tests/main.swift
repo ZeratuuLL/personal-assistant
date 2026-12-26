@@ -1,4 +1,4 @@
-// Checks of the pieces that need no device: event parsing, decoding, addresses, model
+// Checks of the pieces that need no device: event parsing, a live turn, decoding, addresses, model
 // ranking and Markdown blocks. Run by test.sh as a plain macOS program.
 import Foundation
 
@@ -37,6 +37,46 @@ let listed = try AgentAPI.decoder.decode(Conversation.self, from: Data("""
 {"id": "x", "runtime": "r", "model": "m", "effort": "e", "created_at": "2026-01-02T03:04:05.123456+00:00", "preview": "p"}
 """.utf8))
 check(listed.date.map { Int($0.timeIntervalSince1970) } == 1767323045, "the server's microsecond timestamps")
+
+func list(_ chat: String, _ extra: String) throws -> ConversationList {
+    try AgentAPI.decoder.decode(ConversationList.self, from: Data(#"{"conversations": [{"id": "x", "runtime": "r", "model": "m", "effort": "e", "created_at": "2026-01-02T03:04:05.123456+00:00", "preview": null\#(chat)}]\#(extra)}"#.utf8))
+}
+let joinable = try list(#", "running": true"#, #", "follow": true"#), older = try list("", "")
+check(joinable.follow == true && joinable.conversations[0].running == true, "a list from a server whose turns can be joined")
+check(older.follow == nil && older.conversations[0].running == nil, "a list from an older server")
+
+// A live turn across its streams.
+func apply(_ live: inout LiveTurn, _ stream: UUID, _ events: [TurnEvent]) -> Bool {
+    events.map { live.apply($0, from: stream) }.allSatisfy { $0 }
+}
+var live = LiveTurn(userText: "hi", model: "m", effort: "low")
+let first = live.stream
+check(apply(&live, first, [.started(turn: 2), .text("one "), .text("two ")]) && live.turn == 2 && live.text.isEmpty, "text waits to be shown")
+live.show()
+_ = live.apply(.text("lost"), from: first)
+let second = live.join()
+live.show()
+live.end(first)
+check(live.text == "one two " && !live.ended && !live.started, "a retired stream's late text and end change nothing")
+check(apply(&live, second, [.started(turn: 2)]) && live.text == "one two " && live.started, "the text stays until the new stream has some")
+check(apply(&live, first, [.text("stale"), .finished]) && !live.finished, "a retired stream's events are ignored")
+_ = apply(&live, second, [.text("one two three "), .text("four")])
+live.show()
+_ = live.apply(.text(" five"), from: second)
+live.end(second)
+check(live.text == "one two three four five" && live.ended, "a joined stream shows the reply once, then goes on")
+let third = live.join()
+check(!live.apply(.started(turn: 3), from: third) && live.turn == 2, "a stream of another turn is reported")
+
+var waiting = LiveTurn(userText: "hi", model: nil, effort: nil, turn: 1)
+let calls = waiting.stream
+_ = apply(&waiting, calls, [.started(turn: 1), .toolStarted(call: "a"), .readiness(call: "a", message: "Sign in to A."),
+                            .toolStarted(call: "b"), .readiness(call: "b", message: "Sign in to B."), .readiness(call: "b", message: "Approve B.")])
+check(waiting.prompts.map(\.message) == ["Sign in to A.", "Approve B."], "each waiting call shows its latest prompt")
+_ = waiting.apply(.toolEnded(call: "a"), from: calls)
+check(waiting.prompts.map(\.message) == ["Approve B."], "one result leaves the other prompt")
+_ = waiting.apply(.started(turn: 1), from: waiting.join())
+check(waiting.calls.isEmpty, "joining again starts from the calls the server lists")
 
 func catalog(_ extra: String) throws -> Catalog {
     try AgentAPI.decoder.decode(Catalog.self, from: Data(#"{"runtime": "r", "status": "ok", "reason": null, "models": []\#(extra)}"#.utf8))

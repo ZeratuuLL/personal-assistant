@@ -1,7 +1,6 @@
 """Drive one cancellable turn and durably record its public facts."""
 import json
 import os
-import queue
 import secrets
 import select
 import shutil
@@ -37,6 +36,7 @@ def _valid_session(native, runtime):
 
 # The reason shown for a turn that did not complete: by error code for a failed turn, by status
 # for an interrupted one. It is saved in the ``end`` record and sent with the final event.
+# Only a server stop interrupts a turn; earlier versions saved "turn interrupted" for any cause.
 REASONS = {
     "runtime_not_installed": "runtime not installed",
     "runtime_not_logged_in": "login required",
@@ -47,7 +47,7 @@ REASONS = {
     "api_key_required": "API key required",
     "api_key_rejected": "API key rejected",
     "session_unavailable": "runtime session unavailable",
-    "interrupted": "turn interrupted",
+    "interrupted": "server stopped",
 }
 
 
@@ -55,11 +55,59 @@ class Busy(Exception):
     """The conversation already has a turn in progress."""
 
 
+def summary(events: list) -> list:
+    """What a client joining after ``events`` needs: the start, the text as one event, and the open calls.
+
+    A call that has not ended keeps its start and its latest readiness sentence, in the order the calls started.
+    """
+    started, text, calls = events[0], "", {}
+    for name, data in events[1:]:
+        if name == "text":
+            text += data["text"]
+        elif name == "tool_result":
+            calls.pop(data["call_id"], None)
+        else:
+            calls.setdefault(data["call_id"], {})[name] = (name, data)
+    joined = [("text", {"turn": started[1]["turn"], "text": text})] if text else []
+    return [started, *joined, *(event for call in calls.values() for event in call.values())]
+
+
+class Events:
+    """A running turn's events in order. Any number of clients read them, each from its own position."""
+
+    def __init__(self):
+        self._events: list = []
+        self._ended = False
+        self._changed = threading.Condition()
+
+    def put(self, *events) -> None:
+        with self._changed:
+            self._events.extend(events)
+            self._changed.notify_all()
+
+    def end(self, *final) -> None:
+        """Add the final event, if there is one, and close in the same step."""
+        with self._changed:
+            self._ended = True
+            self.put(*final)
+
+    def join(self) -> tuple[list, int] | None:
+        """The summary so far and the position right after it; None once the turn has ended."""
+        with self._changed:
+            return None if self._ended else (summary(self._events), len(self._events))
+
+    def after(self, position: int, timeout: float) -> tuple[list, bool]:
+        """The events from ``position``, waiting up to ``timeout`` for one, and whether they are the last."""
+        with self._changed:
+            self._changed.wait_for(lambda: self._ended or len(self._events) > position, timeout)
+            return self._events[position:], self._ended
+
+
 class _Turn:
     def __init__(self, conversation_id: str, number: int):
         self.conversation_id = conversation_id
         self.number = number
-        self.events: queue.Queue = queue.Queue()
+        self.events = Events()
         self.guard = threading.Lock()   # orders stop requests against the spawn
         self.stop: str | None = None    # "cancelled" or "interrupted" once requested
         self.proc = None
@@ -235,8 +283,8 @@ class Turns:
                 raise Busy(conversation_id)
             return change()
 
-    def start(self, conversation_id: str, text: str) -> queue.Queue:
-        """Record the user message and run the turn; events arrive on the returned queue, then None."""
+    def start(self, conversation_id: str, text: str) -> Events:
+        """Record the user message and run the turn; the sender reads the returned events from position 0."""
         lock, entry = self._conversation_locks(conversation_id)
         with entry:  # the turn lock is only ever taken here, so ``when_idle`` can rely on its state
             acquired = lock.acquire(blocking=False)
@@ -248,22 +296,27 @@ class Turns:
             turn.meta = self.store.meta(conversation_id)
             user = self.store.append(conversation_id, turn.number, "user", text=text, next_actor="agent",
                                      **{key: turn.meta[key] for key in ("runtime", "model", "effort")})
+            turn.events.put(("turn_started", {"seq": user["seq"], "turn": turn.number}))
             with self._guard:
                 self._running[conversation_id] = turn
         except BaseException:
             lock.release()
             raise
-        turn.events.put(("turn_started", {"seq": user["seq"], "turn": turn.number}))
         threading.Thread(target=self._run, args=(turn, text, lock), daemon=True).start()
         return turn.events
 
-    def cancel(self, conversation_id: str) -> bool:
-        """Cancel the running turn and return once its final record is written; False when none runs."""
-        return self._stop(conversation_id, "cancelled")
+    def events(self, conversation_id: str) -> Events | None:
+        """The running turn's events; None when no turn runs."""
+        with self._guard:
+            turn = self._running.get(conversation_id)
+        return turn and turn.events
 
-    def interrupt(self, conversation_id: str) -> bool:
-        """Stop the running turn because its only listener left; it ends as interrupted, never as completed."""
-        return self._stop(conversation_id, "interrupted")
+    def cancel(self, conversation_id: str, number: int | None = None) -> bool:
+        """Cancel the running turn and return once its final record is written.
+
+        False when none runs, or when ``number`` is given and another turn is the one running.
+        """
+        return self._stop(conversation_id, "cancelled", number)
 
     def shutdown(self) -> None:
         """Close every running turn as interrupted before the server exits."""
@@ -272,10 +325,10 @@ class Turns:
         for conversation_id in running:
             self._stop(conversation_id, "interrupted")
 
-    def _stop(self, conversation_id: str, status: str) -> bool:
+    def _stop(self, conversation_id: str, status: str, number: int | None = None) -> bool:
         with self._guard:
             turn = self._running.get(conversation_id)
-        if turn is None:
+        if turn is None or number not in (None, turn.number):
             return False
         stop_error = None
         with turn.guard:
@@ -341,11 +394,12 @@ class Turns:
             del self._running[turn.conversation_id]
         lock.release()
         turn.done.set()
+        final = []
         if status != "interrupted":
             fields = {key: end[key] for key in ("seq", "turn", "next_actor", "error_code", "reason") if key in end}
             fields.update(usage=usage.get(turn.number))
-            turn.events.put((f"turn_{status}", fields))
-        turn.events.put(None)
+            final = [(f"turn_{status}", fields)]
+        turn.events.end(*final)
 
     def _drive(self, turn: _Turn, text: str) -> tuple[str, str | None]:
         meta = turn.meta
