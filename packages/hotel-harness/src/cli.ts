@@ -20,8 +20,10 @@ import { renderedHotelMessage } from './rendered-message.js';
 import { hotelCapabilities,hotelSourceCatalog,isChainSource,isHotelSource,type HotelSource } from './sources.js';
 
 const help=`Hotel search, for agents: browse a provider's site in three levels as a person would, then read points.
-Every command names each provider with --source ihg|hilton|marriott|expedia --profile NAME; repeat the pair for up
-to three providers (they run in parallel; the output has one section per provider). Copy the --query JSON,
+Every command names each provider with --source ihg|hilton|marriott|expedia, up to three (they run in parallel; the
+output has one section per provider). Each uses its one saved profile. With none saved it is read signed out; with
+several its section asks for one: --profile NAME, one for all providers or one per --source ('' for the default).
+--profile @visitor reads signed out. Expedia and points need an account. Copy the --query JSON,
 hotel names, room names and rate labels exactly as the previous output prints them; its Next: and Retry:
 lines show the exact commands.
 
@@ -39,7 +41,7 @@ lines show the exact commands.
          Add "verify":["RATE LABEL", ...] to a pair to get the site's deeper detail for rates that an
          earlier rooms command printed; the saved rates are kept and only that detail is read.
   points
-         Prints each named account's points balance, read live.
+         Prints each account's points balance, read live.
 
 Options for these: --json, --refresh (read live even when a saved result exists),
 --page-timeout SECONDS (1-120, default 20: how long one page may take). An item whose page took longer

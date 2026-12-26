@@ -22,14 +22,27 @@ Authentication belongs to the backend. An ordinary task reuses the selected
 saved connection and supported credentials, then requests human sign-in only
 when needed. The same call resumes after verified sign-in. There is no separate
 assistant login or enrollment operation, and an unregistered account does not
-silently use another account. The one exception is Expedia: a search without a
-profile uses the device's single enrolled Expedia contact, and fails plainly when
-there is none or several. A read-only connection check must not start login.
+silently use another account. A read-only connection check must not start login.
 
-Hotel and airline searches may leave the profile out and then read as a visitor
-who is not signed in. A search whose sign-in ends without a proven sign-in (tab
+A flight search or any hotel view may leave the profile out. The utility then
+settles it for each source, by the same rule on every call:
+
+| Saved profiles | Airline or hotel chain | Expedia |
+| --- | --- | --- |
+| One | That profile is used, exactly as if it had been named | The same |
+| None | Read as a visitor; a points balance is refused (`ACCOUNT_REQUIRED`) | `EXPEDIA_EMAIL_CHECK_REQUIRED` |
+| Several | That source is refused (`PROFILE_CHOICE_REQUIRED`); other sources continue | `EXPEDIA_EMAIL_CHECK_REQUIRED` |
+
+A hotel chain's profile counts only when it has a connection to the browser
+installation in use. The profile value `@visitor`, which no alias can equal, asks
+for visitor prices; Expedia and points balances refuse it. `connection_status`
+needs a named profile. The rule lives in `flight-harness/src/default-profile.ts`,
+applied by the flight `cli.ts` and the hotel `layers/dispatch.ts`.
+
+A search whose sign-in ends without a proven sign-in (tab
 closed, timed out, not accepted, not set up, another account) also continues
-signed out. Each result's `pricing_session` and `pricing_note` say so; only a
+signed out. Each result names the profile it used, and its `pricing_session` and
+`pricing_note` say when and why it is a visitor's; only a
 sign-in proven for the requested profile is `signed_in`. Expedia results are
 always `not_member_priced`. Site blocks, network failures, refusals and
 cancellation stay errors.
@@ -187,7 +200,11 @@ primitives' child-tab events, whatever tool receives them. The extension closes 
 child tab and decides nothing about it. Maintainers read the JSON-lines files
 directly; their location, retention and record fields are in
 [device storage](../../docs/device-local-state.md).
-Neither trace has a registered lookup tool.
+`sign-in-evidence.ts` keeps readable evidence of a sign-in that did not succeed, in
+`<call-id>.sign-in.jsonl` beside the request trace. Its `writeSignInEvidence` is the
+only writer of that file and redacts everything it writes; utilities pass it page
+facts and never write the file themselves.
+None of these files has a registered lookup tool.
 
 ### Browser placement
 

@@ -14,7 +14,9 @@ account check.
 There is no first sign-up yet for a new Delta or United profile. Such a profile
 has no saved account proof, so it cannot be associated: its searches run signed
 out and say so with the signed-out note, until a later change adds sign-up.
-Existing profiles keep their association. A profile with an earlier account
+Existing profiles keep their association. A search that names no profile uses the
+airline's one saved profile, and stops to ask when several are saved; the profile
+`@visitor` searches signed out. A profile with an earlier account
 binding from the older extension can still be associated from it, and Alaska's
 managed-browser identity still proves its association.
 
@@ -121,19 +123,31 @@ Alaska also checks any retained account proof from its former managed
 browser without opening it. Generic unknown pages and network failures are not sign-out.
 When the sign-in state cannot be confirmed, a recognized login entry or full
 sign-in form gets the one saved attempt if enough time remains for it. A
-password-only form, or any other page reached during sign-in, goes to the person
-if the account has a verified binding. A network failure or a site block ends the
-call with its own error.
+password-only form gets the saved password only when it follows the saved username
+the tool just entered. United is the exception: its remembered-account page gets the
+saved password once, although it masks the account number, unless the page shows
+another account's number in full or no verified account is saved to check it
+against. The account is checked after the sign-in; when it is
+not the saved one, no signed-in prices are returned and the result says so.
+A password is entered only when the browser itself could not send it in a web address:
+the form uses POST, or the page's own submit handler is attached, which does not prove
+that the handler cancels the browser's own send. The tool waits for that handler for at
+most 10 seconds and otherwise enters nothing.
+On any other password-only form or other page reached during sign-in, the
+person is asked if the account has a verified binding. A network failure or a site
+block ends the call with its own error.
 Only the verified provider identity can establish or match the selected alias.
 
 Recognized airline verification, login errors and stalled login forms may
 show the same owned page for human completion, then verify the account and resume.
 The tool opens an inactive tab in an existing normal, non-incognito Chrome
 window, or in an unfocused window of its own when none exists. Opening a tab never
-focuses a window. Only when the person must act, for sign-in or verification,
-does the tool present the owned tab once, in a
-[front-tab turn](device-local-state.md#front-tab-turns): it selects the tab and
-focuses its window. Later waits leave selection to the user (`packages/browser-extension/src/primitives/executor.ts`
+focuses a window. When the person must act, for sign-in or verification, the tool
+presents the owned tab once: it selects the tab and focuses its window. Later
+waits leave selection to the user. Delta can also show its tab for a few seconds
+when nobody has to act: to submit the saved password, and while requested fare
+cells stay empty. Each showing takes a
+[front-tab turn](device-local-state.md#front-tab-turns) (`packages/browser-extension/src/primitives/executor.ts`
 `tab.present`, `packages/flight-harness/src/account/flow.ts`). Owned login tabs close after verified proof
 is captured; search tabs close when the requested results are captured or the
 operation fails or is cancelled. User tabs remain open.
@@ -153,12 +167,51 @@ signed out, as described at the top of this guide.
   prompt, then run the command again.
 - `KEYCHAIN_ACCESS_DENIED`: resolve the reported access problem, never weaken
   permissions or retry repeatedly. Worker updates preserve the native accessor.
-- `CREDENTIAL_REJECTED`: the attempt stopped. Update the entry through native
-  enrollment; do not try alternate passwords.
+- `CREDENTIAL_REJECTED`: the site refused the saved login, and it is not sent
+  again. Save it again as described [below](#after-a-refused-or-unanswered-saved-login);
+  do not try alternate passwords.
 - `NETWORK_ERROR`, `PAGE_DATA_UNAVAILABLE` or `SOURCE_CONTRACT_UNOBSERVED`: inspect
   the safe diagnostic; these do not establish bad credentials or an expired session.
 - Method evidence matters: session reuse does not prove password acceptance, and a
   password form action does not prove a network submission or successful login.
+
+### After a refused or unanswered saved login
+
+Repeating a refused password on every search could lock the account. A search
+therefore writes a hold, `.saved-login-hold.json` in the profile's directory,
+before it sends the saved password. While a hold is there, no search sends that
+password: the person is asked to sign in, and without them the search continues
+as a visitor.
+
+| Hold | Meaning | Cleared by |
+| --- | --- | --- |
+| `unclear` | The password was sent and the answer is unknown | Any later check or sign-in that proves the saved account, or saving the login again |
+| `rejected` | The site said the login is wrong or the account is locked | Only saving the login again |
+
+A site error, such as "try again later", and a site block, such as "Access Denied",
+are not refusals. After the password was sent they leave `unclear`. So does a
+locked-account message from Alaska, whose wording the tool does not recognize yet.
+
+While `rejected` stands, every live result says so, also when the person then
+signed in, and names this command:
+
+```text
+npm run flight -- auth enroll --source SOURCE --profile NAME
+```
+
+Check the login by signing in on the site first. Do not delete the hold to retry.
+The code is `packages/flight-harness/src/account/saved-login.ts`; the
+[hotels](../packages/hotel-harness/README.md#after-a-refused-saved-login) use it too.
+
+### Finding out why a sign-in failed
+
+A sign-in that did not succeed leaves readable evidence beside the request trace,
+in `runs/trace/<call-id>.sign-in.jsonl`: what the page said, its headings and
+buttons, its address and the steps before it. Read that file first, then the
+trace `<call-id>.jsonl`. [Device storage](device-local-state.md#sign-in-evidence)
+says what it holds and leaves out.
+
+### What a sign-in does not prove
 
 Successful credential access and verified sign-in do not establish successful
 flight retrieval. Follow each source's current scope and limitations in

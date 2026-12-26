@@ -44,6 +44,9 @@ minutes. The holder removes its own note when the wait ends or the host closes
 keeps its earlier build until it is rebuilt: it refuses a held port at once and
 writes no note.
 
+A flight or hotel sign-in that did not succeed also writes
+[sign-in evidence](#sign-in-evidence).
+
 These are private maintainer evidence, never assistant diagnostic/file-reader endpoints.
 Runtime state and logs stay outside checkouts and system temporary directories.
 Expedia's protected `runs/expedia/` records contain request metadata, closed
@@ -209,12 +212,42 @@ association, old hotel connection folders so that their ports are not reused,
 the `hotel-credential-worker/` parent folder, and Alaska's managed-browser
 identity.
 
+## Sign-in evidence
+
+A flight or hotel sign-in that did not succeed writes
+`runs/trace/<call-id>.sign-in.jsonl`, under the call ID of its request trace.
+Unlike the trace, it holds page text, so a person can read why the sign-in failed.
+Each line is one page: the time, source, step and reason, the page's alerts,
+headings and button labels, its address, the HTTP status when known, facts about
+a form the tool could not read, and the sign-in steps since the line before. A
+sign-in that succeeded in the end can leave lines too.
+
+- Limits: 16 KB per line and 60 lines per process. A longer line first loses its
+  oldest steps, then buttons, form facts and headings; the first alert goes last.
+  The file is 0600.
+- Retention: seven days, removed together with the trace.
+- Never collected: field values, cookies, headers or a whole page's text.
+- Redacted: email addresses, masked values, `name=value` pairs, long tokens,
+  mixed-case words except the ordinary words inside them, names after a greeting or
+  a label such as "account holder:", values after a label such as "code is", and
+  capitalized words that are not ordinary sign-in words. Every number goes, except
+  one that explains a limit ("15 minutes") and a short error code.
+- The address keeps only the path parts and query names that are ordinary sign-in
+  address words. Query values and the fragment go.
+- Can remain: a name, or a code of letters only, written in lower case outside a
+  greeting or label, and a name that is itself an ordinary word. Treat the file as
+  private and never paste it into a chat.
+
+`packages/domain_api/sign-in-evidence.ts` is its only writer and states the exact
+rules.
+
 ## Front-tab turns
 
 Chrome draws only the selected tab of a window, and all sources share one window.
 A source that must show its tab takes a turn: the IHG hotel list and points, the
-Marriott pages it reads visibly, and any sign-in that needs the person. All other
-work stays parallel. The rules and timings live in `packages/domain_api/front-turn.ts`:
+Marriott pages it reads visibly, Delta's results page (only when fare cells the
+search asked for stay empty), Delta's sign-in page while the saved password is
+submitted, and any sign-in that needs the person. All other work stays parallel. The rules and timings live in `packages/domain_api/front-turn.ts`:
 
 - An ordinary turn waits up to 18 seconds and holds the front for up to 20 seconds.
   Without a turn, the source reads its hidden tab and reports partial coverage.
@@ -282,6 +315,13 @@ Nothing clears it: not success, a cache hit, `--refresh`, setup, enrollment or a
 worker reinstall. A corrupt record is a state error, never treated as absent. The
 signed worker only reads it and requires its `attemptId` to equal the dispatched
 ticket.
+
+An airline or hotel profile directory may hold `.saved-login-hold.json`
+(`{version: 1, state, at}`, 0600). While it is there, the saved password is not
+sent. `state` is `rejected` when the site refused the login or said the account is
+locked; airlines also use `unclear` when the answer is unknown. It holds no login, account or page text. The
+[flight account guide](flight-accounts.md#after-a-refused-or-unanswered-saved-login)
+says what clears each state.
 
 Each provider profile directory may hold `.hotel-cache/requests.json` (0600, written
 by temp file and rename): the `search`, `open` and `rooms` results of the last 60

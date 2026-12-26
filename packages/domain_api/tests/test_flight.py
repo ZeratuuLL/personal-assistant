@@ -2,7 +2,7 @@
 import unittest
 from pathlib import Path
 
-from packages.domain_api import definition, results
+from packages.domain_api import definition, dispatch, errors, results
 from packages.domain_api.validate import Request, validate
 
 PACKAGE_DIR = Path(__file__).resolve().parents[1]
@@ -24,6 +24,14 @@ class FlightTest(unittest.TestCase):
         command = self.flight.command(request.operation, request.arguments)
         self.assertIsNone(command.payload)
         return list(command.words)
+
+    def test_an_airline_with_no_saved_account_still_searches_as_a_visitor(self):
+        def shown(source):
+            request = self.check({"operation": "list_profiles", "source": source})
+            return dispatch._public_output(request, f"No profiles configured for {source}. Use profile add --source {source} --profile NAME.\n")
+        self.assertEqual(shown("delta"), "No saved accounts are configured for delta. Searches show a visitor's prices; "
+                         "signed-in prices need the person to set up an account.")
+        self.assertIn("one-time email check", shown("expedia"))
 
     def test_each_operation_builds_its_fixed_command(self):
         launcher = ["npm", "run", "flight", "--"]
@@ -57,13 +65,16 @@ class FlightTest(unittest.TestCase):
         self.assertEqual(self.check({"operation": "login", "source": "alaska", "profile": "home"}), results.unsupported_operation())
 
     def test_a_search_may_leave_out_the_profile_but_the_connection_check_needs_it(self):
-        # Without a profile the search runs as a visitor who is not signed in: no --profile is passed.
+        # The utility settles a search without a profile: no --profile is passed.
         bare = {key: value for key, value in SEARCH.items() if key != "profile"}
         self.assertNotIn("--profile", self.words(bare))
+        visitor = self.words({**bare, "profile": "@visitor"})
+        self.assertEqual(visitor[visitor.index("--profile"):][:2], ["--profile", "@visitor"])
+        self.assertEqual(self.check({**bare, "profile": "@home"})["parameter"], "profile")
         self.assertIsInstance(self.check({**bare, "outbound_flight": "AS123", "outbound_fare": "Main"}), Request)
         self.assertEqual(self.check({"operation": "connection_status", "source": "alaska"})["parameter"], "profile")
         description = self.flight.operations["search"].description
-        for name in ("`Pricing: <state> <reason> [cause] [site_shows_signed_in]`", "pricing note", "signed_in with reason profile_verified"):
+        for name in ("`Pricing: <state> <reason> [cause] [site_shows_signed_in]`", "pricing note", "the airline refused the login saved on this Mac"):
             self.assertIn(name, description)
 
     def test_a_profile_alias_may_join_its_segments_with_single_dots(self):
@@ -74,6 +85,20 @@ class FlightTest(unittest.TestCase):
         for profile in (".", "..", ".wei", "lifeng.", "lifeng..wei", "lifeng.wei\n", "home\n", "lifeng/wei", "_lifeng.wei",
                         "a" * 16 + "." + "b" * 16):
             self.assertEqual(self.check({**SEARCH, "profile": profile})["parameter"], "profile", repr(profile))
+
+    def test_a_failed_visitor_search_says_what_failed_and_why_the_sign_in_did(self):
+        # The command's own two streams for live c-40327c47 (2026-12-24), which reached the person as unknown_error.
+        note = ("Sign-in did not complete because the site did not accept the sign-in, so the search went on as a visitor who is not signed in. "
+                "That visitor search did not return results, so no prices are given. The site did not accept the login saved on this Mac, so searches no "
+                "longer use it. Check the login by signing in on the site yourself, then save it again by running this in the Personal Assistant folder: "
+                "npm run flight -- auth enroll --source delta --profile home")
+        stderr = ("Profile 'home' could not complete search with source 'delta'.\nError code: SITE_CHANGED\n"
+                  "Error detail: RESULTS_UNREADABLE\nLogs saved at /runs/flight/diagnostic.json\n")
+        code = errors.detect_code(self.flight, note, stderr)
+        self.assertEqual(errors.error_summary(code, self.flight, partial=errors.partial_of(note, code, self.flight),
+                                              detail=errors.detect_detail(self.flight, code, stderr)),
+                         {"status": "error", "error": "SITE_CHANGED", "detail": "RESULTS_UNREADABLE", "partial": note,
+                          "message": "The airline's flight results could not be read, so no prices are given. No fares were inferred."})
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,5 +1,6 @@
 import type {CredentialFacts} from '../../../../../browser-extension/src/primitives/wire.js';
 import type {HotelAccountStage} from '../../../connector/compat/account-stages.js';
+import {loginRefused} from '../../../connector/login-refusal.js';
 import {attribute, clean, type IhgRow} from '../parse.js';
 import type {IhgPage} from './session.js';
 
@@ -92,6 +93,10 @@ export function interpretIhgPage(facts: IhgPageFacts): IhgDomInspection {
     if (facts.header === 'sign-in' || facts.header === 'fallback') return {state: 'signed-out', stage: 'ihg-sdk-site-inactive'};
     return {state: 'pending', stage: 'ihg-site-session-unverified'};
 }
+/** The header's sign-out control beside an open sign-in form (or a sign-in control): neither signed in nor signed out. */
+export const ihgSignInConflict = (look: IhgDomInspection): boolean => look.state === 'pending' && look.stage === 'ihg-signin-signout-conflict';
+/** The only page a saved password goes into: a complete look at an open sign-in form, with no sign-out control, refusal or challenge. */
+export const ihgPasswordForm = (look: IhgDomInspection): boolean => look.state === 'signed-out' && look.stage === 'ihg-password-visible';
 
 /** The site's own header Sign In control (the former `ihg.sign-in-entry` authority): a visible,
  * enabled `a.login-signin` in the header, outside any form, targeting this tab, linking to the
@@ -119,18 +124,11 @@ export async function readIhgSignInEntry(page: IhgPage, document: string): Promi
     return ihgSignInEntry(rows);
 }
 
-/** What a notice on the sign-in page says, if anything decisive. */
-export type IhgSignInNotice = 'challenge' | 'credential-rejected' | 'access-denied' | null;
-export function ihgSignInNotice(rows: {notices: IhgRow[]; challenge: IhgRow[]}): IhgSignInNotice {
-    const texts = rows.notices.filter(row => row.visible !== false).map(clean);
-    if (texts.some(value => /^(?:Access Denied|Forbidden)(?:[.!:]|$)/i.test(value))) return 'access-denied';
-    if (rows.challenge.some(row => row.visible !== false) || texts.some(value => /^(?:verify your identity|verification required|enter (?:the )?(?:verification|security) code)(?:[.!:]|$)/i.test(value))) return 'challenge';
-    if (texts.some(value => /^(?:Incorrect|Invalid) (?:email|username|password|credentials)(?:[.!:]|$)/i.test(value) || /^(?:Email|Username|Password|Credentials) (?:is|are) incorrect(?:[.!:]|$)/i.test(value))) return 'credential-rejected';
-    return null;
-}
-export async function readIhgSignInNotice(page: IhgPage, document: string): Promise<IhgSignInNotice> {
-    const read = (css: string, fields: ('text' | 'visible')[]) => page.rows(document, css, fields, {limit: 50, maxText: 512}).then(r => r.rows);
-    return ihgSignInNotice({notices: await read(notices, ['text', 'visible']), challenge: await read('input[autocomplete="one-time-code"], iframe[title*="challenge" i], iframe[title*="captcha" i]', ['visible'])});
+/** Whether the page's visible notices refuse the login just submitted. IHG's own wording was not seen
+ * live yet (2026-12-24); the sign-in evidence file records it. */
+export const ihgLoginRefused = (rows: IhgRow[]): boolean => loginRefused(rows.filter(row => row.visible !== false).map(clean));
+export async function readIhgLoginRefused(page: IhgPage, document: string): Promise<boolean> {
+    return ihgLoginRefused((await page.rows(document, `${notices}, form#gigya-login-form [class*="error" i]:not(input)`, ['text', 'visible'], {limit: 50, maxText: 512, text: headerText})).rows);
 }
 
 /** The native sign-in form's targets (the former ihgCredentialPage shape): exactly one visible

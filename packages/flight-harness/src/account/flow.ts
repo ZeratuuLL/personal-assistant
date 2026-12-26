@@ -18,6 +18,9 @@ import type {AccountOutcome} from '../extension-runtime/account-result.js';
 import type {ProofOutcome} from '../extension-runtime/port.js';
 import {AssociationRefusal, observeAssociation, type AssociationInput, type AssociationProof} from '../extension-runtime/associate-account.js';
 import {CredentialEntries, preDispatchRefusal, type CredentialChannel, type EntryOutcome} from './credential-entry.js';
+import {SignInWatch} from './evidence.js';
+import {holdSavedLogin, releaseSavedLogin, savedLoginHold} from './saved-login.js';
+import {profiles} from '../profile.js';
 import {PrimitiveAccountTab} from './primitive-tab.js';
 import {flightTrace} from '../flight-trace.js';
 import {frontTurns, type FrontTurn} from '../../../domain_api/front-turn.js';
@@ -138,7 +141,10 @@ export async function performPrimitiveAccount(request: PrimitiveAccountRequest, 
         // A flow that ended on an unrecognized page leaves the adapter's value-free description of it.
         const last = tab.page();
         if (adapter.traceUnrecognized && 'lastPageState' in result && result.lastPageState === 'unknown' && last) await adapter.traceUnrecognized(last).catch(() => {});
-    } catch (error) { result = failed(failureOf(error)); }
+    } catch (error) {
+        result = failed(failureOf(error));
+        if (request.action === 'recover' || request.action === 'manual') await new SignInWatch(request.source).write('sign-in-end', failureOf(error), ['ended before the sign-in flow could run']);
+    }
     finally {
         signal.removeEventListener('abort', stop);
         await turns.release?.().catch(() => {});
@@ -216,6 +222,8 @@ export async function performPrimitiveAssociation(input: AssociationInput, clien
 /** A joint association's tab or grant cleanup was not confirmed: no proof is published. */
 export class AssociationCleanupUnconfirmed extends Error { constructor() { super('association-cleanup-unconfirmed'); } }
 
+/** How long a sign-in page may take to attach its submit handler: the flow's own page limit (`tab.ready`). */
+const submitReadyMs = 10_000;
 /** The state machine's driver over one adapter and one owned tab. */
 function primitiveDriver(request: PrimitiveAccountRequest, adapter: AirlineAccountAdapter, tab: PrimitiveAccountTab,
     channel: CredentialChannel | undefined, signal: AbortSignal, options: PrimitiveAccountOptions,
@@ -232,9 +240,18 @@ function primitiveDriver(request: PrimitiveAccountRequest, adapter: AirlineAccou
     // handle that matched a saved proof or was read after a dispatched password.
     const identities = new Map<Id, {digests: Map<string, string>; afterPassword: boolean; matched: boolean}>();
     let passwordDispatched = false, proofGranted = false, lastState: PageState = 'unknown';
-    let submittedStep: CredentialStep | undefined, rememberedDocument: string | undefined;
+    let submittedStep: CredentialStep | undefined;
     const entries = channel ? new CredentialEntries(channel, {source: request.source, profile: request.profile, operation: options.operation}) : undefined;
     const current = async (): Promise<BoundPage> => tab.page() ?? tab.ready(10000);
+    const directory = () => profiles.directory(request.source, request.profile);
+    const watch = new SignInWatch(request.source, adapter.signInTexts);
+    /** One adapter read of a page: when it throws, that page is the one the evidence shows. */
+    const watched = <T>(page: BoundPage, work: () => Promise<T>) => watch.on(page, () => tab.shown, work);
+    const look = async (page: BoundPage, state: PageState, after = passwordDispatched ? 'after-password' as const : undefined): Promise<PageState> => {
+        if (after === 'after-password' && state === 'credential-rejected') holdSavedLogin(directory(), 'rejected');
+        await watch.seen(page, state, tab.shown, after);
+        return lastState = state;
+    };
     // Delta's shown saved submit (r37): its front turn, and the call's sign-in notice deadline.
     const noticeBy = signInNoticeDeadline(Date.now());
     let submitTurn: FrontTurn | undefined;
@@ -243,12 +260,12 @@ function primitiveDriver(request: PrimitiveAccountRequest, adapter: AirlineAccou
 
     // One provider identity request per read (on Delta, the dashboard request), when it starts.
     const requests: number[] = [];
-    const read = async () => { const page = await current(); requests.push(Date.now()); return adapter.identity(page, salts); };
+    const read = async () => { const page = await current(); requests.push(Date.now()); return watched(page, () => adapter.identity(page, salts)); };
     // Alaska: the flow's first identity read is its account check, confirmed over one window.
     let alaskaCheck = request.source === 'alaska';
     const identity = async (): Promise<ObservedIdentity> => {
         const confirm = alaskaCheck; alaskaCheck = false;
-        const observed = confirm ? await confirmAlaskaIdentity(read, async () => adapter.recognize(await current()), ms => pause(ms, signal)) : await read();
+        const observed = confirm ? await confirmAlaskaIdentity(read, async () => { const page = await current(); return watched(page, () => adapter.recognize(page)); }, ms => pause(ms, signal)) : await read();
         if (observed.state !== 'authenticated') return observed;
         if (observed.digests.length !== salts.length) throw new AccountTabError('contract-unobserved');
         const handle = newId();
@@ -268,8 +285,16 @@ function primitiveDriver(request: PrimitiveAccountRequest, adapter: AirlineAccou
     const enter = async (page: BoundPage, step: CredentialStep): Promise<PageState> => {
         if (!entries) throw new AccountTabError('contract-unobserved');
         tab.markSubmitted();
-        const outcome: EntryOutcome = await entries.enter(page, adapter, step, signal);
-        if (outcome === 'dispatched') { submittedStep = step; if (step !== 'identifier') passwordDispatched = true; return 'submitted'; }
+        // Held before the password leaves, so no later search repeats it when the answer is lost.
+        if (step !== 'identifier') holdSavedLogin(directory(), 'unclear');
+        let outcome: EntryOutcome | undefined;
+        try { outcome = await watched(page, () => entries.enter(page, {targets: (bound, at) => adapter.targets(bound, at, expected)}, step, signal, Math.min(Date.now() + submitReadyMs, noticeBy))); }
+        finally {
+            if (outcome === 'dispatched' && step !== 'identifier') passwordDispatched = true;
+            // Nothing was sent (the page changed, a refusal before dispatch): the saved login stays usable.
+            if (step !== 'identifier' && !passwordDispatched && !entries.ambiguous) releaseSavedLogin(directory());
+        }
+        if (outcome === 'dispatched') { submittedStep = step; return 'submitted'; }
         if (outcome === 'unknown') throw new AccountTabError('injection-failed');
         return outcome === 'changed' ? 'unknown' : 'credential-field-unusable';
     };
@@ -289,11 +314,11 @@ function primitiveDriver(request: PrimitiveAccountRequest, adapter: AirlineAccou
                 const page = await tab.ready(10000);
                 // After a submission the adapter classifies the result until the site settles.
                 if (submittedStep) {
-                    const outcome = await adapter.classifySubmission(page, submittedStep);
+                    const step = submittedStep, outcome = await watched(page, () => adapter.classifySubmission(page, step));
                     if (outcome !== 'pending') { submittedStep = undefined; await releaseSubmitTurn(); }
-                    if (outcome !== 'next-step') return lastState = settled[outcome];
+                    if (outcome !== 'next-step') return look(page, settled[outcome]);
                 }
-                return lastState = await adapter.recognize(page);
+                return look(page, await watched(page, () => adapter.recognize(page)));
             }
             if (action === 'identifier') return enter(await current(), 'identifier');
             if (action === 'password') return enter(await current(), lastState === 'credentials' ? 'credentials' : 'password');
@@ -303,28 +328,10 @@ function primitiveDriver(request: PrimitiveAccountRequest, adapter: AirlineAccou
                 if (pageOptions?.controlOnly) return 'unknown';
                 await tab.navigate(adapter.urls.login); return 'submitted';
             }
-            if (action === 'select-account') {
-                const selected = await adapter.control?.(page, action);
-                return selected === 'performed' ? 'submitted' : selected === 'password' ? 'password' : 'unknown';
-            }
             if (action === 'sign-out') return await adapter.control?.(page, action) === 'performed' ? 'submitted' : 'unknown';
             throw new AccountTabError('contract-unobserved');
         },
-        ...(adapter.rememberedIdentity ? {
-            rememberedAccount: async (proof: AccountProof) => {
-                rememberedDocument = undefined;
-                const page = await current(), digest = await adapter.rememberedIdentity!(page, proof.salt);
-                if (digest === null) return 'not-recognized' as const;
-                if (!sameDigest(digest, proof.identityDigest)) return 'no-match' as const;
-                rememberedDocument = page.document; return 'bound-match' as const;
-            },
-            rememberedPassword: async () => {
-                const permit = rememberedDocument; rememberedDocument = undefined;
-                const page = await tab.ready(10000);
-                if (!permit || page.document !== permit) throw new AccountTabError('injection-failed');
-                return enter(page, 'password');
-            },
-        } : {}),
+        ...(adapter.shownAccount ? {shownAccount: async () => { const page = await current(); return watched(page, () => adapter.shownAccount!(page, expected)); }} : {}),
         formShape: () => null,
         // r37, Delta only (live real-fl4: its saved password went into a hidden tab and the form came
         // back unrecognised): the saved submit is shown. A priority front turn, waited for no longer than
@@ -368,13 +375,15 @@ function primitiveDriver(request: PrimitiveAccountRequest, adapter: AirlineAccou
                 try {
                     return await waitForHumanVerification({
                         ready: async () => !!await tab.humanPageReady(),
-                        inspect: async () => adapter.recognize(await current()),
+                        inspect: async () => { const page = await current(), state = await watched(page, () => adapter.recognize(page)); await watch.seen(page, state, tab.shown, 'human-wait'); return state; },
                         identity, classify, wait: () => pause(1000, signal), source: request.source,
                     }, signal, humanWaitMs(handoffEnd), want ?? undefined, secondary);
                 } finally { await protection.release(); }
             },
         } : {}),
         wait: async () => { await pause(400, signal); await tab.ready(10000); },
+        savedLoginHeld: () => request.action === 'recover' && !!savedLoginHold(directory()),
+        evidence: (step, reason, details) => watch.write(step, reason, details),
     };
 }
 /** The sign-in turn's longest wait (r30 shared contract): any holder's hold limit is 20 s

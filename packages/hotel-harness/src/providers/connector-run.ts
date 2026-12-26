@@ -6,6 +6,7 @@ import { marked } from '../connector/diagnostics.js';
 import { slug } from '../connector/trace.js';
 import { ConnectorError } from '../connector/client.js';
 import { LocalHotelOperation,primitiveMethod,type LocalOperationOptions } from '../connector/operation.js';
+import { holdSavedLogin,savedLoginHold } from '../../../flight-harness/src/account/saved-login.js';
 import { HotelRecoveryPolicy,InitialRecovery,InvocationAuth,SignedOutRetry,type AccountDriver,type CredentialRecovery } from '../connector/recovery.js';
 import type { ConsumedReceipt,ReceiptConsumer } from '../connector/receipts.js';
 import { LocalHotelState } from '../connector/state.js';
@@ -101,6 +102,8 @@ export function primitiveCredentials(operation: LocalHotelOperation, profile: st
   return hotelPreparedChannel({invoke: accessorInvoke(operation.snapshot.target), directory: () => directory});
  })();
  return {
+  held: () => !!savedLoginHold(directory),
+  refused: () => holdSavedLogin(directory, 'rejected'),
   prepare: async () => {
    // A build without browser-primitives has no grant to enter through.
    if (!operation.primitive) throw new ConnectorError('update-required');

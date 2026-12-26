@@ -4,11 +4,15 @@ import type {LocalHotelOperation} from '../../connector/operation.js';
 import {currentPage, inPage, type PageGuard, type PageKind} from '../../connector/page-budget.js';
 import type {HumanProofTrigger, HumanTabEvidence} from '../../connector/primitive-human.js';
 import type {AccountDriver, AccountObservation} from '../../connector/recovery.js';
+import {recordSignInPage, type SignInPageAt} from '../../connector/sign-in-page.js';
+import {requireSafeSubmit} from '../../connector/submit-guard.js';
 import {HotelError} from '../../errors.js';
 import {hiltonHomeURL, hiltonLoginURL} from './addresses.js';
 import {classifyLogin, classifyPage, credentialFactsProblem, hiltonCredentialMode, hiltonRouteClass, loginEvidence, loginPath, observeLogin, readLoginForm, samplePage, signInPoint, submitHandlerReady,
     type HiltonRouteClass, type LoginOutcome,
     type HiltonPageState, type LoginTargets, type PageSample} from './recognition.js';
+import {loginRefused} from '../../connector/login-refusal.js';
+import {text} from './parse.js';
 import {hiltonClasses, HiltonTab, primitiveCode, primitiveFailure, type HiltonGrant} from './primitive-page.js';
 
 /** One command's grants: one per hotel operation (a rotated search opens another), all closed at the end. */
@@ -80,6 +84,9 @@ export class HiltonPrimitiveAccount implements AccountDriver {
     private proven = false;
     private submittedOnce = false;
     private loginObserver?: string;
+    /** The HTTP status of the site's own sign-in response (evidence only). */
+    private loginStatus?: number;
+    private refused = false;
     /** The class of the page the last human-tab preparation found, before it navigated (if it did). */
     private humanRoute?: HiltonRouteClass;
     constructor(private readonly session: HiltonPrimitiveSession, private readonly options: {searchProofHref?: string} = {}) {}
@@ -136,19 +143,26 @@ export class HiltonPrimitiveAccount implements AccountDriver {
             if (where && new URL(where).pathname !== loginPath) return undefined;
             let outcome: LoginOutcome = 'no-request-observed';
             if (observer) {
-                try { outcome = classifyLogin(await loginEvidence(tab, observer)); }
+                try { const evidence = await loginEvidence(tab, observer); this.loginStatus = evidence?.status; outcome = classifyLogin(evidence); }
                 catch (error) { if (!['document-changed', 'stale-handle'].includes(primitiveCode(error) ?? '')) throw error; }
             }
-            if (outcome !== traced) { traced = outcome; signInPoint('login-classified', outcome); }
+            if (outcome !== traced) {
+                traced = outcome; signInPoint('login-classified', outcome);
+                // Answered, not accepted, and still on the sign-in page: what the page says about it.
+                if (outcome !== 'accepted' && outcome !== 'no-request-observed') void recordSignInPage({source: 'hilton', step: 'after-password', reason: outcome}, this.signInPage());
+            }
             if (outcome === 'challenge') throw new HotelError('VERIFICATION_REQUIRED', 'hilton-prim-account-login-challenge');
             if (outcome === 'denied') throw new HotelError('ACCESS_DENIED', 'hilton-prim-account-login-denied');
-            if (outcome === 'credential-rejected') { signInPoint('post-submit-route', hiltonRouteClass(where)); return {status: 'signed-out', savedEligible: false}; }
+            if (outcome === 'credential-rejected') { this.refused = true; signInPoint('post-submit-route', hiltonRouteClass(where)); return {status: 'signed-out', savedEligible: false}; }
             if (outcome === 'accepted') return undefined;
             if (await tab.bindNow()) {
                 const state = classifyPage(await samplePage(tab));
                 if (state === 'signed-in') return undefined;
                 if (state === 'challenge') throw new HotelError('VERIFICATION_REQUIRED', 'hilton-prim-account-login-challenge');
                 if (state === 'access-denied') throw new HotelError('ACCESS_DENIED', 'hilton-prim-account');
+                // Answered, with no code known here: the page may say that the login is wrong or the account locked.
+                if (outcome === 'request-observed' && !this.refused)
+                    this.refused = loginRefused((await tab.read('h1, h2, [role="alert"], form [class*="error" i]:not(input)', {fields: ['text', 'visible'], limit: 50})).filter(row => row.visible === true).map(text));
             }
             await tab.pause(sampleMs);
         }
@@ -191,12 +205,14 @@ export class HiltonPrimitiveAccount implements AccountDriver {
     /** The human phase starts (after its tab is prepared): one point with the class of the page that
      * preparation found before any navigation of its own. */
     humanWaiting(): void { signInPoint('human-route', this.humanRoute ?? 'other'); }
+    signInPage(): SignInPageAt | undefined { return this.tab?.tab ? {grant: this.tab.grant, tab: this.tab.tab, document: this.tab.document, httpStatus: this.loginStatus} : undefined; }
     humanClosed(tab: Params<'human.wait'>['tab']): void { if (this.tab?.tab === tab.id) { this.tab.tab = undefined; this.tab.document = undefined; } }
     submitted(): void { this.submittedOnce = true; }
+    savedLoginRefused(): boolean { return this.refused; }
     async settle(operation: LocalHotelOperation): Promise<void> {
         void operation;
         const tab = this.tab;
-        this.tab = undefined; this.human = false; this.proven = false; this.submittedOnce = false; this.loginObserver = undefined; this.humanRoute = undefined;
+        this.tab = undefined; this.human = false; this.proven = false; this.submittedOnce = false; this.loginObserver = undefined; this.loginStatus = undefined; this.humanRoute = undefined;
         if (tab) await tab.close();
     }
     /** The sign-in form a saved credential goes into: one combined form with its Sign in control and
@@ -225,6 +241,7 @@ export class HiltonPrimitiveAccount implements AccountDriver {
         return this.step(operation, 'credential-preparation', async () => {
             const targets = await this.signInForm(operation, openTab);
             const tab = this.tab!;
+            await requireSafeSubmit('hilton', {document: tab.document!, grant: tab}, targets, operation.signal);
             const prepared = await tab.call('credential.prepare', {document: tab.document!, targets, ...hiltonCredentialMode});
             const problem = credentialFactsProblem(prepared.facts);
             if (problem) throw new HotelError('CREDENTIAL_RECOVERY_UNAVAILABLE', `hilton-prim-account-form-${problem}`);

@@ -53,7 +53,8 @@ interface Input {profile?:string;query:LayerQuery;payments:PaymentKind[]}
  * `open` returns each hotel's information page text: dispatch extracts from it after the read resolved.
  * `payments` are the query's payments this provider supports. A `rooms` pair with `verify` carries
  * `listed`, the saved fresh rooms result of that pair: the reader then performs only the site's deeper
- * read for those rates and returns that listing with their details as `verified`. */
+ * read for those rates and returns that listing with their details as `verified`. A reader reads
+ * `input.rooms` inside its work, never before: a rerun signed out gets the rooms without `listed`. */
 export interface LayerReader {
  search(input:Input,context:LayerContext):Promise<SearchPage>;
  open(input:Input&{hotels:SearchHotel[]},context:LayerContext):Promise<HotelPageRead[]>;

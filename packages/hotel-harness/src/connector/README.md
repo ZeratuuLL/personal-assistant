@@ -63,10 +63,15 @@ confirmed cleanup and reopens the command once as an exclusive `authentication`
 operation within the original deadline (an unconfirmed cleanup is terminal). Under
 authentication, positive signed-out evidence (for Marriott, D1 `page-login` is one)
 permits one saved-password attempt for the invocation:
-the credential document and signed worker are prepared, then
+the credential document and signed worker are prepared (`submit-guard.ts` refuses a form that is
+neither POST nor seen with the page's submit handler, and the person signs in instead), then
 `LocalHotelOperation.reserveAttempt` atomically writes the record with the ticket ID
 and flushes it before dispatch. The record is never cleared, refunded or extended:
-not by success, cache hits, `--refresh`, setup or enrollment. Unknown or changed
+not by success, cache hits, `--refresh`, setup or enrollment. A separate file stops a refused
+password: when the site says the saved login is wrong or the account is locked,
+`.saved-login-hold.json` is written in the provider's profile directory, and later commands skip
+the saved attempt and ask the person. A site block such as "Access Denied" writes none. Only
+`npm run hotel -- auth enroll --source <hotel> --profile <name>` lifts it. Unknown or changed
 context is never credential eligibility; it sets the saved veto (except the ending session
 below) and, once completed, enters the human layer directly. Every
 live command uses the same bounded human fallback after an

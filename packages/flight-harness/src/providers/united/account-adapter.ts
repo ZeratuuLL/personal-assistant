@@ -6,6 +6,8 @@
 import type {CredentialTargets} from '../../../../browser-extension/src/primitives/wire.js';
 import {AccountTabError} from '../../extension-runtime/account-tabs.js';
 import type {AccountControl,AirlineAccountAdapter,BoundPage,CredentialStep,IdentityObservation,SignInPage,SignInTargets,SubmissionOutcome,TargetRefusal} from '../../account/sign-in.js';
+import {passwordMayEnter} from '../../account/sign-in.js';
+import {noteShownPage,noteStructure,structureOf} from '../../account/evidence.js';
 import {UnitedAccountPage} from './account.js';
 import {UnitedStaleError,UnitedTab,UnitedTabError,pause} from './page.js';
 
@@ -13,6 +15,10 @@ import {UnitedStaleError,UnitedTab,UnitedTabError,pause} from './page.js';
 export const unitedAccountUrls={entry:'https://www.united.com/en/us/myunited',login:'https://www.united.com/en/us/myunited'} as const;
 
 const pageOf=(page:BoundPage)=>new UnitedAccountPage(UnitedTab.attach(page));
+/** Recognition of the bound page; its visible texts are noted for the sign-in evidence. */
+async function inspect(account:UnitedAccountPage,page:BoundPage){
+ try{return await account.inspect();}finally{noteShownPage(page,account.shown);noteStructure(page,account.why?[`page not known: ${account.why}`]:[]);}
+}
 /** A replaced document is the flow's cue to bind again; other failures keep their cause. */
 async function settle<T>(work:()=>Promise<T>):Promise<T>{
  try{return await work();}
@@ -29,7 +35,17 @@ export const unitedAccountAdapter:AirlineAccountAdapter<'united'>={
  urls:unitedAccountUrls,
 
  // inspect() never reports `submitted`: that is an action's answer, not a page state.
- recognize:page=>settle(async()=>{const state=await pageOf(page).inspect();return state==='submitted'?'unknown':state;}),
+ recognize:page=>settle(async()=>{const state=await inspect(pageOf(page),page);return state==='submitted'?'unknown':state;}),
+
+ signInTexts:async(page,shown)=>{
+  const account=pageOf(page);
+  // Read for the record itself, with no proof: only what kind of text the account display shows.
+  await account.shownAccount(undefined);
+  noteStructure(page,[...new Set([...structureOf(page),...account.structure,...await account.fieldTexts()])]);
+  return account.signInTexts(shown);
+ },
+
+ shownAccount:(page,proof)=>settle(()=>pageOf(page).shownAccount(proof)),
 
  // Saved United proofs hash only the MyUnited account number's own text node; the
  // page digests it with `ownText` and the full-number `require` shape.
@@ -41,13 +57,17 @@ export const unitedAccountAdapter:AirlineAccountAdapter<'united'>={
    return {state:'authenticated',digests};
   }
   // A greeting or Sign out button alone never establishes account identity.
-  const state=await account.inspect();
+  const state=await inspect(account,page);
   return state==='identifier'||state==='password'||state==='credentials'?{state:'signed-out'}:{state:'unavailable'};
  }),
 
- targets:async(page,step):Promise<SignInTargets|TargetRefusal>=>{
+ targets:async(page,step,proof):Promise<SignInTargets|TargetRefusal>=>{
   let found;
-  try{found=await pageOf(page).credentialTargets();}
+  try{
+   found=await pageOf(page).credentialTargets();
+   // The very page that gets the password is judged once more.
+   if(step==='password'&&!passwordMayEnter(await pageOf(page).shownAccount(proof)))return {refused:'unusable'};
+  }
   catch(error){if(error instanceof UnitedStaleError)return {refused:'changed'};throw error;}
   if(!found||found.state!==stepState[step])return {refused:'unusable'};
   // United's identifier step has no password field.
@@ -59,7 +79,7 @@ export const unitedAccountAdapter:AirlineAccountAdapter<'united'>={
  },
 
  classifySubmission:page=>settle(async():Promise<SubmissionOutcome>=>{
-  const account=pageOf(page),state=await account.inspect();
+  const account=pageOf(page),state=await inspect(account,page);
   if(state==='signed-in'||state==='verification-required'||state==='credential-rejected'||state==='site-error')return state;
   if(state==='identifier'||state==='password'||state==='credentials')return 'next-step';
   // MyUnited after sign-in may show its account summary without a visible Sign out.
@@ -71,9 +91,6 @@ export const unitedAccountAdapter:AirlineAccountAdapter<'united'>={
   const account=pageOf(page);
   // Sign-in opens by navigation to MyUnited (urls.login); there is no control to press.
   if(control==='open-login')return 'absent';
-  // The page's own answer, as the former account page gave it: `password` is a recognized
-  // password-only form with no usable account switch (the flow hands that page to the person).
-  if(control==='select-account'){const selected=await account.selectAccount();return selected==='submitted'?'performed':selected==='password'?'password':'absent';}
   // Sign out directly, else through the account menu once, as before.
   const direct=await account.signOut();
   if(direct==='submitted')return 'performed';
@@ -89,10 +106,4 @@ export const unitedAccountAdapter:AirlineAccountAdapter<'united'>={
   }
   return 'absent';
  }),
-
- // The remembered account on the password-only form, as a digest under the saved
- // proof's salt. A match authorizes one bound password attempt in the flow.
- // The remembered number is digested with `ownText` and its `require` shape, and only
- // when its element has no child elements, as the former page required.
- rememberedIdentity:(page,salt)=>settle(()=>pageOf(page).rememberedProof(salt)),
 };

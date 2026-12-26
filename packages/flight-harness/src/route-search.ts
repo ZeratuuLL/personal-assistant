@@ -6,8 +6,9 @@ import {FlightError,IdentityRequiredError,ManualSignInRequiredError,PageRefusalE
 import {diagnosticRouteAttempts,startDiagnosticLog} from './diagnostics.js';
 import type {CaptureScope} from './capture-scope.js';
 import {labelled,type FlightOption,type FlightSearch,type SearchResult} from './types.js';
-import {noProfile,signedIn,signInFailed,type PricingSession,type SignInCause} from './pricing.js';
+import {noProfile,signedIn,signInFailed,savedLoginRefused,visitorRequested,type PricingSession,type SignInCause} from './pricing.js';
 import {signedOutDir} from './config.js';
+import {savedLoginHold} from './account/saved-login.js';
 import path from 'node:path';
 import type {SearchOptions} from './filters.js';
 import {flightCacheDirectory,flightInstallation} from './installation.js';
@@ -97,6 +98,13 @@ function selectedCode(reason:Reason|CoordinatorReason,last:Attempt|undefined,lat
  if(last.reason!==reason||f.reason!==reason||f.phase!==last.phase||f.eligibility!==last.eligibility||f.cleanup!==last.cleanup)return undefined;
  return reason==='credential-setup-required'?routeFailure(reason,latest.code):latest.detail?new PageRefusalError(latest.detail):new FlightError(latest.code);
 }
+/** A signed-out run's failure for the caller: its own code, a page refusal's detail (a route error
+ * carries one that only `PageRefusalError` reports), and the sign-in that ended before it. */
+export function signedOutFailure(error:unknown,session:PricingSession):FlightError {
+ const routed=error instanceof FlightError&&!(error instanceof RouteSearchError)?undefined:classifyRouteError(error);
+ const failure=routed?.detail?new PageRefusalError(routed.detail):error instanceof FlightError?error:new FlightError(routed!.code);
+ failure.pricingSession=session;return failure;
+}
 const provenanceChanged=()=>new RouteSearchError('ACCOUNT_BINDING_INVALID',{kind:'failure',phase:'cache-guard',reason:'cache-provenance-changed',eligibility:'terminal',cleanup:'confirmed'});
 
 // Fixed adapters never recover internally. The same query and capture scope are
@@ -107,6 +115,8 @@ export interface RoutedSearchDependencies {
  signedOutRoot?:string;
  /** The call's admission already ended the sign-in on the person's side (cli.ts): straight to signed out. */
  signInFailure?:SignInCause;
+ /** With no profile: the caller asked for a visitor's prices, rather than having no saved profile. */
+ visitorRequested?:boolean;
  /** Whether this call can read signed out: only a joint installation's flight lanes can (the legacy
   * port flows refuse a request without a proof). Default: the call's installation scope. */
  signedOutSupported?:boolean;
@@ -133,14 +143,12 @@ export async function routedSearch(source:AccountSource,directory:string|undefin
    return labelled({...withoutCashForPoints(value),accessRoute:adapter.route},session);
   }catch(error){
    flightTrace('search','signed-out-search','end',{outcome:'failed',cause:errorSlug(error),dur:elapsed(started)});
-   if(error instanceof FlightError)throw error;
-   const routed=classifyRouteError(error);
-   throw routed.detail?new PageRefusalError(routed.detail):new FlightError(routed.code);
+   throw signedOutFailure(error,session);
   }
  };
  if(!query.profile||directory===undefined||dependencies.signInFailure){
   if(!signedOutSupported)throw new FlightError('EXTENSION_SETUP_REQUIRED');
-  try{return await signedOutSearch(dependencies.signInFailure?signInFailed(dependencies.signInFailure,dependencies.signInFailure==='other_account'):noProfile);}
+  try{return await signedOutSearch(dependencies.signInFailure?signInFailed(dependencies.signInFailure,dependencies.signInFailure==='other_account'):dependencies.visitorRequested?visitorRequested:noProfile);}
   finally{process.off('SIGINT',cancel);process.off('SIGTERM',cancel);}
  }
  const profileDirectory=directory;
@@ -197,10 +205,12 @@ export async function routedSearch(source:AccountSource,directory:string|undefin
    flightTrace('search','route','point',{outcome:'failed',error:closedLabel(reason),...(last?{cause:`${last.operation}.${last.phase}.${last.reason}`}:{}),counts:{attempts:result.attempts.length}});
    // The sign-in ended on the person's side: one more run, signed out, never an error.
    const cause=controller.signal.aborted||!signedOutSupported?undefined:signInFailureCause(reason,last);
-   if(cause)return await signedOutSearch(signInFailed(cause,cause==='other_account'));
+   // However the person's turn ended, the reason they were asked is the refused saved login.
+   if(cause)return await signedOutSearch(cause!=='other_account'&&cause!=='not_set_up'&&savedLoginHold(profileDirectory)==='rejected'?savedLoginRefused(signInFailed('not_accepted'),source,query.profile):signInFailed(cause,cause==='other_account'));
    throw selectedCode(reason,last,latest)??refusals.code(reason,last)??routeFailure(reason,recoveredCause(last));
   }
   // The coordinator's success is the session search's own proof: the profile's account, checked.
-  return labelled({...result.value,accessRoute:result.route},signedIn);
+  // Also said when the person signed in: without it they are asked every time and never learn why.
+  return labelled({...result.value,accessRoute:result.route},savedLoginHold(profileDirectory)==='rejected'?savedLoginRefused(signedIn,source,query.profile):signedIn);
  }finally{process.off('SIGINT',cancel);process.off('SIGTERM',cancel);}
 }

@@ -1,0 +1,21 @@
+/** Before a hotel's saved password is prepared: the form must not be one the browser itself could send in
+ * an address (flight-harness submit-guard.ts, shared with the airlines). All three hotels' forms were POST
+ * when read signed out on 2026-12-24, which passes at once; this holds if a form ever changes. */
+import {submitGuard} from '../../../flight-harness/src/account/submit-guard.js';
+import {HotelError} from '../errors.js';
+import type {ChainSource} from '../sources.js';
+import {currentPage} from './page-budget.js';
+import {hotelTrace} from './trace.js';
+
+/** The longest wait for the page's own handler, and what it leaves of the page step: reaching the step's
+ * end would fail the search instead of handing over to the person. */
+const readyMs = 10_000, keepMs = 3000;
+
+/** Throws when the form is neither POST nor seen with the page's submit handler: nothing is filled or sent, no
+ * saved attempt is spent, and the person signs in instead (recovery.ts). */
+export async function requireSafeSubmit(source: ChainSource, page: Parameters<typeof submitGuard>[0], targets: {password?: string; submit?: string}, signal: AbortSignal): Promise<void> {
+    const until = Date.now() + Math.min(readyMs, (currentPage()?.left() ?? 0) - keepMs);
+    const {proof, waitedMs} = await submitGuard(page, {password: targets.password!, submit: targets.submit!}, until, signal), refused = proof === 'none';
+    hotelTrace({source, stage: 'sign-in', step: 'submit-guard', phase: 'point', outcome: refused ? 'refused' : 'completed', cause: refused ? 'submit-handler-not-ready' : proof, counts: {'wait-ms': waitedMs}});
+    if (refused) throw new HotelError('CREDENTIAL_RECOVERY_UNAVAILABLE', 'submit-handler-not-ready');
+}

@@ -1,8 +1,8 @@
 import {deltaProductTier,deltaProductTiers,validDeltaDomCapture,validDeltaDomQuery,type DeltaDomCapture,type DeltaDomOption,type DeltaDomSearchQuery} from './delta/dom-protocol.js';
 import type {FlightSearch,FlightOption,Fare,SearchResult} from '../types.js';
-import {FlightError} from '../errors.js';
+import {FlightError,PageRefusalError} from '../errors.js';
 import {normalizeAirportLocalLeg} from './airport-local.js';
-const fail=():never=>{throw new FlightError('UNEXPECTED_RESPONSE');};
+const fail=():never=>{throw new PageRefusalError('RESULTS_UNREADABLE');};
 function normalizeLeg(row:DeltaDomOption,date:string,origin:string,destination:string,from:boolean,oneWay=false):FlightOption {
  if(!row.detailsNotRead&&row.flightNumbers.join(',')!==row.segments.map(s=>s.flightNumber).join(','))fail();
  const fares:Fare[]=row.fares.map(f=>{

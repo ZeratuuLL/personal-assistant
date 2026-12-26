@@ -133,8 +133,6 @@ def rule_text(rule: dict) -> str:
         return f"`{rule['first']}` must be {relation} `{rule['second']}` when both are given."
     if kind == "unique_by":
         return f"Each item of `{rule['field']}` must have a different `{rule['key']}`."
-    if kind == "each_requires":
-        return f"Each item of `{rule['field']}` needs `{rule['key']}`."
     raise ValueError(f"unknown rule kind {kind}")
 
 

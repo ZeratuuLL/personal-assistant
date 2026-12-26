@@ -1,7 +1,7 @@
 import {AccountHostError,LaneUnavailableError} from '../../credential-worker/src/extension-host.js';
 import {BridgeError} from '../../browser-extension/src/errors.js';
 import type {AccountCheck} from '../../flight-transport/src/account-protocol.js';
-import {FlightError,IdentityRequiredError,SignedOutError,type ErrorCode,type PageRefusalDetail} from './errors.js';
+import {FlightError,IdentityRequiredError,PageRefusalError,SignedOutError,type ErrorCode,type PageRefusalDetail} from './errors.js';
 import type {SearchFailure,Reason,RecoveryOutcome} from './provider-routes.js';
 import {preDispatchRefusal,type PreDispatchRefusal} from './account/credential-entry.js';
 import {flightTrace} from './flight-trace.js';
@@ -140,5 +140,5 @@ export function classifyRouteError(error:unknown,commandStarted=false):RouteSear
   }
  }
  return new RouteSearchError(code,{kind:'failure',phase:reason==='session-required'?'session':commandStarted?'search':'setup',reason,eligibility,
-  cleanup:commandStarted?'unknown':reason==='session-required'?'confirmed':'not-owned'});
+  cleanup:commandStarted?'unknown':reason==='session-required'?'confirmed':'not-owned'},error instanceof PageRefusalError?error.detail:undefined);
 }
