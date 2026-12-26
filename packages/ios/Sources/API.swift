@@ -208,7 +208,8 @@ enum ReplyPart: Equatable {
 }
 
 /// A reply's text with its calls where they happened. Neighbouring calls of one tool with the same
-/// outcome share a bubble. An unfinished turn has calls but no text. Same rule as the web client.
+/// outcome share a bubble. A saved turn that ended without a reply has calls but no text; a running
+/// one has its text so far. Same rule as the web client.
 func replyParts(_ text: String?, _ calls: [ToolCall]) -> [ReplyPart] {
     let units = Array((text ?? "").utf16)
     var parts: [ReplyPart] = []
@@ -311,7 +312,8 @@ struct AgentAPI {
         try await stream(makeRequest("v1/conversations/\(id)/turns", body: ["text": text]), onEvent)
     }
 
-    /// Join the turn in progress: its text so far, its open tool calls, then the rest as it happens.
+    /// Join the turn in progress: its text so far, every tool call so far, the progress and prompts
+    /// of the tools still open, then the rest as it happens.
     /// Only reads. Throws when the server refused or did not answer; the chat itself says why.
     func follow(_ id: String, onEvent: @MainActor (TurnEvent) -> Void) async throws {
         try await stream(makeRequest("v1/conversations/\(id)/events", body: nil), onEvent)

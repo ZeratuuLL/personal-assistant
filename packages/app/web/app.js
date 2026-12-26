@@ -79,8 +79,9 @@ function callLine({ tool, outcome }, count = 1) {
 
 // Pure: a reply's text with its calls ({tool, outcome, at}) where they happened, as an ordered
 // list of {text} and {call, count}. `at` is how much of the text came before the call.
-// Neighbouring calls of one tool with the same outcome share an entry. An unfinished turn has
-// calls but no text. The iPhone app follows the same rule.
+// Neighbouring calls of one tool with the same outcome share an entry. A saved turn that ended
+// without a reply has calls but no text; a running one has its text so far. The iPhone app
+// follows the same rule.
 function replyParts(text, calls) {
   const whole = text || '';
   const parts = [];
