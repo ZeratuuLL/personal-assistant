@@ -9,7 +9,8 @@ import json
 import threading
 
 from .. import assistant_mode
-from .base import (CatalogFailed, CatalogModel, Final, Launch, Native, Text, TurnContext)
+from .base import (CatalogFailed, CatalogModel, Final, Launch, Native, Text, ToolCall, ToolResult, TurnContext,
+                   printed_outcome, usable)
 
 DENIED_TOOLS = ("mcp__claude_ai_*", "Bash", "Read", "Edit", "Write", "NotebookEdit")
 DESCRIPTION_LIMIT = 20_000
@@ -18,6 +19,7 @@ DESCRIPTION_LIMIT = 20_000
 # A turn may hold several whole messages, such as a note before a tool call and the
 # answer after it. The driver joins text as given, so each message ends its own paragraph.
 MESSAGE_END = "\n\n"
+TOOL_PREFIX = f"mcp__{assistant_mode.SERVER_NAME}__"
 # ``error`` on the assistant event that carries Claude Code's notice of a failed request.
 FAILURES = {"authentication_failed": "runtime_not_logged_in", "model_not_found": "model_or_effort_rejected"}
 # Claude Code's stderr when the session to resume is missing from its own storage.
@@ -69,7 +71,7 @@ class ClaudeCodeLocal:
         # Runtime objects are shared; each stdout reader owns its stream state.
         self._reader = threading.local()
 
-    def parse(self, line: str) -> list[Text | Native | Final]:
+    def parse(self, line: str) -> list[Text | Native | Final | ToolCall | ToolResult]:
         event = json.loads(line)
         kind = event.get("type")
         if kind == "system" and event.get("subtype") == "init":
@@ -92,24 +94,33 @@ class ClaudeCodeLocal:
                 return [Text(text)] if text else []
             elif item_type == "content_block_delta" and item.get("delta", {}).get("type") == "text_delta":
                 return [Text(item["delta"]["text"])]
-            elif item_type == "content_block_stop" and item["index"] in self._reader.text_blocks:
+            elif item_type == "content_block_stop" and item.get("index") in self._reader.text_blocks:
                 self._reader.text_blocks.remove(item["index"])
                 return [Text(MESSAGE_END)]
             return []
-        if kind == "assistant":
+        if kind in ("assistant", "user"):
             if not _top_level(event) or event.get("isReplay", False) is not False:
                 return []
             message = event.get("message")
             message = message if isinstance(message, dict) else {}
             content = message.get("content")
-            content = content if isinstance(content, list) else []
+            blocks = [block for block in content if isinstance(block, dict)] if isinstance(content, list) else []
+            if kind == "user":
+                return [ToolResult(block["tool_use_id"], None, printed_outcome(block.get("content")))
+                        for block in blocks if block.get("type") == "tool_result" and usable(block.get("tool_use_id"))]
             streamed = getattr(self._reader, "streamed", set())
-            said = [] if message.get("id") in streamed else [
-                Text(block["text"] + MESSAGE_END) for block in content
-                if isinstance(block, dict) and block.get("type") == "text" and type(block.get("text")) is str]
-            streamed.discard(message.get("id"))
+            message_id = message.get("id") if isinstance(message.get("id"), str) else None
+            items = []
+            for block in blocks:
+                text, name = block.get("text"), block.get("name")
+                if block.get("type") == "text" and type(text) is str and message_id not in streamed:
+                    items.append(Text(text + MESSAGE_END))
+                elif (block.get("type") == "tool_use" and usable(block.get("id")) and usable(name)
+                      and name.startswith(TOOL_PREFIX) and name != TOOL_PREFIX + assistant_mode.SKILL_TEXT):
+                    items.append(ToolCall(block["id"], name.removeprefix(TOOL_PREFIX), {}))
+            streamed.discard(message_id)
             failure = FAILURES.get(event.get("error"))
-            return [*said, Final(False, failure)] if failure else said
+            return [*items, Final(False, failure)] if failure else items
         if kind == "result":
             completed = (event.get("subtype") == "success" and event.get("is_error") is False
                          and event.get("terminal_reason") == "completed")

@@ -190,13 +190,17 @@ private struct ExchangeView: View {
                     .contextMenu { Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = exchange.user } }
                     .accessibilityLabel("You: \(exchange.user)")
             }
-            if let reply = exchange.reply ?? exchange.live?.text, !reply.isEmpty {
-                MarkdownView(source: reply)
-                if exchange.reply != nil {
-                    Button("Copy reply", systemImage: "doc.on.doc") { UIPasteboard.general.string = reply }
-                        .labelStyle(.iconOnly).font(.footnote).foregroundStyle(.secondary)
-                        .frame(minWidth: 44, minHeight: 32, alignment: .leading).contentShape(Rectangle())
+            let parts = replyParts(exchange.reply ?? exchange.live?.text, exchange.live?.bubbles ?? exchange.calls)
+            ForEach(parts.indices, id: \.self) { index in
+                switch parts[index] {
+                case .text(let text): MarkdownView(source: text)
+                case .call(let call, let count): CallBubble(call: call, count: count)
                 }
+            }
+            if let reply = exchange.reply, !reply.isEmpty {
+                Button("Copy reply", systemImage: "doc.on.doc") { UIPasteboard.general.string = reply }
+                    .labelStyle(.iconOnly).font(.footnote).foregroundStyle(.secondary)
+                    .frame(minWidth: 44, minHeight: 32, alignment: .leading).contentShape(Rectangle())
             }
             if exchange.status == "running" {
                 if let live = exchange.live, !live.finished, !live.ended || chat.follows {
@@ -248,6 +252,28 @@ private struct ExchangeView: View {
         }
         .padding(12).frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+    }
+}
+
+private struct CallBubble: View {
+    let call: ToolCall
+    let count: Int
+
+    var body: some View {
+        HStack(spacing: 6) {
+            switch call.outcome {
+            case nil: ProgressView().controlSize(.mini)
+            case "completed": Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+            case "failed": Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
+            default: Image(systemName: "stop.circle.fill").foregroundStyle(.orange)
+            }
+            Text(call.line(count: count)).foregroundStyle(.secondary)
+        }
+        .font(.footnote)
+        .padding(.horizontal, 10).padding(.vertical, 6)
+        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(call.line(count: count))
     }
 }
 

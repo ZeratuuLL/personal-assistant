@@ -78,6 +78,15 @@ check(waiting.prompts.map(\.message) == ["Approve B."], "one result leaves the o
 _ = waiting.apply(.started(turn: 1), from: waiting.join())
 check(waiting.calls.isEmpty, "joining again starts from the calls the server lists")
 
+var calling = LiveTurn(userText: "hi", model: nil, effort: nil, turn: 1)
+let weather = TurnEvent.callStarted(call: "a", tool: "Weather", at: 4)
+_ = apply(&calling, calling.stream, [.started(turn: 1), .text("ab🙂"), weather])
+check(calling.text == "ab🙂" && calling.bubbles.map(\.outcome) == [nil], "a call shows after the text that came before it")
+let rejoined = calling.join()
+_ = apply(&calling, rejoined, [.started(turn: 1), .text("ab🙂cd"), weather, .callEnded(call: "a", outcome: "completed")])
+check(replyParts(calling.text, calling.bubbles) == [.text("ab🙂"), .call(calling.bubbles[0], count: 1), .text("cd")]
+      && calling.bubbles[0].outcome == "completed", "joining again repeats each call once, in its place")
+
 func catalog(_ extra: String) throws -> Catalog {
     try AgentAPI.decoder.decode(Catalog.self, from: Data(#"{"runtime": "r", "status": "ok", "reason": null, "models": []\#(extra)}"#.utf8))
 }
@@ -141,6 +150,40 @@ if case .table(let rows) = blocks[7].kind {
 } else { check(false, "table") }
 check(blocks[8].kind == .rule, "rule")
 check(blocks.last.map(text)?.contains("<b>raw</b>") == true, "raw HTML shows as text")
+
+// Tool calls in a reply.
+func call(_ tool: String, _ outcome: String?, _ at: Int) -> ToolCall { ToolCall(tool: tool, outcome: outcome, at: at) }
+let rain = call("Weather", "completed", 4)
+check(replyParts("ab🙂cd", [rain]) == [.text("ab🙂"), .call(rain, count: 1), .text("cd")], "a call at its place, counted in UTF-16")
+check(replyParts("ab🙂cd", [rain, rain]) == [.text("ab🙂"), .call(rain, count: 2), .text("cd")], "equal neighbours share a bubble")
+check(replyParts("abcdef", [rain, call("Weather", "failed", 4), call("Weather", "failed", 5)]).count == 6, "another outcome or place is another bubble")
+check(replyParts(nil, [call("Maps", nil, 0), call("Maps", nil, 0)]).count == 2, "open calls never share one, and need no text")
+check(replyParts("ab", [rain]) == [.text("ab"), .call(rain, count: 1)], "a place past the end is the end")
+check(replyParts("ab", []) == [.text("ab")] && replyParts("", []).isEmpty, "a reply without calls")
+check([nil, "completed", "failed", "cancelled", "uncertain"].map { call("Maps", $0, 0).line() }
+      == ["Calling tool Maps…", "Tool Maps succeeded", "Tool Maps failed", "Tool Maps stopped", "Tool Maps interrupted, result unknown"], "every line")
+check(rain.line(count: 3) == "Tool Weather succeeded (3 calls)", "the number of calls")
+
+check(transcript.turns[0].calls == nil, "a turn from a server that does not report calls")
+let called = try AgentAPI.decoder.decode(TurnInfo.self, from: Data("""
+{"turn": 1, "model": "m", "effort": "e", "dismissed": false, "usage": null,
+ "calls": [{"tool": "Weather", "outcome": "completed", "at": 4}, {"tool": "Hotel search", "outcome": null, "at": 9}]}
+""".utf8))
+check(called.calls == [rain, call("Hotel search", nil, 9)], "a turn's saved calls")
+
+let callEvents = events("""
+event: call_started\ndata: {"turn": 1, "call_id": "a", "tool": "Weather", "at": 4}\n
+event: call_started\ndata: {"turn": 1, "call_id": "b", "tool": "Maps", "at": 6}\n
+event: call_ended\ndata: {"turn": 1, "call_id": "a", "outcome": "failed"}\n
+event: call_ended\ndata: {"turn": 1, "call_id": "unseen", "outcome": "completed"}\n\n
+""")
+check(callEvents.count == 4, "both call events")
+var bubbles: [ToolCall] = []
+for event in callEvents { bubbles.apply(event) }
+check(bubbles == [ToolCall(id: "a", tool: "Weather", outcome: "failed", at: 4), ToolCall(id: "b", tool: "Maps", at: 6)],
+      "a live call has the server's place and its own outcome, and an unseen one is ignored")
+check(replyParts("ab🙂cd", bubbles) == [.text("ab🙂"), .call(bubbles[0], count: 1), .text("cd"), .call(bubbles[1], count: 1)],
+      "a live call is placed even when later text came first")
 
 print(failures == 0 ? "All checks passed." : "\(failures) failed.")
 exit(failures == 0 ? 0 : 1)
