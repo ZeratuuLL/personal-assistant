@@ -1,0 +1,10 @@
+{
+  "name": "@personal-assistant/password-extension",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Small Chrome extension that receives a saved password from the signed worker and fills it",
+  "scripts": {
+    "test": "node --import tsx --test test/*.test.ts"
+  }
+}
