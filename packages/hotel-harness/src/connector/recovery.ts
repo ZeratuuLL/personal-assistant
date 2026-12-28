@@ -183,7 +183,7 @@ export class InvocationAuth {
     /** A signed-out read's page already showed a signed-in account (read at no extra cost): its prices
      * may be that account's, though no sign-in of the requested profile was proven. */
     markSiteShowsSignedIn(): void { if (this.signedOut && !this.pricing!.site_shows_signed_in) this.pricing = Object.freeze({...this.pricing!, site_shows_signed_in: true as const}); }
-    /** A proven session that the site ended before the work was finished. */
+    /** A proven session that was no longer confirmed before the work was finished. */
     markSessionLost(): void { if (!this.signedOut) this.pricing = sessionLostSession; }
     markSignInFailed(cause: PricingCause): void { if (!this.signedOut) this.pricing = signInFailed(cause); }
     /** The saved layer is still available: unused, not vetoed, and no human fallback entered yet. */

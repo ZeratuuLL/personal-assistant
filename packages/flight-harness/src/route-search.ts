@@ -27,8 +27,8 @@ export interface RoutedSearchAdapter {
  * failure, a site that does not answer, the caller's cancellation, setup of the browser itself). */
 export function signInFailureCause(reason:Reason|CoordinatorReason,last:Attempt|undefined):SignInCause|'session_lost'|undefined {
  // The last attempt is the search that follows a sign-in that worked (live 2026-12-27: its results could
- // not be read, and the person was told the sign-in had not completed). Only a session lost again goes on
- // signed out; whatever else failed is the search's own error.
+ // not be read, and the person was told the sign-in had not completed). Only an account that is no longer
+ // confirmed goes on signed out; whatever else failed is the search's own error.
  if(last?.operation==='recovered-search'){
   if(reason==='session-required')return 'session_lost';
   if(reason==='invalid-evidence')return undefined;

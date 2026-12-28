@@ -92,7 +92,7 @@ test('a search that fails after a sign-in that worked is never called a failed s
   // Signed in, then the search failed: that failure, and no visitor run.
   assert.deepEqual(cause(stop,last({})),{about:'provider-failure',cause:undefined},stop);
   assert.deepEqual(cause(stop,last({reason:'network-failure'})),{about:'network-failure',cause:undefined},stop);
-  // Signed in, then signed out again: a visitor run that says so.
+  // Signed in, then no longer confirmed: a visitor run that says so.
   assert.deepEqual(cause(stop,last({reason:'session-required',phase:'session',eligibility:'credentials'})),{about:'session-required',cause:'session_lost'},stop);
  }
  assert.equal(cause('invalid-evidence',last({reason:'invalid-evidence'})).cause,undefined);
@@ -103,6 +103,6 @@ test('a search that fails after a sign-in that worked is never called a failed s
  assert.equal(cause('login-timeout',last({...recovery,reason:'login-timeout'})).cause,'timed_out');
  // The words for a session that was lost.
  assert.equal(pricingHeader(sessionLost),'Pricing: signed_out session_lost');
- assert.equal(pricingNote(sessionLost),'These prices were read without a confirmed sign-in, so treat them as prices for a visitor who is not signed in. Sign-in worked, but the site was signed out again before the search finished.');
- assert.equal(failedSignInNote(sessionLost),'Sign-in worked, but the site was signed out again before the search finished, so the search went on as a visitor who is not signed in. That visitor search did not return results, so no prices are given.');
+ assert.equal(pricingNote(sessionLost),'These prices were read without a confirmed sign-in, so treat them as prices for a visitor who is not signed in. Sign-in worked, but it could no longer be confirmed before the search finished.');
+ assert.equal(failedSignInNote(sessionLost),'Sign-in worked, but it could no longer be confirmed before the search finished, so the search went on as a visitor who is not signed in. That visitor search did not return results, so no prices are given.');
 });

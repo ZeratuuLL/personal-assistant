@@ -96,12 +96,12 @@ test('sign-in ends on the person\'s or account\'s side map to their causes; bloc
     assert.equal(signInEndCause(new Error('anything else')), undefined);
 });
 
-test('a session the site ended after a sign-in that worked is not a failed sign-in', () => {
+test('a session that is no longer confirmed after a sign-in that worked is not a failed sign-in', () => {
     const lost = new InvocationAuth({fallback: true});
     lost.markSignedIn(); lost.markSessionLost();
     assert.equal(lost.signedOut, true);
     assert.deepEqual(pricingFields(lost.session!), {pricing_session: {state: 'signed_out', reason: 'session_lost'},
-        pricing_note: `${base} Sign-in worked, but the site was signed out again before the search finished.`});
+        pricing_note: `${base} Sign-in worked, but it could no longer be confirmed before the search finished.`});
     const failed = new InvocationAuth({fallback: true});
     failed.markSignInFailed('timed_out'); failed.markSessionLost();
     assert.deepEqual(failed.session, {state: 'signed_out', reason: 'sign_in_failed', cause: 'timed_out'});

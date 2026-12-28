@@ -18,7 +18,8 @@ export const signedIn: PricingSession = Object.freeze({state: 'signed_in', reaso
 /** No profile named and none saved for the source. */
 export const noProfile: PricingSession = Object.freeze({state: 'signed_out', reason: 'no_profile'});
 export const visitorRequested: PricingSession = Object.freeze({state: 'signed_out', reason: 'visitor_requested'});
-/** The sign-in worked, and the site was signed out again before the read finished: never a failed sign-in. */
+/** The sign-in worked, and the account was no longer confirmed before the read finished: never a failed
+ * sign-in, and no claim that the site signed anyone out (route-errors.ts puts several states together). */
 export const sessionLost: PricingSession = Object.freeze({state: 'signed_out', reason: 'session_lost'});
 export const memberPricingUnavailable: PricingSession = Object.freeze({state: 'not_member_priced', reason: 'service_access'});
 /** `session` of an airline profile whose saved login the site refused. */
@@ -33,7 +34,7 @@ const causes: Record<SignInCause, string> = {
   not_accepted: ' because the site did not accept the sign-in', other_account: ' because a different account is signed in', unknown: '',
 };
 const renewNote = (command: string) => 'The site did not accept the login saved on this Mac, so searches no longer use it. Check the login by signing in on the site yourself, then save it again by running this in the Personal Assistant folder: ' + command;
-const lostWords = 'Sign-in worked, but the site was signed out again before the search finished';
+const lostWords = 'Sign-in worked, but it could no longer be confirmed before the search finished';
 /** The one sentence for the result; none for a verified profile, unless its saved login was refused. */
 export function pricingNote(session: PricingSession): string | undefined {
   if (session.state === 'signed_in') return session.renew_saved_login ? renewNote(session.renew_saved_login) : undefined;
