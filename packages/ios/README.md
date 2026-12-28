@@ -35,12 +35,38 @@ gh release create ios-v<version> packages/ios/dist/PersonalAssistant.ipa --title
 Tag, version and build number always go up together; `build.sh` stamps the build number
 from the UTC date and time. Without an argument it uses the default version in `Info.plist`.
 
-A test build takes the version of the latest release. Its later build number installs over
-that release, and the next release, with a higher version, installs over the test build.
+A test build of the released app takes the version of the latest release. Its later build
+number installs over that release, and the next release, with a higher version, installs
+over the test build. The separate [test app](#test-app) never does.
 
 Sidelight takes the newest release that holds an `.ipa` and installs it only when its
 version, then its build number, is greater than what is on the phone. It ignores the
 tag. It looks every 6 hours, or at once with Check Now, and never goes back a version.
+
+## Test app
+
+To try a change on a phone before it is merged, build it as a separate app:
+
+```bash
+packages/ios/build-test.sh [checkout]
+```
+
+It builds the app of the given checkout, by default this one, without changing that
+checkout, and writes `packages/ios/dist/AssistantTest.ipa`. The app is called
+"Assistant Test", has an orange icon marked TEST and its own bundle ID, so it installs
+beside the released app and never replaces it. Every build has a higher build number
+than the one before. The two apps keep separate settings, including the server address.
+
+Give it a server of its own, from the same checkout, with its own port and storage:
+
+```bash
+PA_AGENT_HOME=/path/to/test-storage bin/agent serve --port <test port> --allow-host my-mac.example.ts.net
+```
+
+Without a separate `PA_AGENT_HOME` the test server would use your real chats. Separate
+storage separates only the chats: a request in the test app still acts on your real data
+through the assistant's tools, such as to-dos or calendar events. The phone
+needs an `https://` address for that port, set up like the [released one](#connect).
 
 ## Connect
 
@@ -79,3 +105,4 @@ The address stays on the device. iOS refuses plain `http://` addresses here.
 - `Sources/Model.swift`: app and chat state, sending, joining and reading back
 - the other sources: screens
 - `Info.plist`, `Assets.xcassets`: bundle settings and icon
+- `build-test.sh`, `test-icon.png`: the separate test app
