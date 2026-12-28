@@ -66,8 +66,9 @@ export async function prepareEntry(operation: {snapshot: {source: ChainSource}; 
     if ('unavailable' in prepared) throw unavailable(source, prepared.unavailable);
     if ('refused' in prepared) {
         routeTrace(source, 'password-extension', prepared.refused);
-        // A page that changed ends the search, as it does when `credential.prepare` finds it changed.
-        throw prepared.changed ? new PrimitiveError('document-changed', 'none') : new HotelError('CREDENTIAL_RECOVERY_UNAVAILABLE', `password-extension-${prepared.refused}`);
+        // A page that changed ends the search, as it does when `credential.prepare` finds it changed. A field
+        // that was marked and not found again is a failure of the naming, which leads to the person.
+        throw ['stale-handle', 'document-changed', 'tab-gone'].includes(prepared.refused) ? new PrimitiveError('document-changed', 'none') : new HotelError('CREDENTIAL_RECOVERY_UNAVAILABLE', `password-extension-${prepared.refused}`);
     }
     requirePreparedPost(source, method, prepared);
     return {...prepared.entry.prepared, document: prepared.document, entry: prepared.entry};

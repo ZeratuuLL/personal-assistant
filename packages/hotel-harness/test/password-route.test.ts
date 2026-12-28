@@ -71,6 +71,7 @@ test('off: the browser extension prepares and its own names go to its channel', 
 test('before anything is entered: an extension that cannot be used leads to the person, a changed page ends as today', async () => {
     for (const [answer, expected] of [[{unavailable: 'not-connected'}, {code: 'CREDENTIAL_RECOVERY_UNAVAILABLE', step: 'password-extension-not-connected'}],
         [{unavailable: 'cancelled'}, {code: 'cancelled'}], [{refused: 'wrong-field-type', changed: false}, {code: 'CREDENTIAL_RECOVERY_UNAVAILABLE', step: 'password-extension-wrong-field-type'}],
+        [{refused: 'not-confirmed', changed: true}, {code: 'CREDENTIAL_RECOVERY_UNAVAILABLE', step: 'password-extension-not-confirmed'}],
         [{refused: 'stale-handle', changed: true}, {code: 'document-changed', effect: 'none'}]] as const) {
         const calls: string[] = [];
         await assert.rejects(signIn(operation(recording(calls), extension(calls, answer)), never), expected);
