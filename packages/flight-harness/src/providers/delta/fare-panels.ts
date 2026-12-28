@@ -35,6 +35,16 @@ export class PanelClock {
 export const nothingRead = (asked: number, read: number, unread: DeltaDomSearchFailure | undefined): DeltaDomSearchFailure | undefined =>
     asked > 0 && read === 0 ? unread ?? 'results-not-loaded' : undefined;
 
+/** A card without controls whose heading is the short label "Basic", as read. `...Elsewhere`: a brand label or
+ * sold-out marker that is not the heading's, or the "Sold Out" text's, own element. */
+export interface BasicCard {family: string; at: number; cards: number; headings: number; headingVisible: boolean; headingChildren: number; headingDisabled: boolean;
+    labelsElsewhere: number; soldOut: number; soldOutVisible: boolean; markersElsewhere: number; next: string[]}
+/** Whether that card is the cabin's sold-out Basic fare: no fare to read, like any sold-out Basic. The families
+ * are those where it was seen: Main, Comfort, and First (live 2026-12-28, eight flights). */
+export const soldOutBasic = (card: BasicCard): boolean => ['Main', 'Comfort', 'First'].includes(card.family) && card.at === 0 && card.cards === 3 &&
+    card.headings === 1 && card.headingVisible && card.headingChildren === 0 && card.headingDisabled && card.labelsElsewhere === 0 &&
+    card.soldOut === 1 && card.soldOutVisible && card.markersElsewhere === 0 && card.next[0] === card.family + ' Classic' && card.next[1] === card.family + ' Extra';
+
 /** What a panel with unrecognised cards still gives: the fares of the cards that name this cabin's family, but
  * only with the cabin's own fare among them. Without it nothing says that the drawer is this cell's. */
 export const partialFares = (fares: DeltaDomFare[], own: DeltaDomProduct): DeltaDomFare[] | undefined => fares.some(f => f.product === own) ? fares : undefined;

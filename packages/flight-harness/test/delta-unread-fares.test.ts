@@ -9,7 +9,7 @@ import {applyFilters,productFilter} from '../src/filters.js';
 import {normalizeDeltaDomCapture} from '../src/providers/delta-normalize.js';
 import {deltaSearchFailure} from '../src/providers/delta-dom-search.js';
 import {deltaDomSearchFailures,validDeltaDomOption,type DeltaCellNotRead,type DeltaDomOption,type DeltaDomPageResult} from '../src/providers/delta/dom-protocol.js';
-import {cellOutcome,nothingRead,PanelClock,panelLeastMs,panelPassedOver,panelSettledMs,panelsTotalMs,partialFares,refusedSelection,restrictionStep,selectFare,unreadProducts} from '../src/providers/delta/fare-panels.js';
+import {cellOutcome,nothingRead,PanelClock,panelLeastMs,panelPassedOver,panelSettledMs,panelsTotalMs,partialFares,refusedSelection,restrictionStep,selectFare,soldOutBasic,unreadProducts,type BasicCard} from '../src/providers/delta/fare-panels.js';
 import {unreadCardWords} from '../src/providers/delta/results-page.js';
 import {chosenFare} from '../src/providers/delta/search.js';
 import {renderResults} from '../src/render.js';
@@ -177,6 +177,18 @@ test('a result with an unread cell is given but not saved',async t=>{
  assert.equal(kept.outbound.length,1);assert.equal(kept.outbound[0]!.faresNotRead,undefined);assert.match(renderResults(kept),live);
  assert.deepEqual(fs.readdirSync(root),[]);
  assert.equal((await cachedSearch(query,{},cache,async()=>whole)).cache!.source,'live');assert.equal(fs.readdirSync(root).length,1);
+});
+
+// Live 2026-12-28: eight of twelve First panels began with this card and waited 2 to 5 s each.
+test('a sold-out First Basic card is a sold-out fare, not one that could not be read',()=>{
+ const card:BasicCard={family:'First',at:0,cards:3,headings:1,headingVisible:true,headingChildren:0,headingDisabled:true,labelsElsewhere:0,soldOut:1,soldOutVisible:true,markersElsewhere:0,next:['First Classic','First Extra']};
+ assert.equal(soldOutBasic(card),true);
+ for(const family of ['Main','Comfort'])assert.equal(soldOutBasic({...card,family,next:[family+' Classic',family+' Extra']}),true,family);
+ const other:Partial<BasicCard>[]=[{family:'Premium Select',next:['Premium Select Classic','Premium Select Extra']},{at:1},{cards:2},{headings:2},{headingVisible:false},{headingChildren:1},{headingDisabled:false},{labelsElsewhere:1},
+  {soldOut:0},{soldOut:2},{soldOutVisible:false},{markersElsewhere:1},{next:['Main Classic','Main Extra']},{next:['First Extra','First Classic']},{next:['First Classic']}];
+ for(const change of other)assert.equal(soldOutBasic({...card,...change}),false,JSON.stringify(change));
+ // Without that card the panel is complete: nothing of the cell is unread.
+ assert.deepEqual(unreadProducts('CFIRST',['First Classic','First Extra'],[],false),[]);
 });
 
 test('a card that is not recognised is described by its fixed words, never by an amount',()=>{
