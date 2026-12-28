@@ -212,6 +212,27 @@ association, old hotel connection folders so that their ports are not reused,
 the `hotel-credential-worker/` parent folder, and Alaska's managed-browser
 identity.
 
+## Password extension
+
+The [password extension](../packages/password-extension/README.md) keeps its files in
+`password-extension/` under the application directory. The folder is 0700 and its
+files 0600. Only `bin/password-extension` writes them.
+
+- `installation.json`: the token both sides prove they know, one port per site, the
+  extension's public key and ID, and which pairing is in use. It holds no private key
+  and no password.
+- `sites.json`: the sites that are on. No file means none, so deleting it turns every
+  site off. While it cannot be read, every site counts as on: at worst a person signs
+  in by hand, and no password goes the other way unnoticed.
+- `extension/`: the folder Chrome loads. `install` rewrites it. During pairing it also
+  holds `pairing.json`, which has only the digest of a one-use code and is deleted
+  afterwards.
+
+The signed worker keeps its half of the pairing in
+`hotel-credential-worker/password/<installation-id>/`, apart from the Personal
+Assistant extension's. The password extension keeps its half in Chrome's storage for
+that extension; removing the extension in Chrome deletes it.
+
 ## Sign-in evidence
 
 A flight or hotel sign-in that did not succeed writes
