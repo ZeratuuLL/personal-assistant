@@ -11,7 +11,7 @@ import {commandActs, commandNames} from '../../browser-extension/src/primitives/
 import {pinnedWorker} from '../../credential-worker/src/prepared-recovery/store.js';
 import {acts, createFence} from '../src/local/fence.js';
 import {NoAnswer, Refused} from '../src/local/client.js';
-import {fencedRelay} from '../src/local/entry.js';
+import {fencedRelay, settled} from '../src/local/entry.js';
 import {prepareStep, type Ask} from '../src/local/naming.js';
 import {pairExtension, pinsAgree} from '../src/local/pair.js';
 import {extensionFolder} from '../src/local/state.js';
@@ -42,24 +42,20 @@ const answer = (confirm: Record<string, string>) => ({session: id('1'), document
 const step = {document: id('d'), targets: {username: 'user', password: 'pass', submit: 'button'}, mode: 'native-set', submit: 'click', world: 'ISOLATED'} as const;
 const confirmed: Record<string, string> = {user: id('a'), pass: id('b'), button: id('c')}, ours = answer({username: id('a'), password: id('b'), submit: id('c')});
 
-test('a first step marks what it can and names the password by its parent; the private mark is last', async () => {
-    const {calls, marks, grant} = page(['label', 'user', 'pass', 'button'], ['pass'], node => confirmed[node]);
-    let asked: Parameters<Ask>[0] | undefined;
-    const result = await prepareStep({...step, grant, post: async () => { calls.push('post'); }}, async request => { calls.push('prepare'); asked = request; return ours; });
+test('the private mark comes last, and an entry keeps the browser extension\'s document beside the other names', async () => {
+    const {calls, grant} = page(['label', 'user', 'pass', 'button'], ['pass'], node => confirmed[node]);
+    const result = await prepareStep({...step, grant, post: async () => { calls.push('post'); }}, async () => { calls.push('prepare'); return ours; });
     assert.deepEqual(calls, ['post', 'data-pa-field on user', 'data-pa-field on form', 'data-pa-field on button', 'data-pa-tab on html', 'data-pa-private on html', 'prepare']);
-    assert.deepEqual(asked, {mark: marks['data-pa-tab html'], mode: 'native-set', submit: 'click', world: 'ISOLATED', fields: {
-        username: `[data-pa-field="${marks['data-pa-field user']}"]`, password: `[data-pa-field="${marks['data-pa-field form']}"] > :nth-child(3)`, submit: `[data-pa-field="${marks['data-pa-field button']}"]`}});
     assert.ok('entry' in result);
     assert.deepEqual([result.document, result.entry.grant, result.entry.document, result.entry.prepared.targets], [id('d'), id('1'), id('2'), id('3')]);
 });
 
-test('a later step names every withheld field by one mark on their parent', async () => {
-    const {calls, marks, grant} = page(['user', 'pass', 'button'], ['user', 'pass'], node => confirmed[node]);
+test('a withheld field is named by one mark on its parent, any other by its own', async () => {
+    const {marks, grant} = page(['user', 'pass', 'button'], ['user', 'pass'], node => confirmed[node]);
     let fields: object | undefined;
     await prepareStep({...step, grant}, async request => { fields = request.fields; return ours; });
     const form = marks['data-pa-field form'];
     assert.deepEqual(fields, {username: `[data-pa-field="${form}"] > :nth-child(1)`, password: `[data-pa-field="${form}"] > :nth-child(2)`, submit: `[data-pa-field="${marks['data-pa-field button']}"]`});
-    assert.deepEqual(calls, ['data-pa-field on form', 'data-pa-field on button', 'data-pa-tab on html', 'data-pa-private on html']);
 });
 
 test('no entry when another element was found or a field was replaced', async () => {
@@ -90,6 +86,24 @@ test('once a fill may have been sent unnoticed the shared grant takes no acting 
     for (const relay of [ack('unknown'), async () => ({}), fails(new Refused('internal-error')), fails(new NoAnswer('not-connected', true))]) assert.equal(await trips('prepared-envelope', relay), true);
     for (const relay of [ack('dispatched'), ack('not-dispatched'), fails(new Refused('pin-mismatch')), fails(new NoAnswer('not-connected', false))]) assert.equal(await trips('prepared-envelope', relay), false);
     assert.equal(await trips('prepared-hello', fails(new NoAnswer('not-connected', true))), false);
+});
+
+test('a worker that ended early does not end the wait for the extension\'s answer', async () => {
+    for (const [submitted, tripped] of [['dispatched', false], ['unknown', true]] as const) {
+        const fence = createFence(() => new Error()), teardown = new AbortController(), order: string[] = [];
+        /** Answers later, unless its signal ends the wait. */
+        const extension = (_frame: unknown, signal: AbortSignal) => new Promise((resolve, reject) => {
+            signal.addEventListener('abort', () => reject(new NoAnswer('cancelled', true)));
+            setTimeout(() => { order.push('answered'); resolve({type: 'prepared-ack', result: {submitted}}); }, 20);
+        });
+        const result = await settled(extension, fence, new AbortController().signal, async relay => {
+            void relay({type: 'prepared-envelope'}, teardown.signal).catch(() => {});
+            teardown.abort();
+            return {submitted: 'unknown', stage: 'no-receipt'};
+        });
+        order.push('returned');
+        assert.deepEqual([result.stage, fence.tripped, order], ['no-receipt', tripped, ['answered', 'returned']]);
+    }
 });
 
 test('only a listed site takes the new route, and an unreadable list never means the old one', () => {

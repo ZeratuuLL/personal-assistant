@@ -143,7 +143,7 @@ export function switchOff(source: Source): string {
 }
 function change(source: Source, on: boolean): void {
     try { switchSite(source, on); }
-    catch { throw new SetupError(`${sitesFile()} cannot be read or written, and until then every site counts as on. Deleting it turns all sites off.`); }
+    catch { throw new SetupError(`${source} was not switched: ${sitesFile()} cannot be read or written. Run bin/password-extension status to see which sites are on. Only while the file cannot be read does every site count as on; deleting it turns all sites off.`); }
 }
 export async function status(signal: AbortSignal, waitMs = connectMs, worker = signedWorker): Promise<string> {
     const found = await look(signal, waitMs, worker);
