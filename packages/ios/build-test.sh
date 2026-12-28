@@ -1,6 +1,7 @@
 #!/bin/bash
 # Build any checkout's iPhone app as a separate test app, installed beside the released one. See README.md.
-# Usage: build-test.sh [checkout]   By default this checkout.
+# Usage: build-test.sh [checkout] [version]   By default this checkout and its own version.
+# Pass the version the change is meant to be released as.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 checkout=$(cd "${1:-$here/../..}" && pwd)
@@ -21,7 +22,7 @@ now=$(date -u +%y%m%d.%H%M%S)
 plutil -replace CFBundleVersion -string "${now%.*}.$((10#${now#*.}))" "$plist"
 cp "$here/test-icon.png" "$copy/Assets.xcassets/AppIcon.appiconset/icon.png"
 
-bash "$copy/build.sh" >"$copy/build.log" || { cat "$copy/build.log"; exit 1; }
+bash "$copy/build.sh" ${2:+"$2"} >"$copy/build.log" || { cat "$copy/build.log"; exit 1; }
 mv "$copy/dist/PersonalAssistant.ipa" "$ipa"
 sleep 1  # a build started right after this one gets a later second, and so a higher number
 

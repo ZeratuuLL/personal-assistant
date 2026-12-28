@@ -48,14 +48,18 @@ tag. It looks every 6 hours, or at once with Check Now, and never goes back a ve
 To try a change on a phone before it is merged, build it as a separate app:
 
 ```bash
-packages/ios/build-test.sh [checkout]
+packages/ios/build-test.sh [checkout] [version]
 ```
 
 It builds the app of the given checkout, by default this one, without changing that
 checkout, and writes `packages/ios/dist/AssistantTest.ipa`. The app is called
 "Assistant Test", has an orange icon marked TEST and its own bundle ID, so it installs
-beside the released app and never replaces it. Every build has a higher build number
-than the one before. The two apps keep separate settings, including the server address.
+beside the released app and never replaces it. The two apps keep separate settings,
+including the server address.
+
+Pass the version you plan to release the change as, so that the test app shows the same
+number. Without one it shows the checkout's own. Every build has a higher build number
+than the one before, so several test builds can share a version.
 
 Give it a server of its own, from the same checkout, with its own port and storage:
 
