@@ -105,6 +105,7 @@ that its result is unknown. An older agent server does not report calls, so none
 ## Layout
 
 - `Sources/API.swift`: requests, event stream parsing and error wording
+- `Sources/Draft.swift`: the unsent text in a message box
 - `Sources/LiveTurn.swift`: a turn shown live, across the streams that carry it
 - `Sources/Markdown.swift`: a reply as blocks, from Foundation's Markdown parser
 - `Sources/Model.swift`: app and chat state, sending, joining and reading back
