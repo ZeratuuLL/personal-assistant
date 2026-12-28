@@ -89,7 +89,7 @@ struct ListNotice: Equatable {
     private(set) var follows = false  // the server's turns outlive their streams and can be joined
     private(set) var listLoaded = false
     private(set) var listError: String?
-    var listNotice: ListNotice?  // why the last delete did not happen
+    var listNotice: ListNotice?  // why a delete did not happen, or where a new chat went
     var path: [Route] = []
     @ObservationIgnored private var loadingCatalogs: [String: UUID] = [:]  // the current read of each runtime
     @ObservationIgnored private var listEpoch = 0  // bumps when this app adds or removes a chat
@@ -222,6 +222,12 @@ struct ListNotice: Equatable {
             preferences.efforts[runtime] = choice.effort
             preferences.save()
             let chat = Chat(item, api: api, app: self, draft: draft)
+            chat.opening = true
+            // The message still goes to the server it was written for.
+            guard api.server == server else {
+                listNotice = ListNotice(title: "New chat is on the other server", text: "You changed the server while the chat was being created. Switch back to see it." + (draft.isBlank ? "" : " This was not sent: \(draft.text)"))
+                return chat
+            }
             listEpoch += 1
             chats[item.id] = chat
             all.insert(item, at: 0)
@@ -292,6 +298,7 @@ struct Exchange: Identifiable {
     private(set) var gone = false  // deleted, here or on another device
     var notice: String?  // something the person should know about their last action
     let draft: Draft
+    var opening = false  // new, and its first message is not handed over yet
     @ObservationIgnored private weak var app: AppModel?
     @ObservationIgnored private var settingsEpoch = 0
     @ObservationIgnored private var reads = 0       // transcript reads started
@@ -311,7 +318,7 @@ struct Exchange: Identifiable {
     var isRunning: Bool { live != nil || savedRunning }
     var savedRunning: Bool { saved?.running != nil }
     var follows: Bool { app?.follows == true }
-    private var ready: Bool { !gone && !isRunning && !savingSettings && saved != nil }
+    private var ready: Bool { !gone && !opening && !isRunning && !savingSettings && saved != nil }
     var canSend: Bool { ready && !draft.isBlank }
 
     func update(_ item: Conversation) {
@@ -601,6 +608,7 @@ struct Exchange: Identifiable {
             let chat = try await app.create(runtime: runtime, choice: choice, draft: draft)
             await chat.load()
             opened(chat)
+            chat.opening = false
             await chat.send(text)
         } catch {
             draft.giveBack(text)
