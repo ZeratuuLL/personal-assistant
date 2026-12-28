@@ -32,7 +32,7 @@ test('a password sealed by the worker is filled once and the worker accepts the 
     const hello = await preparedHello(workerLocal, workerPin, ticket('1', 'action-1'));
     const envelope = await sealPrepared(workerLocal, workerPin, hello, await channel.handle(hello, site), {password: 'made-up'});
     const ack = await channel.handle(envelope, site) as Ack;
-    assert.deepEqual(fills, [{grant: 'b'.repeat(32), document: 'c'.repeat(32), targets: 'd'.repeat(32), factsDigest: 'ee'.repeat(32), actionId: 'action-1', expiresAt: 4102444800000, secret: {password: 'made-up'}}]);
+    assert.deepEqual(fills, [{grant: 'b'.repeat(32), document: 'c'.repeat(32), targets: 'd'.repeat(32), factsDigest: 'ee'.repeat(32), expiresAt: 4102444800000, secret: {password: 'made-up'}}]);
     assert.deepEqual(await verifyPreparedAck(workerPin, hello.ticket, ack), {filled: true, submitted: 'dispatched', stage: 'done'});
     // The installed worker is updated separately, so the signed bytes must not move with the source.
     assert.equal(ack.signature, '310715b2c964e6bd2c6a88d7f785e447b86372e65e8fabab648fc562a1600461c1e0f1e2ac36d7ca9a614d5a72d65b44240d94209bf1670fde20c5ee7c632300');

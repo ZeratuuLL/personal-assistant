@@ -23,7 +23,7 @@ declare const passwordExtensionBuild: string;
 const folderFile = async (name: string): Promise<unknown> => (await fetch(chrome.runtime.getURL(name), {cache: 'no-store'})).json();
 // The signing key is stored here, and by default code injected into a page could read it.
 void chrome.storage.local.setAccessLevel({accessLevel: 'TRUSTED_CONTEXTS'});
-const store = passwordStore(chrome.storage.local), channel = new SealedChannel(store), filler = new Filler(chrome, store);
+const store = passwordStore(chrome.storage.local), channel = new SealedChannel(store), filler = new Filler(chrome);
 const pairing = new Pairing({store, extensionId: chrome.runtime.id, build: passwordExtensionBuild, authority: () => folderFile(pairingFile).catch(() => undefined)});
 
 // ---------- requests ----------

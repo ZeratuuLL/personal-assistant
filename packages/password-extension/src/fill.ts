@@ -4,7 +4,6 @@ import {look, passwordPage, type PageReply, type PageRequest} from './page.js';
 import {passwordMain, type MainRequest} from './main-page.js';
 import {marks, sites, type CredentialFacts, type FormMethod, type Prepared, type PrepareRefusal, type PrepareRequest, type Source} from './protocol.js';
 import {hex, randomHex, type FillRequest, type FillResult} from './sealed.js';
-import type {PasswordStore} from './store.js';
 
 export interface FillTab {id?: number; url?: string; pendingUrl?: string; active?: boolean; discarded?: boolean; frozen?: boolean}
 /** The part of `chrome` used here. */
@@ -16,8 +15,8 @@ export interface FillChrome {
 export class Refusal extends Error { constructor(readonly code: PrepareRefusal) { super(code); } }
 
 interface Record {source: Source; tabId: number; documentId: string; origin: string; document: string; factsDigest: string; facts: string; submitMethod: FormMethod | null}
-/** `ran: false`: refused before Chrome was asked. `dispatched: false`: certainly nothing happened in the page. */
-class InjectionError extends Error { constructor(readonly ran: boolean, readonly dispatched: boolean) { super('injection'); } }
+/** `dispatched: false`: certainly nothing was written or clicked in the page. */
+class InjectionError extends Error { constructor(readonly dispatched: boolean) { super('injection'); } }
 const originOf = (url: string | undefined) => { try { return new URL(url ?? '').origin; } catch { return undefined; } };
 
 /** One per service worker, for all sites. Prepared records are only in memory: a fill after a restart
@@ -25,7 +24,7 @@ const originOf = (url: string | undefined) => { try { return new URL(url ?? '').
 export class Filler {
     private readonly session = randomHex(16);
     private readonly records = new Map<string, Record>();
-    constructor(private readonly chrome: FillChrome, private readonly store: PasswordStore, private readonly now: () => number = Date.now) {}
+    constructor(private readonly chrome: FillChrome, private readonly now: () => number = Date.now) {}
 
     async prepare(source: Source, request: PrepareRequest): Promise<Prepared> {
         const tabs = await this.chrome.tabs.query({url: sites[source].map(origin => origin + '/*')});
@@ -55,12 +54,10 @@ export class Filler {
         // For a document that was left but is still cached, Chrome runs the script in the tab's current one.
         if (tab?.documentId !== record.documentId) return unfilled('changed');
         if (tab.hidden || this.now() >= request.expiresAt) return unfilled('refused');
-        // Stored before anything reaches the page, apart from the ticket's own record in `sealed.ts`.
-        if (!await this.store.claim([`fill:${source}:${request.actionId}`])) return unfilled('suppressed');
 
         const {secret} = request, {facts, submitMethod} = record, {mode, submit, world} = JSON.parse(facts) as CredentialFacts;
         const base = {origin: record.origin, handle: request.targets, facts, submitMethod};
-        const page = async (step: PageRequest) => { const reply = await this.page(record, step, step.op === 'clear' ? undefined : request.expiresAt); if (!reply.ok) throw new InjectionError(true, false); return reply.result; };
+        const page = async (step: PageRequest) => { const reply = await this.page(record, step, step.op === 'clear' ? undefined : request.expiresAt); if (!reply.ok) throw new InjectionError(false); return reply.result; };
         // `unsent`: the submit was certainly not clicked, so the fields are emptied even when the button
         // was replaced or the ticket has expired. After a possible click only what still fits is.
         let wrote = false, filled = false, dispatched = false;
@@ -80,7 +77,7 @@ export class Filler {
             if (await page({...base, op: 'tag', ...tagged}) !== 'tagged') return unfilled('changed');
             wrote = true;
             const state = await this.inject(record, 'MAIN', passwordMain, {...tagged, mode, facts, secret} satisfies MainRequest, request.expiresAt)
-                .catch((error: InjectionError) => { wrote = error.ran && error.dispatched; throw error; });
+                .catch((error: InjectionError) => { wrote = error.dispatched; throw error; });
             // Any other answer comes before the first write.
             if (state !== 'filled') return unfilled('fill');
             if (await page({...base, op: 'verify', ...tagged, secret}) !== 'verified') { await clear(); return unfilled('changed'); }
@@ -91,8 +88,8 @@ export class Filler {
             await clear();
             return {filled, submitted: 'not-dispatched', stage: 'changed'};
         } catch (error) {
-            const {ran = true, dispatched: reached = true} = error as Partial<InjectionError>, maybe = dispatched && reached;
-            await clear(!maybe || !ran);
+            const {dispatched: reached = true} = error as Partial<InjectionError>, maybe = dispatched && reached;
+            await clear(!maybe);
             return {filled, submitted: maybe ? 'unknown' : 'not-dispatched', stage: maybe ? 'submit' : 'fill'};
         }
     }
@@ -109,15 +106,15 @@ export class Filler {
     /** Runs in exactly the prepared document, or not at all. */
     private async inject(place: Place, world: 'ISOLATED' | 'MAIN', func: (request: any) => unknown, request: PageRequest | MainRequest, until = Infinity): Promise<unknown> {
         const tab = await this.chrome.tabs.get(place.tabId).catch(() => undefined);
-        if (!tab || tab.pendingUrl || originOf(tab.url) !== place.origin || this.now() >= until) throw new InjectionError(false, true);
+        if (!tab || tab.pendingUrl || originOf(tab.url) !== place.origin || this.now() >= until) throw new InjectionError(false);
         let rows: {result?: unknown; documentId?: string}[];
         try { rows = await this.chrome.scripting.executeScript({target: {tabId: place.tabId, documentIds: [place.documentId]}, injectImmediately: true, world, func, args: [request]}); }
         catch (error) {
             // Chrome refuses an unknown document before anything runs.
             const absent = /no document with id/i.test(String((error as Error)?.message ?? error));
-            throw new InjectionError(!absent, !absent);
+            throw new InjectionError(!absent);
         }
-        if (rows.length !== 1 || rows[0]!.documentId !== place.documentId || !rows[0]!.result) throw new InjectionError(true, true);
+        if (rows.length !== 1 || rows[0]!.documentId !== place.documentId || !rows[0]!.result) throw new InjectionError(true);
         return rows[0]!.result;
     }
 }

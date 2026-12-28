@@ -6,7 +6,6 @@ import {primitivePage, type PageReply} from '../../browser-extension/src/primiti
 import {sha256Hex} from '../../browser-extension/src/primitives/policy.js';
 import {Filler, type FillChrome} from '../src/fill.js';
 import {marks, prepared, type PrepareRequest, type Source} from '../src/protocol.js';
-import {memoryArea, passwordStore} from '../src/store.js';
 
 type Attributes = {[name: string]: string};
 /** Only what the facts are read from. */
@@ -22,18 +21,19 @@ class Input extends Stub { get value() { return ''; } set value(_: string) {} }
 
 const mark = 'ab'.repeat(16), names = {username: '#u', password: '#p', submit: '#s'};
 /** `extra` changes single attributes of the usual form; `twice` makes one selector match two elements. */
-function page({origin = 'https://www.hilton.com', form = {}, submit = {}, password = {}, twice = '', visible = false}: {origin?: string; form?: Attributes | null; submit?: Attributes; password?: Attributes; twice?: string; visible?: boolean} = {}) {
+function page({origin = 'https://www.hilton.com', form = {}, submit = {}, password = {}, passwordForm = true, twice = '', visible = false}: {origin?: string; form?: Attributes | null; submit?: Attributes; password?: Attributes; passwordForm?: boolean; twice?: string; visible?: boolean} = {}) {
     const document: any = {baseURI: origin + '/en/login', visibilityState: visible ? 'visible' : 'hidden', hasFocus: () => false, documentElement: new Stub('html', {[marks.tab]: mark}),
         querySelectorAll: (css: string) => css === twice ? [elements[css], elements[css]] : elements[css] ? [elements[css]] : []};
-    Object.assign(globalThis, {document, location: {origin}, window: globalThis, top: globalThis, Element: Stub, HTMLInputElement: Input});
+    Object.assign(globalThis, {document, location: {origin, href: origin + '/en/login'}, window: globalThis, top: globalThis, Element: Stub, HTMLInputElement: Input});
     const owner = form && new Stub('form', {action: '/login', method: 'POST', ...form});
-    const elements: {[css: string]: Stub} = {'#u': new Input('input', {autocomplete: 'Username'}, owner), '#p': new Input('input', {type: 'password', ...password}, owner), '#s': new Stub('button', {type: 'submit', ...submit}, owner)};
+    const elements: {[css: string]: Stub} = {'#u': new Input('input', {autocomplete: 'Username'}, owner), '#p': new Input('input', {type: 'password', ...password}, passwordForm ? owner : null), '#s': new Stub('button', {type: 'submit', ...submit}, owner)};
     delete (globalThis as any).__paPasswordV1; delete (globalThis as any).__paPrimitivesV1;
     const chrome: FillChrome = {tabs: {query: async () => [{id: 7}], get: async () => ({id: 7, url: origin + '/en/login', active: false})},
         scripting: {executeScript: async ({func, args}) => [{documentId: 'D', result: func(...args)}]}};
+    const filler = new Filler(chrome);
     const prepare = (source: Source = 'hilton', fields: PrepareRequest['fields'] = names, world: PrepareRequest['world'] = 'ISOLATED') =>
-        new Filler(chrome, passwordStore(memoryArea())).prepare(source, {type: 'prepare', id: mark, mark, fields, mode: 'native-set', submit: 'click', world});
-    return {elements, prepare};
+        filler.prepare(source, {type: 'prepare', id: mark, mark, fields, mode: 'native-set', submit: 'click', world});
+    return {elements, filler, prepare};
 }
 async function browserExtension(fields: PrepareRequest['fields'], world: PrepareRequest['world']) {
     const run = async (op: string, params: object) => { const reply = await primitivePage({op, origin: location.origin, scope: 's', params} as any) as Extract<PageReply, {ok: true}>; assert.ok(reply.ok); return reply.result as any; };
@@ -65,5 +65,13 @@ test('prepare refuses another address, a wrong field, two matches, a GET form an
     await refused('not-post', {form: {method: 'get'}});
     await refused('not-post', {submit: {formmethod: 'get'}});
     await refused('not-post', {}, 'hilton', {password: '#p'});
+    await refused('not-post', {form: {method: 'get'}, passwordForm: false});
     await refused('hidden-tab', {visible: true});
+});
+
+test('a page that changed its address after prepare gets no password', async () => {
+    const {filler, prepare} = page(), {session, document, targets, factsDigest} = await prepare();
+    location.href += '#next';
+    const result = await filler.fill('hilton', {grant: session, document, targets, factsDigest, expiresAt: Date.now() + 1000, secret: {username: 'u', password: 'p'}});
+    assert.deepEqual(result, {filled: false, submitted: 'not-dispatched', stage: 'changed'});
 });

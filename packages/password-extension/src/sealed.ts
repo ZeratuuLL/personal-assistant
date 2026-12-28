@@ -91,7 +91,7 @@ const envelope = shape({type: oneOf('prepared-envelope'), ticket, senderKeyId: k
 export interface Secret {username?: string; password?: string}
 /** One authorized fill. `secret` holds exactly the fields of the ticket's step and is emptied when
  * the fill settles. */
-export interface FillRequest {grant: string; document: string; targets: string; factsDigest: string; actionId: string; expiresAt: number; secret: Secret}
+export interface FillRequest {grant: string; document: string; targets: string; factsDigest: string; expiresAt: number; secret: Secret}
 export interface FillResult {filled: boolean; submitted: 'dispatched' | 'not-dispatched' | 'unknown'; stage: 'refused' | 'suppressed' | 'changed' | 'fill' | 'check' | 'submit' | 'done'}
 export type Fill = (request: FillRequest) => Promise<FillResult>;
 export interface Ack {type: 'prepared-ack'; ticket: Ticket; result: FillResult; completedAt: number; signature: string}
@@ -136,8 +136,8 @@ export class SealedChannel {
                 plaintext = new Uint8Array(await crypto.subtle.decrypt({name: 'AES-GCM', iv: unhex(frame.nonce), additionalData: context('envelope', {header, offer})}, await sessionKey(privateKey, frame.ephemeralPublicKey, offer), unhex(ciphertext)));
                 secret = secretOf(plaintext, granted.step);
             } catch { throw new ChannelError('access-denied'); }
-            const {grant, document, targets, factsDigest, actionId, expiresAt} = granted;
-            const result = await site.fill({grant, document, targets, factsDigest, actionId, expiresAt, secret});
+            const {grant, document, targets, factsDigest, expiresAt} = granted;
+            const result = await site.fill({grant, document, targets, factsDigest, expiresAt, secret});
             const body = {type: 'prepared-ack' as const, ticket: granted, result, completedAt: this.now()};
             return {...body, signature: await sign(pinned.local, 'prepared-ack', body)};
         } finally {

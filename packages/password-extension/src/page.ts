@@ -29,7 +29,7 @@ export const look = (attribute: string, mark: string) => ({marked: document.docu
     visible: document.visibilityState === 'visible', focused: document.hasFocus()});
 
 export function passwordPage(request: PageRequest): PageReply {
-    type Record = {username?: HTMLInputElement; password?: HTMLInputElement; submit?: Element; written: Set<Element>};
+    type Record = {username?: HTMLInputElement; password?: HTMLInputElement; submit?: Element; address: string; written: Set<Element>};
     const g = globalThis as typeof globalThis & {__paPasswordV1?: Map<string, Record>};
     const records = g.__paPasswordV1 ??= new Map();
     const fail = (code: PrepareRefusal): PageReply => ({ok: false, code}), done = (result: unknown): PageReply => ({ok: true, result});
@@ -64,6 +64,9 @@ export function passwordPage(request: PageRequest): PageReply {
         const method = (submitter!.getAttribute('formmethod') ?? form.getAttribute('method') ?? '').toLowerCase();
         return method === 'post' || method === 'dialog' ? method : 'get';
     };
+    /** Whether everything named belongs to the form the submit target sends. The facts describe one field's
+     * form, so another field could still be in the form that a click sends. */
+    const oneForm = (t: Record) => { const form = (t.submit as HTMLInputElement | undefined)?.form; return !form || [t.username, t.password].every(el => !el || el.form === form); };
     const canonical = (value: unknown): string => value && typeof value === 'object' ? '{' + Object.keys(value).sort().map(k => JSON.stringify(k) + ':' + canonical((value as {[key: string]: unknown})[k])).join(',') + '}' : JSON.stringify(value);
 
     if (request.op === 'prepare') {
@@ -76,10 +79,10 @@ export function passwordPage(request: PageRequest): PageReply {
         }
         const {username, password, submit} = found;
         if (password && (!isInput(password) || password.type !== 'password') || username && (!isInput(username) || username.type === 'password')) return fail('wrong-field-type');
-        const record = {username, password, submit, written: new Set()} as Record;
+        const record = {username, password, submit, address: location.href, written: new Set()} as Record;
         const facts = factsOf(record, request.mode, request.submit, request.world), submitMethod = submitMethodOf(submit);
         // Without a form the browser sends nothing itself. With one, a GET would put the password into the address.
-        if (facts.form.present && !(facts.submitTarget?.sameForm && submitMethod === 'post')) return fail('not-post');
+        if (!oneForm(record) || facts.form.present && !(facts.submitTarget?.sameForm && submitMethod === 'post')) return fail('not-post');
         for (const [role, value] of Object.entries(request.confirm)) found[role]!.setAttribute(request.mark, value);
         records.set(request.handle, record);
         return done({facts: canonical(facts), submitMethod});
@@ -90,7 +93,8 @@ export function passwordPage(request: PageRequest): PageReply {
     const fields = [t.password, t.username].filter(el => el !== undefined);
     const attached = [...fields, ...t.submit ? [t.submit] : []].every(el => el.isConnected && el.ownerDocument === document);
     const parsed = JSON.parse(request.facts) as CredentialFacts;
-    const same = () => attached && fields.every(el => el.isConnected && !el.disabled && !el.readOnly) && (!t.submit || t.submit.isConnected) && submitMethodOf(t.submit) === request.submitMethod &&
+    // A page that changes its address without loading is another page, as it is to the browser extension.
+    const same = () => attached && location.href === t.address && oneForm(t) && fields.every(el => el.isConnected && !el.disabled && !el.readOnly) && (!t.submit || t.submit.isConnected) && submitMethodOf(t.submit) === request.submitMethod &&
         canonical(factsOf(t, parsed.mode, parsed.submit, parsed.world)) === request.facts;
     const clear = () => { for (const el of fields) setValue(el, ''); };
     if (request.op === 'clear') {
