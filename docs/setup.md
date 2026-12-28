@@ -138,31 +138,57 @@ switched on in step 4, every sign-in works as before.
    Restart the tool server and `bin/agent serve`, so that they run the current code.
 
 2. Update the signed worker. If `bin/password-extension status` already says
-   `Signed worker supports it: yes`, go on with step 3.
+   `Signed worker supports it: yes`, go on with step 3; there is then no saved worker
+   and nothing to put back.
 
-   Let running searches finish. The installer keeps no copy of the worker it
-   replaces, so save one, complete with its bundled Node, and check it. Both checks
-   print nothing when all is well:
+   Let running searches finish and start none until this step is done. Stop at the
+   first check that fails.
+
+   1. The installer keeps no copy of the worker it replaces. Save one, complete with
+      its bundled Node:
+
+      ```bash
+      WORKER="$HOME/Library/Application Support/Personal Assistant/PersonalAssistantWorker.app"
+      SAVED="$HOME/Library/Application Support/Personal Assistant/PersonalAssistantWorker.saved.app"
+      [ ! -e "$SAVED" ] && ditto "$WORKER" "$SAVED" && diff -r "$WORKER" "$SAVED" &&
+        codesign --verify --strict --deep "$SAVED" && echo saved
+      ```
+
+      Go on only when it prints `saved`. It also stops when there is a saved copy already.
+
+   2. Install the new worker with `npm run setup:credentials`. With the Keychain helper
+      already installed it replaces only the worker. Then check it:
+
+      ```bash
+      codesign --verify --strict --deep "$WORKER" && bin/password-extension status
+      ```
+
+      Go on only when it says `Signed worker supports it: yes`.
+
+   3. Try the way back once, before anything depends on it: put the saved worker back
+      as below, check that `status` says `Signed worker supports it: no`, then repeat
+      the install and its check.
+
+   If macOS asks for an approval, pause and find out what asks for what. The only one
+   to give is signing with "Personal Assistant Local Code Signing". A request to read a
+   saved login is not expected here or in any later step: do not approve it, and do not
+   go on until its cause is known.
+
+   **Way back**, only with the copy saved above: switch every site off, let running
+   searches finish, and put the saved worker back. The copy is checked before the
+   working one is removed:
 
    ```bash
-   APP="$HOME/Library/Application Support/Personal Assistant"
-   ditto "$APP/PersonalAssistantWorker.app" "$APP/PersonalAssistantWorker.saved.app"
-   diff -r "$APP/PersonalAssistantWorker.app" "$APP/PersonalAssistantWorker.saved.app"
-   codesign --verify --strict --deep "$APP/PersonalAssistantWorker.saved.app"
+   WORKER="$HOME/Library/Application Support/Personal Assistant/PersonalAssistantWorker.app"
+   SAVED="$HOME/Library/Application Support/Personal Assistant/PersonalAssistantWorker.saved.app"
+   codesign --verify --strict --deep "$SAVED" && rm -rf "$WORKER" &&
+     ditto "$SAVED" "$WORKER" && diff -r "$SAVED" "$WORKER" &&
+     codesign --verify --strict --deep "$WORKER" && echo restored
    ```
 
-   Then run `npm run setup:credentials`. With the Keychain helper already installed
-   it replaces only the worker. No approval for a saved login is expected; if macOS
-   asks for one, do not approve it and find out first what asks.
-
-   **Way back:** switch every site off, let running searches finish and put the saved
-   worker back:
-
-   ```bash
-   rm -r "$APP/PersonalAssistantWorker.app"
-   ditto "$APP/PersonalAssistantWorker.saved.app" "$APP/PersonalAssistantWorker.app"
-   codesign --verify --strict --deep "$APP/PersonalAssistantWorker.app"
-   ```
+   It is back only when this prints `restored`. Otherwise the saved copy is still
+   there: find the cause and run it again. Keep the copy until the sites you want are
+   on and have signed in.
 
 3. Load the extension and pair it:
 
@@ -179,7 +205,10 @@ switched on in step 4, every sign-in works as before.
    **Way back:** switch every site off, then remove **Personal Assistant Passwords**
    in `chrome://extensions`.
 
-4. Switch the sites on, one at a time, and let each sign in once before the next:
+4. Switch the sites on, one at a time, Hilton and Alaska first, and let each sign in
+   once before the next. Search a site that is on only from code that has the password
+   extension: an older checkout does not know the switch and would still use the other
+   way. It stays usable for sites that are off.
 
    ```bash
    bin/password-extension on hilton

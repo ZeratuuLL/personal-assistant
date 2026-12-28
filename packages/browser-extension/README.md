@@ -218,8 +218,9 @@ The harness chooses the sources; see the
 - Under emulation the page reports itself visible and focused, so page state
   cannot show that a tab stayed hidden. `src/primitives/hidden-life.ts` records
   Chrome's own tab events instead, and `grant.close` returns their summary.
-- An extension older than 1.0.5 refuses these tabs. Before going back to one,
-  empty `hiddenSources` in `packages/domain_api/tab-placement.ts`, then follow
+- An extension older than 1.0.5 refuses these tabs. Before going back to one, switch
+  every site off the password extension and empty `hiddenSources` in
+  `packages/domain_api/tab-placement.ts`, both as described under
   [Go back](../hotel-harness/README.md#go-back-or-recover-an-unfinished-update).
 
 ### Account checks and troubleshooting

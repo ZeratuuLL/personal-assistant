@@ -81,6 +81,12 @@ empty `hiddenSources` in `packages/domain_api/tab-placement.ts` in every checkou
 that searches; IHG and Marriott reads fail on the older extension while it is filled,
 and 1.0.5 also works with it empty.
 
+An older build also ignores the mark that keeps a username private on a site switched to the
+[password extension](../password-extension/README.md). So before going below 1.0.5, let
+running searches finish, run `bin/password-extension off SITE` for every site that is on, and
+go on only when `bin/password-extension status` shows `Sites on: none`. Switch sites on again
+only after 1.0.5 or later is back; `on` checks the version.
+
 Hotel searches are refused while an update is unfinished, and flight searches from its
 first file write. The error names the stage it stopped at and the next command:
 
