@@ -1,6 +1,6 @@
 # Skill-design practices
 
-Development workflow belongs in [development practices](workflow.md).
+See [development notes](README.md) for component guides and constraints.
 
 - **Use typed task tools.** Assistant operations use registered
   [domain tools](../../packages/domain_api/README.md) and their declared

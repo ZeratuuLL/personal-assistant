@@ -6,7 +6,7 @@ data stay there, and your other devices connect to it.
 
 - [Set up a device](docs/setup.md)
 - [Capabilities](docs/capabilities.md)
-- [Development practices](docs/development/workflow.md)
+- [Development notes](docs/development/README.md)
 
 ## Ways to use it
 

@@ -48,13 +48,6 @@ stable signed helper across routine worker updates, and verify background access
 from a separate noninteractive process before reporting success.
 See [credential helper design](../../packages/credential-accessor/README.md).
 
-The same rule applies to nested development CLIs: an outer sandbox can hide a
-valid host login without invalidating the account or saved session. Start with the
-sandbox, compare authentication through approved host execution when necessary,
-and preserve the session ID. Do not copy credentials, change authentication
-methods, or bypass the sandbox as an automatic recovery step.
-See [Claude authentication guidance](agent-sessions.md#claude-authentication-from-codex).
-
 ## Measure complete outcomes
 
 Fewer browser calls did not consistently shorten searches. Comparisons that

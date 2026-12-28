@@ -40,17 +40,18 @@ jobs:
           plugins: 'code-review@claude-code-plugins'
           prompt: |
             Read this pull request's description for its human-approved success-test
-            table, approved exceptions and test results. Follow
-            docs/development/acceptance-and-review.md#published-acceptance-context.
+            table, approved exceptions, separate requirements list and test results.
             Use that baseline when assessing the implementation and reported results,
             and include it in the context passed to review agents. Missing evidence
             remains unverified; do not invent criteria or claim to have run tests.
             Review functional correctness and whether the design satisfies the
-            requirements and fits the surrounding system. Also read
-            docs/development/review-problems.md and check for applicable problems.
-            That list supplements functional and design review; it is not exhaustive.
+            requirements and fits the surrounding system. Also check for superseded
+            code left behind, facts maintained in several places, speculative
+            complexity, checks removed without establishing redundancy, work
+            reported complete while still running, failures reported as success, and
+            tests that cannot detect the defect. This list is not exhaustive.
             For affected components, follow the guides linked from
-            docs/development/workflow.md#component-guides.
+            docs/development/README.md#component-guides.
             Use your judgment to identify which features of the personal assistant
             this change could materially affect. For those features, require evidence
             that a fresh subagent, given only the user's request with no prior
