@@ -19,6 +19,7 @@ struct LiveTurn: Equatable {
     private(set) var stream = UUID()
     private(set) var text = ""
     private(set) var calls: [Call] = []
+    private(set) var bubbles: [ToolCall] = []  // every call so far, in its place in the text
     private(set) var started = false   // this stream has said which turn it carries
     private(set) var finished = false  // the final event arrived
     private(set) var ended = false     // no stream; the saved record decides what is shown next
@@ -54,6 +55,7 @@ struct LiveTurn: Equatable {
             turn = number
             started = true
             calls = []
+            bubbles = []
             arrived = ""
             replaces = true
         case .text(let piece): arrived += piece
@@ -63,6 +65,9 @@ struct LiveTurn: Equatable {
                 calls.append(Call(id: call, message: message))
             }
         case .toolEnded(let call): calls.removeAll { $0.id == call }
+        case .callStarted, .callEnded:
+            show()  // what came before the call is shown before it
+            bubbles.apply(event)
         case .finished: finished = true
         }
         return true

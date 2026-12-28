@@ -67,5 +67,13 @@ the backend verifies and resumes the existing request. No finished button or
 acknowledgement is required. Login timeouts are returned explicitly, with no
 automatic retry.
 
+## Tool calls in a reply
+
+A small line marks where each of the app's tools was called: `Calling tool Weather…` while it
+runs, then `Tool Weather succeeded`, `failed`, `stopped`, or `interrupted, result unknown`
+when the outcome was never confirmed. Neighbouring calls of one tool with the same outcome
+share a line with their count. The lines are saved with the chat, also for a reply that was
+cut off. They show no arguments or results.
+
 The [agent integration guide](../agent/README.md#runtime-task-integration-developers)
 owns event routes, private storage, tool registration and runtime settings.

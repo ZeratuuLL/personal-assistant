@@ -57,6 +57,16 @@ class TurnEventsTests(unittest.TestCase):
         self.assertEqual(turn.join()[0], [STARTED, tool("progress", "b"),
                                           tool("readiness", "b", message="Enter the code for B."), tool("progress", "c")])
 
+    def test_the_summary_repeats_every_call_in_order_after_the_whole_text(self):
+        def call(kind, call_id, **fields):
+            return f"call_{kind}", {"turn": 3, "call_id": call_id, **fields}
+
+        first, ended = call("started", "a", tool="Weather", at=4), call("ended", "a", outcome="completed")
+        second = call("started", "b", tool="Maps", at=6)
+        turn = running(text("ab🙂"), first, tool("progress", "a"), tool("result", "a", status="completed"), ended,
+                       text("cd"), second, tool("progress", "b"))
+        self.assertEqual(turn.join()[0], [STARTED, text("ab🙂cd"), first, ended, second, tool("progress", "b")])
+
     def test_readers_do_not_take_events_from_each_other(self):
         turn = running(text("one"), text("two"))
         self.assertEqual(turn.after(0, 0), turn.after(0, 0))

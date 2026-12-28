@@ -269,6 +269,7 @@ struct Exchange: Identifiable {
     var status = "running"
     var reason: String?
     var reply: String?
+    var calls: [ToolCall] = []
     var live: LiveTurn?
     var model: String?
     var effort: String?
@@ -566,7 +567,7 @@ struct Exchange: Identifiable {
         for message in saved?.messages ?? [] where turns[message.turn]?.dismissed != true {
             if message.role == "user" {
                 list.append(Exchange(turn: message.turn, user: message.text, status: message.status ?? "running",
-                                     reason: message.reason, model: turns[message.turn]?.model, effort: turns[message.turn]?.effort))
+                                     reason: message.reason, calls: turns[message.turn]?.calls ?? [], model: turns[message.turn]?.model, effort: turns[message.turn]?.effort))
             } else if list.last?.turn == message.turn {
                 list[list.count - 1].reply = message.text
             }

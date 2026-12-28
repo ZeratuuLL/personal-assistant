@@ -5,6 +5,8 @@ launch or resume it, what its output lines mean, and how a failed exit is
 classified. The driver never reads a vendor format and never infers success from
 reply text; only an explicit ``Final`` from ``parse`` can complete a turn.
 """
+import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 import threading
@@ -144,8 +146,12 @@ class Runtime(Protocol):
         one and never starts a fresh session for an existing conversation.
         """
 
-    def parse(self, line: str) -> list[Text | Native | Final]:
-        """Meaning of one stdout line, without its newline."""
+    def parse(self, line: str) -> list["Text | Native | Final | ToolCall | ToolResult"]:
+        """Meaning of one stdout line, without its newline.
+
+        A task call of our tool server is given without its arguments, and its result as an outcome
+        only. Skill loads are left out. A tool record of an unknown shape is skipped, never raised.
+        """
 
     def exit_error(self, exit_code: int, stderr: str) -> str:
         """Error code for a turn that ended without one clean ``Final``."""
@@ -167,10 +173,45 @@ class ToolCall:
 
 @dataclass(frozen=True)
 class ToolResult:
-    """The full public result and its completed, failed, cancelled or uncertain outcome."""
+    """The full public result (None from a CLI) and its completed, failed, cancelled or uncertain outcome."""
     call_id: str
     result: object
     outcome: str = "completed"
+
+
+def tool_outcome(result) -> str:
+    """How a call ended, by the result our dispatcher gave."""
+    if isinstance(result, dict) and result.get("status") in ("error", "rejected"):
+        return ("uncertain" if result.get("uncertain") else
+                "cancelled" if result.get("error") == "cancelled" else "failed")
+    return "completed"
+
+
+def shown_outcome(result) -> str:
+    """The outcome shown to the person for a task call: a success only when the result confirms it."""
+    if (not isinstance(result, dict) or result.get("uncertain")
+            or result.get("status") not in ("ok", "error", "rejected")):
+        return "uncertain"
+    return tool_outcome(result)
+
+
+def printed_outcome(content) -> str:
+    """How a task call ended, by the result content a CLI printed: a string, or a list of blocks.
+
+    Only our server's own JSON body says so. Anything else, such as the CLI's notice of a lost
+    connection, leaves the outcome unknown.
+    """
+    try:
+        if isinstance(content, list):
+            content = "".join(block["text"] if block["type"] == "text" else None for block in content)
+        return shown_outcome(json.loads(content))
+    except (KeyError, TypeError, ValueError, RecursionError):
+        return "uncertain"
+
+
+def usable(value) -> bool:
+    """Whether a call ID or tool name a CLI printed is plain text that can be saved."""
+    return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.:-]+", value) is not None
 
 
 @dataclass(frozen=True)
