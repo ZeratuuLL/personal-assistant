@@ -52,6 +52,12 @@ export const emptyCellWords = (text: string, children: readonly El[]): {text: st
     text: labelWord(text.replace(/\d/g, 'n'), 40),
     children: children.slice(0, 6).map(e => labelWord([e.tag, ...classes(e)].join(' '), 60)),
 });
+/** A fare card that names no fare of its cabin, for the trace: its brand label and its heading, or its first
+ * text where it has none. Fixed words of the page, with digits masked, so never an amount. */
+export const unreadCardWords = (brand: string, heading: string): string => {
+    const word = (v: string) => labelWord(v.replace(/\d/g, 'n'));
+    return `brand-${word(brand)}.heading-${word(heading)}`;
+};
 const resolveDate = (v: string, base: string): string => {
     const clean = v.replace(/^Arrives on /, ''), matches: string[] = [];
     for (let offset = -7; offset <= 7; offset++) {
@@ -452,6 +458,15 @@ export async function deltaResultsPage(dom: DeltaDom, action: DeltaDomPageAction
             return sold.length === 1 && sold[0]!.visible && markers.every(marker => marker.node === sold[0]!.node) &&
                 await brandName(cards[1]) === family + ' Classic' && await brandName(cards[2]) === family + ' Extra';
         };
+        // Enough to say, from one run, what the card is: its words, its place and what `placeholder` looks at.
+        const noteUnreadCard = async (card: El, at: number, count: number) => {
+            const labels = await s.raw('[data-testid="drawer-card-brand-name"]', card), headings = await s.raw('div.text-heading.text-label-lg-semibold', card);
+            const first = headings[0]?.text || (await s.allFacts('*:not(:has(*))', card)).find(e => e.text)?.text || '';
+            const soldOut = (selector: string) => s.rawFacts(selector, card).then(found => found.filter(e => e.visible && e.text === 'Sold Out').length);
+            flightTrace('search', 'delta-fare-card-unread', 'point', {source: 'delta', cause: unreadCardWords(labels[0]?.text ?? '', first),
+                counts: {at, cards: count, labels: labels.length, headings: headings.length, 'disabled-headings': headings.filter(h => classes(h).includes('!text-disabled')).length,
+                    'sold-out-markers': await soldOut('[data-testid="drawer-card-sold-out"]'), 'sold-out-texts': await soldOut('div.text-disabled'), controls: (await s.rawFacts(drawerControls, card)).length}});
+        };
         const named = async (cards: El[]) => { const out: El[] = []; for (const [i, c] of cards.entries()) if (!await placeholder(c, i, cards)) out.push(c); return out; };
         if (action === 'open-fares') {
             if (phase !== 'outbound') return error('selection-unavailable');
@@ -461,12 +476,14 @@ export async function deltaResultsPage(dom: DeltaDom, action: DeltaDomPageAction
             const loading = (await s.allFacts('idp-drawer-skeleton,.drawer-skeleton', element)).length > 0;
             const before = await panelState();
             let mismatched = false;
-            for (const c of cards) if (!(await brandName(c)).startsWith(family + ' ')) mismatched = true;
+            // A partly read panel is open when it shows this cabin's own fare; a second click could close it.
+            if (input.partial) { mismatched = true; for (const c of cards) if (await brandName(c) === product) mismatched = false; }
+            else for (const c of cards) if (!(await brandName(c)).startsWith(family + ' ')) mismatched = true;
             const shouldClick = !loading && (!cards.length || mismatched);
             if (shouldClick) await click(cell);
             return {state: 'acted', fareOpen: {disposition: shouldClick ? 'clicked' : loading ? 'skipped-loading' : 'skipped-ready', before}};
         }
-        let fares: DeltaDomFare[];
+        let fares: DeltaDomFare[], unread = false;
         if (phase === 'return') {
             if (action !== 'read-fares') return error('selection-unavailable');
             await s.prefetch(['.from-label', '.sold-out-fare-cell', '.rounded-amount', '.fare-cell-trip-type', '.currency-symbol'].map(facts => ({facts})), cell);
@@ -477,7 +494,7 @@ export async function deltaResultsPage(dom: DeltaDom, action: DeltaDomPageAction
             } else {
                 const symbol = await s.field('.currency-symbol', cell), shown = await s.field('.rounded-amount', cell), price = shown ? shownAmount('$' + shown) : null;
                 if (price !== null && (await s.field('.fare-cell-trip-type', cell) !== 'Round Trip' || symbol !== '$')) return error('fare-return-cell');
-                fares = price === null ? [] : [{product, available: true, amount: price, from: false}];
+                fares = price === null ? [] : [{product, available: true, amount: price, from: false}]; unread = price === null;
             }
         } else {
             const cards = await s.all('[data-testid="drawer-card"]', element);
@@ -504,8 +521,16 @@ export async function deltaResultsPage(dom: DeltaDom, action: DeltaDomPageAction
                 if (!await s.contains(hosts[0]!, '[data-testid="drawer-card"]', content[0]!) || !cards.some(c => c.node === content[0]!.node)) return fareWaiting('fare-panel-host-containment');
             }
             // Structure validation above covers every card, including placeholders.
-            const namedCards = await named(cards);
-            for (const card of namedCards) if (!(await brandName(card)).startsWith(family + ' ')) return fareWaiting('fare-panel-family');
+            let namedCards = await named(cards);
+            const own: El[] = []; for (const card of namedCards) if ((await brandName(card)).startsWith(family + ' ')) own.push(card);
+            if (own.length < namedCards.length) {
+                if (!input.partial) return fareWaiting('fare-panel-family');
+                for (const card of namedCards) if (!own.includes(card)) await noteUnreadCard(card, cards.indexOf(card), cards.length);
+                // Without this cabin's own fare nothing says that the drawer is this cell's.
+                let shown = false; for (const card of own) if (await brandName(card) === product) shown = true;
+                if (!shown) return fareWaiting('fare-panel-family');
+                namedCards = own; unread = true;
+            }
             const expectedNames = ['Basic', 'Classic', 'Extra'].map(v => family + ' ' + v);
             const names: string[] = []; for (const card of namedCards) names.push(await brandName(card));
             if (!names.includes(product) || names.some(name => !Object.values(products).includes(name as DeltaDomProduct)) || names.some((name, index) => expectedNames.indexOf(name) < 0 || (index > 0 && expectedNames.indexOf(name) <= expectedNames.indexOf(names[index - 1]!)))) {
@@ -521,7 +546,7 @@ export async function deltaResultsPage(dom: DeltaDom, action: DeltaDomPageAction
                 }
                 if (fromPage && await milesShown(card, '[data-testid^="drawer-footer-price"]')) { milesLabel('drawer'); continue; }
                 const price = shownAmount(money?.text ?? '');
-                if (price === null) continue;
+                if (price === null) { unread = true; continue; }
                 const button = await s.oneFacts('[data-testid="drawer-card-select-button"]', card), code = Object.keys(products).find(k => products[k as DeltaDomCabin] === name)!;
                 const priceLabel = await s.field('[data-testid="drawer-footer-price-revenue-label"]', card), selects = id(button) === `drawer-select-cta-${code}`;
                 if (priceLabel !== (oneWay ? 'One-Way' : 'Round Trip From') || !selects) { noteLabel('delta-fare-card', `price-${labelWord(priceLabel)}.button-${selects ? 'known' : button ? 'other' : 'absent'}`); reject('fare-drawer-card'); }
@@ -530,7 +555,7 @@ export async function deltaResultsPage(dom: DeltaDom, action: DeltaDomPageAction
         }
         const mixed = row.mixedCabins?.[cabin];
         if (mixed) fares = fares.map(f => ({...f, mixedCabins: mixed}));
-        if (action === 'read-fares') return {state: 'fares', fares};
+        if (action === 'read-fares') return {state: 'fares', fares, ...(unread ? {unread: true as const} : {})};
         if (action === 'select' || action === 'acknowledge-basic') {
             // Both act only on the named row and available product in this read.
             if (phase !== 'outbound' || !input.product || !fares.some(f => f.product === input.product && f.available)) return error('selection-unavailable');

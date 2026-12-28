@@ -95,11 +95,14 @@ export function applyFilters(result:SearchResult,f:Filters={}):SearchResult {
         if(f.maxPoints!==undefined){const n=perPerson(fare,true);if(n===undefined||n>f.maxPoints)return false;}
         return true;
       });
-      return fares.length?[{...option,fares}]:[];
+      // A fare that was not read may match, so its flight stays, whatever the price limit: it says so below.
+      const {faresNotRead,...rest}=option,wanted=f.product&&{op:f.product.op,value:rank[f.product.value]};
+      const notRead=(faresNotRead??[]).filter(cell=>!wanted||cell.tiers.some(tiers=>tiers.length&&tiers.every(tier=>compare(rank[tier],wanted))));
+      return fares.length||notRead.length?[{...rest,fares,...(notRead.length?{faresNotRead:notRead}:{})}]:[];
     });
     // Merge duplicate itineraries without discarding distinct fare products/prices.
     const unique=new Map<string,FlightOption>();
-    for(const o of kept){const key=JSON.stringify([o.segments,o.returnSegments]);const prior=unique.get(key);if(!prior)unique.set(key,o);else{const seen=new Set(prior.fares.map(x=>JSON.stringify(x)));prior.fares.push(...o.fares.filter(x=>!seen.has(JSON.stringify(x))))}}
+    for(const o of kept){const key=JSON.stringify([o.segments,o.returnSegments]);const prior=unique.get(key);if(!prior)unique.set(key,o);else{const seen=new Set(prior.fares.map(x=>JSON.stringify(x)));prior.fares.push(...o.fares.filter(x=>!seen.has(JSON.stringify(x))));if(o.faresNotRead){const known=new Set((prior.faresNotRead??[]).map(x=>JSON.stringify(x)));prior.faresNotRead=[...(prior.faresNotRead??[]),...o.faresNotRead.filter(x=>!known.has(JSON.stringify(x)))];}}}
     const out=[...unique.values()];
     const cashFares=out.flatMap(o=>o.fares).filter(fare=>perPerson(fare)!==undefined);
     const displayedAmountsOnly=!result.query.points&&!f.currency&&cashFares.length>0&&cashFares.every(fare=>!fare.currency);
@@ -117,10 +120,13 @@ export function applyFilters(result:SearchResult,f:Filters={}):SearchResult {
       // UTC here is a civil-calendar sorting key, never an asserted flight offset.
       return o.timeBasis==='airport-local'?(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:00$/.test(stamp)?Date.parse(stamp+'Z'):Infinity):Date.parse(stamp);
     };
-    out.sort((a,b)=>{const fn=f.sort==='duration'?duration:f.sort==='departure'?departure:price;return (fn(a)-fn(b))||departure(a)-departure(b);});
+    // Flights known only by a fare that was not read come after every confirmed match, in any order.
+    out.sort((a,b)=>{const fn=f.sort==='duration'?duration:f.sort==='departure'?departure:price;return Number(!a.fares.length)-Number(!b.fares.length)||(fn(a)-fn(b))||departure(a)-departure(b);});
     return out;
   };
   const outbound=filter(result.outbound),inbound=result.inbound?filter(result.inbound,true):undefined;
   const noMatch=result.query.provider==='expedia'?'No options Expedia returned match these local filters. This does not mean Expedia has no flights.':'No captured options match these local filters. This does not mean the airline has no flights.';
-  return {...result,outbound,inbound,displayLimit:f.limit??10,warnings:[...result.warnings,...(provisionalPriceOrder?['Sorted by displayed per-person amounts; currency is unverified, so this price order is provisional.']:[]),...(standardOrder&&outbound.length?["Ordered by each flight's standard fare; lower Basic or Saver fares are listed with it."]:[]),...(!outbound.length?[noMatch]:[])]};
+  const unread=[...outbound,...(inbound??[])].filter(o=>o.faresNotRead),cabins=[...new Set(unread.flatMap(o=>o.faresNotRead!.map(c=>c.cabin)))];
+  const unreadNote=!unread.length?[]:[`${cabins.join(', ')} fares could not be read, or not all of them, on ${unread.length} flight${unread.length===1?'':'s'} (marked "not read"). That does not mean they are sold out or not offered; check them on the airline's site.${f.maxCash!==undefined||f.maxPoints!==undefined?' Their prices could not be checked against the price limit.':''}`];
+  return {...result,outbound,inbound,displayLimit:f.limit??10,warnings:[...result.warnings,...unreadNote,...(provisionalPriceOrder?['Sorted by displayed per-person amounts; currency is unverified, so this price order is provisional.']:[]),...(standardOrder&&outbound.length?["Ordered by each flight's standard fare; lower Basic or Saver fares are listed with it."]:[]),...(!outbound.length?[noMatch]:[])]};
 }

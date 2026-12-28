@@ -42,6 +42,14 @@ export interface Fare {
   /** Source-supplied https booking page for this exact fare, passed through unchanged. */
   link?: string;
 }
+export interface FaresNotRead {
+  /** The cabin, or on a return the exact product, as the source names it. */
+  cabin: string;
+  /** The fares that may be there, each with all its tiers: alternatives, unlike the tiers of one mixed fare. */
+  tiers: ("Saver" | "Main" | "First")[][];
+  /** Other fares of the same cell were read. */
+  partial?: true;
+}
 export interface FlightOption {
   timeBasis?: "airport-local";
   layoverMinutes?: number[];
@@ -54,6 +62,8 @@ export interface FlightOption {
    * result row showed (flight numbers, the leg's ends), with '' for connections, and no operating airline. */
   detailsNotRead?: true;
   returnDetailsNotRead?: true;
+  /** Cells of this option's leg whose fares the source did not let us read: never sold out or not offered. */
+  faresNotRead?: FaresNotRead[];
   returnDurationMinutes?: number;
   stops: number;
   fares: Fare[];

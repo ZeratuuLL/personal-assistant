@@ -1,8 +1,16 @@
-import {deltaProductTier,deltaProductTiers,validDeltaDomCapture,validDeltaDomQuery,type DeltaDomCapture,type DeltaDomOption,type DeltaDomSearchQuery} from './delta/dom-protocol.js';
-import type {FlightSearch,FlightOption,Fare,SearchResult} from '../types.js';
+import {deltaCabinProducts,deltaDomNativeCatalog,deltaProductTier,deltaProductTiers,validDeltaDomCapture,validDeltaDomQuery,type DeltaDomCapture,type DeltaDomOption,type DeltaDomSearchQuery} from './delta/dom-protocol.js';
+import type {FlightSearch,FlightOption,Fare,FaresNotRead,SearchResult} from '../types.js';
 import {FlightError,PageRefusalError} from '../errors.js';
 import {normalizeAirportLocalLeg} from './airport-local.js';
 const fail=():never=>{throw new PageRefusalError('RESULTS_UNREADABLE');};
+// An outbound cell opens a cabin's fares, a return cell is one product. Every fare it may hold is listed by
+// its own tiers, as nothing says which of them was not read.
+function faresNotRead(row:DeltaDomOption,phase:'outbound'|'return'):{faresNotRead?:FaresNotRead[]} {
+ return row.faresNotRead?{faresNotRead:row.faresNotRead.map(({cabin,partial})=>{
+  const products=deltaCabinProducts(cabin,phase),tiers=products.map(p=>JSON.stringify(deltaProductTiers(p,row.mixedCabins?.[cabin])));
+  return {cabin:phase==='return'?products[0]??fail():deltaDomNativeCatalog[cabin].family,tiers:[...new Set(tiers)].map(t=>JSON.parse(t)),...(partial?{partial}:{})};
+ })}:{};
+}
 function normalizeLeg(row:DeltaDomOption,date:string,origin:string,destination:string,from:boolean,oneWay=false):FlightOption {
  if(!row.detailsNotRead&&row.flightNumbers.join(',')!==row.segments.map(s=>s.flightNumber).join(','))fail();
  const fares:Fare[]=row.fares.map(f=>{
@@ -29,11 +37,11 @@ export function deltaDomQuery(query:FlightSearch):DeltaDomSearchQuery {
 export function normalizeDeltaDomCapture(data:DeltaDomCapture,query:FlightSearch,searchedAt=new Date().toISOString()):SearchResult {
  const q={...query,returnDate:query.returnDate??null};if(!validDeltaDomCapture(data)||data.phase!==(q.outboundFlight?'return':'outbound'))fail();
  let outbound:FlightOption[];
- if(data.phase==='outbound')outbound=data.options.map(row=>normalizeLeg(row,q.depart,q.origin,q.destination,q.returnDate!==null,q.returnDate===null));
+ if(data.phase==='outbound')outbound=data.options.map(row=>({...normalizeLeg(row,q.depart,q.origin,q.destination,q.returnDate!==null,q.returnDate===null),...faresNotRead(row,'outbound')}));
  else{
   const selected=normalizeLeg(data.selectedOutbound!,q.depart,q.origin,q.destination,true);
   if(selected.segments.map(s=>s.flightNumber).join(',')!==q.outboundFlight||!selected.fares.some(f=>f.product===q.outboundFare&&f.available))fail();
-  outbound=data.options.map(row=>{const back=normalizeLeg(row,q.returnDate!,q.destination,q.origin,false);return {...selected,returnSegments:back.segments,returnDurationMinutes:back.durationMinutes,...(back.layoverMinutes?{returnLayoverMinutes:back.layoverMinutes}:{}),...(back.detailsNotRead?{returnDetailsNotRead:true as const}:{}),fares:back.fares};});
+  outbound=data.options.map(row=>{const back=normalizeLeg(row,q.returnDate!,q.destination,q.origin,false);return {...selected,returnSegments:back.segments,returnDurationMinutes:back.durationMinutes,...(back.layoverMinutes?{returnLayoverMinutes:back.layoverMinutes}:{}),...(back.detailsNotRead?{returnDetailsNotRead:true as const}:{}),fares:back.fares,...faresNotRead(row,'return')};});
  }
  return {query,outbound,searchedAt,...(data.captureFilters?{captureFilters:data.captureFilters}:{}),coverage:q.returnDate===null?'complete':data.phase==='outbound'?'initial-results':'return-results',warnings:[
   'Delta search is experimental.',

@@ -11,10 +11,11 @@ import {deltaCurrencyIdentities} from './currency-proof.js';
 import {deltaResponseSegments} from './response-segments.js';
 import {deltaCaptureMatches, deltaSearchUrl, validDeltaCapture, type DeltaSearchQuery} from './search-protocol.js';
 import {deltaCabinProducts, deltaDomCabins, deltaDomNativeCatalog, deltaDomProducts, deltaExecutionCauses, deltaFamilyTiers, deltaProductTiers, validDeltaDomSearchRequest,
-    type DeltaCabinFamily, type DeltaCurrencyDiagnostic, type DeltaDomCabin, type DeltaDomOption, type DeltaDomPageAction, type DeltaDomPageInput, type DeltaDomPageResult, type DeltaDomProduct, type DeltaDomRow,
+    type DeltaCabinFamily, type DeltaCellNotRead, type DeltaCurrencyDiagnostic, type DeltaDomFare, type DeltaDomCabin, type DeltaDomOption, type DeltaDomPageAction, type DeltaDomPageInput, type DeltaDomPageResult, type DeltaDomProduct, type DeltaDomRow,
     type DeltaDomSearchFailure, type DeltaDomSearchRequest, type DeltaDomSearchResult, type DeltaExecutionFailure, type DeltaFarePanelDiagnostic, type deltaExecutionStages,
     type DeltaEmptyCells, type DeltaLayoutDiagnostic, type DeltaListDiagnostic, type DeltaQueryDiagnostic} from './dom-protocol.js';
 import {DomLimitError, primitiveFailure, type DeltaDom, type PrimitiveGrantLike} from './dom.js';
+import {nothingRead, PanelClock, panelPassedOver} from './fare-panels.js';
 import {deltaFormStep, deltaSearchFormDiagnostic, DeltaFormMarks, type DeltaFormActResult, type DeltaFormState} from './form.js';
 import {deltaHomeUrl} from './account.js';
 import {deltaHandsOver, deltaObserverFor, deltaOffersContext, type DeltaObservation, type DeltaOffersObserver} from './observer.js';
@@ -43,6 +44,11 @@ const cabinAsked = (scope: CaptureScope | undefined, cabin: DeltaDomCabin, phase
 /** The columns of a one-way search outside the cabins it asked for: not read (a mixed cell only adds tiers,
  * so it stays outside too), as an empty cell there says nothing about the fares the search is for. */
 export const deltaOutsideCabins = (scope?: CaptureScope): DeltaDomCabin[] => deltaDomCabins.filter(cabin => !cabinAsked(scope, cabin, 'outbound'));
+/** The chosen outbound fare in what was read of its flight. */
+export function chosenFare(option: Pick<DeltaDomOption, 'fares' | 'faresNotRead'>, product: DeltaDomProduct): 'offered' | 'not-read' | 'not-offered' {
+    const fare = option.fares.find(f => f.product === product);
+    return fare?.available ? 'offered' : !fare && option.faresNotRead?.some(cell => deltaCabinProducts(cell.cabin, 'outbound').includes(product)) ? 'not-read' : 'not-offered';
+}
 /** Empty fare cells: how long the hidden tab may take to fill them before the tab is shown, and the time
  * kept for reading it shown. */
 const emptyCellsHiddenMs = 3000, emptyCellsShownMs = 8000;
@@ -206,6 +212,7 @@ export async function performDeltaPrimitiveSearch(request: DeltaDomSearchRequest
             let emptySince = 0, emptyKey = '', turn: FrontTurn | undefined;
             const paginationCounts = new Set<number>(); let previousPageCount = 0, previousState = '', unchanged = 0;
             if (action === 'read-fares') {
+                end = panels.start(started);
                 const key = input.phase + ':' + input.key + ':' + input.cabin, row = panelRows.get(input.phase + ':' + input.key);
                 const open = key === panelKey ? farePanel?.open ?? null : null; panelKey = key;
                 farePanel = row && input.cabin ? {phase: input.phase, ...row, cabin: input.cabin, open, last: null, pollAttempts: 0, elapsedMs: 0} : undefined;
@@ -238,6 +245,7 @@ export async function performDeltaPrimitiveSearch(request: DeltaDomSearchRequest
                     } else if (result.state !== 'waiting') throw new SearchFailure('invalid-response');
                     else if (result.reason) {
                         last = new SearchFailure(result.reason, undefined, result.list);
+                        if (action === 'read-fares' && panelPassedOver(result.reason) && panels.settled(JSON.stringify([result.reason, result.farePanel]), Date.now())) break;
                         const list = result.list;
                         if (loading && action === 'state' && expected === 'rows' && result.reason === 'row-count-mismatch' && list && !list.truncated && list.visibleGrids > previousPageCount && list.visibleGrids < list.total &&
                             list.allGrids === list.visibleGrids && list.indexedGrids === list.visibleGrids && list.otherGrids === 0 && list.indices.length === list.visibleGrids && list.indices.every((n, i) => n === i) &&
@@ -256,6 +264,32 @@ export async function performDeltaPrimitiveSearch(request: DeltaDomSearchRequest
             const result = await call(action, input);
             if (result.state !== 'acted') throw new SearchFailure(result.state === 'error' ? result.reason : 'invalid-response', result.state === 'error' ? result.currency : undefined, undefined, result.state === 'error' ? result.query : undefined, result.state === 'error' ? result.layout : undefined);
         };
+        // One cell's fares. A panel that did not become readable costs its cell, not the search: the cards
+        // that name this cabin's fares are taken, the cell is labelled, and `unreadCell` keeps why.
+        const panels = new PanelClock(); let unreadCell: {reason: DeltaDomSearchFailure; panel?: DeltaFarePanelDiagnostic} | undefined;
+        const readCell = async (input: DeltaDomPageInput & {cabin: DeltaDomCabin}): Promise<{fares: DeltaDomFare[]; notRead?: DeltaCellNotRead}> => {
+            try {
+                const result = await read('read-fares', input, 'fares');
+                if (result.state !== 'fares') throw new SearchFailure('invalid-response');
+                if (!result.unread) return {fares: result.fares};
+                // A fare without a readable amount, in a cell that is otherwise read.
+                unreadCell = {reason: 'results-not-loaded'};
+                flightTrace('search', 'delta-fares-unread', 'point', {source: 'delta', cause: `amount.${input.cabin.toLowerCase()}`, counts: {read: result.fares.length}});
+                return {fares: result.fares, notRead: {cabin: input.cabin, ...(result.fares.length ? {partial: true as const} : {})}};
+            } catch (error) {
+                if (!(error instanceof SearchFailure) || !panelPassedOver(error.reason)) throw error;
+                panels.unread(Date.now()); unreadCell = {reason: error.reason, ...(farePanel ? {panel: farePanel} : {})};
+                const kept = await call('read-fares', {...input, partial: true});
+                if (kept.state === 'error') throw new SearchFailure(kept.reason, kept.currency, undefined, kept.query, kept.layout);
+                const fares = kept.state === 'fares' ? kept.fares : [], panel = unreadCell.panel;
+                flightTrace('search', 'delta-fares-unread', 'point', {source: 'delta', cause: `${error.reason}.${input.cabin.toLowerCase()}`, counts: {read: fares.length,
+                    ...(panel ? {row: panel.rowIndex, rows: panel.rowCount, ms: panel.elapsedMs, ...(panel.last ? {cards: panel.last.cards, matching: panel.last.matchingCards, items: panel.last.listItems, skeletons: panel.last.skeletons} : {})} : {})}});
+                // This last look read the whole panel after all.
+                if (fares.length && kept.state === 'fares' && !kept.unread) return {fares};
+                return {fares, notRead: {cabin: input.cabin, ...(fares.length ? {partial: true as const} : {})}};
+            }
+        };
+        const cellFailure = (): SearchFailure => { if (unreadCell?.panel) farePanel = unreadCell.panel; return new SearchFailure(unreadCell?.reason ?? 'results-not-loaded'); };
         let selectedOutbound: DeltaDomOption | null = null;
         const rows = async (phase: 'outbound' | 'return', loading = false, summaryOnly = false): Promise<DeltaDomRow[]> => {
             const r = await read('state', {query: request.query, phase, ...(summaryOnly ? {summaryOnly: true as const} : {}), ...(selectedOutbound ? {selected: selectedOutbound} : {})}, 'rows', loading);
@@ -314,16 +348,16 @@ export async function performDeltaPrimitiveSearch(request: DeltaDomSearchRequest
                 }
                 // A selected summary is control data only after its details confirm identity.
                 if (segments && segments.map(s => s.flightNumber).join(',') !== row.flightNumbers.join(',')) throw new SearchFailure('row-flight-numbers');
-                const fares: DeltaDomOption['fares'] = [];
+                const fares: DeltaDomOption['fares'] = [], notRead: DeltaCellNotRead[] = [];
                 for (const cabin of requiredCabins.get(row.key)!) {
-                    if (phase === 'outbound') await act('open-fares', {...input, cabin}); const result = await read('read-fares', {...input, cabin}, 'fares');
-                    if (result.state !== 'fares') throw new SearchFailure('invalid-response'); fares.push(...result.fares); faresAsked++; faresRead += result.fares.length;
+                    if (phase === 'outbound') await act('open-fares', {...input, cabin});
+                    const cell = await readCell({...input, cabin}); fares.push(...cell.fares); if (cell.notRead) notRead.push(cell.notRead); faresAsked++; faresRead += cell.fares.length;
                 }
                 const retained = control ? fares : fares.filter(f => deltaProductTiers(f.product, f.mixedCabins).every(tier => matchesCaptureTier(scope, tier)));
-                if (retained.length) options.push({...row, ...(segments ? {segments} : {segments: [], detailsNotRead: true as const}), fares: retained});
+                if (retained.length || notRead.length) options.push({...row, ...(segments ? {segments} : {segments: [], detailsNotRead: true as const}), fares: retained, ...(notRead.length ? {faresNotRead: notRead} : {})});
             }
-            // Rows without one readable amount are a page that did not load, not an absence of flights.
-            if (faresAsked && !faresRead) throw new SearchFailure('results-not-loaded');
+            // Rows without one readable fare are a page that did not load or was not understood, not an absence of flights.
+            if (nothingRead(faresAsked, faresRead, unreadCell?.reason)) throw cellFailure();
             if (JSON.stringify(await rows(phase)) !== JSON.stringify(initial)) throw new SearchFailure('results-changed');
             return options;
         };
@@ -332,11 +366,14 @@ export async function performDeltaPrimitiveSearch(request: DeltaDomSearchRequest
             const candidates = outbound.filter(o => o.flightNumbers.join(',') === request.query.outboundFlight);
             if (candidates.length !== 1) throw new SearchFailure('selection-unavailable'); selectedOutbound = candidates[0]!;
             const product = request.query.outboundFare! as DeltaDomProduct;
-            if (!selectedOutbound.fares.some(f => f.product === product && f.available)) throw new SearchFailure('selection-unavailable');
+            const chosen = chosenFare(selectedOutbound, product);
+            // A fare that was not read is not one that is no longer offered.
+            if (chosen !== 'offered') throw chosen === 'not-read' ? cellFailure() : new SearchFailure('selection-unavailable');
             if (!matchesCaptureLeg(scope, 'outbound', selectedOutbound)) options = []; else {
                 const family = deltaDomProducts[product].slice(1);
                 const cabin = selectedOutbound.cabins.find(c => c.endsWith(family)); if (!cabin) throw new SearchFailure('selection-unavailable');
-                const input: DeltaDomPageInput = {query: request.query, phase: 'outbound', key: selectedOutbound.key, cabin, product};
+                const input: DeltaDomPageInput = {query: request.query, phase: 'outbound', key: selectedOutbound.key, cabin, product,
+                    ...(selectedOutbound.faresNotRead?.length ? {partial: true as const} : {})};
                 await act('open-fares', input); await read('read-fares', input, 'fares');
                 // At most one acknowledgement, then one selection.
                 observerPhase = 1; await ready();
