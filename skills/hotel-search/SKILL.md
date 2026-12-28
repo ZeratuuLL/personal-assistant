@@ -104,8 +104,8 @@ written, and never claim the hotel has no points rates for a signed-in member.
 When the sign-in for a `verify` fails, the rates returned are a visitor's and the
 chosen rate is reported as not verified.
 
-After a source fell back to visitor prices (`reason` `sign_in_failed`), set that
-source's profile to `@visitor` in later details and rates requests for the same
+After a source fell back to visitor prices (`reason` `sign_in_failed` or
+`session_lost`), set that source's profile to `@visitor` in later details and rates requests for the same
 stay, so the person is not asked to sign in again. Leaving the profile out would
 start another sign-in. Use the saved account again only when the user asks.
 

@@ -6,7 +6,7 @@ import {FlightError,IdentityRequiredError,ManualSignInRequiredError,PageRefusalE
 import {diagnosticRouteAttempts,startDiagnosticLog} from './diagnostics.js';
 import type {CaptureScope} from './capture-scope.js';
 import {labelled,type FlightOption,type FlightSearch,type SearchResult} from './types.js';
-import {noProfile,signedIn,signInFailed,savedLoginRefused,visitorRequested,type PricingSession,type SignInCause} from './pricing.js';
+import {noProfile,sessionLost,signedIn,signInFailed,savedLoginRefused,visitorRequested,type PricingSession,type SignInCause} from './pricing.js';
 import {signedOutDir} from './config.js';
 import {savedLoginHold} from './account/saved-login.js';
 import path from 'node:path';
@@ -25,14 +25,20 @@ export interface RoutedSearchAdapter {
 /** The coordinator's stop as a sign-in that ended on the person's side (signed-out spec): the search
  * then goes on signed out with this cause. Undefined: the stop stays an error (a block page, a network
  * failure, a site that does not answer, the caller's cancellation, setup of the browser itself). */
-export function signInFailureCause(reason:Reason|CoordinatorReason,last:Attempt|undefined):SignInCause|undefined {
+export function signInFailureCause(reason:Reason|CoordinatorReason,last:Attempt|undefined):SignInCause|'session_lost'|undefined {
+ // The last attempt is the search that follows a sign-in that worked (live 2026-12-27: its results could
+ // not be read, and the person was told the sign-in had not completed). Only a session lost again goes on
+ // signed out; whatever else failed is the search's own error.
+ if(last?.operation==='recovered-search'){
+  if(reason==='session-required')return 'session_lost';
+  if(reason==='invalid-evidence')return undefined;
+ }
  switch(reason){
   case 'sign-in-closed':return 'tab_closed';
   case 'login-timeout':case 'human-incomplete':return 'timed_out';
   case 'credential-rejected':return 'not_accepted';
   case 'credential-setup-required':case 'no-eligible-credential-path':case 'recovery-unavailable':return 'not_set_up';
-  // The coordinator stops here only when the session is lost again after its recovery (a session
-  // lost mid-read first gets the route's own recovery): not a setup gap, an unknown state.
+  // No recovery ran for it: an unknown state.
   case 'session-required':return 'unknown';
   case 'identity-conflict':return 'other_account';
   // Every path was tried: the last one's own end decides (a network failure stays an error).
@@ -47,6 +53,10 @@ export function signInFailureCause(reason:Reason|CoordinatorReason,last:Attempt|
   default:return undefined;
  }
 }
+/** What the coordinator's stop was about. After a sign-in that worked, a stop that only says no further
+ * sign-in may be tried stands for the failure of the search that followed it. */
+export const stoppedOn=(reason:Reason|CoordinatorReason,last:Attempt|undefined):Reason|CoordinatorReason=>
+ last?.operation==='recovered-search'&&last.reason!=='none'&&(reason==='password-replay-blocked'||reason==='credential-paths-exhausted')?last.reason:reason;
 const traceLabel=(session:PricingSession)=>[session.reason,...(session.cause?[session.cause]:[])].join('.').replace(/_/g,'-');
 /** A points request read signed out: a fare without points is never returned in its place. */
 export function withoutCashForPoints(result:SearchResult):SearchResult {
@@ -201,10 +211,11 @@ export async function routedSearch(source:AccountSource,directory:string|undefin
   if(!result.ok){
    // Preserve a concrete failure when all session routes failed before recovery.
    const last=result.attempts.at(-1);
-   const reason=result.reason==='no-eligible-credential-path'&&last?last.reason==='none'?'unknown-error':last.reason:result.reason;
+   const reason=result.reason==='no-eligible-credential-path'&&last?last.reason==='none'?'unknown-error':last.reason:stoppedOn(result.reason,last);
    flightTrace('search','route','point',{outcome:'failed',error:closedLabel(reason),...(last?{cause:`${last.operation}.${last.phase}.${last.reason}`}:{}),counts:{attempts:result.attempts.length}});
    // The sign-in ended on the person's side: one more run, signed out, never an error.
    const cause=controller.signal.aborted||!signedOutSupported?undefined:signInFailureCause(reason,last);
+   if(cause==='session_lost')return await signedOutSearch(savedLoginHold(profileDirectory)==='rejected'?savedLoginRefused(sessionLost,source,query.profile):sessionLost);
    // However the person's turn ended, the reason they were asked is the refused saved login.
    if(cause)return await signedOutSearch(cause!=='other_account'&&cause!=='not_set_up'&&savedLoginHold(profileDirectory)==='rejected'?savedLoginRefused(signInFailed('not_accepted'),source,query.profile):signInFailed(cause,cause==='other_account'));
    throw selectedCode(reason,last,latest)??refusals.code(reason,last)??routeFailure(reason,recoveredCause(last));

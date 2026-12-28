@@ -161,7 +161,9 @@ operation fails or is cancelled. User tabs remain open.
 Closing the tab ends the wait at once. The person has two minutes once
 the tab has been shown, and at most three minutes from the handoff when the tab
 waits for the front. A search whose sign-in ends either way continues as a visitor
-who is not signed in and says so in its result.
+who is not signed in and says so in its result. After a sign-in that worked, a
+search that fails reports its own error and does not run again as a visitor;
+only a site that was signed out again meanwhile does (`session_lost`).
 For `LOGIN_TIMEOUT`, follow the [flight skill](../skills/flight-search/SKILL.md#profiles-and-session-checks).
 Relay the actual readiness
 message while the existing command remains active. Do not start another login or ask for a code
