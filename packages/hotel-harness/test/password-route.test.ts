@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type {PrimitiveGrant} from '../../browser-extension/src/primitives/client.js';
-import {fenced} from '../../password-extension/src/local/entry.js';
+import {fencedRelay} from '../../password-extension/src/local/entry.js';
 import type {PasswordSide} from '../../password-extension/src/local/index.js';
 import type {HotelCredentialEntryRequest, HotelCredentialEntryResult} from '../src/connector/credential-entry.js';
 import {LocalHotelOperation} from '../src/connector/operation.js';
@@ -19,11 +19,11 @@ const confirmed = {document: 'document-1', facts, submitMethod: 'post', entry: {
 /** A grant that notes every call. */
 const recording = (calls: string[]) => ({id: 'grant-1', deadline: 1, epoch: 'epoch', onEvent: () => () => {}, close: async () => { calls.push('grant closed'); return {cleanup: 'confirmed'}; },
     call: async (command: string) => { calls.push(command); return command === 'credential.prepare' ? {targets: 'targets-1', facts, factsDigest: 'digest-1', submitMethod: 'post'} : {rows: []}; }}) as unknown as PrimitiveGrant;
-/** The password extension's part, with one answer to `prepare` and one result of the entry. */
+/** The password extension's part, with one answer to `prepare` and one result of the entry, which is also its answer to the envelope. */
 const extension = (calls: string[], answer: unknown, result?: HotelCredentialEntryResult, requests: HotelCredentialEntryRequest[] = []): HotelPassword => {
     const side = {prepare: async () => { calls.push('side prepare'); return answer; }, close: async () => { calls.push('side closed'); }} as unknown as PasswordSide;
     const password = hotelPassword('hilton', signal, async () => { calls.push('side opened'); return side; });
-    return {...password, channel: async () => ({enter: request => fenced(password, async () => { requests.push(request); return result!; })})};
+    return {...password, channel: async () => ({enter: async request => { requests.push(request); await fencedRelay(password.fence, async () => ({result}))({type: 'prepared-envelope'}, signal); return result!; }})};
 };
 /** A real operation holding the grant, as after its admission; nothing is connected. */
 const operation = (grant: PrimitiveGrant, password?: HotelPassword): LocalHotelOperation => {

@@ -9,7 +9,7 @@ import {CredentialEntries,type CredentialEntryRequest,type CredentialEntryResult
 import type {AirlineAccountAdapter,CredentialStep,SignInTargets} from '../src/account/sign-in.js';
 import {laneEntry} from '../../credential-worker/src/extension-host.js';
 import {frontTurns} from '../../domain_api/front-turn.js';
-import {fenced} from '../../password-extension/src/local/entry.js';
+import {fencedRelay} from '../../password-extension/src/local/entry.js';
 import type {PasswordSide,SignInStep} from '../../password-extension/src/local/index.js';
 
 assert.ok(process.env.HOME===isolatedHome);
@@ -62,7 +62,7 @@ const recover=async(password:(calls:string[])=>PasswordExtensionRoute)=>{
   {operation:'login',password:password(calls),onVerificationReady:()=>calls.push('person asked')});
  return {result:result as {status:string;passwordSubmission?:unknown},calls};
 };
-test('the person is asked when the password extension is unavailable; after an unknown entry nothing acts on the tab',async t=>{
+test('the person is asked when the password extension is unavailable or a receipt got lost; after a fill of unknown outcome nothing acts on the tab',async t=>{
  fs.mkdirSync(profiles.directory('alaska','p'),{recursive:true,mode:0o700});
  t.mock.method(frontTurns,'take',async()=>({got:true,release:async()=>{}}));
  t.mock.method(frontTurns,'signIn',async(_turn:unknown,present:()=>Promise<void>)=>{await present();return {protected:true,release:async()=>{}};});
@@ -70,9 +70,17 @@ test('the person is asked when the password extension is unavailable; after an u
  assert.deepEqual([missing.result.status,missing.result.passwordSubmission],['authenticated',false]);
  assert.deepEqual(missing.calls,['open tab+read+act','tab.create','person asked','tab.present','tab.close','grant closed']);
 
- const unknown=await recover(calls=>({open:async()=>side(calls,prepared(1)),channel:(_side,fence)=>({enter:()=>fenced({fence},async()=>{calls.push('enter');return {filled:true,submitted:'unknown' as const,stage:'no-receipt'};})})}));
+ /** The worker leaves no receipt; `submitted` is what the extension answered to the envelope. */
+ const noReceipt=(submitted:string)=>recover(calls=>({open:async()=>side(calls,prepared(1)),channel:(_side,fence)=>({enter:async()=>{
+  calls.push('enter');await fencedRelay(fence,async()=>({type:'prepared-ack',result:{submitted}}))({type:'prepared-envelope'},signal);
+  return {filled:false,submitted:'unknown' as const,stage:'no-receipt'};}})}));
+ const entered=['open tab+read+act','tab.create','dom.act','prepare username+password+submit','enter','person asked'],closed=['tab.close','grant closed','side closed'];
+ const lost=await noReceipt('dispatched');
+ assert.deepEqual([lost.result.status,lost.result.passwordSubmission],['authenticated','unknown']);
+ assert.deepEqual(lost.calls,[...entered,'tab.present',...closed]);
+ const unknown=await noReceipt('unknown');
  assert.deepEqual([unknown.result.status,unknown.result.passwordSubmission],['injection-failed','unknown']);
- assert.deepEqual(unknown.calls,['open tab+read+act','tab.create','dom.act','prepare username+password+submit','enter','person asked','tab.close','grant closed','side closed']);
+ assert.deepEqual(unknown.calls,[...entered,...closed]);
 });
 
 test('a switched-on site never builds the other channel; a site that is off builds only that one',()=>{

@@ -10,7 +10,8 @@ import type {PrimitiveGrant} from '../../browser-extension/src/primitives/client
 import {commandActs, commandNames} from '../../browser-extension/src/primitives/wire.js';
 import {pinnedWorker} from '../../credential-worker/src/prepared-recovery/store.js';
 import {acts, createFence} from '../src/local/fence.js';
-import {fenced} from '../src/local/entry.js';
+import {NoAnswer, Refused} from '../src/local/client.js';
+import {fencedRelay} from '../src/local/entry.js';
 import {prepareStep, type Ask} from '../src/local/naming.js';
 import {pairExtension, pinsAgree} from '../src/local/pair.js';
 import {extensionFolder} from '../src/local/state.js';
@@ -67,7 +68,7 @@ test('no entry when another element was found or a field was replaced', async ()
     assert.deepEqual(await run(node => node === 'pass' ? undefined : confirmed[node]), {refused: 'stale-handle', changed: true});
 });
 
-test('after an unknown entry the shared grant takes no acting command, by the browser extension\'s own rule', async () => {
+test('once a fill may have been sent unnoticed the shared grant takes no acting command, by the browser extension\'s own rules', async () => {
     const samples = commandNames.flatMap((command): [typeof command, unknown][] => command === 'dom.batch' ? [[command, {steps: [{op: 'find'}]}], [command, {steps: [{op: 'find'}, {op: 'act'}]}]]
         : command === 'request.send' ? [[command, {method: 'GET'}], [command, {method: 'POST'}]] : [[command, {}]]);
     for (const [command, params] of samples) assert.equal(acts(command, params), commandActs(command, params), command);
@@ -75,12 +76,20 @@ test('after an unknown entry the shared grant takes no acting command, by the br
     const passed: string[] = [], fence = createFence(() => Object.assign(new Error(), {code: 'effect-unknown'}));
     const grant = fence.wrap({call: async (command: string) => { passed.push(command); }} as unknown as PrimitiveGrant);
     await grant.call('dom.act', {} as never);
-    await fenced({fence}, async () => ({submitted: 'dispatched'}));
-    await grant.call('dom.act', {} as never);
-    await fenced({fence}, async () => ({submitted: 'unknown'}));
+    fence.trip();
     await assert.rejects(grant.call('dom.act', {} as never), {code: 'effect-unknown'});
     await grant.call('dom.read', {} as never);
-    assert.deepEqual(passed, ['dom.act', 'dom.act', 'dom.read']);
+    assert.deepEqual(passed, ['dom.act', 'dom.read']);
+
+    const ack = (submitted: string) => async () => ({type: 'prepared-ack', result: {filled: true, submitted, stage: 'done'}}), fails = (error: Error) => async () => { throw error; };
+    const trips = async (type: string, relay: () => Promise<unknown>) => {
+        const one = createFence(() => new Error());
+        await fencedRelay(one, relay)({type}, new AbortController().signal).catch(() => {});
+        return one.tripped;
+    };
+    for (const relay of [ack('unknown'), async () => ({}), fails(new Refused('internal-error')), fails(new NoAnswer('not-connected', true))]) assert.equal(await trips('prepared-envelope', relay), true);
+    for (const relay of [ack('dispatched'), ack('not-dispatched'), fails(new Refused('pin-mismatch')), fails(new NoAnswer('not-connected', false))]) assert.equal(await trips('prepared-envelope', relay), false);
+    assert.equal(await trips('prepared-hello', fails(new NoAnswer('not-connected', true))), false);
 });
 
 test('only a listed site takes the new route, and an unreadable list never means the old one', () => {

@@ -11,8 +11,8 @@ import {address, answerHello, hello, messageLimit, provenExtension, reply, type 
 import {randomHex} from '../sealed.js';
 import type {Unavailable, UnavailableReason} from './types.js';
 
-/** The connection ended, or the answer did not come in time: what was asked may have been done. */
-export class NoAnswer extends Error { constructor(readonly reason: 'not-connected' | 'cancelled') { super(reason); } }
+/** The connection ended, or the answer did not come in time: what was `sent` may have been done. */
+export class NoAnswer extends Error { constructor(readonly reason: 'not-connected' | 'cancelled', readonly sent: boolean) { super(reason); } }
 /** The extension refused, with its own fixed code. */
 export class Refused extends Error { constructor(readonly code: string) { super(code); } }
 
@@ -75,19 +75,19 @@ export async function connect({source, port, token, extensionId, signal, waitMs}
     return {
         build, ended,
         async request(kind, body, signal, timeoutMs = 15_000) {
-            if (signal.aborted) throw new NoAnswer('cancelled');
+            if (signal.aborted) throw new NoAnswer('cancelled', false);
             const id = randomHex(16);
-            let abort!: () => void, timer: ReturnType<typeof setTimeout> | undefined;
+            let abort!: () => void, timer: ReturnType<typeof setTimeout> | undefined, sent = false;
             const answered = await new Promise<Reply | undefined>(resolve => {
                 abort = () => resolve(undefined);
                 if (socket.readyState !== socket.OPEN) { resolve(undefined); return; }
                 timer = setTimeout(abort, timeoutMs);
                 signal.addEventListener('abort', abort, {once: true});
-                waiting.set(id, resolve);
+                waiting.set(id, resolve); sent = true;
                 socket.send(JSON.stringify({type: kind, id, ...body}));
             });
             clearTimeout(timer); signal.removeEventListener('abort', abort); waiting.delete(id);
-            if (!answered) { note(`password-extension-${kind}`, 'failed', signal.aborted ? 'cancelled' : 'not-connected'); throw new NoAnswer(signal.aborted ? 'cancelled' : 'not-connected'); }
+            if (!answered) { note(`password-extension-${kind}`, 'failed', signal.aborted ? 'cancelled' : 'not-connected'); throw new NoAnswer(signal.aborted ? 'cancelled' : 'not-connected', sent); }
             // The signed worker's receipt says only `internal-error` for a refusal, so the code is kept here.
             if (!answered.ok) { note(`password-extension-${kind}`, 'refused', slug(answered.code)); throw new Refused(answered.code); }
             return answered.result as never;

@@ -67,8 +67,9 @@ export interface PasswordSide {
     close(): Promise<void>;
 }
 
-/** Refuses acting commands on every wrapped grant once an entry's outcome is unknown, as the browser
- * extension did when it filled itself. Reads and cleanup pass. */
+/** Refuses acting commands on every wrapped grant once the password extension may have sent a form
+ * without saying so, as the browser extension did when it filled itself. An entry that is unknown only
+ * because the worker's receipt is missing does not close it. Reads and cleanup pass. */
 export interface Fence {
     /** Everything that uses the grant must use the wrapped one. Several views may share one fence. */
     wrap(grant: PrimitiveGrant): PrimitiveGrant;
@@ -79,7 +80,7 @@ export interface Fence {
 export interface EntryOptions {
     /** The browser installation the accessor is started for, as on the other route. */
     target: InstallationTarget | undefined;
-    /** Tripped before an unknown outcome is returned. */
+    /** Tripped before the entry returns, when the extension's own outcome is unknown. */
     fence: Fence;
     /** The profile directory; the standard layout when absent. */
     directory?(source: string, profile: string): string;
