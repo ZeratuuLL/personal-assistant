@@ -8,6 +8,15 @@
       "developerName": "Personal Assistant",
       "versions": [
         {
+          "version": "1.1.2",
+          "buildVersion": "261228.223847",
+          "date": "2026-12-28",
+          "minOSVersion": "17.4",
+          "size": 753173,
+          "sha256": "a2e7a904f6c748f42259306262f3ff653b70b8903d306d17d11c5aa6c7a753e7",
+          "downloadURL": "https://github.com/ZeratuuLL/personal-assistant/releases/download/ios-test-261228.223847/AssistantTest.ipa"
+        },
+        {
           "version": "1.1.1",
           "buildVersion": "261228.212917",
           "date": "2026-12-28",
