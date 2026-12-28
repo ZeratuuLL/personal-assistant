@@ -17,7 +17,7 @@ export const deltaFormUnrecognized=(reason:string):boolean=>reason.startsWith('f
 const named:Readonly<Record<string,ErrorCode>>={'selection-unavailable':'SELECTION_UNAVAILABLE','results-not-loaded':'RESULTS_NOT_LOADED','provider-error':'RESULTS_NOT_LOADED','timed-out':'SEARCH_TIMEOUT',
  'fare-panel-skeleton':'FARE_DATA_UNAVAILABLE','browser-required':'BROWSER_CONNECTION_REQUIRED',cancelled:'LOGIN_CANCELLED','network-error':'NETWORK_ERROR'};
 /** A failed search's public code. Every other rule that refused the page means its results could not be
- * read, and says so: live c-40327c47 (`fare-price-disclaimer`) reached the person as an unknown error. */
+ * read, and says so: a live one (2026-12-24, `fare-price-disclaimer`) reached the person as an unknown error. */
 export function deltaSearchFailure(reason:string):{code:ErrorCode;detail?:PageRefusalDetail} {
  const code=Object.hasOwn(named,reason)?named[reason]!:/^execution-.*-(?:ready|flow)-timeout/.test(reason)?'RESULTS_NOT_LOADED':undefined;
  if(code)return {code};

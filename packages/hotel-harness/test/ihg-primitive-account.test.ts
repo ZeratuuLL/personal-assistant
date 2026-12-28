@@ -17,7 +17,7 @@ const look = (signOut: boolean, password: boolean, complete = true, heading?: st
     header: [control('signin', signOut ? 'Account Home' : 'Sign In', true), control('signout', 'Sign Out', signOut)],
     password: password ? [{visible: true}] : [], notices: heading ? [{text: heading, visible: true}] : [], challenge: []}, complete));
 
-// Live 2026-12-24 (c-b273fe90980e52ea): the header turned to Sign Out behind the sign-in form our click had opened.
+// Live 2026-12-24: the header turned to Sign Out behind the sign-in form our click had opened.
 test('a Sign Out header beside an open sign-in form is a conflict, never signed in or signed out', () => {
     assert.equal(look(true, true).state, 'pending');
     assert.equal(ihgSignInConflict(look(true, true)), true);

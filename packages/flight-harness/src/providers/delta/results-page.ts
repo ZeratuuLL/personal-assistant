@@ -43,7 +43,7 @@ const shownAmount = (v: string): number | null => !v || v.startsWith('$') && !/^
 /** A fixed label of the page (never an amount) as a trace word: lower case, a space as `.`, any other
  * mark as `-`, so `One-Way` and `One Way` stay apart; `absent` when nothing is shown. */
 export const labelWord = (v: string, most = 24): string => v.toLowerCase().replace(/ /g, '.').replace(/[^a-z0-9.]/g, '-').slice(0, most) || 'absent';
-/** Delta's label for a cabin this flight does not have (live c-adeb626d: First cells, SEA to JFK one way).
+/** Delta's label for a cabin this flight does not have (live 2026-12-24: First cells, SEA to JFK one way).
  * Only a cell whose whole text is this label counts, so one with an amount or anything else never does. */
 export const cabinNotOffered = (cellText: string): boolean => /^not\s*offered$/i.test(cellText.trim());
 /** Trace words for any other fare cell that shows none of its known fields: its own text with
@@ -92,7 +92,7 @@ export async function deltaResultsPage(dom: DeltaDom, action: DeltaDomPageAction
     const products = Object.fromEntries(Object.entries(nativeCatalog).filter(([, native]) => native.product).map(([code, native]) => [code, native.product])) as Partial<Record<DeltaDomCabin, DeltaDomProduct>>;
     const familyOf = (product: DeltaDomProduct) => product.slice(0, product.lastIndexOf(' '));
     // What the page's fixed labels said where they were not the known ones, once per read: the reason a
-    // search refused them must be readable from its trace (live c-40327c47: it was not).
+    // search refused them must be readable from its trace (live 2026-12-24: it was not).
     const traced = new Set<string>();
     const noteLabel = (step: string, cause: string) => { if (!traced.has(step + cause)) { traced.add(step + cause); flightTrace('search', step, 'point', {source: 'delta', cause}); } };
     const families = [...new Set(Object.values(nativeCatalog).map(native => native.family))];

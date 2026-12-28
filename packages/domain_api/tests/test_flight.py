@@ -87,7 +87,7 @@ class FlightTest(unittest.TestCase):
             self.assertEqual(self.check({**SEARCH, "profile": profile})["parameter"], "profile", repr(profile))
 
     def test_a_failed_visitor_search_says_what_failed_and_why_the_sign_in_did(self):
-        # The command's own two streams for live c-40327c47 (2026-12-24), which reached the person as unknown_error.
+        # The command's own two streams for a live call (2026-12-24), which reached the person as unknown_error.
         note = ("Sign-in did not complete because the site did not accept the sign-in, so the search went on as a visitor who is not signed in. "
                 "That visitor search did not return results, so no prices are given. The site did not accept the login saved on this Mac, so searches no "
                 "longer use it. Check the login by signing in on the site yourself, then save it again by running this in the Personal Assistant folder: "

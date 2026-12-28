@@ -17,7 +17,7 @@ test('Delta search forms and pages that are not recognised are SITE_CHANGED; a f
  for(const reason of ['execution-form-ready-timeout','execution-form-injection-failed','results-not-loaded','execution-results-gate-page-unrecognized'])assert.equal(deltaFormUnrecognized(reason),false,reason);
 });
 
-// Live c-40327c47 (2026-12-24): the search after a refused sign-in ended as fare-price-disclaimer, and
+// Live 2026-12-24: the search after a refused sign-in ended as fare-price-disclaimer, and
 // the person got an unknown error that said neither that nor why the sign-in had failed.
 test('no Delta search failure is the catch-all; one that refused the page says its results could not be read',()=>{
  for(const reason of deltaDomSearchFailures)assert.notEqual(deltaSearchFailure(reason).code,'UNEXPECTED_RESPONSE',reason);
@@ -44,7 +44,7 @@ test('a failed visitor search keeps its detail and the sign-in that failed befor
  assert.equal(classifyRouteError(new PageRefusalError('RESULTS_UNREADABLE'),true).detail,'RESULTS_UNREADABLE');
 });
 
-// Live c-8ab1511e, c-adeb626d (2026-12-24): First cells of flights without a First cabin say only "Not offered".
+// Live 2026-12-24: First cells of flights without a First cabin say only "Not offered".
 test('only a cell that says nothing but "Not offered" is a cabin the flight does not have',()=>{
  for(const text of ['Not offered','NOT OFFERED',' not  offered ','Notoffered'])assert.ok(cabinNotOffered(text),text);
  for(const text of ['','Sold Out','Not available','Not offered $202','$202','Not offered on this flight','Delta First Not offered'])assert.equal(cabinNotOffered(text),false,text);
