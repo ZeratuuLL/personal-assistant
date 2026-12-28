@@ -136,7 +136,8 @@ may still not cancel the browser's own send, the tool then makes such a form a P
 before it enters anything, the username step included. Right before the secret is released
 it checks the form actually prepared: the button belongs to the field's own form and would
 send it by POST. Otherwise it enters nothing, asks the person to sign in and keeps the saved
-login usable. The extension compares both again after the fill and before the click. An installed
+login usable. The extension that enters the password (the Personal Assistant extension, or the
+[password extension](../packages/password-extension/README.md) on a site switched to it) compares both again after the fill and before the click. An installed
 extension that cannot change the form yet leaves only the first check, and one that does not
 report the button's own method is judged by the form's. A page script that puts a password in
 an address itself, or changes the form during the click, is not covered.

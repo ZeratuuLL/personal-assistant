@@ -64,7 +64,10 @@ missing dispatch fails closed before stdin is read
 worker delivers through the hotel connector's source-reserved credential
 listener, or for airlines through the harness's one-entry loopback TCP relay
 (one-use token, bounded lifetime), which carries only signed and sealed frames.
-The route requires the joint worker/connector pairing. The production harness
+On a site switched to the [password extension](../password-extension/README.md) it
+delivers there instead, through the same kind of relay and with that extension's own
+pairing; the accessor's part is the same.
+Otherwise the route requires the joint worker/connector pairing. The production harness
 preflight checks it before it publishes a dispatch or invokes the accessor, and
 refuses an installation without it (flight-only) with `pairing-required`; it
 enrolls nothing, and a dispatch's installation ID can only select an existing
