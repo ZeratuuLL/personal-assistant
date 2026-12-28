@@ -1,5 +1,5 @@
 import type {LocalHotelOperation} from '../../connector/operation.js';
-import {delay, inPage, type PageGuard, type PageKind} from '../../connector/page-budget.js';
+import {currentPage, delay, inPage, type PageGuard, type PageKind} from '../../connector/page-budget.js';
 import {HotelError} from '../../errors.js';
 import {normalName} from '../../layers/names.js';
 import type {HotelPageRead, LayerContext, LayerReader, RoomPageRead, SearchHotel, SearchPage} from '../../layers/reader.js';
@@ -149,8 +149,11 @@ export async function readHotelPage(tab: HiltonTab): Promise<HotelInfo> {
         return parseHotelPage(address, grid, blocks);
     } catch (error) { await readEnd(tab, 'hilton-hotel-read', error, rounds, {cards}); throw error; }
 }
-/** One read of a loaded results page: its cards once every card shows its price block, and the next
- * page's control when there is one. */
+/** What a results page keeps of its page step (ms) for the reads and the leave after its wait. */
+const searchReserveMs = 3000;
+/** One read of a loaded results page: its cards once every card shows its price block, or as they stand
+ * when the page step is down to its reserve (a card without its price block is then "not read"), and
+ * the next page's control when there is one. */
 export async function readSearchPage(tab: HiltonTab, query: Parameters<LayerReader['search']>[0]['query'], previous: string): Promise<{hotels: SearchHotel[]; heading: string; showing: string; next?: string}> {
     let rows: HiltonRow[] = [], controls: HiltonRow[] = [], showing = '';
     let stay: ReturnType<typeof searchStay> | undefined;
@@ -173,7 +176,7 @@ export async function readSearchPage(tab: HiltonTab, query: Parameters<LayerRead
             const shown = searchShowing((await tab.read(searchShowingSelector, {text: 120}))[0], previous);
             if (!shown) return false;
             rows = visible(await tab.read(searchCardSelector, {attributes: searchCardAttributes, text: 900}));
-            if (!searchCardsReady(rows)) return false;
+            if (!searchCardsReady(rows, (currentPage()?.left() ?? Infinity) <= searchReserveMs)) return false;
             controls = await tab.read(searchControlsSelector, {attributes: searchControlsAttributes});
             stay = searchStay(controls, query);
             if (stay.dates !== 'match' || stay.rooms !== 'match') return false;
