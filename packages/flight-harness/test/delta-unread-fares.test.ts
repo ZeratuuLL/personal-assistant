@@ -8,8 +8,8 @@ import {SearchCache,cachedSearch} from '../src/cache.js';
 import {applyFilters,productFilter} from '../src/filters.js';
 import {normalizeDeltaDomCapture} from '../src/providers/delta-normalize.js';
 import {deltaSearchFailure} from '../src/providers/delta-dom-search.js';
-import {deltaDomSearchFailures,validDeltaDomOption,type DeltaDomOption} from '../src/providers/delta/dom-protocol.js';
-import {nothingRead,PanelClock,panelLeastMs,panelPassedOver,panelSettledMs,panelsTotalMs} from '../src/providers/delta/fare-panels.js';
+import {deltaDomSearchFailures,validDeltaDomOption,type DeltaCellNotRead,type DeltaDomOption} from '../src/providers/delta/dom-protocol.js';
+import {cellOutcome,nothingRead,PanelClock,panelLeastMs,panelPassedOver,panelSettledMs,panelsTotalMs,partialFares,refusedSelection,unreadProducts} from '../src/providers/delta/fare-panels.js';
 import {unreadCardWords} from '../src/providers/delta/results-page.js';
 import {chosenFare} from '../src/providers/delta/search.js';
 import {renderResults} from '../src/render.js';
@@ -22,6 +22,9 @@ const flight=(n:number,changes:Partial<DeltaDomOption>):DeltaDomOption=>{
   segments:[{...leg,departureDate:'2099-01-20',connectionMinutes:null,flightNumber:`DL10${n}`,operatingAirline:null}],fares:[],...changes};
 };
 const main={product:'Main Classic',available:true,amount:120,from:false} as const,first={product:'First Classic',available:true,amount:300,from:false} as const;
+// Cells as the flow records them: nothing read, or everything but `products`.
+const unreadCell=(cabin:'CMAIN'|'CFIRST'):DeltaCellNotRead=>({cabin,products:cabin==='CMAIN'?['Main Basic','Main Classic','Main Extra']:['First Basic','First Classic','First Extra']});
+const partly=(cabin:'CMAIN'|'CFIRST',...products:DeltaCellNotRead['products']):DeltaCellNotRead=>({cabin,products,partial:true});
 const search=(...options:DeltaDomOption[])=>normalizeDeltaDomCapture({phase:'outbound',options,selectedOutbound:null},query);
 const lines=(text:string,flightNumber:string)=>{const all=text.split('\n'),at=all.findIndex(l=>l.includes(flightNumber));return {at,fares:all[at+2]};};
 
@@ -47,6 +50,30 @@ test('an unread panel is given up after 5 s in one state, 20 s for all of them, 
  for(const at of [70000,80000]){assert.equal(clock.start(at),at+2000);assert.equal(clock.settled('family',at),false);assert.equal(clock.settled('family',at+2000),true);clock.unread(at+2000);}
 });
 
+test('the last look at a panel leaves its cell unread only for the panel\'s own states',()=>{
+ assert.deepEqual(cellOutcome({state:'waiting',reason:'fare-panel-family'},'CFIRST','outbound'),{fares:[],notRead:unreadCell('CFIRST')});
+ assert.deepEqual(cellOutcome({state:'waiting',reason:'fare-panel-skeleton'},'CFIRST','return'),{fares:[],notRead:{cabin:'CFIRST',products:['First Classic']}});
+ // The page's own states stop the search, waiting or not.
+ for(const reason of ['results-filter-missing','row-count-mismatch','fare-cell-missing'] as const)assert.deepEqual(cellOutcome({state:'waiting',reason},'CFIRST','outbound'),{failure:reason});
+ assert.deepEqual(cellOutcome({state:'error',reason:'query-mismatch'},'CFIRST','outbound'),{failure:'query-mismatch'});
+ assert.deepEqual(cellOutcome({state:'waiting'},'CFIRST','outbound'),{failure:'invalid-response'});assert.deepEqual(cellOutcome({state:'acted'},'CFIRST','outbound'),{failure:'invalid-response'});
+ assert.deepEqual(cellOutcome({state:'fares',fares:[first],unread:['First Basic']},'CFIRST','outbound'),{fares:[first],notRead:partly('CFIRST','First Basic')});
+ assert.deepEqual(cellOutcome({state:'fares',fares:[first]},'CFIRST','outbound'),{fares:[first]});
+});
+
+test('a partly read panel counts only with the cabin\'s own fare, and names the fares that may be missing',()=>{
+ const extra={...first,product:'First Extra'} as const;
+ assert.deepEqual(partialFares([first,extra],'First Classic'),[first,extra]);
+ assert.equal(partialFares([extra],'First Classic'),undefined,'First Classic without an amount: the whole cell is unread');
+ assert.deepEqual(unreadProducts('CFIRST',['First Classic','First Extra'],[],true),['First Basic']);
+ assert.deepEqual(unreadProducts('CMAIN',['Main Basic'],[],true),['Main Classic','Main Extra']);
+ // A recognised card without an amount is exactly that fare; a panel read in full misses none.
+ assert.deepEqual(unreadProducts('CMAIN',['Main Basic','Main Classic','Main Extra'],['Main Extra'],false),['Main Extra']);
+ assert.deepEqual(unreadProducts('CMAIN',['Main Classic','Main Extra'],[],false),[]);
+ // Every fare of the cabin is named and one more card is not recognised: it may be any.
+ assert.deepEqual(unreadProducts('CDPS',['Premium Select Classic','Premium Select Extra'],[],true),['Premium Select Classic','Premium Select Extra']);
+});
+
 test('a search that read no fare at all fails with the panel\'s reason; one fare read is enough',()=>{
  assert.equal(nothingRead(12,0,'fare-panel-family'),'fare-panel-family');
  assert.deepEqual(deltaSearchFailure('fare-panel-family'),{code:'SITE_CHANGED',detail:'RESULTS_UNREADABLE'});
@@ -56,14 +83,17 @@ test('a search that read no fare at all fails with the panel\'s reason; one fare
 
 test('a chosen outbound fare that was not read is not one that is no longer offered',()=>{
  const sold={product:'First Extra',available:false,amount:null,from:true} as const;
- const partly={fares:[first,sold],faresNotRead:[{cabin:'CFIRST',partial:true}]} satisfies Pick<DeltaDomOption,'fares'|'faresNotRead'>;
- assert.equal(chosenFare(partly,'First Classic'),'offered');assert.equal(chosenFare(partly,'First Extra'),'not-offered');assert.equal(chosenFare(partly,'First Basic'),'not-read');
- assert.equal(chosenFare(partly,'Main Classic'),'not-offered','another cabin\'s panel says nothing about this one');
- assert.equal(chosenFare({fares:[],faresNotRead:[{cabin:'CFIRST'}]},'First Classic'),'not-read');
+ const read={fares:[first,sold],faresNotRead:[partly('CFIRST','First Basic')]};
+ assert.equal(chosenFare(read,'First Classic'),'offered');assert.equal(chosenFare(read,'First Extra'),'not-offered');assert.equal(chosenFare(read,'First Basic'),'not-read');
+ assert.equal(chosenFare(read,'Main Classic'),'not-offered','another cabin\'s panel says nothing about this one');
+ assert.equal(chosenFare({fares:[],faresNotRead:[unreadCell('CFIRST')]},'First Classic'),'not-read');
+ // The page's reason at the click itself: only its own refusal says that the fare is gone.
+ assert.equal(refusedSelection({state:'waiting',reason:'fare-panel-family'}),'fare-panel-family');assert.equal(refusedSelection({state:'error',reason:'results-not-loaded'}),'results-not-loaded');
+ assert.equal(refusedSelection({state:'error',reason:'selection-unavailable'}),'selection-unavailable');assert.equal(refusedSelection({state:'waiting'}),'selection-unavailable');
 });
 
 test('an unread cell is labelled in the result and in its text, and never as sold out',()=>{
- const result=applyFilters(search(flight(1,{fares:[main,first]}),flight(2,{fares:[main,first],faresNotRead:[{cabin:'CFIRST',partial:true}]}),flight(3,{fares:[main],faresNotRead:[{cabin:'CFIRST'}]})));
+ const result=applyFilters(search(flight(1,{fares:[main,first]}),flight(2,{fares:[main,first],faresNotRead:[partly('CFIRST','First Basic')]}),flight(3,{fares:[main],faresNotRead:[unreadCell('CFIRST')]})));
  assert.equal(result.outbound.length,3);assert.equal(result.outbound[0]!.faresNotRead,undefined);
  assert.deepEqual(result.outbound[1]!.faresNotRead,[{cabin:'First',tiers:[['First']],partial:true}]);
  assert.deepEqual(result.outbound[2]!.faresNotRead,[{cabin:'First',tiers:[['First']]}]);
@@ -76,7 +106,7 @@ test('an unread cell is labelled in the result and in its text, and never as sol
 });
 
 test('a cabin filter keeps the label only where the unread cell may match; a price limit cannot confirm it',()=>{
- const result=search(flight(1,{fares:[main],faresNotRead:[{cabin:'CFIRST'}]}),flight(2,{fares:[main,first]}),flight(3,{fares:[],faresNotRead:[{cabin:'CMAIN'}]}));
+ const result=search(flight(1,{fares:[main],faresNotRead:[unreadCell('CFIRST')]}),flight(2,{fares:[main,first]}),flight(3,{fares:[],faresNotRead:[unreadCell('CMAIN')]}));
  const shown=(filter:string)=>applyFilters(result,{product:productFilter(filter)}).outbound.map(o=>[o.segments[0]!.flightNumber,o.faresNotRead?.map(c=>c.cabin)]);
  // A confirmed match comes first, a flight known only by an unread cell after it.
  assert.deepEqual(shown('=First'),[['DL102',undefined],['DL101',['First']]]);
@@ -84,8 +114,11 @@ test('a cabin filter keeps the label only where the unread cell may match; a pri
  assert.deepEqual(result.outbound[2]!.faresNotRead,[{cabin:'Main',tiers:[['Saver'],['Main']]}]);
  assert.deepEqual(shown('=Saver'),[['DL103',['Main']]]);
  assert.deepEqual(shown('=Main'),[['DL101',undefined],['DL102',undefined],['DL103',['Main']]]);
+ // Main Basic was read at $120, so the unread Main fare is not a Saver fare: nothing is left to confirm.
+ const known=search(flight(1,{fares:[{...main,product:'Main Basic'}],faresNotRead:[partly('CMAIN','Main Classic','Main Extra')]}));
+ assert.equal(applyFilters(known,{product:productFilter('=Saver'),maxCash:100}).outbound.length,0);assert.equal(applyFilters(known,{product:productFilter('=Main'),maxCash:100}).outbound.length,1);
  // The fares of a mixed cell must match with every cabin it names.
- const mixed=search(flight(1,{cabins:['CFIRST'],mixedCabins:{CFIRST:['First','Comfort']},flightNumbers:['DL101','DL201'],stops:1,detailsNotRead:true,segments:[],fares:[],faresNotRead:[{cabin:'CFIRST'}]}));
+ const mixed=search(flight(1,{cabins:['CFIRST'],mixedCabins:{CFIRST:['First','Comfort']},flightNumbers:['DL101','DL201'],stops:1,detailsNotRead:true,segments:[],fares:[],faresNotRead:[unreadCell('CFIRST')]}));
  assert.deepEqual(mixed.outbound[0]!.faresNotRead,[{cabin:'First',tiers:[['Main','First']]}]);
  assert.equal(applyFilters(mixed,{product:productFilter('=First')}).outbound.length,0);assert.equal(applyFilters(mixed,{product:productFilter('>=Main')}).outbound.length,1);
  // DL101's Main fare is above the limit; its First fare may not be: listed, apart, and said.
@@ -97,18 +130,18 @@ test('a cabin filter keeps the label only where the unread cell may match; a pri
 });
 
 test('on a selected return the label is the return cell\'s, never the outbound\'s',()=>{
- const out=flight(1,{fares:[{...first,from:true}],faresNotRead:[{cabin:'CFIRST',partial:true}]});
+ const out=flight(1,{fares:[{...first,from:true}],faresNotRead:[partly('CFIRST','First Basic')]});
  const back=(n:number,changes:Partial<DeltaDomOption>)=>{const leg={origin:'LAX',destination:'SEA',departureTime:`1${n}:00`,arrivalTime:`1${n+2}:45`,arrivalDate:'2099-01-22',durationMinutes:165};
   return flight(n,{key:`return-${n}`,...leg,flightNumbers:[`DL20${n}`],segments:[{...leg,departureDate:'2099-01-22',connectionMinutes:null,flightNumber:`DL20${n}`,operatingAirline:null}],...changes});};
- const result=applyFilters(normalizeDeltaDomCapture({phase:'return',selectedOutbound:out,options:[back(1,{fares:[first]}),back(2,{fares:[main],faresNotRead:[{cabin:'CFIRST'}]})]},
+ const result=applyFilters(normalizeDeltaDomCapture({phase:'return',selectedOutbound:out,options:[back(1,{fares:[first]}),back(2,{fares:[main],faresNotRead:[{cabin:'CFIRST',products:['First Classic']}]})]},
   {...query,returnDate:'2099-01-22',outboundFlight:'DL101',outboundFare:'First Classic'}));
  assert.deepEqual(result.outbound.map(o=>[o.returnSegments![0]!.flightNumber,o.faresNotRead]).sort(),[['DL201',undefined],['DL202',[{cabin:'First Classic',tiers:[['First']]}]]]);
  assert.match(renderResults(result),/First Classic: not read/);
 });
 
 test('a flight without a fare is valid only with a cell that was not read, and the label only for its own cabins',()=>{
- assert.equal(validDeltaDomOption(flight(1,{})),false);assert.equal(validDeltaDomOption(flight(1,{faresNotRead:[{cabin:'CFIRST'}]})),true);
- for(const faresNotRead of [[],[{cabin:'CDCP'}],[{cabin:'CFIRST'},{cabin:'CFIRST'}],[{cabin:'CFIRST',partial:false}],[{cabin:'CFIRST',price:1}]])
+ assert.equal(validDeltaDomOption(flight(1,{})),false);assert.equal(validDeltaDomOption(flight(1,{faresNotRead:[unreadCell('CFIRST')]})),true);
+ for(const faresNotRead of [[],[{cabin:'CDCP',products:['Comfort Basic']}],[unreadCell('CFIRST'),unreadCell('CFIRST')],[{...unreadCell('CFIRST'),partial:false}],[{...unreadCell('CFIRST'),price:1}],[{cabin:'CFIRST',products:[]}],[{cabin:'CFIRST',products:['Main Basic']}]])
   assert.equal(validDeltaDomOption({...flight(1,{fares:[main]}),faresNotRead}),false,JSON.stringify(faresNotRead));
 });
 
@@ -116,7 +149,7 @@ test('a result with an unread cell is given but not saved',async t=>{
  const scratch=path.resolve(import.meta.dirname,'../../../.dev/flight-cache-tests');fs.mkdirSync(scratch,{recursive:true});
  const root=fs.mkdtempSync(path.join(scratch,'unread-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
  const cache=new SearchCache(root,Date.now,()=>'signed-out','signed_out');
- const gap=search(flight(1,{fares:[main],faresNotRead:[{cabin:'CFIRST'}]})),whole=search(flight(1,{fares:[main,first]}));
+ const gap=search(flight(1,{fares:[main],faresNotRead:[unreadCell('CFIRST')]})),whole=search(flight(1,{fares:[main,first]}));
  assert.equal((await cachedSearch(query,{},cache,async()=>gap)).outbound[0]!.faresNotRead!.length,1);
  assert.deepEqual(fs.readdirSync(root),[]);
  assert.equal((await cachedSearch(query,{},cache,async()=>whole)).cache!.source,'live');assert.equal(fs.readdirSync(root).length,1);

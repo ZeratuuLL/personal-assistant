@@ -15,7 +15,7 @@ import {deltaCabinProducts, deltaDomCabins, deltaDomNativeCatalog, deltaDomProdu
     type DeltaDomSearchFailure, type DeltaDomSearchRequest, type DeltaDomSearchResult, type DeltaExecutionFailure, type DeltaFarePanelDiagnostic, type deltaExecutionStages,
     type DeltaEmptyCells, type DeltaLayoutDiagnostic, type DeltaListDiagnostic, type DeltaQueryDiagnostic} from './dom-protocol.js';
 import {DomLimitError, primitiveFailure, type DeltaDom, type PrimitiveGrantLike} from './dom.js';
-import {nothingRead, PanelClock, panelPassedOver} from './fare-panels.js';
+import {cellOutcome, nothingRead, PanelClock, panelPassedOver, refusedSelection} from './fare-panels.js';
 import {deltaFormStep, deltaSearchFormDiagnostic, DeltaFormMarks, type DeltaFormActResult, type DeltaFormState} from './form.js';
 import {deltaHomeUrl} from './account.js';
 import {deltaHandsOver, deltaObserverFor, deltaOffersContext, type DeltaObservation, type DeltaOffersObserver} from './observer.js';
@@ -47,7 +47,7 @@ export const deltaOutsideCabins = (scope?: CaptureScope): DeltaDomCabin[] => del
 /** The chosen outbound fare in what was read of its flight. */
 export function chosenFare(option: Pick<DeltaDomOption, 'fares' | 'faresNotRead'>, product: DeltaDomProduct): 'offered' | 'not-read' | 'not-offered' {
     const fare = option.fares.find(f => f.product === product);
-    return fare?.available ? 'offered' : !fare && option.faresNotRead?.some(cell => deltaCabinProducts(cell.cabin, 'outbound').includes(product)) ? 'not-read' : 'not-offered';
+    return fare?.available ? 'offered' : !fare && option.faresNotRead?.some(cell => cell.products.includes(product)) ? 'not-read' : 'not-offered';
 }
 /** Empty fare cells: how long the hidden tab may take to fill them before the tab is shown, and the time
  * kept for reading it shown. */
@@ -270,23 +270,21 @@ export async function performDeltaPrimitiveSearch(request: DeltaDomSearchRequest
         const readCell = async (input: DeltaDomPageInput & {cabin: DeltaDomCabin}): Promise<{fares: DeltaDomFare[]; notRead?: DeltaCellNotRead}> => {
             try {
                 const result = await read('read-fares', input, 'fares');
-                if (result.state !== 'fares') throw new SearchFailure('invalid-response');
-                if (!result.unread) return {fares: result.fares};
+                const cell = cellOutcome(result, input.cabin, input.phase);
+                if ('failure' in cell) throw new SearchFailure(cell.failure);
+                if (!cell.notRead) return cell;
                 // A fare without a readable amount, in a cell that is otherwise read.
                 unreadCell = {reason: 'results-not-loaded'};
-                flightTrace('search', 'delta-fares-unread', 'point', {source: 'delta', cause: `amount.${input.cabin.toLowerCase()}`, counts: {read: result.fares.length}});
-                return {fares: result.fares, notRead: {cabin: input.cabin, ...(result.fares.length ? {partial: true as const} : {})}};
+                flightTrace('search', 'delta-fares-unread', 'point', {source: 'delta', cause: `amount.${input.cabin.toLowerCase()}`, counts: {read: cell.fares.length}});
+                return cell;
             } catch (error) {
                 if (!(error instanceof SearchFailure) || !panelPassedOver(error.reason)) throw error;
                 panels.unread(Date.now()); unreadCell = {reason: error.reason, ...(farePanel ? {panel: farePanel} : {})};
-                const kept = await call('read-fares', {...input, partial: true});
-                if (kept.state === 'error') throw new SearchFailure(kept.reason, kept.currency, undefined, kept.query, kept.layout);
-                const fares = kept.state === 'fares' ? kept.fares : [], panel = unreadCell.panel;
-                flightTrace('search', 'delta-fares-unread', 'point', {source: 'delta', cause: `${error.reason}.${input.cabin.toLowerCase()}`, counts: {read: fares.length,
+                const look = await call('read-fares', {...input, partial: true}), cell = cellOutcome(look, input.cabin, input.phase), panel = unreadCell.panel;
+                if ('failure' in cell) throw look.state === 'error' ? new SearchFailure(look.reason, look.currency, undefined, look.query, look.layout) : new SearchFailure(cell.failure);
+                flightTrace('search', 'delta-fares-unread', 'point', {source: 'delta', cause: `${error.reason}.${input.cabin.toLowerCase()}`, counts: {read: cell.fares.length,
                     ...(panel ? {row: panel.rowIndex, rows: panel.rowCount, ms: panel.elapsedMs, ...(panel.last ? {cards: panel.last.cards, matching: panel.last.matchingCards, items: panel.last.listItems, skeletons: panel.last.skeletons} : {})} : {})}});
-                // This last look read the whole panel after all.
-                if (fares.length && kept.state === 'fares' && !kept.unread) return {fares};
-                return {fares, notRead: {cabin: input.cabin, ...(fares.length ? {partial: true as const} : {})}};
+                return cell;
             }
         };
         const cellFailure = (): SearchFailure => { if (unreadCell?.panel) farePanel = unreadCell.panel; return new SearchFailure(unreadCell?.reason ?? 'results-not-loaded'); };
@@ -366,18 +364,21 @@ export async function performDeltaPrimitiveSearch(request: DeltaDomSearchRequest
             const candidates = outbound.filter(o => o.flightNumbers.join(',') === request.query.outboundFlight);
             if (candidates.length !== 1) throw new SearchFailure('selection-unavailable'); selectedOutbound = candidates[0]!;
             const product = request.query.outboundFare! as DeltaDomProduct;
-            const chosen = chosenFare(selectedOutbound, product);
-            // A fare that was not read is not one that is no longer offered.
-            if (chosen !== 'offered') throw chosen === 'not-read' ? cellFailure() : new SearchFailure('selection-unavailable');
+            // A fare that was not read is not one that is no longer offered: now, and when its panel is read again.
+            const requireOffered = (option: Pick<DeltaDomOption, 'fares' | 'faresNotRead'>) => { const chosen = chosenFare(option, product); if (chosen !== 'offered') throw chosen === 'not-read' ? cellFailure() : new SearchFailure('selection-unavailable'); };
+            requireOffered(selectedOutbound);
             if (!matchesCaptureLeg(scope, 'outbound', selectedOutbound)) options = []; else {
                 const family = deltaDomProducts[product].slice(1);
                 const cabin = selectedOutbound.cabins.find(c => c.endsWith(family)); if (!cabin) throw new SearchFailure('selection-unavailable');
-                const input: DeltaDomPageInput = {query: request.query, phase: 'outbound', key: selectedOutbound.key, cabin, product,
+                let input = {query: request.query, phase: 'outbound' as const, key: selectedOutbound.key, cabin, product,
                     ...(selectedOutbound.faresNotRead?.length ? {partial: true as const} : {})};
-                await act('open-fares', input); await read('read-fares', input, 'fares');
+                await act('open-fares', input);
+                const reopened = await readCell(input);
+                requireOffered({fares: reopened.fares, ...(reopened.notRead ? {faresNotRead: [reopened.notRead]} : {})});
+                if (reopened.notRead) input = {...input, partial: true as const};
                 // At most one acknowledgement, then one selection.
                 observerPhase = 1; await ready();
-                const refused = (result: DeltaDomPageResult) => new SearchFailure(result.state === 'error' ? result.reason : 'selection-unavailable', undefined, undefined, result.state === 'error' ? result.query : undefined, result.state === 'error' ? result.layout : undefined);
+                const refused = (result: DeltaDomPageResult) => new SearchFailure(refusedSelection(result), undefined, undefined, result.state === 'error' ? result.query : undefined, result.state === 'error' ? result.layout : undefined);
                 if (product.endsWith(' Basic')) {
                     const acknowledged = await call('acknowledge-basic', input);
                     if (acknowledged.state === 'acted') await pause(150, controller.signal); else if (acknowledged.state !== 'waiting') throw refused(acknowledged);

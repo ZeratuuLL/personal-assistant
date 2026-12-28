@@ -1,7 +1,7 @@
 /** Fare panels that cannot be read (live 2026-12-27: one First panel in twelve lost the whole search).
  * Which failures of one panel may be passed over, with its cell labelled as not read, and how long a
  * search waits for such panels. Shared by both Delta flows. */
-import type {DeltaDomSearchFailure} from './dom-protocol.js';
+import {deltaCabinProducts, type DeltaCellNotRead, type DeltaDomCabin, type DeltaDomFare, type DeltaDomPageResult, type DeltaDomProduct, type DeltaDomSearchFailure} from './dom-protocol.js';
 
 /** Closed: each says only that one flight's own drawer did not show what was expected, and is found after
  * that same look has checked the page's query, list and currency. Everything else stops the search. */
@@ -33,3 +33,24 @@ export class PanelClock {
  * cell's own reason. Undefined when one fare was read, sold out or not. */
 export const nothingRead = (asked: number, read: number, unread: DeltaDomSearchFailure | undefined): DeltaDomSearchFailure | undefined =>
     asked > 0 && read === 0 ? unread ?? 'results-not-loaded' : undefined;
+
+/** What a panel with unrecognised cards still gives: the fares of the cards that name this cabin's family, but
+ * only with the cabin's own fare among them. Without it nothing says that the drawer is this cell's. */
+export const partialFares = (fares: DeltaDomFare[], own: DeltaDomProduct): DeltaDomFare[] | undefined => fares.some(f => f.product === own) ? fares : undefined;
+/** The fares of a cell that may be the ones not read: `missing` named theirs without an amount; an unrecognised
+ * card may be any fare of the cabin that no card names (any of them, where every one is named). */
+export function unreadProducts(cabin: DeltaDomCabin, named: DeltaDomProduct[], missing: DeltaDomProduct[], unrecognised: boolean): DeltaDomProduct[] {
+    const all = deltaCabinProducts(cabin, 'outbound'), left = all.filter(p => !named.includes(p));
+    return all.filter(p => missing.includes(p) || unrecognised && (left.length ? left : all).includes(p));
+}
+/** One cell from the last look at its panel: its fares and what was not read, or the failure that stops the
+ * search. Only a passed-over state of the panel itself leaves the cell unread. */
+export function cellOutcome(look: DeltaDomPageResult, cabin: DeltaDomCabin, phase: 'outbound' | 'return'): {fares: DeltaDomFare[]; notRead?: DeltaCellNotRead} | {failure: DeltaDomSearchFailure} {
+    if (look.state === 'fares') return look.unread ? {fares: look.fares, notRead: {cabin, products: look.unread, ...(look.fares.length ? {partial: true as const} : {})}} : {fares: look.fares};
+    if (look.state === 'waiting' && look.reason && panelPassedOver(look.reason)) return {fares: [], notRead: {cabin, products: deltaCabinProducts(cabin, phase)}};
+    return {failure: look.state === 'error' || look.state === 'waiting' && look.reason ? look.reason! : 'invalid-response'};
+}
+/** Why a fare could not be selected: the page's own reason, so that one it could not read is never called
+ * one that is no longer offered. */
+export const refusedSelection = (result: DeltaDomPageResult): DeltaDomSearchFailure =>
+    result.state === 'error' || result.state === 'waiting' && result.reason ? result.reason! : 'selection-unavailable';

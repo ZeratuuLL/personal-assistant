@@ -4,7 +4,7 @@ import {deltaExecutionCauses,type deltaExecutionStages,type DeltaExecutionFailur
 import {deltaResponseSegments} from '../providers/delta/response-segments.js';
 import {deltaCurrencyRows,deltaCurrencyIdentities} from '../providers/delta/currency-proof.js';
 import {validDeltaCapture,deltaCaptureMatches,type DeltaSearchQuery} from '../providers/delta/search-protocol.js';
-import {nothingRead,PanelClock,panelPassedOver} from '../providers/delta/fare-panels.js';
+import {nothingRead,PanelClock,panelPassedOver,refusedSelection} from '../providers/delta/fare-panels.js';
 import {AccountTab,AccountTabError,pause} from './account-tabs.js';
 import type {FlightPort} from './port.js';
 import {initialAccountIdentity,checkDeltaSession} from './account-flow.js';
@@ -34,7 +34,7 @@ export async function prepareDeltaSearchForm(owned:Pick<AccountTab,'ready'|'run'
 // an already acknowledged one reports `waiting`. One selection follows, which
 // rereads the panel and refuses an unacknowledged fare. Nothing is repeated.
 export async function selectDeltaFare(product:DeltaDomProduct,call:(action:'acknowledge-basic'|'select')=>Promise<DeltaDomPageResult>,settle:()=>Promise<void>):Promise<void> {
- const refused=(result:DeltaDomPageResult)=>new SearchFailure(result.state==='error'?result.reason:'selection-unavailable',undefined,undefined,result.state==='error'?result.query:undefined,result.state==='error'?result.layout:undefined);
+ const refused=(result:DeltaDomPageResult)=>new SearchFailure(refusedSelection(result),undefined,undefined,result.state==='error'?result.query:undefined,result.state==='error'?result.layout:undefined);
  if(product.endsWith(' Basic')){
   const acknowledged=await call('acknowledge-basic');
   if(acknowledged.state==='acted')await settle();else if(acknowledged.state!=='waiting')throw refused(acknowledged);
@@ -220,7 +220,7 @@ export async function performDeltaDomSearch(request:DeltaDomSearchRequest,port:F
      faresAsked++;
      // The page parser of this flow cannot take part of a panel: a cell that did not become readable is not read at all.
      const result=await read('read-fares',{...input,cabin},'fares').catch((error:unknown)=>{if(!(error instanceof SearchFailure)||!panelPassedOver(error.reason))throw error;panels.unread(Date.now());unread=error;return undefined;});
-     if(!result){notRead.push({cabin});continue;}
+     if(!result){notRead.push({cabin,products:deltaCabinProducts(cabin,phase)});continue;}
      if(result.state!=='fares')throw new SearchFailure('invalid-response');fares.push(...result.fares);faresRead+=result.fares.length;
     }
     const retained=control?fares:fares.filter(f=>deltaProductTiers(f.product,f.mixedCabins).every(tier=>matchesCaptureTier(scope,tier)));

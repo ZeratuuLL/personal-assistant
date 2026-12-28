@@ -1,13 +1,13 @@
-import {deltaCabinProducts,deltaDomNativeCatalog,deltaProductTier,deltaProductTiers,validDeltaDomCapture,validDeltaDomQuery,type DeltaDomCapture,type DeltaDomOption,type DeltaDomSearchQuery} from './delta/dom-protocol.js';
+import {deltaDomNativeCatalog,deltaProductTier,deltaProductTiers,validDeltaDomCapture,validDeltaDomQuery,type DeltaDomCapture,type DeltaDomOption,type DeltaDomSearchQuery} from './delta/dom-protocol.js';
 import type {FlightSearch,FlightOption,Fare,FaresNotRead,SearchResult} from '../types.js';
 import {FlightError,PageRefusalError} from '../errors.js';
 import {normalizeAirportLocalLeg} from './airport-local.js';
 const fail=():never=>{throw new PageRefusalError('RESULTS_UNREADABLE');};
-// An outbound cell opens a cabin's fares, a return cell is one product. Every fare it may hold is listed by
-// its own tiers, as nothing says which of them was not read.
+// An outbound cell opens a cabin's fares, a return cell is one product. Each fare that may be the one not read
+// is listed by its own tiers.
 function faresNotRead(row:DeltaDomOption,phase:'outbound'|'return'):{faresNotRead?:FaresNotRead[]} {
- return row.faresNotRead?{faresNotRead:row.faresNotRead.map(({cabin,partial})=>{
-  const products=deltaCabinProducts(cabin,phase),tiers=products.map(p=>JSON.stringify(deltaProductTiers(p,row.mixedCabins?.[cabin])));
+ return row.faresNotRead?{faresNotRead:row.faresNotRead.map(({cabin,partial,products})=>{
+  const tiers=products.map(p=>JSON.stringify(deltaProductTiers(p,row.mixedCabins?.[cabin])));
   return {cabin:phase==='return'?products[0]??fail():deltaDomNativeCatalog[cabin].family,tiers:[...new Set(tiers)].map(t=>JSON.parse(t)),...(partial?{partial}:{})};
  })}:{};
 }

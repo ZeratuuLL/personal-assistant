@@ -4,6 +4,7 @@
  * (`DeltaDom`). Each call sees one consistent snapshot and performs at most one act, last. */
 import {attr, classes, id, Snapshot, type DeltaDom, type El, type Prefetch} from './dom.js';
 import {dateLabel, dateText, deltaOrigin, deltaPaths, providerErrorShown} from './page-rules.js';
+import {partialFares, unreadProducts} from './fare-panels.js';
 import {flightTrace} from '../../flight-trace.js';
 import {deltaDomNativeCatalog, type DeltaCabinFamily, type DeltaCurrencyDiagnostic, type DeltaCurrencyNode, type DeltaDomCabin, type DeltaDomFare,
     type DeltaDomPageAction, type DeltaDomPageInput, type DeltaDomPageResult, type DeltaDomProduct, type DeltaDomRow, type DeltaDomSearchFailure, type DeltaDomSegment,
@@ -483,7 +484,7 @@ export async function deltaResultsPage(dom: DeltaDom, action: DeltaDomPageAction
             if (shouldClick) await click(cell);
             return {state: 'acted', fareOpen: {disposition: shouldClick ? 'clicked' : loading ? 'skipped-loading' : 'skipped-ready', before}};
         }
-        let fares: DeltaDomFare[], unread = false;
+        let fares: DeltaDomFare[], unread: DeltaDomProduct[] = [];
         if (phase === 'return') {
             if (action !== 'read-fares') return error('selection-unavailable');
             await s.prefetch(['.from-label', '.sold-out-fare-cell', '.rounded-amount', '.fare-cell-trip-type', '.currency-symbol'].map(facts => ({facts})), cell);
@@ -494,7 +495,7 @@ export async function deltaResultsPage(dom: DeltaDom, action: DeltaDomPageAction
             } else {
                 const symbol = await s.field('.currency-symbol', cell), shown = await s.field('.rounded-amount', cell), price = shown ? shownAmount('$' + shown) : null;
                 if (price !== null && (await s.field('.fare-cell-trip-type', cell) !== 'Round Trip' || symbol !== '$')) return error('fare-return-cell');
-                fares = price === null ? [] : [{product, available: true, amount: price, from: false}]; unread = price === null;
+                fares = price === null ? [] : [{product, available: true, amount: price, from: false}]; if (price === null) unread = [product];
             }
         } else {
             const cards = await s.all('[data-testid="drawer-card"]', element);
@@ -523,20 +524,20 @@ export async function deltaResultsPage(dom: DeltaDom, action: DeltaDomPageAction
             // Structure validation above covers every card, including placeholders.
             let namedCards = await named(cards);
             const own: El[] = []; for (const card of namedCards) if ((await brandName(card)).startsWith(family + ' ')) own.push(card);
-            if (own.length < namedCards.length) {
+            const unrecognised = own.length < namedCards.length;
+            if (unrecognised) {
                 if (!input.partial) return fareWaiting('fare-panel-family');
                 for (const card of namedCards) if (!own.includes(card)) await noteUnreadCard(card, cards.indexOf(card), cards.length);
-                // Without this cabin's own fare nothing says that the drawer is this cell's.
                 let shown = false; for (const card of own) if (await brandName(card) === product) shown = true;
                 if (!shown) return fareWaiting('fare-panel-family');
-                namedCards = own; unread = true;
+                namedCards = own;
             }
             const expectedNames = ['Basic', 'Classic', 'Extra'].map(v => family + ' ' + v);
             const names: string[] = []; for (const card of namedCards) names.push(await brandName(card));
             if (!names.includes(product) || names.some(name => !Object.values(products).includes(name as DeltaDomProduct)) || names.some((name, index) => expectedNames.indexOf(name) < 0 || (index > 0 && expectedNames.indexOf(name) <= expectedNames.indexOf(names[index - 1]!)))) {
                 noteLabel('delta-fare-card', `names-${names.length}.first-${labelWord(names[0] ?? '')}`); return error('fare-drawer-card');
             }
-            fares = [];
+            fares = []; const missing: DeltaDomProduct[] = [];
             for (const [i, card] of namedCards.entries()) {
                 const name = names[i] as DeltaDomProduct;
                 const money = await s.oneFacts('[data-testid="drawer-footer-price-revenue-amount"]', card);
@@ -546,19 +547,21 @@ export async function deltaResultsPage(dom: DeltaDom, action: DeltaDomPageAction
                 }
                 if (fromPage && await milesShown(card, '[data-testid^="drawer-footer-price"]')) { milesLabel('drawer'); continue; }
                 const price = shownAmount(money?.text ?? '');
-                if (price === null) { unread = true; continue; }
+                if (price === null) { missing.push(name); continue; }
                 const button = await s.oneFacts('[data-testid="drawer-card-select-button"]', card), code = Object.keys(products).find(k => products[k as DeltaDomCabin] === name)!;
                 const priceLabel = await s.field('[data-testid="drawer-footer-price-revenue-label"]', card), selects = id(button) === `drawer-select-cta-${code}`;
                 if (priceLabel !== (oneWay ? 'One-Way' : 'Round Trip From') || !selects) { noteLabel('delta-fare-card', `price-${labelWord(priceLabel)}.button-${selects ? 'known' : button ? 'other' : 'absent'}`); reject('fare-drawer-card'); }
                 fares.push({product: name, available: true, amount: price, from: !oneWay});
             }
+            unread = unreadProducts(cabin, names as DeltaDomProduct[], missing, unrecognised);
+            if (unrecognised) { const kept = partialFares(fares, product); if (!kept) return fareWaiting('fare-panel-family'); fares = kept; }
         }
         const mixed = row.mixedCabins?.[cabin];
         if (mixed) fares = fares.map(f => ({...f, mixedCabins: mixed}));
-        if (action === 'read-fares') return {state: 'fares', fares, ...(unread ? {unread: true as const} : {})};
+        if (action === 'read-fares') return {state: 'fares', fares, ...(unread.length ? {unread} : {})};
         if (action === 'select' || action === 'acknowledge-basic') {
             // Both act only on the named row and available product in this read.
-            if (phase !== 'outbound' || !input.product || !fares.some(f => f.product === input.product && f.available)) return error('selection-unavailable');
+            if (phase !== 'outbound' || !input.product || !fares.some(f => f.product === input.product && f.available)) return error(input.product && unread.includes(input.product) ? 'results-not-loaded' : 'selection-unavailable');
             const code = Object.keys(products).find(k => products[k as DeltaDomCabin] === input.product)!, basic = input.product.endsWith(' Basic');
             const check = basic ? await s.one('[data-testid="drawer-card-restriction-checkbox"]', element) : null;
             if (basic && (!check || check.tag !== 'input' || check.props.type !== 'checkbox')) return error('selection-unavailable');
