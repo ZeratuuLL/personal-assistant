@@ -41,21 +41,22 @@ const cardGroups = (rows: PageRow[]): PageRow[][] => {
 /** Every card shows its price block, whatever it says. Live 2026-12-28: a card whose price is still
  * loading has no price block; a hotel not open yet has one with no button text (Seattle's "Coming
  * Soon We're opening in April 2027, but aren't accepting reservations yet."). At the page's end
- * (`ending`) one card with its price block is enough: with none, the prices never loaded. */
+ * (`ending`) the cards are kept as they stand, so that a price that never loads loses no list. */
 export const searchCardsReady = (rows: PageRow[], ending = false): boolean => {
-    const shown = cardGroups(rows).map(group => group.some(row => attribute(row, 'data-testid') === 'priceInfo' && text(row)));
-    return shown.includes(true) && (ending || !shown.includes(false));
+    const groups = cardGroups(rows);
+    return groups.length > 0 && (ending || groups.every(group => group.some(row => attribute(row, 'data-testid') === 'priceInfo' && text(row))));
 };
 /** One results card, as the live page shows it (2026-10-21): name, hotel link, distance marker and
  * the price block ("$151 Includes fees Yotel Launch Discount View Rates", "From $153 …"), or no
  * price ("Sold Out …", "Coming Soon …"). A card without a price block (its price had not loaded by
- * the page's end) is "not read". The card shows no address and no price unit. */
+ * the page's end), or whose block says anything else, is "not read". The card shows no address and
+ * no price unit. */
 export function hiltonCard(rows: {testid?: string; href?: string; text: string}[]): SearchHotel | undefined {
     const code = rows[0]?.testid?.replace(/^hotel-card-/, ''), name = rows.find(row => row.testid === 'listViewPropertyName')?.text, url = rows.find(row => row.href?.startsWith('https://www.hilton.com/en/hotels/'))?.href;
     if (!hiltonCode(code) || !name || !url) return undefined;
     const distance = rows.find(row => row.testid === 'distanceMarker')?.text, price = rows.find(row => row.testid === 'priceInfo')?.text.replace(/\s*View Rates$/, '');
     const shown = price && /^(?:From )?\S*\d/.exec(price) ? /^((?:From )?\S*\d[\d,.]*)\s*(.*)$/.exec(price)! : undefined;
-    return {name, ...distance ? {distance} : {}, price: shown ? {amount: shown[1]!, unit: 'no unit shown on the card', ...shown[2] ? {taxes: shown[2]} : {}, label: 'as listed'} : !price ? 'not read' : /^Sold Out\b/.test(price) ? 'sold out' : /^Coming Soon\b/.test(price) ? 'coming soon' : 'no price shown', ref: {code, url, name} satisfies HiltonHotelRef};
+    return {name, ...distance ? {distance} : {}, price: shown ? {amount: shown[1]!, unit: 'no unit shown on the card', ...shown[2] ? {taxes: shown[2]} : {}, label: 'as listed'} : /^Sold Out\b/.test(price ?? '') ? 'sold out' : /^Coming Soon\b/.test(price ?? '') ? 'coming soon' : 'not read', ref: {code, url, name} satisfies HiltonHotelRef};
 }
 /** How one stay control (dates, or rooms and guests) shows the query's stay: `absent` when the control
  * or its label is not there (yet), `other` when it shows anything else. */
