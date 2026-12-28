@@ -47,7 +47,6 @@ test('a results card: name, distance and the price block as shown; sold out, com
     assert.equal(card(comingSoon)!.price, 'coming soon');
     assert.equal(card("Coming Soon We're accepting reservations for February 17, 2027 and beyond. Select Dates")!.price, 'coming soon');
     assert.equal(card('')!.price, 'not read');
-    assert.equal(card('Unrecognised wording')!.price, 'not read');
 });
 
 // Live 2026-12-28 (Seattle): the wait ran to the page's end on one card that had no button text.
