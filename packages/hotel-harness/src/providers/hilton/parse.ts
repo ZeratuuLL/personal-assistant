@@ -55,7 +55,7 @@ export function hiltonCard(rows: {testid?: string; href?: string; text: string}[
     if (!hiltonCode(code) || !name || !url) return undefined;
     const distance = rows.find(row => row.testid === 'distanceMarker')?.text, price = rows.find(row => row.testid === 'priceInfo')?.text.replace(/\s*View Rates$/, '');
     const shown = price && /^(?:From )?\S*\d/.exec(price) ? /^((?:From )?\S*\d[\d,.]*)\s*(.*)$/.exec(price)! : undefined;
-    return {name, ...distance ? {distance} : {}, price: shown ? {amount: shown[1]!, unit: 'no unit shown on the card', ...shown[2] ? {taxes: shown[2]} : {}, label: 'as listed'} : !price ? 'not read' : /^Sold Out\b/.test(price) ? 'sold out' : 'no price shown', ref: {code, url, name} satisfies HiltonHotelRef};
+    return {name, ...distance ? {distance} : {}, price: shown ? {amount: shown[1]!, unit: 'no unit shown on the card', ...shown[2] ? {taxes: shown[2]} : {}, label: 'as listed'} : !price ? 'not read' : /^Sold Out\b/.test(price) ? 'sold out' : /^Coming Soon\b/.test(price) ? 'coming soon' : 'no price shown', ref: {code, url, name} satisfies HiltonHotelRef};
 }
 /** How one stay control (dates, or rooms and guests) shows the query's stay: `absent` when the control
  * or its label is not there (yet), `other` when it shows anything else. */

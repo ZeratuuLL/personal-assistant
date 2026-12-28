@@ -25,7 +25,7 @@ import type { FlightResult, FlightSegment as RawSegment, SearchFlightsResponse, 
 /** A hotel search card as the hotel tool shows it. */
 export interface ShownHotel {
   name: string;
-  price: { amount: string; unit: string } | "no price shown" | "sold out" | "not read";
+  price: { amount: string; unit: string } | "no price shown" | "sold out" | "coming soon" | "not read";
   link?: string;
 }
 

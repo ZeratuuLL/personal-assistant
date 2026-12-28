@@ -15,7 +15,7 @@ interface Private {ref?:unknown}
  * link a source supplies for the card, exactly as it gave it (Expedia only).
  * `points`: the card's lowest points price where a source reads one; "not read" while its basis is
  * unverified. */
-export interface SearchHotel extends Private {name:string;location?:string;distance?:string;price:ShownAmount|'no price shown'|'sold out'|'not read';link?:string;points?:ShownAmount|'no points shown'|'not read'}
+export interface SearchHotel extends Private {name:string;location?:string;distance?:string;price:ShownAmount|'no price shown'|'sold out'|'coming soon'|'not read';link?:string;points?:ShownAmount|'no points shown'|'not read'}
 export interface SearchPage {hotels:SearchHotel[];coverage:string}
 /** Level 2: one hotel's page. */
 export interface RoomType extends Private {name:string;description?:string}

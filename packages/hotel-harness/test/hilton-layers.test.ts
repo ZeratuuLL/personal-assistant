@@ -44,8 +44,8 @@ test('a results card: name, distance and the price block as shown; sold out, com
     const card = (price: string) => hiltonCard([{testid: 'hotel-card-SYNTH01', text: 'card'}, {testid: 'listViewPropertyName', text: 'Synthetic Hotel'}, {href: 'https://www.hilton.com/en/hotels/synth01-synthetic/', text: 'Synthetic Hotel , Opens new tab'}, {testid: 'distanceMarker', text: '1.19 miles'}, {testid: 'priceInfo', text: price}]);
     assert.deepEqual(card('From $153 Includes fees Honors Discount Advance Purchase View Rates'), {name: 'Synthetic Hotel', distance: '1.19 miles', price: {amount: 'From $153', unit: 'no unit shown on the card', taxes: 'Includes fees Honors Discount Advance Purchase', label: 'as listed'}, ref: {code: 'SYNTH01', url: 'https://www.hilton.com/en/hotels/synth01-synthetic/', name: 'Synthetic Hotel'}});
     assert.equal(card('Sold Out Check Available Dates Select Dates')!.price, 'sold out');
-    assert.equal(card(comingSoon)!.price, 'no price shown');
-    assert.equal(card("Coming Soon We're accepting reservations for February 17, 2027 and beyond. Select Dates")!.price, 'no price shown');
+    assert.equal(card(comingSoon)!.price, 'coming soon');
+    assert.equal(card("Coming Soon We're accepting reservations for February 17, 2027 and beyond. Select Dates")!.price, 'coming soon');
     assert.equal(card('')!.price, 'not read');
 });
 
