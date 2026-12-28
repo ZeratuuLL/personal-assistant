@@ -33,7 +33,7 @@ import {flightReady,verifyFlightExtension,type FlightHello,type FlightReady} fro
 import {PrimitiveError,type PrimitiveClient,type PrimitiveGrant,type PrimitiveTransport} from '../../browser-extension/src/primitives/client.js';
 import {readFlightLane} from '../../flight-harness/src/browser-transport.js';
 import {performUnitedSearchPrimitive} from '../../flight-harness/src/providers/united/search-flow.js';
-import {AssociationCleanupUnconfirmed,performPrimitiveAccount,performPrimitiveAssociation,type PrimitiveAccountRequest} from '../../flight-harness/src/account/flow.js';
+import {AssociationCleanupUnconfirmed,performPrimitiveAccount,performPrimitiveAssociation,type PasswordExtensionRoute,type PrimitiveAccountRequest} from '../../flight-harness/src/account/flow.js';
 import type {CredentialChannel} from '../../flight-harness/src/account/credential-entry.js';
 import type {AirlineAccountAdapter} from '../../flight-harness/src/account/sign-in.js';
 import {alaskaAccountAdapter} from '../../flight-harness/src/providers/alaska/account.js';
@@ -42,6 +42,7 @@ import {unitedAccountAdapter} from '../../flight-harness/src/providers/united/ac
 import {performDeltaPrimitiveSearch} from '../../flight-harness/src/providers/delta/search.js';
 import type {CommandFrame} from '../../browser-extension/src/primitives/wire.js';
 import {openPrimitiveClient} from '../../browser-policy/load.js';
+import {openPasswordSide,passwordChannel,passwordRoute} from '../../password-extension/src/local/index.js';
 const observers=new AsyncLocalStorage<AccountObserver>();
 export function withAccountObservation<T>(observer:AccountObserver|undefined,work:()=>T):T{return observer?observers.run(observer,work):work();}
 export class AccountHostError extends Error {
@@ -597,6 +598,8 @@ export interface LaneRun {
  onVerificationReady:(()=>void)|undefined;options:AccountRunOptions;
  /** AccountHostOptions.credentials; undefined means no credential can be entered. */
  channel:LaneCredentialChannel|undefined;
+ /** The site is switched on: the password extension enters, and `channel` is undefined. */
+ password?:PasswordExtensionRoute;
 }
 export interface LaneEntry {operation:string;perform(run:LaneRun):Promise<unknown>}
 const humanOnly=(request:BrowserRequest)=>request.action==='recover'&&'humanPolicy' in request&&request.humanPolicy==='human-only';
@@ -610,14 +613,23 @@ async function laneAccount(run:LaneRun):Promise<unknown> {
  // A human-only recovery runs with no channel at all (and no pairing `ready`): the person signs in.
  const human=humanOnly(request);
  if(request.action==='recover'){
-  if(!human){
+  if(!human&&!run.password){
    if(!run.channel)throw new AccountHostError('credential-unavailable');
    await run.channel.ready?.();
   }
   const {credential:_credential,...rest}=request;primitive=rest;
  }else primitive=request;
  return performPrimitiveAccount(primitive,run.client,adapter,request.action==='recover'&&!human?run.channel:undefined,run.signal,
-  {operation:request.action==='recover'?'login':'account',...(run.options.bind?{bind:true}:{}),...(run.onVerificationReady?{onVerificationReady:run.onVerificationReady}:{})});
+  {operation:request.action==='recover'?'login':'account',...(run.options.bind?{bind:true}:{}),...(request.action==='recover'&&run.password?{password:run.password}:{}),...(run.onVerificationReady?{onVerificationReady:run.onVerificationReady}:{})});
+}
+/** What one lane operation may enter a password with. Read once, before anything of either route exists:
+ * a switched-on site never builds the browser extension's channel, and there is no way back to it in the
+ * same operation. A human-only recovery has neither. */
+export function laneEntry(request:BrowserRequest,channel:()=>LaneCredentialChannel|undefined,route:typeof passwordRoute=passwordRoute):Pick<LaneRun,'channel'|'password'> {
+ if(humanOnly(request))return {channel:undefined};
+ if(route(request.source)!=='password-extension')return {channel:channel()};
+ const source=request.source as FlightLaneSource,target=flightInstallation();
+ return {channel:undefined,password:{open:signal=>openPasswordSide({source,signal}),channel:(side,fence)=>passwordChannel(side,{target,fence})}};
 }
 const deltaSearchGrantMs=5*60_000;
 export const laneDispatch:Partial<Record<BrowserRequest['action'],LaneEntry>>={
@@ -660,9 +672,8 @@ export function createLaneDispatchHost(connection:Connection,lanes:(source:Fligh
   withLane(lane,entry.operation,signal,async(client,host)=>{
    let withdraw:(()=>void)|undefined;
    try{
-    // A human-only recovery has no credential channel: the factory is never called.
-    const channel=humanOnly(request)?undefined:options?.credentials?.({source:host.source,relay:(frame,relaySignal)=>host.relay(frame,relaySignal)});
-    const result=await entry.perform({request,client,signal,timeout:timeout??undefined,options:runOptions,channel,
+    const enters=laneEntry(request,()=>options?.credentials?.({source:host.source,relay:(frame,relaySignal)=>host.relay(frame,relaySignal)}));
+    const result=await entry.perform({request,client,signal,timeout:timeout??undefined,options:runOptions,...enters,
      onVerificationReady:onReady&&(()=>{withdraw??=host.humanWait();try{onReady();}catch{/* best effort */}})});
     // A search result is built by its flow in this process, so no frame size applies. Its capture,
     // read from the page, gets its one check where the adapter turns it into a result
