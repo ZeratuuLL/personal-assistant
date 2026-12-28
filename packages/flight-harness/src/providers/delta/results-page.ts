@@ -5,7 +5,7 @@
 import {attr, classes, id, Snapshot, type DeltaDom, type El, type Prefetch} from './dom.js';
 import {dateLabel, dateText, deltaOrigin, deltaPaths, providerErrorShown} from './page-rules.js';
 import {partialFares, restrictionStep, soldOutBasic, unreadProducts, type BasicCard} from './fare-panels.js';
-import {flightTrace} from '../../flight-trace.js';
+import {flightTrace, labelWord} from '../../flight-trace.js';
 import {deltaDomNativeCatalog, type DeltaCabinFamily, type DeltaCurrencyDiagnostic, type DeltaCurrencyNode, type DeltaDomCabin, type DeltaDomFare,
     type DeltaDomPageAction, type DeltaDomPageInput, type DeltaDomPageResult, type DeltaDomProduct, type DeltaDomRow, type DeltaDomSearchFailure, type DeltaDomSegment,
     type DeltaEmptyCells, type DeltaFarePanelState, type DeltaLayoutDiagnostic, type DeltaLayoutFamily, type DeltaListDiagnostic, type DeltaQueryDiagnostic} from './dom-protocol.js';
@@ -41,9 +41,6 @@ const milesLabel = (place: 'widget' | 'cell' | 'drawer') => flightTrace('search'
 /** The fare amount on the page, or null for an empty or cut-off `$` amount, which drops only that
  * fare. Any other text (another currency's, say) is refused as before. */
 const shownAmount = (v: string): number | null => !v || v.startsWith('$') && !/^\$(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{2})?$/.test(v) ? null : amount(v);
-/** A fixed label of the page (never an amount) as a trace word: lower case, a space as `.`, any other
- * mark as `-`, so `One-Way` and `One Way` stay apart; `absent` when nothing is shown. */
-export const labelWord = (v: string, most = 24): string => v.toLowerCase().replace(/ /g, '.').replace(/[^a-z0-9.]/g, '-').slice(0, most) || 'absent';
 /** Delta's label for a cabin this flight does not have (live 2026-12-24: First cells, SEA to JFK one way).
  * Only a cell whose whole text is this label counts, so one with an amount or anything else never does. */
 export const cabinNotOffered = (cellText: string): boolean => /^not\s*offered$/i.test(cellText.trim());

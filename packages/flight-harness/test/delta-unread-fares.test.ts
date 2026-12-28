@@ -121,7 +121,7 @@ test('an unread cell is labelled in the result and in its text, and never as sol
  assert.match(lines(text,'DL102').fares!,/First Classic: \$300\.00.*; First: another fare not read$/);
  assert.match(lines(text,'DL103').fares!,/^   Main Classic.*; First: not read$/);
  assert.doesNotMatch(text,/unavailable/);
- assert.ok(text.includes('Note: First fares could not be read, or not all of them, on 2 flights (marked "not read"). That does not mean they are sold out or not offered; check them on the airline\'s site.'));
+ assert.ok(text.includes('Note: First fares could not be read, or not all of them, on 2 flights (marked "not read"). That does not mean they are sold out or not offered; check them on Delta\'s site.'));
  assert.doesNotMatch(text,/price limit/);
 });
 

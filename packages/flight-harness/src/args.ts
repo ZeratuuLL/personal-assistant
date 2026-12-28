@@ -114,7 +114,7 @@ Times are airport-local and minute-inclusive, including overnight windows.
 Prices are per person (mixed passengers: labeled average), with explicit trip scope.
 Alaska return choices: --outbound-flight AS725 --outbound-fare Main
 United (experimental; one adult, cash one-way or round trip): --outbound-flight UA677 --outbound-fare "Economy Standard"
-United fares: Economy Basic/Standard/Flexible, Economy Plus Standard/Flexible, First Standard/Flexible. Use the full exact name.
+United fares: Economy Basic/Standard/Flexible, Economy Plus Standard/Flexible, First Base/Standard/Flexible. Use the full exact name.
 Delta (experimental; one adult, cash one-way or round trip): --outbound-flight DL3991 --outbound-fare "Main Classic"
 Delta fares: Main/Comfort/First with Basic/Classic/Extra. Use the full exact name; changing return experience may change the outbound experience.
 Expedia (cash, adults only; one way or complete round-trip itineraries): --cabin "=Main" or "=First" only; no --points, --children, --airlines or chosen outbound.

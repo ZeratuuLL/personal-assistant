@@ -8,26 +8,22 @@ import type {PrimitiveClient} from '../../../../browser-extension/src/primitives
 import type {Placement} from '../../../../browser-extension/src/primitives/wire.js';
 import type {AccountProof,PageState} from '../../../../flight-transport/src/account-protocol.js';
 import {runAccountFlow,type ObservedIdentity} from '../../extension-runtime/account-flow.js';
-import {unitedCabinColumn,unitedCellCabin,unitedExpectedFareCodes,unitedFareSelection,unitedPanelFares,unitedPanelWaitMs,unitedRowCabins,unitedFirstExcluded} from '../../page-policy/united-fares.js';
+import {unitedCabinColumn,unitedCellCabin,unitedExpectedFareCodes,unitedFareSelection,unitedPanelFares,unitedPanelWaitMs,unitedNamedRow,unitedFirstExcluded,unitedUnreadInScope,unitedCapturedOption,unitedChosenFare,unitedNothingRead,unitedLeftUnread,unitedPanelMayStayUnread} from '../../page-policy/united-fares.js';
 import {matchUnitedResponse} from './candidate.js';
 import {selectUnitedPhaseObservation} from './selection.js';
 import {compareUnitedFlightObservation,type UnitedResponseComparison,type UnitedComparisonRow} from './comparison.js';
 import {stripUnitedParserDiagnostic} from './parser-diagnostic.js';
 import {flightTrace} from '../../flight-trace.js';
 import {unitedProductTier,unitedProductCabin,validUnitedSearchRequest,validUnitedPageResult,unitedProducts,unitedSearchUrl,unitedExecutionCauses,
- type UnitedSearchRequest,type UnitedSearchResult,type UnitedSearchFailure,type UnitedPageAction,type UnitedPageInput,type UnitedPageResult,type UnitedPageRow,type UnitedColumn,type UnitedRow,type UnitedOption,type UnitedCabin,type UnitedTiming,type UnitedCost,type UnitedExecution,type UnitedPending,type UnitedListDiagnostic} from './protocol.js';
+ type UnitedSearchRequest,type UnitedSearchResult,type UnitedSearchFailure,type UnitedPageAction,type UnitedPageInput,type UnitedPageResult,type UnitedPageRow,type UnitedColumn,type UnitedRow,type UnitedOption,type UnitedFare,type UnitedCabin,type UnitedTiming,type UnitedCost,type UnitedExecution,type UnitedPending,type UnitedListDiagnostic} from './protocol.js';
 import {UnitedTab,UnitedTabError,UnitedStaleError,pause} from './page.js';
-import {UnitedResultsPage,unitedSelectTrace} from './search-page.js';
+import {UnitedResultsPage,unitedCodeWords,unitedCodesSeen,unitedSelectTrace} from './search-page.js';
 import {UnitedAccountPage,type UnitedSummaryIdentity} from './account.js';
 import {UnitedFlightObserver} from './flight-observation.js';
 import {sampleOrUnknown,visitorOutcome} from '../visitor-sample.js';
 
 export const unitedAccountUrl='https://www.united.com/en/us/myunited';
-/** The result-grid column codes the fare policy knows (its cabins, their aliases, the
- * unavailable-only and the Main-excluded column). Only these are traced by name; a test
- * pins the list against page-policy/united-fares.ts. */
-export const unitedTracedColumnCodes=['ECO-BASIC','ECONOMY','ECONOMY-MERCH-EPLUS','ECO-PREMIUM','ECO-PREMIUM-BASIC','MIN-BUSINESS-OR-FIRST','MIN-BUSINESS-OR-FIRST-UNRESTRICTED','MIN-BUSINESS-OR-FIRST-BASIC'] as const;
-class SearchFailure extends Error {constructor(readonly reason:UnitedSearchFailure,readonly pending?:UnitedPending,readonly list?:UnitedListDiagnostic){super(reason);}}
+export class SearchFailure extends Error {constructor(readonly reason:UnitedSearchFailure,readonly pending?:UnitedPending,readonly list?:UnitedListDiagnostic){super(reason);}}
 /** How long a shown fare's Select button may take to become ready (live so-int2). */
 export const unitedSelectWaitMs=5000;
 /** The one outbound selection: looks again while the page says `waiting` (the button or panel not
@@ -42,6 +38,21 @@ export async function selectWhenReady(attempt:()=>Promise<UnitedPageResult>,wait
   if(now()>=end){unitedSelectTrace('not-ready');throw new SearchFailure('timed-out');}
   await wait();
  }
+}
+/** Reads the fare columns of one search: a column's fares, or its code when it is left unread, which only an
+ * open panel may do. One such panel is enough: its column is not opened again, as each waits out its allowance.
+ * A click that failed, or whose panel the page does not show as open, still stops the search. */
+export function unitedColumnReader(onUnread:(reason:string,codes:readonly string[])=>void) {
+ let unread:string|undefined;
+ return async(column:string|null,fares:()=>Promise<UnitedFare[]>,openCodes:(column:string)=>Promise<readonly string[]|null>):Promise<UnitedFare[]|string>=>{
+  if(column!==null&&column===unread)return column;
+  try{return await fares();}
+  catch(error){
+   if(!(error instanceof SearchFailure)||!unitedPanelMayStayUnread(column,error.reason))throw error;
+   const codes=await openCodes(column).catch(()=>null);if(!codes)throw error;
+   onUnread(error.reason,codes);return unread=column;
+  }
+ };
 }
 const newHandle=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
 
@@ -79,7 +90,7 @@ export async function performUnitedSearchPrimitive(request:UnitedSearchRequest,c
  if(!validUnitedSearchRequest(request))return {status:'search-error',reason:'query-mismatch'};
  const timeout=options.timeout??120000,useResponse=options.useResponse===true;
  const scope=request.captureFilters;
- // The observed First Basic column is skipped whenever the capture excludes First.
+ // The First Base column is skipped whenever the capture excludes First.
  const firstExcluded=unitedFirstExcluded(scope,request.query);
  const keepFares=(o:UnitedOption):UnitedOption=>({...o,fares:o.fares.filter(f=>matchesCaptureTier(scope,unitedProductTier(f.product)))});
  const allowedCabin=(c:UnitedCabin)=>(Object.keys(unitedProducts) as (keyof typeof unitedProducts)[]).some(p=>unitedProductCabin(p)===c&&matchesCaptureTier(scope,unitedProductTier(p)));
@@ -169,20 +180,29 @@ export async function performUnitedSearchPrimitive(request:UnitedSearchRequest,c
   const rows=async(phase:'outbound'|'return',loading=false):Promise<UnitedPageRow[]>=>{
    const r=await read('state',{query:request.query,phase},'rows',loading);if(r.state!=='rows')throw new SearchFailure('invalid-response');return r.rows;
   };
-  // The refused row's columns as closed facts: column codes from the closed list with
-  // their states, any other page value only as an `unknown` count, and the policy branch.
+  // The refused row's columns with their states, and the policy branch. Every code is named, also one the
+  // policy does not know: until 2026-12-28 those were only counted as `unknown` (commit 23af0dde), which
+  // left a new column without the one fact that a fix needs. A code is a public column id in capitals of
+  // at most 64 characters, checked by the page parser and validUnitedColumnCode; it says nothing of the account.
   const traceUnsupported=(columns:readonly UnitedColumn[],rowCount:number)=>{
    const codes=columns.map(c=>c.code),counts:Record<string,number>={rows:rowCount,cells:columns.length,'first-excluded':firstExcluded?1:0};
-   for(const c of columns){const key=(unitedTracedColumnCodes as readonly string[]).includes(c.code)?`${c.code.toLowerCase()}.${c.state}`:'unknown';counts[key]=(counts[key]??0)+1;}
+   for(const c of columns){const key=`${c.code.toLowerCase().slice(0,49)}.${c.state}`;counts[key]=(counts[key]??0)+1;}
    counts['cabinless']=columns.filter(c=>!unitedCellCabin(c.code)).length;
    const label=columns.some(c=>c.state==='malformed')?'malformed':new Set(codes).size!==codes.length?'duplicate':counts['cabinless']?'cabinless-code':'no-cabin';
    flightTrace('search','united-unsupported-products','point',{source:'united',cause:`${executionStage}.${label}`,counts});
   };
-  const withCabins=(page:UnitedPageRow[]):UnitedRow[]=>page.map(({columns,...row})=>{
-   const decided=unitedRowCabins(columns,firstExcluded);
-   if(decided.state==='error'){traceUnsupported(columns,page.length);throw new SearchFailure(decided.reason);}
-   return {...row,cabins:decided.cabins};
+  const withCabins=(page:UnitedPageRow[]):UnitedRow[]=>page.map(row=>{
+   const named=unitedNamedRow(row,firstExcluded);
+   if(!named){traceUnsupported(row.columns,page.length);throw new SearchFailure('unsupported-products');}
+   return named;
   });
+  // Once per phase and column: how many rows have it, and what the page calls it.
+  const traceUnread=async(phase:'outbound'|'return',found:readonly UnitedRow[])=>{
+   for(const code of new Set(found.flatMap(r=>r.columnsNotRead??[]))){
+    const name=await results.columnName(code).catch(()=>'unreadable');
+    flightTrace('search','united-fares-unread','point',{source:'united',cause:unitedCodeWords(code,name),counts:{rows:found.filter(r=>r.columnsNotRead?.includes(code)).length,of:found.length,return:phase==='return'?1:0}});
+   }
+  };
   const outboundColumns=new Map<string,UnitedColumn[]>();
   const fares=async(phase:'outbound'|'return',key:string,columns:UnitedColumn[],cabin:UnitedCabin)=>{
    const column=unitedCabinColumn(columns,cabin),groups=column?unitedExpectedFareCodes({query:request.query,phase,cabin,cellCode:column}):null;
@@ -193,6 +213,7 @@ export async function performUnitedSearchPrimitive(request:UnitedSearchRequest,c
    if(interpreted.state==='error')throw new SearchFailure(interpreted.reason);
    return {column,groups,observed:result.groups,fares:interpreted.fares};
   };
+  const readColumn=unitedColumnReader((reason,codes)=>flightTrace('search','united-panel-unread','point',{source:'united',cause:reason,counts:unitedCodesSeen(codes)}));
   const responseCandidate=async(phase:'outbound'|'return',initial:UnitedRow[]):Promise<UnitedOption[]|null>=>{
    const end=performance.now()+1000;
    while(performance.now()<end&&!controller.signal.aborted){
@@ -207,7 +228,8 @@ export async function performUnitedSearchPrimitive(request:UnitedSearchRequest,c
    return null;
   };
   const capture=async(phase:'outbound'|'return'):Promise<UnitedOption[]>=>{
-   const initialPage=await rows(phase,true),initial=withCabins(initialPage),options:UnitedOption[]=[],compared:UnitedComparisonRow[]=[];
+   const initialPage=await rows(phase,true),initial=withCabins(initialPage),options:UnitedOption[]=[],compared:UnitedComparisonRow[]=[];let faresRead=0;
+   await traceUnread(phase,initial);
    if(phase==='outbound')for(const row of initialPage)outboundColumns.set(row.key,row.columns);
    if(request.query.returnDate!==null&&useResponse){
     const candidate=await responseCandidate(phase,initial);
@@ -225,24 +247,28 @@ export async function performUnitedSearchPrimitive(request:UnitedSearchRequest,c
     // Nearby-airport suggestions are never priced or selected for an exact route.
     if(row.origin!==(phase==='return'?request.query.destination:request.query.origin)||row.destination!==(phase==='return'?request.query.origin:request.query.destination))continue;
     const control=phase==='outbound'&&!!request.query.outboundFlight;
-    if(!control&&(!matchesCaptureLeg(scope,phase,row)||!row.cabins.some(allowedCabin)))continue;
+    if(!control&&(!matchesCaptureLeg(scope,phase,row)||!row.cabins.some(allowedCabin)&&!unitedUnreadInScope(row,scope).length))continue;
     const details=await panel('capture-details',{query:request.query,phase,key:row.key,waitMs:panelWait()});
     if(details.state!=='details')throw new SearchFailure('invalid-response');
     const observationRow:UnitedComparisonRow={...row,segments:details.segments,fares:null};compared.push(observationRow);
     if(phase==='outbound'&&request.query.outboundFlight&&details.segments.map(s=>s.flightNumber).join(',')!==request.query.outboundFlight)continue;
-    const rowFares:UnitedOption['fares']=[];
+    const rowFares:UnitedOption['fares']=[];let shown=row;
     for(const cabin of row.cabins){
      if(scope&&(control?cabin!==unitedProductCabin(request.query.outboundFare!):!allowedCabin(cabin)))continue;
-     rowFares.push(...(await fares(phase,row.key,initialPage[index]!.columns,cabin)).fares);
+     const columns=initialPage[index]!.columns;
+     const got=await readColumn(unitedCabinColumn(columns,cabin),async()=>(await fares(phase,row.key,columns,cabin)).fares,column=>results.openFareCodes({query:request.query,phase,key:row.key,column}));
+     if(typeof got==='string')shown=unitedLeftUnread(shown,got);else rowFares.push(...got);
     }
-    observationRow.fares=rowFares;
-    const option={...row,segments:details.segments,fares:control?rowFares:rowFares.filter(f=>matchesCaptureTier(scope,unitedProductTier(f.product)))};
-    if(option.fares.length)options.push(option);
+    // A row with a column that was not read has no complete fares to compare with the response.
+    observationRow.fares=shown.columnsNotRead?null:rowFares;faresRead+=rowFares.length;
+    const option=unitedCapturedOption(shown,details.segments,rowFares,scope,control);if(option)options.push(option);
    }
    const final=await rows(phase);executionStage='validate-capture';
    if(JSON.stringify(final)!==JSON.stringify(initialPage))throw new SearchFailure('results-changed');
    // Skipped panels cannot establish independent full-response parity.
    if(request.query.returnDate!==null&&!scope)responseComparison.push(compareUnitedFlightObservation(await observer.read(true),request.query,phase,compared));
+   // A chosen flight is judged by its chosen fare instead, below.
+   if(!(phase==='outbound'&&request.query.outboundFlight)&&unitedNothingRead(faresRead,options))throw new SearchFailure('unsupported-products');
    return options;
   };
   const outbound=await capture('outbound');mark('outbound-capture');let found=outbound,selectedOutbound:UnitedOption|null=null;
@@ -251,7 +277,7 @@ export async function performUnitedSearchPrimitive(request:UnitedSearchRequest,c
    const candidates=outbound.filter(o=>o.segments.map(s=>s.flightNumber).join(',')===request.query.outboundFlight);
    if(candidates.length!==1)throw new SearchFailure('selection-unavailable');selectedOutbound=candidates[0]!;
    const product=request.query.outboundFare!;
-   if(!selectedOutbound.fares.some(f=>f.product===product))throw new SearchFailure('selection-unavailable');
+   const chosen=unitedChosenFare(selectedOutbound,product);if(chosen!=='offered')throw new SearchFailure(chosen==='not-read'?'unsupported-products':'selection-unavailable');
    if(!matchesCaptureLeg(scope,'outbound',selectedOutbound)){found=[];}else{
     const target=unitedFareSelection(product),key=selectedOutbound.key;
     const opened=await fares('outbound',key,outboundColumns.get(key)??[],target.cabin);

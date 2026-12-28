@@ -117,8 +117,12 @@ United's one-way exact-product fares are ticket amounts per person in USD;
 initial round-trip amounts are starting round-trip prices per person.
 Selected-return amounts are full round-trip prices, not an addition to the
 outbound quote. Use its exact returned products, such as Economy Standard.
-Cabin groups are coarse: Basic is Saver; Economy, Economy Plus and Premium Plus
-are Main; First is First. Native fare names retain flexibility distinctions.
+Cabin groups are coarse: Economy Basic is Saver; Economy, Economy Plus and
+Premium Plus are Main; First is First, First Base included. Native fare names
+retain flexibility distinctions. First Base is United's most restrictive First
+fare and often the cheapest one: name it whenever you quote its price, say that
+it is the restricted fare, and give the First Standard price beside it. Never
+recommend it by default; recommend it only if the user chooses it.
 
 Delta's one-way exact-product fares are USD per-person ticket amounts including
 taxes/fees. Initial round-trip quotes are starting totals; selected-return
@@ -132,10 +136,11 @@ does not guarantee the final trip experience: a different return experience can
 change the outbound experience and total. Preserve that warning and do not add
 outbound/return quotes together.
 
-A Delta fare line may say `First: not read` or `First: another fare not read` (or
-another cabin): that part of Delta's page could not be read. Whether that
+A Delta or United fare line may say `First: not read` or `First: another fare not read` (or
+another cabin; `Other cabin` when the page's name for it is new to this search): that
+part of the airline's page could not be read. Whether that
 fare is on sale, and its price, are unknown: say so, never that it is sold out or
-not offered, and point to Delta's site for it.
+not offered, and point to that airline's site for it.
 Flights listed after "Not confirmed to match" may or may not meet the filters.
 
 ## Saved results and concurrency

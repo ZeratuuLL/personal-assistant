@@ -227,7 +227,13 @@ flight retrieval. Follow each source's current scope and limitations in
 [SKILL.md](../skills/flight-search/SKILL.md). A Delta fare panel that cannot be
 read costs only its own cell, which the result labels as not read; the trace steps
 `delta-fares-unread` and `delta-fare-card-unread` say what it showed
-(`packages/flight-harness/src/providers/delta/fare-panels.ts`). Multi-account switching remains unverified live.
+(`packages/flight-harness/src/providers/delta/fare-panels.ts`). A United fare
+column that this search does not support (Premium Plus Basic, or a new one) is
+labelled the same way when the search includes First, and `united-fares-unread`
+names it. United's First Base fares are read like the others; if their panel
+opens but shows something else, First is labelled not read, that column is not
+opened again in the search, and `united-panel-unread` names the fare codes seen
+(`packages/flight-harness/src/page-policy/united-fares.ts`). Multi-account switching remains unverified live.
 
 ## Expedia profiles
 
