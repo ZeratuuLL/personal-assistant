@@ -99,7 +99,8 @@ enum TurnEvent: Equatable {
     /// What a task tool asks the person to do now, such as signing in.
     case readiness(call: String, message: String)
     case toolEnded(call: String)
-    /// A tool call as the reply records it. Its ID is not the one the three cases above use.
+    /// A tool call as the reply records it. Its ID may differ from the one the three cases above
+    /// use, so the app tracks the two apart. The API backends use one ID for both.
     case callStarted(call: String, tool: String, at: Int)
     case callEnded(call: String, outcome: String)
     case finished

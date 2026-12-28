@@ -330,11 +330,13 @@ hotel and airline sites have shorter ones than the 600 seconds of other human lo
 #### Tool calls in a chat
 
 Every backend's calls are saved in `turns.jsonl` in place among the reply text, and
-clients show them as bubbles. A chat read gives them as `turns[].calls`; a stream
-gives `call_started` and `call_ended`. The [server](server.py) module text has the fields.
-For Codex and Claude Code they are read from the CLI's own output: a record of an
-unknown shape shows no bubble and never fails the reply, and only a result our tool
-server confirmed as `ok` counts as a success. After Stop, an unfinished
+the website and the iPhone app show them as bubbles. A chat read gives them as
+`turns[].calls`; a stream gives `call_started` and `call_ended`. The
+[server](server.py) module text has the fields.
+For Codex and Claude Code they are read from the CLI's own output, where an odd tool
+record never fails the reply. The start of a call in an unknown shape is skipped, so that
+call has no bubble. An unreadable result of a recognized call leaves its bubble with an
+unknown outcome: only a result our tool server confirmed as `ok` counts as a success. After Stop, an unfinished
 CLI call is saved as `uncertain`: what the CLI then prints is not the tool's outcome.
 
 ## Where the transcript is saved
