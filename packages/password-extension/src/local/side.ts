@@ -3,9 +3,10 @@ import {prepareStep} from './naming.js';
 import {readInstallation, type Installation} from './state.js';
 import type {OpenOptions, PasswordSide, Unavailable} from './types.js';
 
-/** The extension's hidden page looks once a second, but Chrome may have to start it first, which its
- * alarm does every 30 s. */
-export const connectMs = 35_000;
+/** The extension's hidden page looks once a second, and Chrome is already up: the browser extension's
+ * lane is connected by now. A page that was lost comes back only after minutes, so waiting longer does
+ * not help the person who will sign in instead. */
+export const connectMs = 15_000;
 /** A frame ends with the fill and the click, inside the ticket's 90 s. */
 const frameMs = 90_000;
 

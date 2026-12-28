@@ -7,7 +7,7 @@
 import http from 'node:http';
 import {WebSocketServer, type WebSocket} from 'ws';
 import {trace} from '../../../domain_api/request-trace.js';
-import {address, answerHello, hello, messageLimit, ping, provenExtension, reply, type Exchange, type Ready, type Reply, type Source} from '../protocol.js';
+import {address, answerHello, hello, messageLimit, provenExtension, reply, type Exchange, type Ready, type Reply, type Source} from '../protocol.js';
 import {randomHex} from '../sealed.js';
 import type {Unavailable, UnavailableReason} from './types.js';
 
@@ -33,7 +33,7 @@ export async function connect({source, port, token, extensionId, signal, waitMs}
     const started = Date.now(), {host, pathname} = new URL(address(port)), origin = `chrome-extension://${extensionId}`;
     const note = (step: string, outcome: 'completed' | 'refused' | 'failed', cause?: string) =>
         trace({source, operation: 'password-extension', stage: 'sign-in', step, phase: 'point', outcome, ...cause ? {cause} : {}, counts: {'wait-ms': Date.now() - started}});
-    // The plain answer is what the extension's own look at the port sees.
+    // The extension looks for a listener by a plain request, also while it is connected.
     const server = http.createServer((request, response) => { request.resume(); response.writeHead(404, {'cache-control': 'no-store'}); response.end(); });
     const sockets = new WebSocketServer({noServer: true, maxPayload: messageLimit * 4});
     const stop = async () => {
@@ -66,8 +66,7 @@ export async function connect({source, port, token, extensionId, signal, waitMs}
     const {socket, build} = connected, waiting = new Map<string, (answer: Reply | undefined) => void>();
     socket.on('message', data => {
         const value = parse(data);
-        if (reply(value)) waiting.get(value.id)?.(value);
-        else if (!ping(value)) socket.terminate();
+        if (reply(value)) waiting.get(value.id)?.(value); else socket.terminate();
     });
     const ended = new Promise<void>(resolve => {
         const over = () => { for (const answered of waiting.values()) answered(undefined); resolve(); };

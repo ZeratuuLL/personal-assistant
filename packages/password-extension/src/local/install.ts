@@ -6,6 +6,7 @@ import path from 'node:path';
 import {connectionFile, ports, sources, type Source} from '../protocol.js';
 import {connect, type Client} from './client.js';
 import {extensionPin, pairExtension, pinsAgree, type WorkerPin} from './pair.js';
+import {connectMs} from './side.js';
 import {startPairingWorker, verifySignedWorker, workerDeclaresRoute, workerPin, type PairingWorker} from './signed-worker.js';
 import {appRoot, extensionFolder, extensionId, readInstallation, writeInstallation, writePrivate, type Installation} from './state.js';
 import {sitesFile, sitesOn, switchSite} from './switch.js';
@@ -65,10 +66,9 @@ async function upToDate(installation: Installation, client: Client, signal: Abor
     throw new SetupError('The extension did not restart with the new files. Reload "Personal Assistant Passwords" in chrome://extensions, then run this again.');
 }
 
-const usualWaitMs = 35_000;
-export async function install(build: BuiltExtension, signal: AbortSignal, waitMs = usualWaitMs): Promise<string> {
+export async function install(build: BuiltExtension, signal: AbortSignal, waitMs = connectMs): Promise<string> {
     const {installation, first} = writeExtension(build);
-    if (first) return `Installed in ${extensionFolder()}\nIn chrome://extensions, turn on Developer mode, choose "Load unpacked" and select that folder. Then run: bin/password-extension pair`;
+    if (first) return `Installed in ${extensionFolder()}\nIn chrome://extensions, turn on Developer mode and leave it on, choose "Load unpacked" and select that folder. Then run: bin/password-extension pair`;
     const client = await reach(installation, signal, waitMs);
     if (!client) return 'The files are updated, but the extension did not answer. If Chrome is running, reload "Personal Assistant Passwords" in chrome://extensions.';
     await (await upToDate(installation, client, signal, waitMs)).close();
@@ -81,7 +81,7 @@ export async function pair(signal: AbortSignal, waitMs = 5 * 60_000, worker = si
     if (!await worker.declaresRoute()) throw new SetupError('The installed signed worker does not support the password extension. Update it first.');
     const reached = await reach(installation, signal, waitMs);
     if (!reached) throw new SetupError('The extension did not answer. Load the folder in chrome://extensions, then run this again.');
-    const client = await upToDate(installation, reached, signal, usualWaitMs);
+    const client = await upToDate(installation, reached, signal, connectMs);
     try {
         let pin = await extensionPin(client, signal);
         const already = pin !== null;
@@ -122,7 +122,7 @@ async function look(signal: AbortSignal, waitMs: number, worker: WorkerSetup, so
             paired: !!pin && !!theirs && pinsAgree(pin, theirs) && installation.installationId === pin.local.installationId};
     } finally { await client?.close(); }
 }
-export async function switchOn(source: Source, signal: AbortSignal, waitMs = usualWaitMs, worker = signedWorker): Promise<string> {
+export async function switchOn(source: Source, signal: AbortSignal, waitMs = connectMs, worker = signedWorker): Promise<string> {
     const found = await look(signal, waitMs, worker, source);
     const missing = [
         !found.installation && 'the password extension is not installed',
@@ -143,7 +143,7 @@ function change(source: Source, on: boolean): void {
     try { switchSite(source, on); }
     catch { throw new SetupError(`${sitesFile()} cannot be read or written, and until then every site counts as on. Deleting it turns all sites off.`); }
 }
-export async function status(signal: AbortSignal, waitMs = usualWaitMs, worker = signedWorker): Promise<string> {
+export async function status(signal: AbortSignal, waitMs = connectMs, worker = signedWorker): Promise<string> {
     const found = await look(signal, waitMs, worker);
     let on: string;
     try { on = sitesOn().join(', ') || 'none'; } catch { on = `unknown, so every site counts as on (${sitesFile()} cannot be read)`; }

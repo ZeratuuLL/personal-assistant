@@ -2,6 +2,8 @@
  *
  * One sign-in, on a site that is on: `passwordRoute` once; `createFence` around the shared grant;
  * `openPasswordSide`; per step `side.prepare` and then `enter` of the channel; `side.close` at the end.
+ * Open and close it while the browser lane or operation of the site is held: that is what keeps two
+ * sign-ins off the site's one port.
  * Nothing here falls back to the browser extension's own credential commands. */
 import type {PrimitiveGrant} from '../../../browser-extension/src/primitives/client.js';
 import type {InstallationTarget} from '../../../browser-extension/src/installation-target.js';
