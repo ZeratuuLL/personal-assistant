@@ -131,6 +131,12 @@ does not guarantee the final trip experience: a different return experience can
 change the outbound experience and total. Preserve that warning and do not add
 outbound/return quotes together.
 
+A Delta fare line may say `First: not read` or `First: another fare not read` (or
+another cabin): that part of Delta's page could not be read. Whether that
+fare is on sale, and its price, are unknown: say so, never that it is sold out or
+not offered, and point to Delta's site for it.
+Flights listed after "Not confirmed to match" may or may not meet the filters.
+
 ## Saved results and concurrency
 
 Requests for different airlines can run at the same time. Each airline serves
@@ -144,7 +150,7 @@ source, profile, route/dates, passengers, payment and selected outbound/fare. A 
 serve local filters; a capture narrowed during retrieval can serve only
 compatible equal or narrower hard filters. Broader requests fetch again when
 needed. Price, airline, layover, sort and limit selection remains local to
-captured details.
+captured details. A result with a fare that was not read is not saved.
 
 `fresh: true` requests live retrieval. Failed fresh retrieval does not silently
 return stale data. Report the returned saved/capture time and coverage. A cache
@@ -186,8 +192,8 @@ still valid. Never present prices whose state is not `signed_in` as member price
 as the person's account prices. Expedia prices are always `not_member_priced`.
 
 After a search fell back to visitor prices (reason `sign_in_failed`, or
-`session_lost` when the sign-in worked and the site was then signed out again), set
-the profile to `@visitor` in that source's later steps for the same trip, such as the
+`session_lost` when the sign-in worked but could no longer be confirmed), set the
+profile to `@visitor` in that source's later steps for the same trip, such as the
 return step, so the person is not asked to sign in again. Leaving the profile out
 would start another sign-in. Use the saved account again only when the user asks.
 
