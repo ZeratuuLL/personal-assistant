@@ -14,16 +14,17 @@ struct ChatList: View {
                 }
                 ForEach(app.conversations) { item in
                     NavigationLink(value: Route.chat(item.id)) {
-                        ChatRow(item: item, running: app.isStreaming(item.id))
+                        ChatRow(item: item, running: app.isRunning(item))
                     }
                     .swipeActions(allowsFullSwipe: false) {
                         Button("Delete", systemImage: "trash", role: .destructive) { app.delete(item.id) }
+                            .tint(.red)  // the app-wide tint would replace the red of its role
                     }
                 }
             }
             .listStyle(.plain)
             .overlay { if app.conversations.isEmpty { empty } }
-            .refreshable { await app.refresh() }
+            .refreshable { await app.refresh(backends: true) }
             .navigationTitle("Chats")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -48,9 +49,16 @@ struct ChatList: View {
         } message: {
             Text(app.listNotice?.text ?? "")
         }
-        .task(id: app.server) { await app.refresh() }
-        .onChange(of: phase) { if phase == .active { Task { await app.refresh() } } }
-        .onChange(of: app.path) { if app.path.isEmpty { Task { await app.refresh() } } }
+        .task(id: Watching(server: app.server, active: phase == .active, listShown: app.path.isEmpty)) {
+            guard phase == .active else { return }
+            await app.watchList()
+        }
+    }
+
+    private struct Watching: Equatable {
+        let server: URL?
+        let active: Bool
+        let listShown: Bool
     }
 
     @ViewBuilder private var empty: some View {
@@ -66,7 +74,7 @@ struct ChatList: View {
             } description: {
                 Text(error)
             } actions: {
-                Button("Try again") { Task { await app.refresh() } }.buttonStyle(.borderedProminent)
+                Button("Try again") { Task { await app.refresh(backends: true) } }.buttonStyle(.borderedProminent)
                 Button("Server address") { showSettings = true }
             }
         } else {
@@ -85,7 +93,13 @@ private struct ChatRow: View {
                 Text(item.title)
                     .font(.body.weight(.medium)).lineLimit(2)
                 Spacer(minLength: 8)
-                if running { ProgressView().controlSize(.small).accessibilityLabel("Replying") }
+                if running {
+                    HStack(spacing: 4) {
+                        ProgressView().controlSize(.mini)
+                        Text("Running").font(.footnote).foregroundStyle(.secondary)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
             }
             HStack {
                 Text("\(Runtime.label(item.runtime)) · \(item.model) · \(item.effort)").lineLimit(1).truncationMode(.middle)
@@ -144,7 +158,7 @@ struct ServerForm: View {
             }
             if !first {
                 Section {
-                    LabeledContent("App version", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")
+                    LabeledContent("App version", value: "\(Self.bundle("CFBundleShortVersionString")) (\(Self.bundle("CFBundleVersion")))")
                 }
             }
         }
@@ -193,6 +207,8 @@ struct ServerForm: View {
             }
         }
     }
+
+    private static func bundle(_ key: String) -> String { Bundle.main.infoDictionary?[key] as? String ?? "" }
 
     private func save(_ url: URL, _ runtimes: [Runtime]) {
         app.use(url, runtimes: runtimes)

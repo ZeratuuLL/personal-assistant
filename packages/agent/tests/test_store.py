@@ -78,7 +78,7 @@ class CallPlaceTests(unittest.TestCase):
         turns = Turns(store, "", None)
         for item in items:
             turns._event(turn, item)
-        events = list(turn.events.queue)
+        events, _ = turn.events.after(0, 0)
         self.assertEqual("".join(data["text"] for name, data in events if name == "text"), "ab\U0001f642cd")
         live = [data for name, data in events if name.startswith("call_")]
         self.assertEqual(live, [{"turn": 1, "call_id": "w", "tool": "Weather", "at": 4},

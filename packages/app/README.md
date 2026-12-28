@@ -44,13 +44,24 @@ server's `trash` folder. It is hidden while a reply runs. The page cannot restor
 
 ## Live task progress
 
-The page follows the running turn's event stream. Task progress, sign-in
-readiness and completion arrive without an extra assistant turn or periodic
-conversation reads. A lost connection or reload before settlement stops the turn.
-The page shows `Interrupted`; it does not rejoin, replay or repeat the task.
-An outstanding write remains uncertain.
+The server runs a reply whether or not a page is connected. Closing the tab, reloading or
+losing the connection does not stop it; it ends when it finishes, when someone presses
+Stop, or when the server stops.
 
-A tool's human-login sentence appears above the running indicator. It is
+The page follows the running reply's event stream. Task progress, sign-in readiness and
+completion arrive without an extra assistant turn. Opening a chat whose reply is running
+shows the text so far and then the rest, whichever device started it. After a lost
+connection the page shows `Reconnecting`, reads the chat and follows the reply again, every
+2 seconds until it knows the outcome. A chat that cannot be read is tried again the same
+way. Rejoining only reads: no message is sent again. Only the open chat is followed.
+
+Stop ends the reply shown and no later one. A server stop is shown as `Interrupted`, and an
+outstanding write then remains uncertain. The chat list marks running replies. It is read
+every 5 seconds while it, or an idle chat, is on screen, so a reply started on another
+device appears in both.
+
+The human-login sentence of each tool call waiting for a sign-in appears above the running
+indicator, also after rejoining. It is
 display-only: the person completes sign-in in the provider's browser page, and
 the backend verifies and resumes the existing request. No finished button or
 acknowledgement is required. Login timeouts are returned explicitly, with no
