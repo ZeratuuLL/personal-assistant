@@ -2,19 +2,13 @@
 
 Future work that is agreed but not scheduled.
 
-## Development workflow
+## iPhone app
 
-- **Launch every development role as an independent session.** The
-  orchestrator, planner, reviewer, implementers and fresh E2E worker should
-  each run as their own top-level session that can be resumed by its own ID,
-  on both Claude and Codex, with no parent-child nesting. Today Codex has no
-  `--agent` selector, so a role is loaded by asking a parent session to
-  delegate to it, and Claude subagents can only be continued through their
-  hosting session. During unified-chrome, the Codex Astra reviewer could not be
-  resumed by a new Claude orchestrator, because Codex resumes a sub-agent only
-  through its whole parent chain. Update the launch, resume and registration
-  procedures in [agent sessions](docs/development/agent-sessions.md), and check
-  them against the real CLIs.
+- **Add a bottom bar with Chats, Profiles and Restore.** Restore lists deleted
+  chats and can recover them for 7 days, after which they are permanently
+  removed. Today a deleted chat's files stay in the server's `trash` folder
+  until someone removes them by hand, and the app cannot bring a chat back.
+  What Profiles shows is still to be defined with the user.
 
 ## Hotel and flight search
 
@@ -25,7 +19,7 @@ Mostly left over from the unified Chrome extension (#62).
 - **List IHG rooms that can only be booked with points.** Rooms are read from
   the cash page, so points-only rooms are missing. Today the result only says
   so when points were asked for.
-- **Show sold-out hotels clearly on Hilton and IHG,** as Marriott already does.
+- **Show sold-out hotels clearly on IHG,** as Marriott and Hilton already do.
 - **Include fare conditions in flight results,** such as change and refund
   rules.
 

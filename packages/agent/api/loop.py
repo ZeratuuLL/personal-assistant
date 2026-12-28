@@ -7,7 +7,7 @@ import copy
 import threading
 
 from .. import assistant_mode, credentials
-from ..runtimes.base import AssistantMessage, Continuation, Final, ToolCall, ToolResult, Usage
+from ..runtimes.base import AssistantMessage, Continuation, Final, ToolCall, ToolResult, Usage, tool_outcome
 from . import usage, wire
 from .anthropic import AnthropicStream
 from .models import MODELS
@@ -90,7 +90,7 @@ class APIRuntime:
             while True:
                 check_cancel(cancel)
                 payload = wire.payload(self.provider, request.model, request.effort, native, bootstrap, allowance,
-                                       tools=wire.visible_tools(self.provider, public))
+                                       tools=wire.request_tools(self.provider, public))
                 emit(Continuation(self.provider, copy.deepcopy(state)))
                 check_cancel(cancel)
                 parser = OpenAIStream(emit) if self.provider == "openai" else AnthropicStream(emit)
@@ -137,10 +137,7 @@ class APIRuntime:
                     public.append({"type": "tool_call", "call_id": event.call_id,
                                    "name": event.name, "arguments": copy.deepcopy(event.arguments)})
                     result = self._invoke(event, callbacks, cancel, registry)
-                    outcome = "completed"
-                    if isinstance(result, dict) and result.get("status") in ("error", "rejected"):
-                        outcome = ("uncertain" if result.get("uncertain") else
-                                   "cancelled" if result.get("error") == "cancelled" else "failed")
+                    outcome = tool_outcome(result)
                     # The runner accepts one settled result for a pending call
                     # even after Stop, until this driver returns. Preserve facts
                     # and partial writes; this cannot publish a reply or continue.
@@ -153,6 +150,7 @@ class APIRuntime:
                 wire.append_output(self.provider, native, parser.output, results)
                 if not results:
                     return Final(True)
+                wire.offer_loaded_tools(self.provider, native, public)
         except credentials.CredentialError as error:
             code = error.code if error.code in ("api_key_required", "api_key_rejected") else "runtime_failed"
             return Final(False, code)

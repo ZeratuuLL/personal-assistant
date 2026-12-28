@@ -1,0 +1,617 @@
+// App state: the server, its chats and model lists, and the turns this device shows live.
+// A turn runs on the server whether or not this app listens. A message is sent at most once:
+// nothing here retries a turn, and joining one again only reads.
+import SwiftUI
+
+enum Route: Hashable {
+    case new
+    case chat(String)
+}
+
+struct CatalogState: Equatable {
+    var status = "loading"  // or the server's: ok, unavailable, unsupported
+    var reason: String?
+    var models: [CatalogModel] = []
+    var older: [CatalogModel] = []  // no longer offered; never a choice, only a chat's saved model
+
+    var listed: [CatalogModel]? { status == "ok" ? models : nil }
+    func model(_ id: String) -> CatalogModel? { listed?.first { $0.id == id } }
+    func olderModel(_ id: String) -> CatalogModel? { model(id) == nil ? older.first { $0.id == id } : nil }
+
+    /// Why switching away from a chat's saved model is final: the server accepts only an offered
+    /// model as a new choice. Nil for an offered model, and while the list is not known.
+    func oneWay(_ id: String) -> String? {
+        guard listed != nil, !id.isEmpty, model(id) == nil else { return nil }
+        if let older = olderModel(id) { return "This chat uses \(older.title), which is no longer offered" }
+        return "This chat uses “\(id)”, which is not in the current model list"
+    }
+
+    /// Why models cannot be chosen now; nil when the list is usable.
+    func problem(_ runtime: String) -> String? {
+        let name = Runtime.label(runtime)
+        switch status {
+        case "ok": return models.isEmpty ? "\(name) listed no models." : nil
+        case "loading": return "Loading \(name) models…"
+        case "unsupported": return "\(name) does not provide a model list."
+        default: break
+        }
+        switch reason {
+        case "runtime_not_installed": return "\(name) is not installed on the Mac."
+        case "runtime_not_logged_in": return "\(name) is not logged in. Log in with its own command-line tool on the Mac, then retry."
+        case "catalog_timeout": return "The \(name) model list took too long to load."
+        case "network": return "The agent server could not be reached."
+        default: return "The \(name) model list could not be loaded."
+        }
+    }
+}
+
+/// The last choices made for a new chat, kept on the device.
+struct Preferences: Codable {
+    var runtime = ""
+    var models: [String: String] = [:]
+    var efforts: [String: String] = [:]
+
+    static func load() -> Preferences {
+        UserDefaults.standard.data(forKey: "newChat").flatMap { try? JSONDecoder().decode(Self.self, from: $0) } ?? Self()
+    }
+
+    func save() { UserDefaults.standard.set(try? JSONEncoder().encode(self), forKey: "newChat") }
+}
+
+/// A model and effort being chosen.
+struct Choice: Equatable {
+    var model = ""
+    var effort = ""
+    var note: String?
+
+    /// Move onto a model, saying so when the effort had to change.
+    mutating func apply(_ next: CatalogModel) {
+        let fitted = next.effort(for: effort)
+        note = !effort.isEmpty && fitted != effort
+            ? "Effort changed from \(effort) to \(fitted): \(next.title) does not support \(effort)." : nil
+        model = next.id
+        effort = fitted
+    }
+}
+
+struct ListNotice: Equatable {
+    let title: String
+    let text: String
+}
+
+@MainActor @Observable final class AppModel {
+    private(set) var server: URL?
+    private(set) var runtimes: [Runtime] = []
+    private var all: [Conversation] = []       // as the server last listed them, newest first
+    private var deleting: Set<String> = []     // hidden while the server is asked to delete them
+    var conversations: [Conversation] { all.filter { !deleting.contains($0.id) } }
+    private(set) var catalogs: [String: CatalogState] = [:]
+    private(set) var follows = false  // the server's turns outlive their streams and can be joined
+    private(set) var listLoaded = false
+    private(set) var listError: String?
+    var listNotice: ListNotice?  // why the last delete did not happen
+    var path: [Route] = []
+    @ObservationIgnored private var loadingCatalogs: [String: UUID] = [:]  // the current read of each runtime
+    @ObservationIgnored private var listEpoch = 0  // bumps when this app adds or removes a chat
+    private var chats: [String: Chat] = [:]
+
+    init() { server = UserDefaults.standard.string(forKey: "server").flatMap(URL.init) }
+
+    var api: AgentAPI? { server.map(AgentAPI.init) }
+
+    func use(_ address: URL, runtimes found: [Runtime] = []) {
+        UserDefaults.standard.set(address.absoluteString, forKey: "server")
+        guard address != server else { return }
+        server = address
+        runtimes = found
+        all = []
+        deleting = []
+        catalogs = [:]
+        loadingCatalogs = [:]
+        chats = [:]
+        follows = false
+        listLoaded = false
+        listError = nil
+        path = []
+    }
+
+    /// Read the chat list. The backends rarely change, so they are read only when asked for or not known yet.
+    func refresh(backends: Bool = false) async {
+        guard let api else { return }
+        let epoch = listEpoch
+        let wanted = backends || runtimes.isEmpty
+        do {
+            async let runtimes: [Runtime]? = wanted ? api.runtimes() : nil
+            let list = try await api.conversations()
+            let found = try await runtimes
+            guard api.server == server else { return }
+            // A list read from before a chat was added or removed here would undo that on screen.
+            guard epoch == listEpoch else { return await refresh(backends: backends) }
+            // The list is read every few seconds, so only a change redraws it.
+            if let found, self.runtimes != found { self.runtimes = found }
+            let sorted = list.conversations.sorted { ($0.createdAt, $0.id) > ($1.createdAt, $1.id) }
+            if all != sorted { all = sorted }
+            if follows != (list.follow == true) {
+                follows = list.follow == true
+                streamsChanged()
+            }
+            for item in all { chats[item.id]?.update(item) }
+            for (id, chat) in chats where chat.live == nil && !all.contains(where: { $0.id == id }) {
+                chats[id] = nil  // deleted elsewhere
+            }
+            listLoaded = true
+            listError = nil
+        } catch let error as APIError {
+            if api.server == server, !Task.isCancelled { listError = error.message }
+        } catch {}
+    }
+
+    /// Keep the list current while the app is in front: replies start and finish on other devices
+    /// too, and an open chat learns from it that one began there.
+    /// An older server does not say which chats are running, so there one answer is enough.
+    func watchList() async {
+        await refresh(backends: true)
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(5))
+            if follows || !listLoaded, !Task.isCancelled { await refresh() }
+        }
+    }
+
+    func chat(_ id: String) -> Chat? {
+        if let chat = chats[id] { return chat }
+        guard let api, let item = conversations.first(where: { $0.id == id }) else { return nil }
+        let chat = Chat(item, api: api, app: self)
+        // Not published: looking a chat up while drawing must not redraw.
+        _chats[id] = chat
+        return chat
+    }
+
+    /// Delete a chat: the server moves its files to a trash folder on the Mac. The row goes at
+    /// once and comes back, with the reason, when the server refuses or does not confirm.
+    @discardableResult func delete(_ id: String) -> Task<Void, Never>? {
+        guard let api, deleting.insert(id).inserted else { return nil }
+        return Task {
+            var failure: APIError?
+            do { try await api.delete(id) } catch { failure = error as? APIError }
+            var gone = failure == nil
+            var listed: Bool?  // what the server lists now, when its answer left that open
+            if let failure, failure.status == 404 || !(failure.refused || failure.neverSent) {
+                listed = try? await api.conversations().conversations.contains { $0.id == id }
+                gone = listed == false
+            }
+            guard api.server == server else { return }
+            if gone {
+                forget(id)
+                path.removeAll { $0 == .chat(id) }
+                deleting.remove(id)
+                return
+            }
+            withAnimation { _ = deleting.remove(id) }
+            if failure?.code == "turn_in_progress" {
+                listNotice = ListNotice(title: "Chat not deleted", text: "This chat is still replying. Stop the reply or wait for it, then delete the chat.")
+            } else if failure?.status == 404, listed == true {
+                listNotice = ListNotice(title: "Chat not deleted", text: "The agent server on the Mac is an older version that cannot delete chats. Update and restart it.")
+            } else if failure?.neverSent == true || (failure?.refused == true && failure?.status != 404) {
+                listNotice = ListNotice(title: "Chat not deleted", text: failure?.message ?? "")
+            } else if listed == true {
+                // The request may still be waiting on the server.
+                listNotice = ListNotice(title: "Delete not confirmed", text: "The agent server did not confirm this. The chat is still listed for now, but it may be deleted a moment later. Pull down on the list to check.")
+            } else {
+                listNotice = ListNotice(title: "Delete not confirmed", text: "The agent server did not confirm this, so the chat may or may not be deleted. The list will show which once it reloads.")
+            }
+        }
+    }
+
+    /// Drop a chat that no longer exists. A chat on screen says so itself.
+    func forget(_ id: String) {
+        listEpoch += 1
+        all.removeAll { $0.id == id }
+        chats[id] = nil
+    }
+
+    /// The server's word, or this device's own stream where the list is older or does not say.
+    func isRunning(_ item: Conversation) -> Bool { item.running == true || chats[item.id]?.live?.ended == false }
+
+    func create(runtime: String, choice: Choice) async throws -> Chat {
+        guard let api else { throw APIError(status: 0, code: "address", message: "Set the server address first.", neverSent: true) }
+        do {
+            let item = try await api.create(runtime: runtime, model: choice.model, effort: choice.effort)
+            var preferences = Preferences.load()
+            preferences.runtime = runtime
+            preferences.models[runtime] = choice.model
+            preferences.efforts[runtime] = choice.effort
+            preferences.save()
+            let chat = Chat(item, api: api, app: self)
+            listEpoch += 1
+            chats[item.id] = chat
+            all.insert(item, at: 0)
+            return chat
+        } catch let error as APIError {
+            if error.staleCatalog { Task { await loadCatalog(runtime) } }
+            throw error
+        }
+    }
+
+    /// Read one runtime's model list. A list already shown stays usable while it is read again.
+    /// Every screen shares the read, so it goes on when the screen that asked cancels its task: a new
+    /// chat's first task does that as soon as its backend is set, and the next one finds this read running.
+    func loadCatalog(_ runtime: String, refresh: Bool = false) async {
+        guard let api, !runtime.isEmpty, loadingCatalogs[runtime] == nil else { return }
+        let read = UUID()
+        loadingCatalogs[runtime] = read
+        await Task { await readCatalog(runtime, refresh, api, read) }.value
+    }
+
+    private func readCatalog(_ runtime: String, _ refresh: Bool, _ api: AgentAPI, _ read: UUID) async {
+        if refresh || catalogs[runtime]?.status != "ok" { catalogs[runtime] = CatalogState() }
+        var state: CatalogState
+        do {
+            let catalog = try await api.catalog(runtime, refresh: refresh)
+            state = CatalogState(status: catalog.status, reason: catalog.reason, models: catalog.models, older: catalog.older ?? [])
+        } catch {
+            state = CatalogState(status: "unavailable", reason: (error as? APIError)?.code)
+        }
+        guard loadingCatalogs[runtime] == read else { return }  // the server was changed meanwhile
+        loadingCatalogs[runtime] = nil
+        if catalogs[runtime] != state { catalogs[runtime] = state }
+    }
+
+    /// On an older server a closed stream stops the turn, and a locked phone suspends the app. So
+    /// there, and only there, the screen stays on while a reply streams.
+    func streamsChanged() {
+        UIApplication.shared.isIdleTimerDisabled = !follows && chats.values.contains { $0.live?.ended == false }
+    }
+}
+
+struct Exchange: Identifiable {
+    let turn: Int?
+    let user: String
+    var status = "running"
+    var reason: String?
+    var reply: String?
+    var calls: [ToolCall] = []
+    var live: LiveTurn?
+    var model: String?
+    var effort: String?
+    var showsSettings = false
+    var id: Int { turn ?? -1 }
+}
+
+@MainActor @Observable final class Chat: Identifiable {
+    let id: String
+    let runtime: String
+    let api: AgentAPI
+    private(set) var info: Conversation
+    private(set) var saved: Transcript?
+    private(set) var live: LiveTurn?
+    private(set) var savingSettings = false
+    private(set) var settingsNote: String?
+    private(set) var settingsFailed = false
+    private(set) var stopping = false
+    private(set) var loadError: String?
+    private(set) var gone = false  // deleted, here or on another device
+    var notice: String?  // something the person should know about their last action
+    var draft = ""
+    @ObservationIgnored private weak var app: AppModel?
+    @ObservationIgnored private var settingsEpoch = 0
+    @ObservationIgnored private var reads = 0       // transcript reads started
+    @ObservationIgnored private var newestRead = 0  // the latest started one that `saved` shows
+    @ObservationIgnored private var streaming: Task<Void, Never>?  // the stream that feeds `live`
+    @ObservationIgnored private var flush: Task<Void, Never>?
+
+    init(_ info: Conversation, api: AgentAPI, app: AppModel) {
+        id = info.id
+        runtime = info.runtime
+        self.info = info
+        self.api = api
+        self.app = app
+    }
+
+    var isRunning: Bool { live != nil || savedRunning }
+    var savedRunning: Bool { saved?.running != nil }
+    var follows: Bool { app?.follows == true }
+    private var ready: Bool { !gone && !isRunning && !savingSettings && saved != nil }
+    var canSend: Bool { ready && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    func update(_ item: Conversation) {
+        if !savingSettings, info != item { info = item }
+    }
+
+    // MARK: reading
+
+    func load(trustSettings: Bool = false) async {
+        let ended = live?.ended == true ? live?.stream : nil
+        let epoch = settingsEpoch
+        reads += 1
+        let number = reads
+        var read: Transcript
+        do {
+            read = try await api.transcript(id)
+        } catch let error as APIError where error.status == 404 && error.code == "not_found" {
+            gone = true
+            live = nil
+            loadError = nil
+            app?.forget(id)
+            app?.streamsChanged()
+            return
+        } catch {
+            if !Task.isCancelled, number > newestRead { loadError = (error as? APIError)?.message }
+            return
+        }
+        // Reads can overlap, and one that started earlier must not undo a later one.
+        if number > newestRead {
+            newestRead = number
+            saved = read
+            loadError = nil
+        } else if trustSettings, let saved {
+            read = saved
+        } else { return }
+        // A read that overlapped a settings change may carry either side of it.
+        if trustSettings || (epoch == settingsEpoch && !savingSettings) {
+            info.model = read.model
+            info.effort = read.effort
+        }
+        guard let live else { return }
+        if let turn = live.turn {
+            // The stream is gone but the turn runs on: what is shown stays until it is joined again.
+            if read.running?.turn == turn, follows || !live.ended { return }
+            // Read before this turn began.
+            if !live.ended, !read.messages.contains(where: { $0.turn == turn }) { return }
+            if !live.ended {
+                // The saved outcome is here before its stream noticed.
+                streaming?.cancel()
+                Task { await app?.refresh() }
+            }
+        } else {
+            // Whether an unanswered message arrived is settled by a read that began after its stream was over.
+            guard live.stream == ended else { return }
+            if !read.messages.contains(where: { $0.role == "user" && $0.turn > live.after && $0.text == live.userText }) {
+                draft = Chat.giveBack(live.userText, to: draft)
+                notice = Chat.unseen
+            }
+        }
+        self.live = nil
+        stopping = false
+        app?.streamsChanged()
+    }
+
+    /// While the chat is on screen: join a turn this device is not streaming, and keep trying after
+    /// a lost connection. Reading and joining are safe to repeat.
+    func watch() async {
+        await catchUp()
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(2))
+            if Task.isCancelled || gone { return }
+            // The list may still say running just after a reply ended; that costs a read or two.
+            let startedElsewhere = follows && live == nil && info.running == true
+            if startedElsewhere || (live == nil && savedRunning) || notice == Chat.unseen || live?.ended == true || loadError != nil { await catchUp() }
+        }
+    }
+
+    func catchUp() async {
+        await load()
+        guard follows, !gone, loadError == nil, live == nil || live?.ended == true, let running = saved?.running else { return }
+        if live?.turn != running.turn {
+            let settings = saved?.turns.last { $0.turn == running.turn }
+            live = LiveTurn(userText: running.text, model: settings?.model, effort: settings?.effort, turn: running.turn)
+        }
+        join()
+    }
+
+    /// Back from the background: a stream iOS suspended may look alive for a while, so it is not waited for.
+    func returned() async {
+        if follows, let live, live.turn != nil, !live.finished { join() }
+        else if live == nil || live?.ended == true { await catchUp() }
+    }
+
+    private func join() {
+        guard let stream = live?.join() else { return }
+        streaming?.cancel()
+        streaming = Task {
+            // Any refusal only means: read the chat.
+            try? await api.follow(id) { self.receive($0, stream) }
+            await closed(stream)
+        }
+    }
+
+    /// A stream is over: read what the server saved. A retired stream was cancelled and changes nothing.
+    private func closed(_ stream: UUID) async {
+        guard !Task.isCancelled else { return }
+        live?.end(stream)
+        app?.streamsChanged()
+        await load()
+        if live == nil { await app?.refresh() }
+    }
+
+    // MARK: sending
+
+    /// One read cannot prove that a message never arrives, so the chat is read on while this shows.
+    static let unseen = "The connection was lost and the agent server did not show your message, so it is back in the text box. It may still arrive: check this chat before sending it again."
+
+    /// Text that was not sent goes back in front of anything typed since.
+    static func giveBack(_ text: String, to draft: String) -> String {
+        draft.isEmpty ? text : text + "\n\n" + draft
+    }
+
+    func send() async {
+        guard canSend else { return }
+        let text = draft
+        draft = ""
+        await send(text)
+    }
+
+    func send(_ text: String) async {
+        guard ready else {
+            draft = Chat.giveBack(text, to: draft)
+            return
+        }
+        notice = nil
+        settingsNote = nil
+        let sending = LiveTurn(userText: text, model: info.model, effort: info.effort, after: saved?.messages.last?.turn ?? 0)
+        let stream = sending.stream
+        live = sending
+        app?.streamsChanged()
+        // Leaving the app gives a short grace period, enough for a reply that is nearly done.
+        var background = UIBackgroundTaskIdentifier.invalid
+        let release: @MainActor @Sendable () -> Void = {
+            guard background != .invalid else { return }
+            UIApplication.shared.endBackgroundTask(background)
+            background = .invalid
+        }
+        background = UIApplication.shared.beginBackgroundTask(expirationHandler: release)
+        defer { release() }
+        let turn = Task {
+            do {
+                try await api.turn(id, text: text) { self.receive($0, stream) }
+            } catch {
+                let failure = error as? APIError
+                if live?.stream == stream, failure?.refused == true || failure?.neverSent == true {
+                    // Nothing started, so the text goes back for the person to decide.
+                    live = nil
+                    draft = Chat.giveBack(text, to: draft)
+                    notice = failure?.message
+                }
+            }
+            await closed(stream)
+        }
+        streaming = turn
+        await turn.value
+    }
+
+    private func receive(_ event: TurnEvent, _ stream: UUID) {
+        guard live?.stream == stream else { return }
+        guard live?.apply(event, from: stream) == true else {
+            // Another turn has begun since the chat was read.
+            streaming?.cancel()
+            live?.end(stream)
+            Task { await catchUp() }
+            return
+        }
+        if event == .started(turn: 1) { Task { await app?.refresh() } }  // the list now has a preview for it
+        if case .text = event, flush == nil {
+            flush = Task {
+                try? await Task.sleep(for: .milliseconds(80))
+                flush = nil
+                live?.show()
+            }
+        }
+    }
+
+    /// The turn on screen that Stop would end. An unacknowledged message has none yet, and a
+    /// finished reply none any more.
+    var stoppable: Int? {
+        guard let live else { return saved?.running?.turn }
+        return !live.finished && (!live.ended || follows) ? live.turn : nil
+    }
+
+    /// Stop the turn that was on screen when the person tapped, never one that began since.
+    /// Whatever the answer, the saved record says how it ended.
+    func stop(_ turn: Int) async {
+        stopping = true
+        do {
+            try await api.cancel(id, turn: turn)
+        } catch {
+            stopping = false
+            if (error as? APIError)?.code != "not_running" { notice = (error as? APIError)?.message }
+        }
+        await load()
+        if live?.turn != turn { stopping = false }
+    }
+
+    func dismiss(_ turn: Int) async {
+        do {
+            try await api.dismiss(id, turn: turn)
+        } catch {
+            notice = (error as? APIError)?.message
+        }
+        await load()
+    }
+
+    // MARK: model and effort
+
+    /// Save the choice for the next turn. It never rewrites earlier turns.
+    func saveSettings(_ choice: Choice) async {
+        guard !savingSettings, !isRunning, choice.model != info.model || choice.effort != info.effort else { return }
+        savingSettings = true
+        settingsFailed = false
+        settingsNote = nil
+        defer { savingSettings = false }
+        do {
+            let item = try await api.saveSettings(id, model: choice.model, effort: choice.effort)
+            settingsEpoch += 1
+            info.model = item.model
+            info.effort = item.effort
+            settingsNote = [choice.note, "Saved. Your next message uses these settings."].compactMap { $0 }.joined(separator: " ")
+        } catch {
+            settingsEpoch += 1
+            settingsFailed = true
+            let failure = error as? APIError
+            if failure?.refused == true || failure?.neverSent == true {
+                settingsNote = "Not saved. \(failure?.message ?? "")"
+                if failure?.staleCatalog == true { Task { await app?.loadCatalog(runtime) } }
+            } else {
+                await load(trustSettings: true)
+                settingsNote = loadError == nil
+                    ? "The change got no answer. The server now shows \(info.model) · \(info.effort)."
+                    : "The change got no answer, so it may or may not be saved."
+            }
+        }
+        await app?.refresh()
+    }
+
+    // MARK: what the thread shows
+
+    var exchanges: [Exchange] {
+        var list: [Exchange] = []
+        let turns = Dictionary((saved?.turns ?? []).map { ($0.turn, $0) }, uniquingKeysWith: { $1 })
+        for message in saved?.messages ?? [] where turns[message.turn]?.dismissed != true {
+            if message.role == "user" {
+                list.append(Exchange(turn: message.turn, user: message.text, status: message.status ?? "running",
+                                     reason: message.reason, calls: turns[message.turn]?.calls ?? [], model: turns[message.turn]?.model, effort: turns[message.turn]?.effort))
+            } else if list.last?.turn == message.turn {
+                list[list.count - 1].reply = message.text
+            }
+        }
+        if let live {
+            if let at = list.firstIndex(where: { $0.turn == live.turn || (live.turn == nil && $0.status == "running" && $0.user == live.userText) }) {
+                if list[at].status == "running" { list[at].live = live }
+            } else {
+                list.append(Exchange(turn: live.turn, user: live.userText, live: live, model: live.model, effort: live.effort))
+            }
+        }
+        // Only a change of model or effort is announced.
+        var previous: Exchange?
+        for at in list.indices where list[at].model != nil {
+            list[at].showsSettings = previous == nil || previous?.model != list[at].model || previous?.effort != list[at].effort
+            previous = list[at]
+        }
+        return list
+    }
+}
+
+/// A chat that exists only on this screen until its first message is sent.
+@MainActor @Observable final class NewChat {
+    var draft = ""
+    var problem: String?
+    private(set) var creating = false
+
+    /// Send what is written now. Anything typed while the chat is created becomes its next draft.
+    func send(runtime: String, choice: Choice, app: AppModel, opened: (Chat) -> Void) async {
+        guard !creating else { return }
+        let text = draft
+        draft = ""
+        problem = nil
+        creating = true
+        defer { creating = false }
+        do {
+            let chat = try await app.create(runtime: runtime, choice: choice)
+            await chat.load()
+            chat.draft = draft
+            opened(chat)
+            await chat.send(text)
+        } catch {
+            draft = Chat.giveBack(text, to: draft)
+            problem = (error as? APIError)?.message ?? error.localizedDescription
+        }
+    }
+}

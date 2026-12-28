@@ -7,21 +7,35 @@ Routes (JSON bodies; errors are ``{"error": {"code", "message"}}``):
 - ``GET /v1/runtimes/{name}/models`` -> ``{runtime, status, reason, models}``
 - ``POST /v1/runtimes/{name}/models/refresh`` -> the same, asked of the runtime again
 - ``POST /v1/conversations`` ``{runtime, model, effort}`` -> 201 metadata
-- ``GET /v1/conversations`` -> ``{"conversations": [metadata plus preview]}``
+- ``GET /v1/conversations`` -> ``{"conversations": [metadata plus preview and running], "follow": true}``
 - ``GET /v1/conversations/{id}`` -> metadata plus ``next_actor``, ``messages`` and ``turns``
 - ``POST /v1/conversations/{id}/turns`` ``{text}`` -> ``text/event-stream``
+- ``GET /v1/conversations/{id}/events`` -> ``text/event-stream`` of the running turn
 - ``POST /v1/conversations/{id}/settings`` ``{model, effort, runtime?}`` -> 200 metadata
 - ``POST /v1/conversations/{id}/dismiss`` ``{turn}`` -> 200 ``{turn, dismissed}``
-- ``POST /v1/conversations/{id}/cancel`` -> 200 once the final record is written
+- ``POST /v1/conversations/{id}/delete`` ``{}`` -> 200 ``{id, deleted}``
+- ``POST /v1/conversations/{id}/cancel`` ``{turn?}`` -> 200 once the final record is written
 
 Metadata is ``{id, runtime, model, effort, created_at}``; ``model`` and ``effort``
 are the conversation's current settings, and ``preview`` is the start of its first
-user message. A read returns the saved messages in order and ``next_actor``, the
-saved owner of the next turn: ``user`` or ``agent``. Each user message carries its
+user message on one line, ending in "…" at a word boundary when text was left out.
+``running`` says whether the chat has a turn in progress now, and ``follow`` that this
+server has the ``events`` request.
+A read returns the saved messages in order and ``next_actor``, the saved owner of the
+next turn: ``user`` or ``agent``. Each user message carries its
 turn's ``status`` and, when the turn did not complete, the ``error_code`` and
 ``reason``; an assistant message exists only for a completed turn (see
 ``store.messages``). ``turns`` lists, per turn, the model and effort that turn was
 accepted with (legacy records may lack these settings) and whether it was dismissed.
+
+Each of ``turns`` also has ``calls``, its tool calls in order as ``{tool, outcome, at}``:
+the tool's display name; ``completed``, ``failed``, ``cancelled`` or ``uncertain``, null while
+the call runs; and how many UTF-16 code units of the turn's reply came before it. The stream
+carries the same calls as ``call_started`` ``{turn, call_id, tool, at}`` and ``call_ended``
+``{turn, call_id, outcome}``. A call still open when the turn ends gets no ``call_ended``.
+These ``call_id`` values may differ from those of the ``tool_progress``, ``tool_readiness``
+and ``tool_result`` events, so the two sets are never matched. Loading a skill's
+instructions is not listed; a ``call_ended`` without a ``call_started`` is one, to be ignored.
 
 A runtime's models are its catalog (see ``model_catalog``), read from the runtime
 only when asked for, never as part of ``GET /v1/runtimes``. ``status`` is ``ok``,
@@ -34,8 +48,9 @@ unknown runtime name is 404 ``not_found``.
 
 A model and effort are selected when a conversation is created and when its
 settings change, and every selection is checked against the catalog
-(``_selection``): the model must be exactly a listed id and the effort one that
-model lists. Nothing in a request turns this off and no runtime-wide effort list
+(``_selection``): the model must be exactly an id in ``models`` and the effort one that
+model lists. A settings change may also keep the conversation's current model while the
+catalog has it in ``older``, the listed models too old for a new selection. Nothing in a request turns this off and no runtime-wide effort list
 stands in for a model's own. Refusals: 400 ``invalid_request`` for a blank model,
 503 ``catalog_unavailable`` when the catalog is not ``ok``, 400
 ``model_not_in_catalog``, and 400 ``effort_invalid`` for an effort the model does
@@ -54,16 +69,28 @@ when a later catalog does not list them. Native continuations keep their saved s
 Dismiss marks a failed, cancelled or interrupted turn as hidden for the browser
 UI. Nothing is removed: the turn's records and its place in ``messages`` stay.
 
+Delete moves an idle conversation's folder to the storage root's ``trash`` folder, so it
+leaves the list for every client; a running turn refuses it with 409 ``turn_in_progress``.
+No route restores it or empties the trash, and the runtime's own session data stays. A
+request that was waiting on it, like any later one, gets 404 ``not_found``.
+
 A turn stream carries ``turn_started``, ``text`` events, then one of
 ``turn_completed``, ``turn_failed`` or ``turn_cancelled``. ``text`` events are the
 reply as it arrives and are saved only if the turn completes; the final event
 carries the saved ``next_actor`` and, for a failed turn, ``error_code`` and
 ``reason``. While a task tool runs it also carries ``tool_progress``,
-``tool_readiness`` and ``tool_result`` (see ``runner``). This stream is the turn's
-only delivery: there is no way to join it again. If it closes before the turn has
-settled, the turn is stopped through the cancellation path and saved as
-``interrupted``; nothing is resubmitted. A comment line is written every
-``KEEPALIVE_SECONDS`` so that a closed stream is noticed while a tool is silent.
+``tool_readiness`` and ``tool_result`` (see ``runner``). A turn does not depend on
+its streams: when they close it runs on until it ends by itself, is cancelled or the
+server stops. A server stop ends them without a final event. A comment line is written
+every ``KEEPALIVE_SECONDS`` so that either side notices a lost connection while a tool
+is silent.
+
+``events`` joins the running turn, for any number of clients at once. It starts with
+``turn_started``, one ``text`` with the whole reply so far if there is any, every
+``call_started`` and ``call_ended`` so far, and each open task tool's start and latest
+readiness sentence, then continues with the live events. Without a turn in progress it is 409 ``not_running``; the saved chat then has the outcome.
+Cancel with a ``turn`` stops only that turn: 409 ``not_running`` when another one, or
+none, is in progress.
 
 The listener binds 127.0.0.1 only. A request is served only when its ``Host`` names
 a loopback name or the one name given with ``serve --allow-host`` (any port), which
@@ -74,7 +101,6 @@ refused, no response carries a cross-origin grant, and a POST is accepted only a
 from it. Every response forbids caching, framing and content loaded from elsewhere.
 """
 import json
-import queue
 import re
 import shutil
 import signal
@@ -90,7 +116,7 @@ from ..app import WEB_DIR
 from . import runtimes, store as storage
 from .model_catalog import Catalogs
 from .api.usage import summarize
-from .runner import Busy, Turns, recover
+from .runner import Busy, Events, Turns, recover
 
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8377
@@ -100,7 +126,6 @@ MAX_BODY_BYTES = 1 << 20
 SKILL_CHECKOUT = Path(__file__).resolve().parents[2]
 CONFIG_FIELDS = ("runtime", "model", "effort")
 KEEPALIVE_SECONDS = 2.0
-FINAL_EVENTS = ("turn_completed", "turn_failed", "turn_cancelled")
 # Sent with every response, whatever its status or type.
 RESPONSE_HEADERS = (("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'"),
                     ("X-Content-Type-Options", "nosniff"), ("Cache-Control", "no-store"))
@@ -119,6 +144,10 @@ class _Reply(Exception):
         self.status, self.code, self.message = status, code, message
 
 
+def _not_running() -> _Reply:
+    return _Reply(409, "not_running", "This conversation has no turn in progress.")
+
+
 def _public(meta: dict) -> dict:
     return {key: meta[key] for key in ("id", "runtime", "model", "effort", "created_at")}
 
@@ -131,12 +160,13 @@ def _hostname(url: str) -> str | None:
         return None
 
 
-def _selection(catalogs: Catalogs, runtime, body: dict) -> dict:
+def _selection(catalogs: Catalogs, runtime, body: dict, current: str | None = None) -> dict:
     """The model and effort a request newly selects, checked against the runtime's catalog.
 
     Every create and every settings change passes through here and nothing in a
-    request can skip it. The model must be exactly an id the catalog lists and the
-    effort one that model lists; a catalog that cannot be read, or a model whose
+    request can skip it. The model must be exactly an id the catalog offers, or the
+    ``current`` model of the chat being changed when the catalog lists it as older, and
+    the effort one that model lists; a catalog that cannot be read, or a model whose
     efforts are unknown, refuses the selection rather than being guessed around.
     """
     model, effort = body.get("model"), body.get("effort")
@@ -147,7 +177,8 @@ def _selection(catalogs: Catalogs, runtime, body: dict) -> dict:
         why = (catalog or {}).get("reason") or "this runtime lists no models"
         raise _Reply(503, "catalog_unavailable",
                      f"The runtime's model catalog is not available ({why}), so no model can be selected.")
-    listed = next((entry for entry in catalog["models"] if entry["id"] == model), None)
+    choices = catalog["models"] + (catalog["older"] if model == current else [])
+    listed = next((entry for entry in choices if entry["id"] == model), None)
     if listed is None:
         raise _Reply(400, "model_not_in_catalog", "The model is not in the runtime's catalog.")
     efforts = listed["efforts"]
@@ -181,6 +212,8 @@ class Handler(BaseHTTPRequestHandler):
             self._route(method)
         except _Reply as reply:
             self._json(reply.status, {"error": {"code": reply.code, "message": reply.message}})
+        except storage.Missing:  # never there, or deleted while this request waited
+            self._json(404, {"error": {"code": "not_found", "message": "No such conversation."}})
 
     def _json(self, status: int, body) -> None:
         data = json.dumps(body).encode("utf-8")
@@ -236,33 +269,55 @@ class Handler(BaseHTTPRequestHandler):
                 raise _Reply(404, "not_found", "No such runtime.")
             return self._json(200, catalog)
         if (method, parts) == ("GET", ["v1", "conversations"]):
-            return self._json(200, {"conversations": [
-                {**_public(meta), "preview": store.preview(meta["id"])} for meta in store.all()]})
+            listed = []
+            for meta in store.all():
+                try:
+                    listed.append({**_public(meta), "preview": store.preview(meta["id"]),
+                                   "running": turns.events(meta["id"]) is not None})
+                except storage.Missing:  # deleted while listing
+                    pass
+            return self._json(200, {"conversations": listed, "follow": True})
         if (method, parts) == ("POST", ["v1", "conversations"]):
             return self._create(self._body())
         if parts[:2] == ["v1", "conversations"] and len(parts) in (3, 4):
-            try:
-                meta = store.meta(parts[2])
-            except KeyError:
-                raise _Reply(404, "not_found", "No such conversation.") from None
+            meta = store.meta(parts[2])
             if method == "GET" and len(parts) == 3:
                 records = store.records(meta["id"])
-                usage = summarize(records)
+                usage, calls = summarize(records), storage.calls(records)
                 saved_turns = storage.turns(records, meta.get("dismissed", ()),
                                             default_runtime=meta.get("original_runtime", meta["runtime"]))
                 return self._json(200, {**_public(meta), "next_actor": storage.next_actor(records),
                                         "messages": storage.messages(records),
-                                        "turns": [{**turn, "usage": usage.get(turn["turn"])}
+                                        "turns": [{**turn, "usage": usage.get(turn["turn"]),
+                                                   "calls": calls.get(turn["turn"], [])}
                                                   for turn in saved_turns]})
             if method == "POST" and parts[3:] == ["turns"]:
                 return self._turn(meta["id"], self._body())
+            if method == "GET" and parts[3:] == ["events"]:
+                events = turns.events(meta["id"])
+                joined = events and events.join()
+                if joined is None:
+                    raise _not_running()
+                return self._stream(events, *joined)
             if method == "POST" and parts[3:] == ["settings"]:
                 return self._settings(meta, self._body())
             if method == "POST" and parts[3:] == ["dismiss"]:
                 return self._dismiss(meta["id"], self._body())
+            if method == "POST" and parts[3:] == ["delete"]:
+                self._body()
+                try:
+                    turns.when_idle(meta["id"], lambda: store.delete(meta["id"]))
+                except Busy:
+                    raise _Reply(409, "turn_in_progress",
+                                 "A chat cannot be deleted while it has a turn in progress.") from None
+                return self._json(200, {"id": meta["id"], "deleted": True})
             if method == "POST" and parts[3:] == ["cancel"]:
-                if not turns.cancel(meta["id"]):
-                    raise _Reply(409, "not_running", "This conversation has no turn in progress.")
+                body = self._body()
+                number = body.get("turn")
+                if "turn" in body and (type(number) is not int or number < 1):
+                    raise _Reply(400, "invalid_request", "A turn number must be a positive integer.")
+                if not turns.cancel(meta["id"], number):
+                    raise _not_running()
                 return self._json(200, {"cancelled": True})
         raise _Reply(404, "not_found", "No such route.")
 
@@ -296,7 +351,7 @@ class Handler(BaseHTTPRequestHandler):
             runtime = runtimes.get(name) if isinstance(name, str) else None
             if runtime is None:
                 raise _Reply(400, "runtime_unknown", "Unknown runtime; see GET /v1/runtimes.")
-            selection = _selection(self.server.catalogs, runtime, body)
+            selection = _selection(self.server.catalogs, runtime, body, current["model"])
             return store.set_settings(conversation_id, **selection)
 
         try:
@@ -332,25 +387,27 @@ class Handler(BaseHTTPRequestHandler):
             events = self.server.turns.start(conversation_id, body["text"])
         except Busy:
             raise _Reply(409, "turn_in_progress", "This conversation already has a turn in progress.") from None
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream")
-        self.end_headers()
-        while True:
-            try:
-                event = events.get(timeout=KEEPALIVE_SECONDS)
-            except queue.Empty:
-                event = ()
-            if event is None:
-                return
-            block = f"event: {event[0]}\ndata: {json.dumps(event[1])}\n\n" if event else ": keepalive\n\n"
-            try:
-                self.wfile.write(block.encode("utf-8"))
+        self._stream(events)
+
+    def _stream(self, events: Events, opening=(), position: int = 0) -> None:
+        """Write ``opening``, then the turn's events from ``position`` until it ends or this client leaves."""
+        new, ended = list(opening), False
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            while True:
+                self.wfile.write("".join(f"event: {name}\ndata: {json.dumps(data)}\n\n"
+                                         for name, data in new).encode("utf-8"))
                 self.wfile.flush()
-            except OSError:
-                # The listener left. A turn that has not settled is stopped and saved as interrupted.
-                if not (event and event[0] in FINAL_EVENTS):
-                    self.server.turns.interrupt(conversation_id)
-                return
+                if ended:
+                    return
+                new, ended = events.after(position, KEEPALIVE_SECONDS)
+                position += len(new)
+                if not new and not ended:
+                    self.wfile.write(b": keepalive\n\n")
+        except OSError:  # this client left; the turn runs on
+            pass
 
 
 class Server(ThreadingHTTPServer):

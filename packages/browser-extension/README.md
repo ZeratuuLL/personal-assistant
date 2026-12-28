@@ -237,7 +237,7 @@ category without credentials, raw account identifiers or page contents.
 
 ### Verification
 
-Use the [fresh task procedure](../../docs/development/acceptance-and-review.md#fresh-e2e-task)
+Use the [fresh worker check](../../docs/development/README.md#checking-a-change)
 to check a live flight search. Confirm that the running extension supports
 the expected operations. A manifest on disk cannot identify the active worker.
 Verify the returned fares against the live result for the requested route,

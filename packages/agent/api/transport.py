@@ -8,6 +8,8 @@ from ..credentials import ApiKeyRejected
 
 ENDPOINTS = {"openai": "https://api.openai.com/v1/responses",
              "anthropic": "https://api.anthropic.com/v1/messages"}
+# For what wire sends: thinking.block_binding, and tools defined in a message.
+ANTHROPIC_BETA = "thinking-binding-controls-2026-08-01,inline-tools-2026-09-15"
 
 
 class ProviderError(Exception):
@@ -89,7 +91,8 @@ class Transport:
                 if provider == "openai":
                     headers["authorization"] = "Bearer " + key.reveal()
                 else:
-                    headers.update({"x-api-key": key.reveal(), "anthropic-version": "2026-10-21"})
+                    headers.update({"x-api-key": key.reveal(), "anthropic-version": "2026-10-21",
+                                    "anthropic-beta": ANTHROPIC_BETA})
                 async with httpx.AsyncClient(trust_env=False, follow_redirects=False,
                                              timeout=httpx.Timeout(120, connect=30),
                                              transport=self.http_transport) as client:

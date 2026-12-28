@@ -102,11 +102,11 @@ browse, or type part of a name or ID to see the closest matches. Select a result
 to use its exact model ID; typing a search alone does not select an arbitrary
 model. Effort choices follow the selected model's supported levels.
 Native catalogs come from their installed CLIs; API catalogs list the supported
-public API models independently of key enrollment. Catalogs load automatically. If loading
+public API models independently of key enrollment. Every backend offers only
+Claude 5 or newer and GPT 6.2 or newer. Catalogs load automatically. If loading
 fails, use Retry. A catalog failure blocks new model selections, but an
 existing session can continue with its unchanged saved settings. A saved model
-outside the current catalog remains visible; choose a listed model before
-changing its effort.
+older than the offered versions remains visible and can still change its effort.
 Send a message to see the reply as it arrives. Use the session list to open saved
 history or continue a conversation. Between
 turns, change its model and effort in the session controls; those choices apply
@@ -136,8 +136,10 @@ automatically.
 Task progress and human sign-in prompts appear while the tool is running.
 Complete sign-in in the provider's browser page; the existing request verifies
 it and resumes automatically. There is no extra finished acknowledgement.
-Human sign-in has a 10-minute window. After a login timeout, make sure the person
-is available before starting another attempt; the app does not retry it.
+Hotel and airline sites wait two minutes for sign-in once the tab is shown, and at
+most three from the handoff. Other sign-in, such as Google, Slack or Notion, has a
+10-minute window. After a login timeout, make sure the person is available before
+starting another attempt; the app does not retry it.
 
 For phone access, follow [Private access through Tailscale](#private-access-through-tailscale).
 
@@ -164,11 +166,11 @@ for each runtime you want to try:
 
 ```bash
 bin/agent chat --runtime claude-code-local --model sonnet --effort high
-bin/agent chat --runtime codex-local --model gpt-6.2-sol --effort high
+bin/agent chat --runtime codex-local --model gpt-6.3-astra --effort high
 ```
 
 Claude Code takes a plain name such as `sonnet` or `opus`. Codex needs a full
-model ID such as `gpt-6.2-sol`.
+model ID such as `gpt-6.3-astra`.
 Substitute a model your own CLI supports if these names are not available to you.
 
 - **Runtime:** `codex-local`, `claude-code-local`, `openai-api` or `anthropic-api`.
@@ -195,16 +197,91 @@ its reason, such as `[turn 1: login required]`, and waits for a new message from
 you. Press Ctrl-D to leave; the printed `Resume with:` command includes the
 saved chat ID when you need it.
 
+Press Ctrl-C while a reply runs to stop it. The chat shows `[turn 1: cancelled]` and
+returns to `you> `. If the stop cannot be confirmed, for example because you pressed
+Ctrl-C before the server answered, the chat says so, tells you how to check, and
+neither stops nor sends anything else. At the prompt, Ctrl-C leaves like Ctrl-D. Closing the terminal does not
+stop a reply: the server finishes it, and the `Resume with:` command shows it later.
+Resuming a chat whose reply is still running says so; it does not show the reply live.
+
 ### Per-turn settings API
 
 Send `POST /v1/conversations/{id}/settings` with `model` and `effort` from the
 runtime's catalog. Any `runtime` field is refused. Changes apply to the next
 turn without rewriting history; busy/invalid requests save nothing. A different
-model requires the same known family; `family` may be null. Unknown transitions
-refuse, and legacy unchanged-model resume does not invent historical family data.
+model requires the same family, which is read from the canonical model ID, such as
+`gpt-6.4-example` or `claude-opus-5-6`. A chat saved without its family gets it
+from its saved canonical ID at the next settings change. A chat that never
+recorded what its model name stood for keeps that model.
 Creation resolves canonical aliases; known-family native launches pin that
 identity on fresh and resumed turns rather than using a vendor default.
-Current API catalogs each contain one model ID. `/turns` rejects settings fields.
+A plain name such as `sonnet` is resolved again to what Claude Code currently means
+by it whenever settings are saved, including an effort-only change; between changes
+the chat stays on the version it was saved with.
+`/turns` rejects settings fields.
+
+A saved chat on a model older than the offered versions still opens and continues
+with its saved model and effort. It can change its effort while keeping that model,
+or change to an offered model of the same family. It cannot change to a different
+older model, and after leaving its older model it cannot return to it. If the
+backend itself no longer lists the model, an effort change is refused with
+`model_not_in_catalog`.
+
+An API chat can change to any other model its backend lists. The new model gets
+the full history. Reasoning saved from an earlier model is sent back unchanged,
+and the provider ignores what the new model cannot read. Claude also loses its
+earlier reasoning, but no messages or tool results, when an update changes a tool
+that the chat already uses.
+
+### API models
+
+`openai-api` offers `gpt-6.3-astra`, `gpt-6.2-astra` and `gpt-6.2-sol`.
+`anthropic-api` offers `claude-fable-5-2`, `claude-opus-5-6`, `claude-sonnet-5-6`,
+`claude-haiku-5-5` and the earlier `claude-sonnet-5-5`.
+[`api/models.py`](api/models.py) holds each model's efforts, preselected effort,
+output limit and prices, with the official source pages and the date they were
+checked. To add a model, add its entry there from those pages. Keep the entry of a
+model that is no longer offered: saved chats use it. Costs include the higher prices some models charge for long prompts: above 272,000
+input tokens for the OpenAI models and above 100,000 for Claude Haiku 5.5.
+
+### Oldest offered version
+
+`MINIMUM_VERSIONS` in [`model_catalog.py`](model_catalog.py) sets the oldest
+version for all four backends. A newer model that Codex or Claude Code lists
+appears without an edit. A plain name such as `opus` counts as the model it
+currently resolves to. An entry whose ID states no version is not offered. The catalog answer
+(`GET /v1/runtimes/{name}/models`) gives the offered entries as `models` and the
+backend's other entries, in the same shape, as `older`. If no
+listed model is new enough, the list is empty and new chats cannot start on that
+backend.
+
+### Conversation list, live events and delete API
+
+`GET /v1/conversations` gives each chat a `preview` of its first message. When
+the message is longer than the preview, the preview ends at a word boundary with
+an ellipsis; a single word longer than half the preview is cut, also with an
+ellipsis. `running` says whether the chat has a turn in progress now, and
+`follow: true` beside the list says that this server has the `events` request below.
+
+A turn runs on the server until it ends by itself, someone stops it or the server
+stops, whether or not a client is connected. `GET /v1/conversations/{id}/events`
+joins the turn in progress, and any number of clients can follow it at once. The
+stream starts with `turn_started`, one `text` event with the whole reply so far
+if there is any text yet, every `call_started` and `call_ended` so far, and each open
+tool call's `tool_progress` and latest `tool_readiness`; the live events follow, in the same form as the stream that answers `/turns`. Joining only reads. When
+no turn is in progress the answer is 409 `not_running`, and the saved chat has the
+outcome. A server stop ends the stream without a final event.
+
+`POST /v1/conversations/{id}/cancel` takes `{}` or `{"turn": N}`. With a turn number
+it stops only that turn, and answers 409 `not_running` when another turn, or none, is
+in progress.
+
+`POST /v1/conversations/{id}/delete` with the JSON body `{}` returns 200
+`{id, deleted: true}`. While a turn is running it is refused with 409
+`turn_in_progress`. Deleting moves the chat's folder to `trash/<id>` in the same
+storage folder: the chat leaves the list but stays on disk, and nothing removes it
+from the trash automatically. Session data the native CLI or its vendor keeps for
+that chat is not touched.
 
 ### Runtime task integration (developers)
 
@@ -227,9 +304,9 @@ there is no conversation rollup. Accounting never becomes model history.
 Ordinary vendor CLIs receive app policy/model/effort and a private MCP connection
 with all public tools. Generic coding tools are disabled and ambient API-key
 variables removed for app invocations; standalone preferences remain untouched.
-The app saves visible text/status and one session ID, not full native tool history
-or delivery acknowledgements. Resume sends only the current question using that
-ID; no history import, backend handoff, silent reset or replay occurs.
+The app saves visible text/status, one session ID and each tool call's name and
+outcome, not its arguments, its result or delivery acknowledgements.
+Resume sends only the current question using that ID; no history import, backend handoff, silent reset or replay occurs.
 A missing vendor session reports `session_unavailable` rather than being replaced.
 
 Missing executables report `runtime_not_installed`; recognized login/model
@@ -240,13 +317,27 @@ provider consumption or a complete vendor transcript.
 #### Events and settlement
 
 Task progress/sign-in readiness streams to the person, never model context;
-the model receives final results or terminal errors. Lost streams interrupt.
+the model receives final results or terminal errors. A closed or lost stream
+leaves the turn running.
 Accepted Stop cancels with no saved reply or late revival; after settlement it
 returns `not_running`. Owned API calls retain typed outcomes and uncertainty.
 Native cleanup gives the ordinary MCP process up to 35 seconds only while owned
 processes/output remain; clean stops finish promptly. It does not certify durable
 native effects or late vendor delivery. Never replay an uncertain action.
-Providers keep their own deadlines, including the 600-second human-login window.
+Providers keep their own deadlines, including the [sign-in waits](../domain_api/README.md):
+hotel and airline sites have shorter ones than the 600 seconds of other human logins.
+
+#### Tool calls in a chat
+
+Every backend's calls are saved in `turns.jsonl` in place among the reply text, and
+the website and the iPhone app show them as bubbles. A chat read gives them as
+`turns[].calls`; a stream gives `call_started` and `call_ended`. The
+[server](server.py) module text has the fields.
+For Codex and Claude Code they are read from the CLI's own output, where an odd tool
+record never fails the reply. The start of a call in an unknown shape is skipped, so that
+call has no bubble. An unreadable result of a recognized call leaves its bubble with an
+unknown outcome: only a result our tool server confirmed as `ok` counts as a success. After Stop, an unfinished
+CLI call is saved as `uncertain`: what the CLI then prints is not the tool's outcome.
 
 ## Where the transcript is saved
 
@@ -259,12 +350,13 @@ The server saves each conversation under its storage folder, shown in the
   conversations/
     chat-id/       one folder per chat, named by its id
       meta.json    fixed runtime/family, current model/effort, native SID, dismissed turns
-      turns.jsonl  visible messages/status/settings; owned API calls/results/usage
+      turns.jsonl  visible messages/status/settings; tool calls; owned API results/usage
+  trash/           deleted chats, one folder each, kept until you remove them
   turns/           private per-turn launch configuration
 ```
 
 Only completed turns save a reply. Failed/cancelled turns retain the message and
-status; native partial text may be kept locally. Owned API records also retain
+status; native partial text and tool calls may be kept locally. Owned API records also retain
 full skill results and typed outcomes. Missing replies never authorize replay.
 Native full history stays with the vendor; chats never import another backend's history.
 
@@ -319,7 +411,8 @@ transcripts are separate.
 
 Saved chats are read from the storage folder when needed, so they survive the
 restart. A turn that was still running when the server stopped is closed as
-`turn interrupted` and is not run again.
+`server stopped` and is not run again. Chats saved by earlier versions show
+`turn interrupted`, which could also mean that the client's connection had closed.
 
 A reopened chat keeps its backend/family and saved settings. Terminal `--resume`
 rejects `--runtime`, `--model` and `--effort`; use the settings API for supported
@@ -400,7 +493,7 @@ folder says so and exits.
 | Start it on another port | A | `bin/agent serve --port 8400` |
 | Start it with a separate private folder | A | `PA_AGENT_HOME="$HOME/Library/Application Support/Personal Assistant/agent-test" bin/agent serve` |
 | New Claude Code chat | B | `bin/agent chat --runtime claude-code-local --model sonnet --effort high` |
-| New Codex chat | B | `bin/agent chat --runtime codex-local --model gpt-6.2-sol --effort high` |
+| New Codex chat | B | `bin/agent chat --runtime codex-local --model gpt-6.3-astra --effort high` |
 | Choose a new API chat | B | `bin/agent chat`, then select `openai-api` or `anthropic-api` |
 | Enroll an API key privately | Interactive terminal | `bin/agent auth enroll openai` (or `anthropic`) |
 | Check API enrollment | Interactive terminal | `bin/agent auth status` |

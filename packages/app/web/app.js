@@ -2,7 +2,9 @@
 //
 // Every request is a relative URL on the address the page was opened from. All text
 // from the server is written with textContent or text nodes, never parsed as markup.
-// A message is sent at most once: nothing here retries a turn request.
+// A message is sent at most once: nothing here retries a turn request. The server runs the
+// reply whether or not this page is connected, so a lost stream is only read again: the chat,
+// then the events of the reply it shows running.
 //
 // An assistant reply is Markdown. The vendored commonmark parser (commonmark.min.js) turns
 // it into a syntax tree, and only that tree's known node types become elements here, built
@@ -65,12 +67,66 @@ function safeHref(destination) {
   return ['http:', 'https:', 'mailto:'].includes(url.protocol) ? destination : null;
 }
 
+// Pure: what is said of one tool call, or of `count` neighbouring equal ones.
+function callLine({ tool, outcome }, count = 1) {
+  const line = outcome === null ? `Calling tool ${tool}…`
+    : outcome === 'completed' ? `Tool ${tool} succeeded`
+      : outcome === 'failed' ? `Tool ${tool} failed`
+        : outcome === 'cancelled' ? `Tool ${tool} stopped`
+          : `Tool ${tool} interrupted, result unknown`;
+  return count > 1 ? `${line} (${count} calls)` : line;
+}
+
+// Pure: a reply's text with its calls ({tool, outcome, at}) where they happened, as an ordered
+// list of {text} and {call, count}. `at` is how much of the text came before the call.
+// Neighbouring calls of one tool with the same outcome share an entry. A saved turn that ended
+// without a reply has calls but no text; a running one has its text so far. The iPhone app
+// follows the same rule.
+function replyParts(text, calls) {
+  const whole = text || '';
+  const parts = [];
+  let done = 0;
+  const upTo = (end) => {
+    if (end <= done) return;
+    parts.push({ text: whole.slice(done, end) });
+    done = end;
+  };
+  for (const call of calls || []) {
+    upTo(Math.min(call.at, whole.length));
+    const last = parts[parts.length - 1];
+    if (last && last.call && call.outcome !== null && last.call.tool === call.tool
+      && last.call.outcome === call.outcome && last.call.at === call.at) last.count += 1;
+    else parts.push({ call, count: 1 });
+  }
+  upTo(whole.length);
+  return parts;
+}
+
+// Keep a live reply's `calls` up to date with one stream event; true when that changed them.
+function applyCall(live, name, data) {
+  if (name === 'call_started') {
+    live.calls = [...(live.calls || []), { id: data.call_id, tool: data.tool, outcome: null, at: data.at }];
+    return true;
+  }
+  const call = name === 'call_ended' && (live.calls || []).find((item) => item.id === data.call_id);
+  if (!call) return false;
+  call.outcome = data.outcome;
+  return true;
+}
+
 globalThis.rankModels = rankModels;
 globalThis.safeHref = safeHref;
-if (typeof module === 'object' && module && module.exports) module.exports = { rankModels, safeHref };
+globalThis.callLine = callLine;
+globalThis.replyParts = replyParts;
+globalThis.applyCall = applyCall;
+if (typeof module === 'object' && module && module.exports) {
+  module.exports = { rankModels, safeHref, callLine, replyParts, applyCall };
+}
 
 if (typeof document !== 'undefined') (() => {
-  const POLL_MS = 2000;
+  const RETRY_MS = 2000;    // between attempts to read or follow a reply that is still running
+  const LIST_MS = 5000;     // between reads of the chat list while it is on screen
+  const SILENT_MS = 10000;  // the server sends something every 2 seconds; this long without is a lost connection
   const MATCH_LIMIT = 8;
   // The Markdown parser, from commonmark.min.js loaded before this script; null without it.
   const markdownParser = typeof commonmark === 'object' && commonmark && typeof commonmark.Parser === 'function'
@@ -88,7 +144,7 @@ if (typeof document !== 'undefined') (() => {
   const $ = (id) => document.getElementById(id);
   const ui = {
     app: $('app'), main: $('main'), sessionList: $('session-list'), sessionEmpty: $('session-empty'),
-    newChat: $('new-chat'), title: $('main-title'), sub: $('main-sub'),
+    newChat: $('new-chat'), title: $('main-title'), sub: $('main-sub'), remove: $('delete'),
     setup: $('setup'), runtime: $('runtime-select'), model: $('model-input'), effort: $('effort-select'),
     modelBrowse: $('model-browse'), modelList: $('model-list'), setupNotes: $('setup-notes'),
     settings: $('settings'), backend: $('settings-backend'), settingsModel: $('settings-model'),
@@ -114,8 +170,8 @@ if (typeof document !== 'undefined') (() => {
     settingsEpoch: 0,     // bumps when a save finishes; reads begun before it carry older settings
     draft: { runtime: '', model: '', effort: '', note: '', seeded: false },  // the new-chat choices
     catalogs: new Map(),  // runtime name -> {status, reason, models, seq}
-    streams: new Map(),   // conversation id -> {turn, userText, text, model, effort}
-    pollTimer: 0,
+    streams: new Map(),   // conversation id -> the live reply shown there; see newLive
+    retryTimer: 0,
     creating: false,
   };
 
@@ -143,7 +199,15 @@ if (typeof document !== 'undefined') (() => {
         const edit = state.edit;
         if (!base || !edit) return;
         // Choosing the saved model again is not a change, even if its saved effort is unlisted.
-        if (model.id !== base.model) applyModel(edit, model);
+        if (model.id !== base.model) {
+          const final = oneWay(state.conv.runtime, base.model);
+          if (final && !window.confirm(`Switch to ${model.label}? This cannot be undone. ${final}, `
+            + 'so you will not be able to switch back.')) {
+            renderSettings();
+            return;
+          }
+          applyModel(edit, model);
+        }
         persistSettings();
       },
       onEnter: (event) => {
@@ -245,6 +309,23 @@ if (typeof document !== 'undefined') (() => {
     return (models && id && models.find((model) => model.id === id)) || null;
   }
 
+  // A model that is known but no longer offered. It is never a choice: only a chat already
+  // saved on it can keep it and change its effort.
+  function olderModel(runtime, id) {
+    const catalog = catalogOf(runtime);
+    if (!id || !catalog || catalog.status !== 'ok' || findModel(runtime, id)) return null;
+    return (catalog.older || []).find((model) => model.id === id) || null;
+  }
+
+  // Why switching away from a chat's saved model is final: the server accepts only an offered
+  // model as a new choice. Empty for an offered model, and while the list is not known.
+  function oneWay(runtime, id) {
+    if (!id || !listedModels(runtime) || findModel(runtime, id)) return '';
+    const older = olderModel(runtime, id);
+    return older ? `This chat uses ${older.label}, which is no longer offered`
+      : `This chat uses “${id}”, which is not in the current model list`;
+  }
+
   // A model can be chosen only when the catalog says which efforts it takes.
   function selectable(model) {
     return !!model && Array.isArray(model.efforts) && model.efforts.length > 0;
@@ -320,8 +401,10 @@ if (typeof document !== 'undefined') (() => {
     return new ApiError(response.status, code, message);
   }
 
-  async function request(path, body) {
-    const options = { cache: 'no-store' };
+  const unreachable = () => new ApiError(0, 'network', 'Cannot reach the agent server. Check that it is still running.');
+
+  async function request(path, body, signal) {
+    const options = { cache: 'no-store', signal };
     if (body !== undefined) {
       options.method = 'POST';
       options.headers = { 'Content-Type': 'application/json' };
@@ -330,7 +413,7 @@ if (typeof document !== 'undefined') (() => {
     try {
       return await fetch(path, options);
     } catch {
-      throw new ApiError(0, 'network', 'Cannot reach the agent server. Check that it is still running.');
+      throw unreachable();
     }
   }
 
@@ -340,13 +423,49 @@ if (typeof document !== 'undefined') (() => {
     return response.json();
   }
 
-  async function readEvents(response, onEvent) {
+  // Aborts `controller` once SILENT_MS pass without a call to `heard`.
+  function watchSilence(controller) {
+    let timer = 0;
+    const stop = () => clearTimeout(timer);
+    const heard = () => {
+      stop();
+      timer = setTimeout(() => controller.abort(), SILENT_MS);
+    };
+    heard();
+    return { heard, stop };
+  }
+
+  const reads = new Map();  // path -> the controller of its newest read still under way
+
+  // Reads one path. A newer read of the same path replaces one still waiting, which then
+  // fails with the code `replaced`, so an old answer never lands after a newer one.
+  async function read(path) {
+    if (reads.has(path)) reads.get(path).abort();
+    const controller = new AbortController();
+    reads.set(path, controller);
+    const silence = watchSilence(controller);
+    try {
+      const response = await request(path, undefined, controller.signal);
+      silence.stop();
+      if (!response.ok) throw await errorFrom(response);
+      return await response.json();
+    } catch (error) {
+      if (reads.get(path) !== controller) throw new ApiError(0, 'replaced', '');
+      throw error instanceof ApiError ? error : unreachable();  // an answer cut off halfway
+    } finally {
+      silence.stop();
+      if (reads.get(path) === controller) reads.delete(path);
+    }
+  }
+
+  async function readEvents(response, onEvent, onBytes) {
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
     for (;;) {
       const { value, done } = await reader.read();
       if (done) return;
+      onBytes();
       buffer += decoder.decode(value, { stream: true });
       let cut;
       while ((cut = buffer.indexOf('\n\n')) >= 0) {
@@ -408,6 +527,7 @@ if (typeof document !== 'undefined') (() => {
           status: body.status,
           reason: typeof body.reason === 'string' ? body.reason : null,
           models: body.status === 'ok' ? normalizeModels(body.models) : [],
+          older: body.status === 'ok' ? normalizeModels(body.older) : [],
         };
       } else {
         result = { status: 'unavailable', reason: 'catalog_failed', models: [] };
@@ -418,7 +538,7 @@ if (typeof document !== 'undefined') (() => {
     const current = catalogOf(runtime);
     if (!current || current.seq !== seq) return;
     state.catalogs.set(runtime, { ...result, seq, busy: false });
-    const same = kept && result.status === 'ok' && JSON.stringify(result.models) === JSON.stringify(previous.models);
+    const same = kept && result.status === 'ok' && JSON.stringify([result.models, result.older]) === JSON.stringify([previous.models, previous.older]);
     if (!same) catalogChanged(runtime);
   }
 
@@ -480,7 +600,7 @@ if (typeof document !== 'undefined') (() => {
     };
     retry.addEventListener('click', () => loadCatalog(notes.runtime, { refresh: true }));
     notes.clear = () => box.replaceChildren();
-    notes.render = ({ runtime, context, legacyId, note }) => {
+    notes.render = ({ runtime, context, legacyId, older, note }) => {
       const catalog = catalogOf(runtime);
       let state_ = !runtime ? 'none' : catalog ? catalog.status : 'loading';
       if (state_ === 'ok' && !catalog.models.length) state_ = 'empty';
@@ -490,8 +610,10 @@ if (typeof document !== 'undefined') (() => {
       status.dataset.status = state_;
       if (catalog && catalog.reason) status.dataset.reason = catalog.reason;
       else delete status.dataset.reason;
-      legacy.textContent = legacyId
-        ? `“${legacyId}” is not in the current model list. It stays as saved and you can keep sending with it. Choose a listed model to change the model or effort.`
+      legacy.textContent = older
+        ? `${older.label} is no longer offered. You can keep using it here${selectable(older) ? ' and change its effort' : ''}. If you switch to another model, you cannot switch back.`
+        : legacyId
+        ? `“${legacyId}” is not in the current model list. It stays as saved and you can keep sending with it. Its effort cannot be changed. If you switch to another model, you cannot switch back.`
         : '';
       if (legacyId) legacy.dataset.value = legacyId;
       adjusted.textContent = note || '';
@@ -688,41 +810,58 @@ if (typeof document !== 'undefined') (() => {
     else state.conversations[index] = { ...state.conversations[index], ...picked };
   }
 
-  async function refreshList() {
+  async function refreshList({ quiet = false } = {}) {
     const epoch = state.settingsEpoch;
     try {
-      const body = await api('v1/conversations');
+      const body = await read('v1/conversations');
       // A list read from before a settings save finished may still carry the old values.
-      if (epoch !== state.settingsEpoch) return refreshList();
-      state.conversations = Array.isArray(body.conversations) ? body.conversations : [];
-      renderList();
+      if (epoch !== state.settingsEpoch) return refreshList({ quiet });
+      const listed = Array.isArray(body.conversations) ? body.conversations : [];
+      const same = JSON.stringify(listed) === JSON.stringify(state.conversations);
+      state.conversations = listed;
+      if (!same) renderList();
     } catch (error) {
-      showBanner(error.message);
+      if (!quiet && error.code !== 'replaced') showBanner(error.message);
+      return;
     }
+    // A reply started from another device in the chat that is open here.
+    const { conv } = state;
+    if (conv && viewing(conv.id) && !isRunning(conv)
+      && state.conversations.some((item) => item.id === conv.id && item.running)) recover(conv.id);
   }
 
-  function stopPoll() {
-    clearTimeout(state.pollTimer);
-    state.pollTimer = 0;
+  // The list tells of replies started elsewhere. It is read while it is on screen, and on a
+  // narrow page, where an open chat hides it, while that chat is idle.
+  function pollList() {
+    const { conv } = state;
+    const idle = conv && viewing(conv.id) && !isRunning(conv);
+    if (document.visibilityState !== 'visible' || (ui.sessionList.offsetParent === null && !idle)) return;
+    if (!reads.has('v1/conversations')) refreshList({ quiet: true });
   }
 
-  function schedulePoll(id, token) {
-    stopPoll();
-    if (token !== state.token || !state.conv || state.conv.id !== id) return;
-    if (state.streams.has(id) || !isRunning(state.conv)) return;
-    state.pollTimer = setTimeout(() => {
-      if (token === state.token) loadConversation(id, token, { quiet: true });
-    }, POLL_MS);
+  function stopRetry() {
+    clearTimeout(state.retryTimer);
+    state.retryTimer = 0;
   }
 
-  async function loadConversation(id, token = state.token, { quiet = false } = {}) {
+  // Read the open chat again shortly, because reading it or joining its running reply failed.
+  function retrySoon(id, token) {
+    stopRetry();
+    state.retryTimer = setTimeout(() => {
+      if (token === state.token) loadConversation(id, token);
+    }, RETRY_MS);
+  }
+
+  // Read the open chat and follow the reply it shows running, if this page is not already.
+  async function loadConversation(id, token = state.token) {
+    stopRetry();
     const wasRunning = isRunning(state.conv);
     const epoch = state.settingsEpoch;
     let data;
     try {
-      data = await api(`v1/conversations/${id}`);
+      data = await read(`v1/conversations/${id}`);
     } catch (error) {
-      if (token !== state.token) return;
+      if (token !== state.token || error.code === 'replaced') return;
       if (state.unknown.has(id)) {
         // Still unknown whether the save landed: stay locked until a read of this chat succeeds.
         state.saved = { id, state: 'unresolved', message: '' };
@@ -733,11 +872,11 @@ if (typeof document !== 'undefined') (() => {
         showBanner('This chat no longer exists.');
         return;
       }
-      if (!quiet) showBanner(error.message);
-      // Reading is safe to repeat; keep watching a running turn after a dropped connection.
-      if (state.conv && state.conv.id === id && isRunning(state.conv)) {
-        state.pollTimer = setTimeout(() => token === state.token && loadConversation(id, token, { quiet: true }), POLL_MS);
-      }
+      // Reading is safe to repeat until it succeeds. What is wrong is said in place, so it goes
+      // when the chat arrives and never replaces a message about something the user did.
+      if (!state.conv) ui.sub.textContent = `${error.message} Trying again…`;
+      else if (isRunning(state.conv)) renderMain();
+      retrySoon(id, token);
       return;
     }
     // A save that got no answer is confirmed only by a read, begun after it, that shows the
@@ -770,10 +909,117 @@ if (typeof document !== 'undefined') (() => {
     state.conv = data;
     mergeListItem(data);
     if (fresh) ensureCatalog(data.runtime);
+    followReply(data, token);
     renderMain({ resetSettings: fresh });
     renderList();
-    if (wasRunning && !isRunning(data)) refreshList();
-    schedulePoll(id, token);
+    if (wasRunning && !isRunning(data)) refreshList({ quiet: true });
+  }
+
+  // ---------- the running reply ----------
+
+  // What this page shows of a reply before the saved one replaces it. At most one stream
+  // feeds it: `controller` is that stream's, and null while the reply is being recovered.
+  // A stream that is no longer the controller's changes nothing.
+  function newLive(conv, turn, userText) {
+    return {
+      turn, userText, text: '',
+      ready: new Map(),     // open call id -> what that call asks the person to do now
+      calls: [],            // its tool calls, for applyCall and replyParts
+      model: conv ? conv.model : null, effort: conv ? conv.effort : null,
+      acknowledged: false,  // whether the server has accepted the message
+      controller: null,
+      joinedAt: 0,          // when following was last tried
+    };
+  }
+
+  function retire(live) {
+    const { controller } = live;
+    live.controller = null;
+    if (controller) controller.abort();
+  }
+
+  // Take the open chat's reply up again from the server, whatever its stream is doing. Only reads.
+  function recover(id) {
+    const live = state.streams.get(id);
+    if (live) {
+      if (!live.acknowledged) return;
+      retire(live);
+      live.joinedAt = 0;
+    }
+    loadConversation(id);
+  }
+
+  // After a read of the open chat: follow the reply it shows running, or let go of one that is over.
+  function followReply(conv, token) {
+    let live = state.streams.get(conv.id);
+    if (live && (live.controller || !live.acknowledged)) return;
+    const asked = (conv.messages || []).find((message) => message.role === 'user' && message.status === 'running');
+    if (!asked) {
+      state.streams.delete(conv.id);
+      return;
+    }
+    if (!live || live.turn !== asked.turn) {
+      live = newLive(conv, asked.turn, asked.text);
+      live.acknowledged = true;
+      state.streams.set(conv.id, live);
+    }
+    if (Date.now() - live.joinedAt < RETRY_MS) retrySoon(conv.id, token);
+    else join(conv.id, live);
+  }
+
+  async function join(id, live) {
+    const controller = new AbortController();
+    live.controller = controller;
+    live.joinedAt = Date.now();
+    const silence = watchSilence(controller);
+    let response = null;
+    try {
+      response = await request(`v1/conversations/${id}/events`, undefined, controller.signal);
+    } catch { /* read back below */ }
+    // A refusal says nothing about the chat itself, so it too is settled by reading the chat.
+    await readReply(id, live, controller, response && response.ok ? response : null, silence);
+  }
+
+  // Show one stream of a reply until it ends, is lost or is replaced, then read the chat for
+  // the outcome. Text already shown stays until this stream's own text replaces it.
+  async function readReply(id, live, controller, response, silence) {
+    let text = '';
+    let ended = false;
+    try {
+      if (response) await readEvents(response, (name, data) => {
+        if (live.controller !== controller || controller.signal.aborted) return;
+        if (name === 'turn_started') {
+          if (live.turn !== null && live.turn !== data.turn) {
+            controller.abort();  // another reply than the one read; the read below shows which
+            return;
+          }
+          const sent = live.turn === null;
+          live.turn = data.turn;
+          live.ready.clear();
+          live.calls = [];
+          renderMain({ scroll: sent });
+        } else if (name === 'text' && typeof data.text === 'string') {
+          text += data.text;
+          live.text = text;
+          scheduleStreamRender(id, live);
+        } else if (name === 'tool_readiness') {
+          live.ready.set(data.call_id, String(data.message));
+          renderMain();
+        } else if (name === 'tool_result') {
+          live.ready.delete(data.call_id);
+          renderMain();
+        } else if (applyCall(live, name, data)) {
+          renderMain();
+        } else if (['turn_completed', 'turn_failed', 'turn_cancelled'].includes(name)) {
+          ended = true;
+        }
+      }, silence.heard);
+    } catch { /* the connection was lost, or this page closed it */ }
+    silence.stop();
+    if (live.controller !== controller) return;
+    live.controller = null;
+    if (response && !ended) renderMain();  // says that the connection was lost
+    loadConversation(id);
   }
 
   // ---------- sending ----------
@@ -796,7 +1042,10 @@ if (typeof document !== 'undefined') (() => {
   async function submit() {
     if (!canSend()) return;
     hideBanner();
+    // Taken now: anything typed while a new chat is created stays as the next draft.
     const text = ui.composer.value;
+    ui.composer.value = '';
+    autoGrow();
     if (state.route.name === 'conv') {
       startTurn(state.conv.id, text);
       return;
@@ -809,6 +1058,7 @@ if (typeof document !== 'undefined') (() => {
     try {
       meta = await api('v1/conversations', { runtime, model, effort });
     } catch (error) {
+      giveBack(text);
       showBanner(error.message);
       if (CATALOG_REFUSALS.includes(error.code)) loadCatalog(runtime);
       return;
@@ -826,92 +1076,90 @@ if (typeof document !== 'undefined') (() => {
     location.hash = `#/c/${meta.id}`;
   }
 
-  async function startTurn(id, text) {
-    const conv = state.conv && state.conv.id === id ? state.conv : null;
-    const stream = {
-      turn: null, userText: text, text: '',
-      model: conv ? conv.model : null, effort: conv ? conv.effort : null,
-    };
-    state.streams.set(id, stream);
-    stopPoll();
-    if (state.saved.id === id) state.saved = { id: '', state: 'idle', message: '' };
-    ui.composer.value = '';
+  // Text that was not sent goes back in front of anything typed since.
+  function giveBack(text) {
+    ui.composer.value = ui.composer.value ? `${text}\n\n${ui.composer.value}` : text;
     autoGrow();
+  }
+
+  async function startTurn(id, text) {
+    const live = newLive(state.conv && state.conv.id === id ? state.conv : null, null, text);
+    const controller = new AbortController();
+    live.controller = controller;
+    state.streams.set(id, live);
+    stopRetry();
+    if (state.saved.id === id) state.saved = { id: '', state: 'idle', message: '' };
     if (viewing(id)) renderMain({ scroll: true });
     renderList();
 
     let response;
     try {
-      response = await request(`v1/conversations/${id}/turns`, { text });
+      response = await request(`v1/conversations/${id}/turns`, { text }, controller.signal);
       if (!response.ok) throw await errorFrom(response);
     } catch (error) {
-      // Nothing started, so the text goes back to the composer for the user to decide.
+      // Refused, or no answer at all: the text goes back to the composer for the user to decide.
       state.streams.delete(id);
-      if (viewing(id) && !ui.composer.value) {
-        ui.composer.value = text;
-        autoGrow();
-      }
-      showBanner(error.message);
-      finishStream(id);
+      if (viewing(id)) giveBack(text);
+      showBanner(error.code !== 'network' ? error.message
+        : 'The agent server did not answer, so your message may or may not have arrived. Check this chat before sending it again.');
+      if (viewing(id)) renderMain();  // no longer sending, even if the read below fails
+      renderList();
+      if (viewing(id)) loadConversation(id);
+      else updateComposer();
+      refreshList({ quiet: true });
       return;
     }
-
-    try {
-      await readEvents(response, (name, data) => {
-        if (name === 'turn_started') {
-          stream.turn = data.turn;
-          if (viewing(id)) renderMain({ scroll: true });
-        } else if (name === 'text' && typeof data.text === 'string') {
-          stream.text += data.text;
-          scheduleStreamRender(id, stream);
-        } else if (name === 'tool_readiness' || name === 'tool_result') {
-          // What a task tool asks the person to do now, shown as worded until that call is over.
-          if (name === 'tool_readiness') stream.ready = { call: data.call_id, message: String(data.message) };
-          else if (stream.ready && stream.ready.call === data.call_id) stream.ready = null;
-          if (viewing(id)) renderMain({});
-        }
-      });
-    } catch {
-      // The connection dropped. The server stops the turn as interrupted; that is read back below.
+    live.acknowledged = true;
+    if (!viewing(id)) {
+      leaveReply(id);
+      renderList();
+      return;
     }
-    state.streams.delete(id);
-    finishStream(id);
+    await readReply(id, live, controller, response, watchSilence(controller));
   }
 
-  function finishStream(id) {
-    renderList();
-    if (viewing(id)) loadConversation(id);
-    else updateComposer();
-    refreshList();
+  // Only the open chat is followed. The reply of a chat that is left goes on without a stream.
+  function leaveReply(id) {
+    const live = state.streams.get(id);
+    if (!live || !live.acknowledged) return;
+    retire(live);
+    state.streams.delete(id);
+    refreshList({ quiet: true });
   }
 
   // A reply arrives in pieces, and Markdown cannot be rendered piece by piece: what a
   // character means can depend on text that has not arrived. So the whole reply so far is
-  // rendered again, at most once per frame however fast the pieces come.
+  // rendered again, at most once per frame however fast the pieces come. With tool calls in
+  // the reply that is the text after the last one; what is before it no longer changes.
   function scheduleStreamRender(id, stream) {
     if (stream.frame) return;
     stream.frame = requestAnimationFrame(() => {
       stream.frame = 0;
       if (!viewing(id) || state.streams.get(id) !== stream) return;
       const bubble = ui.thread.querySelector('[data-stream]');
-      if (!bubble || !stream.text) return;
+      const last = (stream.calls || []).at(-1);
+      const text = last ? stream.text.slice(last.at) : stream.text;
+      if (!bubble || !text.trim()) return;
       const stick = nearBottom();
       bubble.removeAttribute('data-empty');
-      renderMarkdown(bubble.querySelector('.md'), stream.text);
+      renderMarkdown(bubble.querySelector('.md'), text);
       if (stick) scrollToBottom();
     });
   }
 
-  async function cancelTurn(id, button) {
+  async function cancelTurn(id, turn, button) {
     button.disabled = true;
     try {
-      await api(`v1/conversations/${id}/cancel`, {});
+      await api(`v1/conversations/${id}/cancel`, { turn });
     } catch (error) {
-      button.disabled = false;
-      showBanner(error.message);
-      return;
+      // Already over: the chat shows how it ended.
+      if (error.code !== 'not_running') {
+        button.disabled = false;
+        showBanner(error.message);
+        return;
+      }
     }
-    if (viewing(id) && !state.streams.has(id)) loadConversation(id);
+    if (viewing(id)) recover(id);
   }
 
   async function dismissTurn(id, turn, button) {
@@ -924,6 +1172,30 @@ if (typeof document !== 'undefined') (() => {
       return;
     }
     if (viewing(id)) loadConversation(id);
+  }
+
+  // Delete the open chat. The server moves its files to a trash folder on the Mac.
+  async function deleteChat() {
+    const conv = state.conv;
+    if (!conv || isRunning(conv)) return;
+    if (!window.confirm('Delete this chat? It will leave the list on all your devices. '
+      + 'Its files move to a trash folder on the Mac. This page cannot restore it.')) return;
+    const { id } = conv;
+    ui.remove.disabled = true;
+    try {
+      await api(`v1/conversations/${id}/delete`, {});
+    } catch (error) {
+      // A chat already deleted elsewhere is gone all the same.
+      if (error.status !== 404) {
+        showBanner(error.status ? error.message : `The server did not confirm the delete. ${error.message}`);
+        if (viewing(id)) loadConversation(id);
+        return;
+      }
+    } finally {
+      ui.remove.disabled = false;
+    }
+    if (viewing(id)) location.hash = '#/';  // which reads the list again
+    else refreshList();
   }
 
   // ---------- settings ----------
@@ -981,7 +1253,7 @@ if (typeof document !== 'undefined') (() => {
       if (viewing(id)) {
         state.saved = { id, state: 'checking', message: '' };
         renderSettings();
-        loadConversation(id, state.token, { quiet: true });
+        loadConversation(id);
       } else {
         showBanner('A model or effort change in another chat could not be confirmed. Open that chat to check it.');
       }
@@ -999,7 +1271,7 @@ if (typeof document !== 'undefined') (() => {
       syncSettings(state.conv);
       state.saved = { id, state: meta ? 'saved' : 'failed', message: meta ? '' : failure.message };
       renderSettings();
-      if (failure && failure.code === 'turn_in_progress') loadConversation(id, state.token, { quiet: true });
+      if (failure && failure.code === 'turn_in_progress') loadConversation(id);
     } else if (failure) {
       showBanner(`A model or effort change in another chat was not saved. ${failure.message}`);
     }
@@ -1017,17 +1289,18 @@ if (typeof document !== 'undefined') (() => {
     const attempt = state.unknown.get(conv.id);
     const edit = attempt ? { model: attempt.model, effort: attempt.effort, note: '' } : state.edit;
     const models = listedModels(conv.runtime);
-    const model = findModel(conv.runtime, edit.model);
-    const legacy = !!models && !model;
+    const older = olderModel(conv.runtime, edit.model);
+    const model = findModel(conv.runtime, edit.model) || older;
+    const legacy = !!models && (!model || !!older);
     const saving = state.saving.has(conv.id);
     const locked = isRunning(conv) || saving;
     pickers.settings.setModels(models || []);
     pickers.settings.set(edit.model, model ? model.label : edit.model, legacy);
     pickers.settings.setDisabled(locked || !models);
     ui.settingsModel.placeholder = models ? 'Search models' : '';
-    // Effort follows the chosen catalog model, so a saved model outside the catalog fixes it.
+    // Effort follows the chosen model, so a saved model the server does not know fixes it.
     renderEffort(ui.settingsEffort, { model, value: edit.effort, disabled: locked, empty: 'Unknown' });
-    notes.settings.render({ runtime: conv.runtime, context: 'settings', legacyId: legacy ? edit.model : '', note: edit.note });
+    notes.settings.render({ runtime: conv.runtime, context: 'settings', legacyId: legacy ? edit.model : '', older, note: edit.note });
     const saved = state.saved.id === conv.id ? state.saved : { state: 'idle', message: '' };
     let phase = 'idle';
     if (attempt) phase = saved.state === 'unresolved' ? 'unresolved' : 'checking';
@@ -1121,7 +1394,7 @@ if (typeof document !== 'undefined') (() => {
     ui.sessionEmpty.hidden = items.length > 0;
     ui.sessionList.replaceChildren(...items.map((item) => {
       const current = viewing(item.id);
-      const running = state.streams.has(item.id) || (current && isRunning(state.conv));
+      const running = current && state.conv ? isRunning(state.conv) : item.running || state.streams.has(item.id);
       return el('li', null, el('a', {
         class: 'session-item', testid: 'session-item', href: `#/c/${item.id}`,
         'aria-current': current ? 'page' : null,
@@ -1140,6 +1413,7 @@ if (typeof document !== 'undefined') (() => {
     const isNew = route === 'home' || route === 'new';
     ui.setup.hidden = !isNew;
     ui.settings.hidden = isNew || !state.conv;
+    ui.remove.hidden = isNew || !state.conv || isRunning(state.conv);
     ui.newChat.setAttribute('aria-pressed', String(route === 'new'));
     if (isNew) {
       notes.settings.clear();
@@ -1355,6 +1629,21 @@ if (typeof document !== 'undefined') (() => {
     return node;
   }
 
+  // A reply, saved or live, as its text with a small line where each tool was called. While
+  // text can still arrive, the last text is the one the stream writes into.
+  function replyNodes({ user, assistant, live, info }) {
+    const streaming = !assistant && user.status === 'running' && live;
+    const parts = replyParts(assistant ? assistant.text : streaming ? live.text : null,
+      streaming ? live.calls : info && info.calls);
+    if (streaming && (!parts.length || parts.at(-1).call)) parts.push({ text: '' });
+    return parts.map(({ text, call, count }, index) => (call
+      ? el('p', { class: 'tool-call', testid: 'tool-call', 'data-outcome': call.outcome || 'open', text: callLine(call, count) })
+      : message('assistant', text, {
+        'data-stream': streaming && index === parts.length - 1 ? '' : null,
+        'data-empty': text.trim() ? null : '',
+      })));
+  }
+
   function renderExchange(conv, exchange) {
     const status = exchange.user.status;
     const settings = exchange.settings;
@@ -1368,26 +1657,21 @@ if (typeof document !== 'undefined') (() => {
         text: [settings.model, settings.effort ? `${settings.effort} effort` : null].filter(Boolean).join(' · '),
       }));
     }
-    node.append(message('user', exchange.user.text));
-    if (exchange.assistant) {
-      node.append(message('assistant', exchange.assistant.text));
-    } else if (status === 'running') {
-      if (exchange.live) {
-        const text = exchange.live.text;
-        node.append(message('assistant', text || null, { 'data-stream': '', 'data-empty': text ? null : '' }));
-      }
+    node.append(message('user', exchange.user.text), ...replyNodes(exchange));
+    if (!exchange.assistant && status === 'running') {
       const started = !exchange.live || exchange.live.turn !== null;
-      if (exchange.live && exchange.live.ready) {
-        node.append(el('p', { class: 'readiness', testid: 'readiness', role: 'status', text: exchange.live.ready.message }));
+      const lost = exchange.live && !exchange.live.controller;
+      for (const prompt of exchange.live ? exchange.live.ready.values() : []) {
+        node.append(el('p', { class: 'readiness', testid: 'readiness', role: 'status', text: prompt }));
       }
       node.append(el('div', { class: 'running', testid: 'running', role: 'status' },
         el('span', { class: 'dots', 'aria-hidden': 'true' }, el('span'), el('span'), el('span')),
-        el('span', { class: 'running-text', text: started ? 'Working on a reply…' : 'Sending…' }),
+        el('span', { class: 'running-text', text: lost ? 'Connection lost. Reconnecting…' : started ? 'Working on a reply…' : 'Sending…' }),
         started ? el('button', {
           type: 'button', class: 'button subtle',
-          onclick: (event) => cancelTurn(conv.id, event.currentTarget),
+          onclick: (event) => cancelTurn(conv.id, exchange.turn, event.currentTarget),
         }, 'Stop') : null));
-    } else if (ENDED[status]) {
+    } else if (!exchange.assistant && ENDED[status]) {
       const reason = exchange.user.reason;
       const showReason = reason && String(reason).toLowerCase() !== `turn ${status}`;
       node.append(el('div', { class: `notice ${status}`, testid: 'notice', role: 'status' },
@@ -1440,8 +1724,9 @@ if (typeof document !== 'undefined') (() => {
     const route = parseRoute();
     const previous = state.route;
     state.token += 1;
-    stopPoll();
+    stopRetry();
     state.route = route;
+    if (previous.name === 'conv' && previous.id !== route.id) leaveReply(previous.id);
     ui.app.dataset.route = route.name;
     if (route.name === 'conv') {
       if (!state.conv || state.conv.id !== route.id) {
@@ -1519,14 +1804,19 @@ if (typeof document !== 'undefined') (() => {
       state.edit.note = '';
       persistSettings();
     });
+    ui.remove.addEventListener('click', deleteChat);
     ui.bannerClose.addEventListener('click', hideBanner);
     window.addEventListener('hashchange', onRoute);
-    document.addEventListener('visibilitychange', () => {
+    // The page is looked at again or the network is back. A stream or read from before may be
+    // dead without having said so, so neither is waited for.
+    const comeBack = () => {
       if (document.visibilityState !== 'visible') return;
-      refreshList();
-      const route = state.route;
-      if (route.name === 'conv' && !state.streams.has(route.id)) loadConversation(route.id, state.token, { quiet: true });
-    });
+      refreshList({ quiet: true });
+      if (state.route.name === 'conv') recover(state.route.id);
+    };
+    document.addEventListener('visibilitychange', comeBack);
+    window.addEventListener('online', comeBack);
+    setInterval(pollList, LIST_MS);
     if (window.visualViewport) window.visualViewport.addEventListener('resize', fitViewport);
     window.addEventListener('resize', fitViewport);
     fitViewport();
