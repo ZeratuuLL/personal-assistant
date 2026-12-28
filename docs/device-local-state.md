@@ -225,8 +225,8 @@ files 0600. Only `bin/password-extension` writes them.
   site off. While it cannot be read, every site counts as on: at worst a person signs
   in by hand, and no password goes the other way unnoticed.
 - `extension/`: the folder Chrome loads. `install` rewrites it. During pairing it also
-  holds `pairing.json`, which has only the digest of a one-use code and is deleted
-  afterwards.
+  holds `pairing.json`, by which the loaded extension proves itself to the installer.
+  Its values are good for that one pairing, and it is deleted afterwards.
 
 The signed worker keeps its half of the pairing in
 `hotel-credential-worker/password/<installation-id>/`, apart from the Personal

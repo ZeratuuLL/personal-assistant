@@ -15,7 +15,7 @@ import {prepareStep, type Ask} from '../src/local/naming.js';
 import {pairExtension, pinsAgree} from '../src/local/pair.js';
 import {extensionFolder} from '../src/local/state.js';
 import {passwordRoute, sitesFile, switchSite} from '../src/local/switch.js';
-import {Pairing} from '../src/pairing.js';
+import {Pairing, pairingProof} from '../src/pairing.js';
 import {passwordStore, memoryArea} from '../src/store.js';
 
 const id = (c: string) => c.repeat(32);
@@ -112,5 +112,19 @@ test('pairing uses a code of its own once, leaves no trace of it and ends with b
     assert.ok(pinsAgree(pin, await pinnedWorker(workerStore)));
     assert.equal(fs.existsSync(file), false);
     await assert.rejects(pairExtension(extension, worker, extensionId, signal), {code: 'already-paired'});
-    assert.notEqual(codes[0], codes[1]);
+    assert.equal(codes.length, 1);
+});
+
+test('an answer from a program that knows only the connection token does not reach the worker', async () => {
+    const extensionId = 'a'.repeat(32), build = 'b'.repeat(64), sent: unknown[] = [];
+    const {offer} = await beginPairing({readIdentity: async () => undefined, readPin: async () => undefined, writeIdentity: async () => {}, writePin: async () => {}}, 'connector',
+        {mode: 'trusted-deliberate-installation', installationId: 'c'.repeat(64)}, id('d'));
+    const impostor = {build, request: async (_kind: unknown, {message}: any) => {
+        sent.push(message);
+        const own = {...offer, bootstrapId: message.bootstrapId};
+        return {kind: 'pairing-offer', offer: own, proof: await pairingProof('0'.repeat(64), 'offer', own)};
+    }} as Parameters<typeof pairExtension>[0];
+    const worker = {close: () => {}, ask: async () => assert.fail('reached the worker')};
+    await assert.rejects(pairExtension(impostor, worker, extensionId, new AbortController().signal), /did not prove/);
+    assert.deepEqual(sent.map(message => Object.keys(message as object)), [['kind', 'bootstrapId']]);
 });
