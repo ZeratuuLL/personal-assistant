@@ -17,6 +17,9 @@ function bindingPath(directory:string,extensionId:string,target:InstallationTarg
  if(target)assertInstallationTarget(target);
  if(target?.kind!=='joint')return path.join(directory,bindingFile);
  if(target.extensionId!==extensionId||readInstallationConnection(target).extensionId!==extensionId)return invalid();
+ return jointBindingPath(directory,extensionId,create);
+}
+function jointBindingPath(directory:string,extensionId:string,create=false):string {
  const parent=path.join(directory,'.extension-account-bindings');
  if(create&&!fs.lstatSync(parent,{throwIfNoEntry:false}))fs.mkdirSync(parent,{mode:0o700});
  const stat=fs.lstatSync(parent,{throwIfNoEntry:false});
@@ -29,9 +32,18 @@ export function validExtensionBinding(v:unknown,source:AccountSource,profile:str
   v.extensionId===extensionId&&/^[a-p]{32}$/.test(extensionId)&&validProof({salt:v.salt,identityDigest:v.identityDigest})&&Number.isSafeInteger(v.establishedAt)&&Number(v.establishedAt)>0;
 }
 export function readExtensionBinding(directory:string,source:AccountSource,profile:string,extensionId:string,target=flightInstallation()):ExtensionBinding|undefined {
+ return readBinding(()=>bindingPath(directory,extensionId,target),source,profile,extensionId);
+}
+/** The account association saved for a joint installation ID, without reading that installation: for
+ * the password route, which must keep working while the browser extension is updated. */
+export function readAccountAssociation(directory:string,source:AccountSource,profile:string,extensionId:string):ExtensionBinding|undefined {
+ if(!/^[a-p]{32}$/.test(extensionId))return invalid();
+ return readBinding(()=>jointBindingPath(directory,extensionId),source,profile,extensionId);
+}
+function readBinding(file:()=>string,source:AccountSource,profile:string,extensionId:string):ExtensionBinding|undefined {
  let fd:number|undefined;
  try {
-  try{fd=fs.openSync(bindingPath(directory,extensionId,target),fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);}
+  try{fd=fs.openSync(file(),fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);}
   catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return;throw error;}
   const stat=fs.fstatSync(fd);
   if(!stat.isFile()||stat.uid!==process.getuid?.()||(stat.mode&0o777)!==0o600||stat.size>4096||stat.size===0)return invalid();
