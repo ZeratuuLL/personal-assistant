@@ -3,10 +3,10 @@
 // only a proven profile is labelled signed in. Small components, known input to expected output.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {signInFailureCause,stoppedOn,withoutCashForPoints} from '../src/route-search.js';
+import {signedOutLabel,signInFailureCause,stoppedOn,withoutCashForPoints} from '../src/route-search.js';
 import {parseArgs} from '../src/args.js';
 import {defaultProfile} from '../src/default-profile.js';
-import {failedSignInNote,pricingHeader,pricingNote,sessionLost,signedIn,noProfile,visitorRequested,memberPricingUnavailable,signInFailed,type SignInCause} from '../src/pricing.js';
+import {failedSignInNote,pricingHeader,pricingNote,sessionLost,sessionLostToOther,signedIn,noProfile,visitorRequested,memberPricingUnavailable,signInFailed,type SignInCause} from '../src/pricing.js';
 import {renderResults} from '../src/render.js';
 import {pricesNotShownSignedOut} from '../src/providers/signed-out.js';
 import type {FlightSearch,SearchResult,FlightOption} from '../src/types.js';
@@ -87,22 +87,29 @@ test('a points search read signed out never returns cash in place of points, and
 // told "Sign-in did not complete".
 test('a search that fails after a sign-in that worked is never called a failed sign-in',()=>{
  const last=(changes:Partial<Attempt>):Attempt=>({route:'chrome',operation:'recovered-search',phase:'search',outcome:'failure',reason:'provider-failure',eligibility:'next-route',cleanup:'confirmed',durationMs:1,...changes});
- const cause=(reason:Parameters<typeof signInFailureCause>[0],attempt:Attempt)=>{const about=stoppedOn(reason,attempt);return {about,cause:signInFailureCause(about,attempt)};};
+ const ended=(reason:Parameters<typeof signedOutLabel>[0],attempt:Attempt)=>{const about=stoppedOn(reason,attempt);return {about,label:signedOutLabel(about,attempt)};};
  for(const stop of ['password-replay-blocked','credential-paths-exhausted'] as const){
   // Signed in, then the search failed: that failure, and no visitor run.
-  assert.deepEqual(cause(stop,last({})),{about:'provider-failure',cause:undefined},stop);
-  assert.deepEqual(cause(stop,last({reason:'network-failure'})),{about:'network-failure',cause:undefined},stop);
+  assert.deepEqual(ended(stop,last({})),{about:'provider-failure',label:undefined},stop);
+  assert.deepEqual(ended(stop,last({reason:'network-failure'})),{about:'network-failure',label:undefined},stop);
   // Signed in, then no longer confirmed: a visitor run that says so.
-  assert.deepEqual(cause(stop,last({reason:'session-required',phase:'session',eligibility:'credentials'})),{about:'session-required',cause:'session_lost'},stop);
+  assert.deepEqual(ended(stop,last({reason:'session-required',phase:'session',eligibility:'credentials'})),{about:'session-required',label:sessionLost},stop);
  }
- assert.equal(cause('invalid-evidence',last({reason:'invalid-evidence'})).cause,undefined);
+ // Signed in, then another account was there: said, but not as a failed sign-in.
+ assert.deepEqual(ended('identity-conflict',last({reason:'identity-conflict',eligibility:'terminal'})).label,sessionLostToOther);
+ assert.equal(ended('invalid-evidence',last({reason:'invalid-evidence'})).label,undefined);
+ for(const reason of ['cancelled','trust-failure'] as const)assert.equal(ended(reason,last({reason})).label,undefined,reason);
  // The sign-in itself failed.
  const recovery={operation:'recovery',phase:'recovery'} as const;
- assert.deepEqual(cause('password-replay-blocked',last({...recovery,reason:'network-failure'})),{about:'password-replay-blocked',cause:'unknown'});
- assert.equal(cause('credential-rejected',last({...recovery,reason:'credential-rejected'})).cause,'not_accepted');
- assert.equal(cause('login-timeout',last({...recovery,reason:'login-timeout'})).cause,'timed_out');
+ assert.deepEqual(ended('password-replay-blocked',last({...recovery,reason:'network-failure'})),{about:'password-replay-blocked',label:signInFailed('unknown')});
+ assert.deepEqual(ended('credential-rejected',last({...recovery,reason:'credential-rejected'})).label,signInFailed('not_accepted'));
+ assert.deepEqual(ended('login-timeout',last({...recovery,reason:'login-timeout'})).label,signInFailed('timed_out'));
+ assert.deepEqual(ended('identity-conflict',last({...recovery,reason:'identity-conflict'})).label,signInFailed('other_account',true));
  // The words for a session that was lost.
  assert.equal(pricingHeader(sessionLost),'Pricing: signed_out session_lost');
  assert.equal(pricingNote(sessionLost),'These prices were read without a confirmed sign-in, so treat them as prices for a visitor who is not signed in. Sign-in worked, but it could no longer be confirmed before the search finished.');
  assert.equal(failedSignInNote(sessionLost),'Sign-in worked, but it could no longer be confirmed before the search finished, so the search went on as a visitor who is not signed in. That visitor search did not return results, so no prices are given.');
+ assert.equal(pricingHeader(sessionLostToOther),'Pricing: signed_out session_lost other_account site_shows_signed_in');
+ assert.match(pricingNote(sessionLostToOther)!,/ Sign-in worked, but it could no longer be confirmed before the search finished because a different account is signed in\. The site appeared to be signed in to an account/);
+ assert.match(failedSignInNote(sessionLostToOther)!,/^Sign-in worked, but .* because a different account is signed in, so the search went on as a visitor/);
 });
