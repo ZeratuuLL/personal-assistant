@@ -39,7 +39,7 @@ const source = oneOf(...sources);
 export const marks = {tab: 'data-pa-tab', field: 'data-pa-field', private: 'data-pa-private', confirm: 'data-pa-confirm', fill: 'data-pa-fill'} as const;
 
 // ---------- the extension folder ----------
-/** Both are written by the installer; the extension only reads them. The first is a `Connection`,
+/** Both are written by local code; the extension only reads them. The first is a `Connection`,
  * the second a `PairingAuthority`, absent when no pairing is under way. */
 export const connectionFile = 'connection.json', pairingFile = 'pairing.json';
 const port: Check<number> = (v): v is number => Number.isInteger(v) && Number(v) >= 1024 && Number(v) <= 65535;

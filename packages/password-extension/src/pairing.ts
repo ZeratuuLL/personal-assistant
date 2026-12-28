@@ -3,19 +3,19 @@
  * speaks. All material exchanged is public.
  *
  * The connection token alone must not be able to choose the worker this extension trusts. So each
- * installer run puts the digest of a fresh random code into the extension folder and presents the
- * code itself in its first message. The code works once, before it expires, for this extension and
+ * pairing run (`local/pair.ts`) puts the digest of a fresh random code into the extension folder and
+ * presents the code itself in its first message. The code works once, before it expires, for this extension and
  * build only, and only while no worker is pinned. A pin is never replaced.
  *
- * Installer order: `pairing-begin` here, `begin` at the worker with this offer's installationId and
+ * Order of a run: `pairing-begin` here, `begin` at the worker with this offer's installationId and
  * the same bootstrapId, `pairing-peer` here, `sign` and `finish` at the worker, `pairing-finish`
- * here last. A run that breaks off earlier leaves nothing pinned here, so a new installer run with a
- * new code completes it. */
+ * here last. A run that breaks off earlier leaves nothing pinned here, so a new run with a new
+ * code completes it. */
 import type {PasswordStore} from './store.js';
 import {ChannelError, digest, hex, hexText, id, key, oneOf, randomHex, readIdentity, readPinned, shape, sign, signature, text, timestamp, validEndpoint, verify, workerEndpoint,
     type Checked, type ConnectorEndpoint, type Identity, type Pin, type WorkerEndpoint} from './sealed.js';
 
-/** Written into the extension folder by the installer. `build` is the identity compiled into the
+/** Written into the extension folder by the pairing run. `build` is the identity compiled into the
  * built extension, so a different loaded build refuses it. */
 const authority = shape({version: oneOf(1), codeDigest: key, extensionId: text(32), build: key, expiresAt: timestamp});
 export type PairingAuthority = Checked<typeof authority>;

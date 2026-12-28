@@ -12,6 +12,8 @@ import {appRoot, extensionFolder, extensionId, readInstallation, writeInstallati
 import {sitesFile, sitesOn, switchSite} from './switch.js';
 
 export class SetupError extends Error {}
+/** Said whenever the extension does not answer: seen from here, all of these look the same. */
+const whenSilent = 'Chrome must be running, and in chrome://extensions "Developer mode" must be on and "Personal Assistant Passwords" enabled.';
 export interface BuiltExtension {build: string; files: Record<string, string>}
 /** The parts of the signed worker the commands use; the rehearsal runs the same mode from source. */
 export interface WorkerSetup {verify(): Promise<void>; start(): PairingWorker; pin(installationId: string): Promise<WorkerPin | undefined>; declaresRoute(): Promise<boolean>}
@@ -63,14 +65,14 @@ async function upToDate(installation: Installation, client: Client, signal: Abor
     const next = await reach(installation, signal, waitMs);
     if (next?.build === build) return next;
     await next?.close();
-    throw new SetupError('The extension did not restart with the new files. Reload "Personal Assistant Passwords" in chrome://extensions, then run this again.');
+    throw new SetupError('The extension did not restart with the new files. ' + whenSilent + ' Reload it there, then run this again.');
 }
 
 export async function install(build: BuiltExtension, signal: AbortSignal, waitMs = connectMs): Promise<string> {
     const {installation, first} = writeExtension(build);
     if (first) return `Installed in ${extensionFolder()}\nIn chrome://extensions, turn on Developer mode and leave it on, choose "Load unpacked" and select that folder. Then run: bin/password-extension pair`;
     const client = await reach(installation, signal, waitMs);
-    if (!client) return 'The files are updated, but the extension did not answer. If Chrome is running, reload "Personal Assistant Passwords" in chrome://extensions.';
+    if (!client) return `The files are updated, but the extension did not answer. ${whenSilent} Reload it there to use the new files.`;
     await (await upToDate(installation, client, signal, waitMs)).close();
     return 'Updated and running. The pairing is unchanged.';
 }
@@ -80,7 +82,7 @@ export async function pair(signal: AbortSignal, waitMs = 5 * 60_000, worker = si
     const installation = requireInstalled();
     if (!await worker.declaresRoute()) throw new SetupError('The installed signed worker does not support the password extension. Update it first.');
     const reached = await reach(installation, signal, waitMs);
-    if (!reached) throw new SetupError('The extension did not answer. Load the folder in chrome://extensions, then run this again.');
+    if (!reached) throw new SetupError(`The extension did not answer. ${whenSilent} If it is not listed there, load ${extensionFolder()} with "Load unpacked". Then run this again.`);
     const client = await upToDate(installation, reached, signal, connectMs);
     try {
         let pin = await extensionPin(client, signal);
@@ -131,7 +133,7 @@ export async function switchOn(source: Source, signal: AbortSignal, waitMs = con
         !found.workerRoute && 'the installed signed worker does not support it',
         (!found.browser || !atLeast(found.browser, oldestBrowserExtension)) && `the browser extension is older than ${oldestBrowserExtension} or missing`,
     ].filter(Boolean);
-    if (missing.length) throw new SetupError(`${source} stays as it was: ${missing.join('; ')}.`);
+    if (missing.length) throw new SetupError(`${source} stays as it was: ${missing.join('; ')}.${found.installation && !found.running ? ' ' + whenSilent : ''}`);
     change(source, true);
     return `${source}: the password extension enters the password from now on.`;
 }
@@ -149,8 +151,8 @@ export async function status(signal: AbortSignal, waitMs = connectMs, worker = s
     try { on = sitesOn().join(', ') || 'none'; } catch { on = `unknown, so every site counts as on (${sitesFile()} cannot be read)`; }
     return [
         `Installed: ${found.installation ? extensionFolder() : 'no'}`,
-        `Running in Chrome: ${!found.running ? 'no answer' : found.running === found.build ? 'yes, this build' : 'yes, another build than the folder; run install again'}`,
-        `Paired with the signed worker: ${found.paired ? 'yes' : 'no'}`,
+        `Running in Chrome: ${!found.installation ? 'no' : !found.running ? `no answer. ${whenSilent}` : found.running === found.build ? 'yes, this build' : 'yes, another build than the folder; run install again'}`,
+        `Paired with the signed worker: ${found.installation && !found.running ? 'unknown without an answer' : found.paired ? 'yes' : 'no'}`,
         `Signed worker supports it: ${found.workerRoute ? 'yes' : 'no'}`,
         `Browser extension: ${found.browser ?? 'not found'} (needs ${oldestBrowserExtension})`,
         `Sites on: ${on}`,
