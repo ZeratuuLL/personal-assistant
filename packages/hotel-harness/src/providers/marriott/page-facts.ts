@@ -20,11 +20,12 @@ export const refusalNotices: readonly string[] = ['access-denied', 'locked', 'ra
 const norm = (text: string | null | undefined) => (text ?? '').normalize('NFKC').replace(/‌/g, '').replace(/\s+/g, ' ').trim();
 const attr = (row: ReadRow, name: string) => row.attributes?.find(a => a.name === name)?.value ?? null;
 /** Whether each visible text input under `root` holds a value, from salted digests only: the
- * remembered username is never read as a value (before this build the extension checked it in the page). */
+ * remembered username is never read as a value (before this build the extension checked it in the page).
+ * A withheld input has no digest and says nothing. */
 async function textValues(read: DomRead, document: string, root: string): Promise<boolean[]> {
     const salt = randomBytes(32).toString('hex'), empty = createHash('sha256').update(salt + '\0').digest('hex');
     const rows = (await read({document, root, path: [{css: 'input[type="text"]'}], fields: ['visible'], digest: {salt, of: 'value'}, limit: 50})).rows;
-    return rows.filter(row => row.visible !== false).map(row => row.digest !== empty);
+    return rows.filter(row => row.visible !== false && !row.redacted).map(row => row.digest !== empty);
 }
 
 /** The results page's exact public refusal markers (document/marriott.ts `resultsState`). */

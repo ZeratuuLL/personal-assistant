@@ -1,13 +1,13 @@
 import type {Handle, Params, Results} from '../../connector/compat/legacy-contract.js';
 import {randomHex} from '../../../../browser-extension/src/hotel/connector/transport/wire.js';
 import {ConnectorError} from '../../connector/client.js';
-import type {PreparedCredential} from '../../connector/credential-entry.js';
+import {prepareEntry, type RoutedCredential} from '../../connector/password-route.js';
 import type {LocalHotelOperation} from '../../connector/operation.js';
 import type {ConsumedReceipt} from '../../connector/receipts.js';
 import {HotelRecoveryPolicy, HumanTabUnavailable, type AccountDriver, type AccountObservation, type CredentialRecovery, type InvocationAuth} from '../../connector/recovery.js';
 import {currentPage, delay, inPage, type PageGuard, type PageKind} from '../../connector/page-budget.js';
 import {recordSignInPage, type SignInPageAt} from '../../connector/sign-in-page.js';
-import {requirePreparedPost, requireSafeSubmit} from '../../connector/submit-guard.js';
+import {requireSafeSubmit} from '../../connector/submit-guard.js';
 import {HotelError} from '../../errors.js';
 import type {SubmitMethod} from '../../../../flight-harness/src/account/submit-guard.js';
 import {MarriottAccountTrace} from './errors.js';
@@ -231,11 +231,9 @@ export class MarriottAccountDriver implements AccountDriver {
         }, true);
     }
     /** The saved credential's targets prepared, on the document `credentialDocument` proved. */
-    async prepareCredential(op: LocalHotelOperation, openTab: () => Promise<Params<'human.wait'>['tab']>): Promise<PreparedCredential> {
+    async prepareCredential(op: LocalHotelOperation, openTab: () => Promise<Params<'human.wait'>['tab']>): Promise<RoutedCredential> {
         const params = await this.credentialDocument(op, openTab);
-        const prepared = await op.primitive!.call('credential.prepare', params);
-        requirePreparedPost('marriott', this.credential!.method, prepared);
-        return {document: params.document, targets: prepared.targets, facts: prepared.facts, factsDigest: prepared.factsDigest};
+        return prepareEntry(op, op.primitive!, params, this.credential!.method);
     }
     /** The signed receipt of the submission into `credentialDocument`. */
     receipt(value: ConsumedReceipt | undefined): void { this.submission = {receipt: value ?? 'missing'}; }

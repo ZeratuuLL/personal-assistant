@@ -22,6 +22,8 @@ import {traceChildTab} from '../../../domain_api/request-trace.js';
 import {frontTurns} from '../../../domain_api/front-turn.js';
 import {hiddenTabs} from '../../../domain_api/tab-placement.js';
 import {hiddenGrant} from './hidden-grant.js';
+import {hotelPassword, type HotelPassword} from './password-route.js';
+import {passwordRoute} from '../../../password-extension/src/local/index.js';
 import type {HumanProofTrigger} from './primitive-human.js';
 
 /** The pseudo-method every hotel run requires: the connector's `primitive` method
@@ -101,6 +103,7 @@ export class LocalHotelOperation {
     /** The listener's own client, before the trace wrapper (its `primitive` method). */
     private raw?: Partial<Pick<HotelConnectorClient, 'primitive'>>;
     private primitiveValue?: PrimitiveGrant;
+    private passwordValue?: HotelPassword;
     /** The provider's own read is running (`read`), not an account check or a sign-in. */
     private reading = false;
     private constructor(private readonly options: LocalOperationOptions) {
@@ -192,12 +195,14 @@ export class LocalHotelOperation {
             if (op.discovery.connector.capabilities.includes(primitiveCapability) && op.raw?.primitive) {
                 const call = traceCall(options.state.source);
                 const client = await marked(op.bounded(() => op.raw!.primitive!(options.state.source, call.operation)), {at: 'admission'});
-                const {classes} = (await loadSourcePolicy(options.state.source)).policy;
+                // Read once per sign-in; on a site that is on, the grant cannot fill a password at all.
+                const other = options.purpose === 'authentication' && passwordRoute(options.state.source) === 'password-extension';
+                const {policy} = await loadSourcePolicy(options.state.source), classes = other ? policy.classes.filter(name => name !== 'credential') : policy.classes;
                 const grant = await marked(op.bounded(() => client.open({classes, ttlMs: Math.max(1, Math.min(primitiveLimits.grantMaxMs, op.referenceValue.deadline - Date.now()))})), {at: 'admission'});
-                op.primitiveValue = op.hidden ? hiddenGrant(grant, options.state.source, () => op.reading) : grant;
+                const held = op.hold(grant, other ? hotelPassword(options.state.source, op.signal) : undefined);
                 // The grant's child-tab ancestry, for the whole grant (until its close): evidence for the
                 // request trace's child-tab check, never a decision here.
-                op.primitiveValue.onEvent(event => traceChildTab(call, event));
+                held.onEvent(event => traceChildTab(call, event));
             }
             return op;
         } catch (error) {
@@ -215,6 +220,13 @@ export class LocalHotelOperation {
             throw error;
         }
     }
+    /** Every user of the grant gets it from here on, so its limits are put on it here: the hidden read's,
+     * and outside them the fence that stops actions after an unknown entry by the password extension. */
+    private hold(grant: PrimitiveGrant, password?: HotelPassword): PrimitiveGrant {
+        const own = this.hidden ? hiddenGrant(grant, this.options.state.source, () => this.reading) : grant;
+        this.passwordValue = password;
+        return this.primitiveValue = password ? password.fence.wrap(own) : own;
+    }
     /** The owner and proof of the connector operation; its `deadline` is the working end below. */
     get reference(): OperationReference { return immutableAccountSnapshot({...this.referenceValue, deadline: this.deadline}); }
     /** The working end: the requested end plus the time spent in the human step (the working clock
@@ -225,6 +237,8 @@ export class LocalHotelOperation {
     get snapshot(): LocalStateSnapshot { return immutableAccountSnapshot(this.current); }
     /** The lane's grant (browser-primitives v1), opened at admission; undefined before that. */
     get primitive(): PrimitiveGrant | undefined { return this.primitiveValue; }
+    /** The password extension, when it enters this site's password; undefined: the browser extension does. */
+    get password(): HotelPassword | undefined { return this.passwordValue; }
     /** A client view whose grant is this operation's own: it is opened once, kept for the operation's
      * life and closed by `close`, so a provider's `close` of it does nothing. */
     primitives(): PrimitiveClient {
@@ -499,6 +513,8 @@ export class LocalHotelOperation {
         // Cleanup uses N1's fixed original reference; never renew the deadline.
         // Cancellation remains possible even when local state has drifted.
         try {
+            // Before the site is given back: its next sign-in listens on the same port.
+            await this.passwordValue?.close();
             // The grant closes first, closing its tabs; the listener's close disposes the lane anyway.
             let grantClosed = true;
             if (this.primitiveValue) {

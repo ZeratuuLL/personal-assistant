@@ -1,13 +1,12 @@
 import {PrimitiveError, type PrimitiveGrant} from '../../../browser-extension/src/primitives/client.js';
 import type {Action, CommandParams, CommandResults} from '../../../browser-extension/src/primitives/wire.js';
+import {marks} from '../../../password-extension/src/protocol.js';
 import {hotelTrace} from './trace.js';
 
-/** The attribute local code sets on `<html>` to name a tab to the password extension, which fills no other. */
-export const passwordTabMark = 'data-pa-tab';
-const marksTab = (action: Action): boolean => action.kind === 'attribute' && action.name.toLowerCase() === passwordTabMark;
+const marksTab = (action: Action): boolean => action.kind === 'attribute' && action.name.toLowerCase() === marks.tab;
 
 /** A hidden operation's grant: while `reading`, every tab is created emulated and none is shown. A tab
- * created so never takes `passwordTabMark`, also after the read or once its debugger detached: the password
+ * created so never takes the tab mark (`marks`), also after the read or once its debugger detached: the password
  * extension cannot tell it from an ordinary tab in every case. Its close
  * reports what the extension saw of those tabs beside the number of creates that returned one. */
 export function hiddenGrant(grant: PrimitiveGrant, source: string, reading: () => boolean): PrimitiveGrant {

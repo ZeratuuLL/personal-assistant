@@ -4,12 +4,12 @@
  * `account.ts`; this module only sequences the account steps as the legacy driver
  * (`../connector-account.ts`) does. The path is picked by the installation's capability. */
 import type {Params} from '../../../connector/compat/legacy-contract.js';
-import type {PreparedCredential} from '../../../connector/credential-entry.js';
 import type {LocalHotelOperation} from '../../../connector/operation.js';
 import {inPage, pageSeams, type PageKind} from '../../../connector/page-budget.js';
 import {PreparedOutcome, type AccountDriver, type AccountObservation} from '../../../connector/recovery.js';
+import {prepareEntry, type RoutedCredential} from '../../../connector/password-route.js';
 import {recordSignInPage, type SignInPageAt} from '../../../connector/sign-in-page.js';
-import {requirePreparedPost, requireSafeSubmit} from '../../../connector/submit-guard.js';
+import {requireSafeSubmit} from '../../../connector/submit-guard.js';
 import {HotelError} from '../../../errors.js';
 import type {LayerContext} from '../../../layers/reader.js';
 import {commandSignal, runWork} from '../../connector-run.js';
@@ -240,7 +240,7 @@ export class IhgPrimitiveAccount implements AccountDriver {
     /** The new build's credential entry: the native gigya form opened from the header's Sign In
      * control, its targets named here and prepared in the page's world; the facts are checked here
      * before the signed worker sees them. An authenticated page is a full fresh proof instead. */
-    async prepareCredential(op: LocalHotelOperation, openTab: () => Promise<Params<'human.wait'>['tab']>): Promise<PreparedCredential> {
+    async prepareCredential(op: LocalHotelOperation, openTab: () => Promise<Params<'human.wait'>['tab']>): Promise<RoutedCredential> {
         await openTab();
         return this.step(op, 'credential-preparation', async page => {
             const tab = this.tab!;
@@ -266,10 +266,9 @@ export class IhgPrimitiveAccount implements AccountDriver {
             const last = interpretIhgPage(facts);
             if (last.state === 'access-denied') this.stop(page, last);
             if (!ihgPasswordForm(last)) throw new HotelError('CREDENTIAL_RECOVERY_UNAVAILABLE', `ihg-account-${'stage' in last && last.stage || 'ihg-signed-out-unconfirmed'}`);
-            const prepared = await page.call('credential.prepare', {document, targets, mode: 'native-set', submit: 'click', world: 'MAIN'});
-            requirePreparedPost('ihg', method, prepared);
+            const prepared = await prepareEntry(op, page, {document, targets, mode: 'native-set', submit: 'click', world: 'MAIN'}, method);
             if (!ihgCredentialFactsAccepted(prepared.facts)) throw new HotelError('CREDENTIAL_RECOVERY_UNAVAILABLE', 'ihg-account-form-facts');
-            return {document, targets: prepared.targets, facts: prepared.facts, factsDigest: prepared.factsDigest};
+            return prepared;
         }, true);
     }
     /** The tab the work navigates: the proved one when it belongs to this operation's grant, else a

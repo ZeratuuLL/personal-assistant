@@ -2,7 +2,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type {PrimitiveGrant} from '../../browser-extension/src/primitives/client.js';
-import {hiddenGrant, passwordTabMark} from '../src/connector/hidden-grant.js';
+import {marks} from '../../password-extension/src/protocol.js';
+import {hiddenGrant} from '../src/connector/hidden-grant.js';
 import {traceSeams, type TraceRecord} from '../src/connector/trace.js';
 import {IhgTab, type IhgPage} from '../src/providers/ihg/primitive/session.js';
 
@@ -40,7 +41,7 @@ test('a hidden tab\'s documents never take the password extension\'s tab mark, d
     reading = true;
     const hidden = (await grant.call('tab.create', create)).tab;
     const during = (await grant.call('document.bind', {tab: hidden})).document;
-    await assert.rejects(grant.call('dom.act', act(during, passwordTabMark)), refused);
+    await assert.rejects(grant.call('dom.act', act(during, marks.tab)), refused);
     reading = false;
     // Bound again after the read: a navigation, a detached debugger or a replaced tab leaves the tab's handle.
     const after = (await grant.call('document.bind', {tab: hidden})).document;
@@ -50,7 +51,7 @@ test('a hidden tab\'s documents never take the password extension\'s tab mark, d
     }
     assert.deepEqual(sent, []);
     const shown = (await grant.call('document.bind', {tab: ordinary})).document;
-    const passed = [act(shown, passwordTabMark), batch(shown, passwordTabMark), act(after, 'data-pa-private'), batch(after, 'data-pa-private')] as const;
+    const passed = [act(shown, marks.tab), batch(shown, marks.tab), act(after, 'data-pa-private'), batch(after, 'data-pa-private')] as const;
     await grant.call('dom.act', passed[0]); await grant.call('dom.batch', passed[1]);
     await grant.call('dom.act', passed[2]); await grant.call('dom.batch', passed[3]);
     assert.deepEqual(sent, passed);
