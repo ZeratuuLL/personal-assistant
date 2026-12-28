@@ -68,7 +68,7 @@ Rules:
 
 ## flight
 
-Search flights on Alaska, Delta, United or Expedia with the person's saved account, reuse a saved copy of an earlier search, list sources and saved accounts, and check a saved connection without signing in. Leave a search's profile out to use the source's one saved account; with none saved an airline is searched as a visitor who is not signed in, and with several the tool asks which. Use the profile "@visitor" only when the person wants visitor prices, or after a sign-in for the same trip failed. It never books or changes an account.
+Search flights on Alaska, Delta, United or Expedia with the person's saved account, reuse a saved copy of an earlier search, list sources and saved accounts, and check a saved connection without signing in. Leave a search's profile out to use the source's one saved account; with none saved an airline is searched as a visitor who is not signed in, and with several the tool asks which. Use the profile "@visitor" only when the person wants visitor prices, or after a sign-in for the same trip failed, or worked but could no longer be confirmed. It never books or changes an account.
 
 | Parameter | Type or values | Description |
 | --- | --- | --- |
@@ -150,7 +150,7 @@ Search and read Gmail of a saved Google profile, list its labels, list saved pro
 
 ## hotel
 
-Browse IHG, Hilton, Marriott and Expedia hotels, signed in with the person's saved accounts, in layers: hotels in an area, then chosen hotels' details and room types, then chosen rooms' rates; and read points balances. Expedia offers only the hotels view, with cash prices. One to three sources per request, each reported on its own. Leave a source's profile out to use its one saved account; with none saved it is read as a visitor who is not signed in, and with several it asks which. Use the profile "@visitor" only when the person wants visitor prices, or after a sign-in for the same stay failed. Nothing is booked.
+Browse IHG, Hilton, Marriott and Expedia hotels, signed in with the person's saved accounts, in layers: hotels in an area, then chosen hotels' details and room types, then chosen rooms' rates; and read points balances. Expedia offers only the hotels view, with cash prices. One to three sources per request, each reported on its own. Leave a source's profile out to use its one saved account; with none saved it is read as a visitor who is not signed in, and with several it asks which. Use the profile "@visitor" only when the person wants visitor prices, or after a sign-in for the same stay failed, or worked but could no longer be confirmed. Nothing is booked.
 
 | Parameter | Type or values | Description |
 | --- | --- | --- |

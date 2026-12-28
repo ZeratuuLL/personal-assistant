@@ -1,6 +1,6 @@
 {
   "tool": "hotel",
-  "description": "Browse IHG, Hilton, Marriott and Expedia hotels, signed in with the person's saved accounts, in layers: hotels in an area, then chosen hotels' details and room types, then chosen rooms' rates; and read points balances. Expedia offers only the hotels view, with cash prices. One to three sources per request, each reported on its own. Leave a source's profile out to use its one saved account; with none saved it is read as a visitor who is not signed in, and with several it asks which. Use the profile \"@visitor\" only when the person wants visitor prices, or after a sign-in for the same stay failed. Nothing is booked.",
+  "description": "Browse IHG, Hilton, Marriott and Expedia hotels, signed in with the person's saved accounts, in layers: hotels in an area, then chosen hotels' details and room types, then chosen rooms' rates; and read points balances. Expedia offers only the hotels view, with cash prices. One to three sources per request, each reported on its own. Leave a source's profile out to use its one saved account; with none saved it is read as a visitor who is not signed in, and with several it asks which. Use the profile \"@visitor\" only when the person wants visitor prices, or after a sign-in for the same stay failed, or worked but could no longer be confirmed. Nothing is booked.",
   "selector": "view",
   "launcher": ["npm", "run", "hotel", "--"],
   "command": ["$words", "$fields", "--json"],

@@ -16,7 +16,8 @@ saved account, and the result names it. An airline with none saved is searched a
 a visitor who is not signed in. With several saved, the search returns
 `PROFILE_CHOICE_REQUIRED`: choose from `list_profiles` the one the user or
 established context means, else ask. Set `"profile": "@visitor"` only for visitor
-prices the user asked for, or after a failed sign-in as described below; Expedia
+prices the user asked for, or after a failed or lost sign-in (one that worked but
+could no longer be confirmed) as described below; Expedia
 does not take it. `connection_status` needs an alias from `list_profiles`. An alias is source-specific and remains bound to its verified account.
 Do not create, migrate, delete or rebind profiles through a task request.
 

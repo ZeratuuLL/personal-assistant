@@ -13,7 +13,8 @@ with none saved is read as a visitor who is not signed in; `points` then fails.
 If a source has several, it returns `PROFILE_CHOICE_REQUIRED` with the names as
 `choices`: use the one the user or established context means, else ask. Set
 `"profile": "@visitor"` only for visitor prices the user asked for, or after a
-failed sign-in as described below. It is not available for Expedia or `points`.
+failed or lost sign-in (one that worked but could no longer be confirmed) as
+described below. It is not available for Expedia or `points`.
 Do not enroll an account.
 
 Scope is one room for one to three adults, no children, with cash prices in USD.
