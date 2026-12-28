@@ -8,7 +8,10 @@
  * - `prepare` finds the marked tab and the named fields, and returns the prepared record;
  * - `frame` carries one frame of the signed worker (`sealed.ts`) and returns the answer to it;
  * - `pair` carries one pairing message (`pairing.ts`), or asks for the current pin;
- * - `reload` restarts the extension from the files now in its folder. */
+ * - `reload` restarts the extension from the files now in its folder.
+ *
+ * The extension notices a listener by a plain HTTP request to its port once a second, which needs an
+ * answer, whatever it says. The same requests keep the extension running while a connection is open. */
 import {hex, id, key, oneOf, randomHex, shape, text, unhex, type Ack, type Check, type Checked, type Offer, type Pin} from './sealed.js';
 import type {PairingReply, PairingRequest} from './pairing.js';
 
@@ -54,8 +57,6 @@ const ready = shape({type: oneOf('ready'), nonce: key, proof: key});
 export type Ready = Checked<typeof ready>;
 const proof = shape({type: oneOf('proof'), proof: key});
 export type Proof = Checked<typeof proof>;
-/** Kept open by the extension; needs no answer. */
-export const ping = shape({type: oneOf('ping')});
 
 const seal = async (token: string, side: 'local' | 'extension', hello: Hello, nonce: string) => {
     const k = await crypto.subtle.importKey('raw', unhex(token), {name: 'HMAC', hash: 'SHA-256'}, false, ['sign']);
