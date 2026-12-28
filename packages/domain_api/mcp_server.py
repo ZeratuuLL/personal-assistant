@@ -28,6 +28,9 @@ from . import events, execute, generate, invoke, results
 SERVER_NAME = "pa"
 SINK_ENV, TOKEN_ENV = "PA_EVENT_SINK", "PA_EVENT_TOKEN"
 HOST_CALL_ID = "claudecode/toolUseId"
+# Claude Code replaces a successful result over 50,000 characters by a note about a file unless the
+# tool declares a higher limit; 500,000 is the highest it accepts. Codex ignores the declaration.
+RESULT_LIMIT = {"anthropic/maxResultSizeChars": 500_000}
 # How long a stopping server stays for its commands to end: past the executor's last escalation step.
 STOP_SECONDS = execute.KILL_AFTER_SECONDS + 5
 
@@ -134,10 +137,12 @@ class ToolServer:
             ended.wait(max(0.0, deadline - time.monotonic()))
 
     def tools(self) -> list[types.Tool]:
+        """The complete tool list; only a server the app launched asks the host for whole long results."""
         definitions = [*generate.tools_document(self.registry.definitions)["tools"], invoke.loader_definition()]
         return [types.Tool(name=entry["name"], description=entry["description"],
                            inputSchema=entry["input_schema"],
-                           annotations=types.ToolAnnotations(readOnlyHint=entry.get("read_only", True)))
+                           annotations=types.ToolAnnotations(readOnlyHint=entry.get("read_only", True)),
+                           _meta=dict(RESULT_LIMIT) if self._private_sink else None)
                 for entry in definitions]
 
     def _build(self) -> Server:

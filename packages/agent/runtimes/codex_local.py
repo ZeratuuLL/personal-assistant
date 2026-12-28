@@ -52,7 +52,7 @@ import json
 
 from .. import assistant_mode
 from .base import (CatalogFailed, CatalogModel, Final, Launch, Native, Text, ToolCall, ToolResult, TurnContext,
-                   printed_outcome, usable)
+                   printed_result, usable)
 
 # Codex's own tools that run commands, and the sources of other tools and skills.
 DISABLED_FEATURES = ("shell_tool", "unified_exec", "apps", "plugins", "code_mode_host", "multi_agent",
@@ -144,10 +144,11 @@ class CodexLocal:
                     or item["tool"] == assistant_mode.SKILL_TEXT):
                 return []
             if kind == "item.started":
-                return [ToolCall(item["id"], item["tool"], {})]
+                arguments = item.get("arguments")
+                return [ToolCall(item["id"], item["tool"], arguments if isinstance(arguments, dict) else {})]
             result = item.get("result")
-            return [ToolResult(item["id"], None,
-                               printed_outcome(result.get("content") if isinstance(result, dict) else None))]
+            return [ToolResult(item["id"],
+                               *printed_result(result.get("content") if isinstance(result, dict) else None))]
         if kind == "turn.completed":
             return [Final(True)]
         if kind == "turn.failed":

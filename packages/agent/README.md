@@ -304,8 +304,9 @@ there is no conversation rollup. Accounting never becomes model history.
 Ordinary vendor CLIs receive app policy/model/effort and a private MCP connection
 with all public tools. Generic coding tools are disabled and ambient API-key
 variables removed for app invocations; standalone preferences remain untouched.
-The app saves visible text/status, one session ID and each tool call's name and
-outcome, not its arguments, its result or delivery acknowledgements.
+The app saves visible text/status, one session ID and each tool call's name,
+arguments, answer and outcome, not delivery acknowledgements. Maps answers are left
+out ([place policy](../../docs/place-info.md#cost-attribution-and-retention)).
 Resume sends only the current question using that ID; no history import, backend handoff, silent reset or replay occurs.
 A missing vendor session reports `session_unavailable` rather than being replaced.
 
@@ -333,11 +334,18 @@ Every backend's calls are saved in `turns.jsonl` in place among the reply text, 
 the website and the iPhone app show them as bubbles. A chat read gives them as
 `turns[].calls`; a stream gives `call_started` and `call_ended`. The
 [server](server.py) module text has the fields.
+Arguments and answers stay in the file: no chat read or stream carries them.
 For Codex and Claude Code they are read from the CLI's own output, where an odd tool
 record never fails the reply. The start of a call in an unknown shape is skipped, so that
 call has no bubble. An unreadable result of a recognized call leaves its bubble with an
-unknown outcome: only a result our tool server confirmed as `ok` counts as a success. After Stop, an unfinished
-CLI call is saved as `uncertain`: what the CLI then prints is not the tool's outcome.
+unknown outcome: only a result our tool server confirmed as `ok` counts as a success. After Stop, calls
+and tool answers the CLI still prints are saved but not streamed; a call without an answer is saved
+with `result: null` as `uncertain`, never with the CLI's own notice.
+
+The saved answer is null as well when the CLI cut it: on Claude Code a successful answer over
+500,000 characters or an error over about 10,000, on Codex an answer over 1 MiB. The app asks
+Claude Code for whole answers up to that limit, so a long answer also takes that much of the
+model's context; Codex shortens long answers for its model by itself.
 
 ## Where the transcript is saved
 
@@ -350,17 +358,17 @@ The server saves each conversation under its storage folder, shown in the
   conversations/
     chat-id/       one folder per chat, named by its id
       meta.json    fixed runtime/family, current model/effort, native SID, dismissed turns
-      turns.jsonl  visible messages/status/settings; tool calls; owned API results/usage
+      turns.jsonl  visible messages/status/settings; tool calls and answers; API usage
   trash/           deleted chats, one folder each, kept until you remove them
   turns/           private per-turn launch configuration
 ```
 
 Only completed turns save a reply. Failed/cancelled turns retain the message and
-status; native partial text and tool calls may be kept locally. Owned API records also retain
+status; native partial text and tool calls with their answers may be kept locally. Owned API records also retain
 full skill results and typed outcomes. Missing replies never authorize replay.
 Native full history stays with the vendor; chats never import another backend's history.
 
-The folder and files are readable only by you. Chat text is stored there in plain
+The folder and files are readable only by you. Chat text and tool answers are stored there in plain
 form, so treat it as private. The app stores its own transcripts locally and adds
 no remote logging or storage. Messages still go to the selected backend service;
 that service controls its own retention, independently of this app.

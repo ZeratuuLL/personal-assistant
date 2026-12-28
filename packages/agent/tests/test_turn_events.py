@@ -1,7 +1,15 @@
-"""A running turn's events: what a joining client gets first, and that it then misses and repeats nothing."""
+"""A running turn's events: what a joining client gets first, that it then misses and repeats nothing,
+and which tool calls and answers of a CLI turn are saved."""
+import shutil
 import unittest
+import uuid
+from pathlib import Path
 
-from packages.agent.runner import Events
+from packages.agent.runner import Events, Turns, _Turn
+from packages.agent.runtimes.base import Text, ToolCall, ToolResult
+from packages.agent.store import Store
+
+WORK = Path(__file__).resolve().parents[3] / ".dev" / "test-work"
 
 STARTED = ("turn_started", {"seq": 1, "turn": 3})
 
@@ -71,6 +79,56 @@ class TurnEventsTests(unittest.TestCase):
         turn = running(text("one"), text("two"))
         self.assertEqual(turn.after(0, 0), turn.after(0, 0))
         self.assertEqual(turn.after(0, 0), ([STARTED, text("one"), text("two")], False))
+
+
+class SavedCallsTests(unittest.TestCase):
+    """Items of a CLI turn through the turn driver into a real chat log."""
+
+    def setUp(self):
+        root = WORK / uuid.uuid4().hex
+        self.addCleanup(shutil.rmtree, root)
+        self.store = Store(root)
+        self.turns = Turns(self.store, "", None)
+        self.turn = _Turn(self.store.create("codex-local", "m", "low")["id"], 1)
+        self.turn.ordinary = True
+
+    def feed(self, *items):
+        """The records and stream events these items add."""
+        saved, streamed = len(self.store.records(self.turn.conversation_id)), len(self.turn.events.after(0, 0)[0])
+        for item in items:
+            self.turns._event(self.turn, item)
+        return (self.store.records(self.turn.conversation_id)[saved:], self.turn.events.after(streamed, 0)[0])
+
+    def test_after_stop_a_late_call_and_answer_are_saved_but_not_streamed(self):
+        self.feed(ToolCall("c1", "weather", {"date": "2026-01-01"}))
+        self.turn.stop = "cancelled"
+        body = {"status": "ok", "data": {"hours": []}}
+        records, streamed = self.feed(ToolResult("c1", None, "uncertain"),
+                                      ToolCall("c2", "weather", {"date": "2026-01-02"}),
+                                      ToolResult("c2", body), Text("late"))
+        self.assertEqual([{key: row[key] for key in row if key not in ("seq", "turn")} for row in records], [
+            {"type": "tool_call", "call_id": "c2", "name": "weather", "arguments": {"date": "2026-01-02"}},
+            {"type": "tool_result", "call_id": "c2", "result": body, "outcome": "completed"}])
+        self.assertEqual(self.turn.pending, {"c1"})
+        self.assertEqual(streamed, [])
+
+    def test_maps_answers_are_left_out_and_others_stay_with_their_call(self):
+        def answer(call_id, **fields):
+            return {"status": "ok", "data": {"for": call_id}, **fields}
+
+        w1, w2 = answer("w1"), answer("w2")
+        failed = answer("m2", status="error", error="not_found")
+        half_emoji = {"day": "\ud83d"}  # not text a file can hold as it is, and no reason to lose the reply
+        records, streamed = self.feed(
+            ToolCall("m1", "map", {"place": "A"}), ToolCall("w1", "weather", {"day": 1}),
+            ToolCall("w2", "weather", half_emoji), ToolCall("m2", "map", {"place": "B"}),
+            ToolResult("w1", w1), ToolResult("m1", answer("m1")), ToolResult("m2", failed, "failed"), ToolResult("w2", w2))
+        self.assertEqual([row["arguments"] for row in records if row["type"] == "tool_call"],
+                         [{"place": "A"}, {"day": 1}, half_emoji, {"place": "B"}])
+        self.assertEqual([(row["call_id"], row["result"], row["outcome"]) for row in records if row["type"] == "tool_result"],
+                         [("w1", w1, "completed"), ("m1", None, "completed"), ("m2", None, "failed"), ("w2", w2, "completed")])
+        self.assertEqual([(data["call_id"], data["outcome"]) for name, data in streamed if name == "call_ended"],
+                         [("w1", "completed"), ("m1", "completed"), ("m2", "failed"), ("w2", "completed")])
 
 
 if __name__ == "__main__":

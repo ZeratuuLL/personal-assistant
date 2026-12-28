@@ -32,15 +32,22 @@ class NativeParserTests(unittest.TestCase):
 
 
 # Result text printed for a task call, whether it is flagged as an error, and the call's outcome.
-RESULTS = [
+# A failed, completed or uncertain body of our tool server is kept; the CLI's own text never is.
+OURS = [
+    (json.dumps({"status": "ok", "data": {"rows": "x" * 200_000}}), False, "completed"),
     ('{"status":"ok","data":{"schema_version":"weather.v1"}}', False, "completed"),
     ('{"status":"error","error":"invalid_input","message":"Not accepted."}', True, "failed"),
     ('{"status":"error","error":"unknown_error","uncertain":true}', True, "uncertain"),
+]
+NOT_OURS = [
     ("Connection closed", True, "uncertain"),
+    ("<persisted-output>\nOutput too large (58.6KB).", False, "uncertain"),
+    ('{"status":"error","error":"x","message":"\n\n... [20000 characters truncated] ...\n\n"}', True, "uncertain"),
     ("Plain text", False, "uncertain"),
     ('{"status":"new"}', False, "uncertain"),
     ("[" * 100_000, False, "uncertain"),
 ]
+RESULTS = [*((*row, json.loads(row[0])) for row in OURS), *((*row, None) for row in NOT_OURS)]
 
 
 class ToolCallTests(unittest.TestCase):
@@ -57,7 +64,7 @@ class ToolCallTests(unittest.TestCase):
 
     def test_claude_call(self):
         block = {"type": "tool_use", "id": "toolu_1", "name": "mcp__pa__weather", "input": {"date": "tomorrow"}}
-        self.assertEqual(self.claude("assistant", block), [ToolCall("toolu_1", "weather", {})])
+        self.assertEqual(self.claude("assistant", block), [ToolCall("toolu_1", "weather", {"date": "tomorrow"})])
         for name in ("Bash", "mcp__pa__expand_skill_details", "mcp__pa__\ud800", None, ["mcp__pa__weather"]):
             self.assertEqual(self.claude("assistant", {**block, "name": name}), [])
         self.assertEqual(self.claude("assistant", block, parent_tool_use_id="toolu_0"), [])
@@ -77,15 +84,16 @@ class ToolCallTests(unittest.TestCase):
                              [ToolResult("toolu_1", None, "uncertain")])
 
     def test_claude_results(self):
-        for text, is_error, outcome in RESULTS:
-            with self.subTest(text=text):
+        for text, is_error, outcome, body in RESULTS:
+            with self.subTest(text=text[:80]):
                 block = {"type": "tool_result", "tool_use_id": "toolu_1",
                          **({"content": text, "is_error": True} if is_error
                             else {"content": [{"type": "text", "text": text}]})}
-                self.assertEqual(self.claude("user", block), [ToolResult("toolu_1", None, outcome)])
+                self.assertEqual(self.claude("user", block), [ToolResult("toolu_1", body, outcome)])
 
     def test_codex_call(self):
-        self.assertEqual(self.codex("item.started"), [ToolCall("item_2", "weather", {})])
+        self.assertEqual(self.codex("item.started"), [ToolCall("item_2", "weather", {"date": "tomorrow"})])
+        self.assertEqual(self.codex("item.started", arguments=None), [ToolCall("item_2", "weather", {})])
         for odd in ({"server": "other"}, {"tool": "expand_skill_details"}, {"tool": None}, {"id": 2}, {"id": "\ud800"}):
             self.assertEqual(self.codex("item.started", **odd), [])
         for item in (None, [], {}, {"type": "mcp_tool_call"}):
@@ -97,11 +105,11 @@ class ToolCallTests(unittest.TestCase):
             "id": "item_0", "type": "error", "message": "Code Mode is unavailable"}})), [])
 
     def test_codex_results(self):
-        for text, is_error, outcome in RESULTS:
-            with self.subTest(text=text):
+        for text, is_error, outcome, body in RESULTS:
+            with self.subTest(text=text[:80]):
                 self.assertEqual(self.codex("item.completed", status="failed" if is_error else "completed",
                                             result={"content": [{"type": "text", "text": text}]}),
-                                 [ToolResult("item_2", None, outcome)])
+                                 [ToolResult("item_2", body, outcome)])
 
     def test_outcome_of_a_dispatched_result(self):
         for result, outcome in [

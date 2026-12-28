@@ -10,7 +10,7 @@ import threading
 
 from .. import assistant_mode
 from .base import (CatalogFailed, CatalogModel, Final, Launch, Native, Text, ToolCall, ToolResult, TurnContext,
-                   printed_outcome, usable)
+                   printed_result, usable)
 
 DENIED_TOOLS = ("mcp__claude_ai_*", "Bash", "Read", "Edit", "Write", "NotebookEdit")
 DESCRIPTION_LIMIT = 20_000
@@ -106,7 +106,7 @@ class ClaudeCodeLocal:
             content = message.get("content")
             blocks = [block for block in content if isinstance(block, dict)] if isinstance(content, list) else []
             if kind == "user":
-                return [ToolResult(block["tool_use_id"], None, printed_outcome(block.get("content")))
+                return [ToolResult(block["tool_use_id"], *printed_result(block.get("content")))
                         for block in blocks if block.get("type") == "tool_result" and usable(block.get("tool_use_id"))]
             streamed = getattr(self._reader, "streamed", set())
             message_id = message.get("id") if isinstance(message.get("id"), str) else None
@@ -117,7 +117,9 @@ class ClaudeCodeLocal:
                     items.append(Text(text + MESSAGE_END))
                 elif (block.get("type") == "tool_use" and usable(block.get("id")) and usable(name)
                       and name.startswith(TOOL_PREFIX) and name != TOOL_PREFIX + assistant_mode.SKILL_TEXT):
-                    items.append(ToolCall(block["id"], name.removeprefix(TOOL_PREFIX), {}))
+                    arguments = block.get("input")
+                    items.append(ToolCall(block["id"], name.removeprefix(TOOL_PREFIX),
+                                          arguments if isinstance(arguments, dict) else {}))
             streamed.discard(message_id)
             failure = FAILURES.get(event.get("error"))
             return [*items, Final(False, failure)] if failure else items

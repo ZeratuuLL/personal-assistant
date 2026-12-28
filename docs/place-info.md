@@ -71,6 +71,12 @@ documented caching exception. Applications may also have Terms of Use, Privacy
 Policy, and region-specific obligations, including different EEA terms. Consult
 [Google's Places policies](https://developers.google.com/maps/documentation/places/web-service/policies).
 
+The app leaves Maps answers, for places and for routes, out of the saved history of Claude Code
+and Codex chats; the request and the outcome stay. Chats on the OpenAI and Anthropic API still
+keep them, because the saved history is what the model knows in later questions. The assistant's
+own reply text is saved in every chat, and the vendor CLIs keep their own session files, which
+the app does not control.
+
 ## Verification
 
 ```bash

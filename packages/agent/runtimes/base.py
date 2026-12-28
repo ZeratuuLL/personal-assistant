@@ -149,8 +149,9 @@ class Runtime(Protocol):
     def parse(self, line: str) -> list["Text | Native | Final | ToolCall | ToolResult"]:
         """Meaning of one stdout line, without its newline.
 
-        A task call of our tool server is given without its arguments, and its result as an outcome
-        only. Skill loads are left out. A tool record of an unknown shape is skipped, never raised.
+        A task call of our tool server is given with its arguments, and its result as printed when it
+        is the tool's own. Skill loads are left out. A tool record of an unknown shape is skipped,
+        never raised.
         """
 
     def exit_error(self, exit_code: int, stderr: str) -> str:
@@ -173,7 +174,8 @@ class ToolCall:
 
 @dataclass(frozen=True)
 class ToolResult:
-    """The full public result (None from a CLI) and its completed, failed, cancelled or uncertain outcome."""
+    """The full public result (None when a CLI did not print the tool's own) and its outcome: completed,
+    failed, cancelled or uncertain."""
     call_id: str
     result: object
     outcome: str = "completed"
@@ -195,18 +197,20 @@ def shown_outcome(result) -> str:
     return tool_outcome(result)
 
 
-def printed_outcome(content) -> str:
-    """How a task call ended, by the result content a CLI printed: a string, or a list of blocks.
+def printed_result(content) -> tuple[dict | None, str]:
+    """A task call's result and outcome, by the content a CLI printed: a string, or a list of blocks.
 
-    Only our server's own JSON body says so. Anything else, such as the CLI's notice of a lost
-    connection, leaves the outcome unknown.
+    Only our server's own JSON body counts. Anything else, such as the CLI's notice of a lost
+    connection or of an answer it cut, gives no result and leaves the outcome unknown.
     """
     try:
         if isinstance(content, list):
             content = "".join(block["text"] if block["type"] == "text" else None for block in content)
-        return shown_outcome(json.loads(content))
+        body = json.loads(content)
     except (KeyError, TypeError, ValueError, RecursionError):
-        return "uncertain"
+        return None, "uncertain"
+    ours = isinstance(body, dict) and body.get("status") in ("ok", "error", "rejected")
+    return body if ours else None, shown_outcome(body)
 
 
 def usable(value) -> bool:
