@@ -368,16 +368,20 @@ export function listedSlide(slides: readonly V2Slide[], ref: MarriottRateRef): V
     return slide && slide.title === ref.title && slide.audience === ref.audience && slide.description === ref.description ? slide : undefined;
 }
 /** One rate slide as shown (live 2026-10-20 RateCardV2: title, audience such as "Member Rate", an
- * optional description, "237USD Avg / Night", "712 Total Per Room", its own cancellation line). */
+ * optional description, "237USD Avg / Night", "712 Total Per Room", its own cancellation line). A
+ * one-night stay (live 2026-12-28) shows only "264USD / Night", no average and no total: that nightly
+ * price is the rate's amount, as listed. */
 export function slideRate(slide: V2Slide, mode: 'cash' | 'points', taxes: boolean, position = 0): Rate | null {
     if (!slide.title) return null;
     const label = slide.description ? `${slide.title} (${slide.description})` : slide.title, qualifier = [slide.audience, mode].filter(Boolean).join('; ');
     const ref: MarriottRateRef = {mode, slide: position, title: slide.title, audience: slide.audience, description: slide.description};
     let amount: ShownAmount;
     if (mode === 'cash') {
-        const total = totalOf(slide.text);
-        if (!total || !slide.price) return null;
-        amount = {amount: total.replace(/ Total Per Room$/, ''), unit: `Total Per Room (${slide.price})`, taxes: taxes ? 'taxes and fees included ("Show with taxes and fees" on)' : 'taxes and fees not shown', label: taxes ? 'complete total verified' : 'as listed'};
+        const total = totalOf(slide.text), nightly = slide.price?.match(/^(.+)USD \/ Night$/)?.[1];
+        const shown = taxes ? 'taxes and fees included ("Show with taxes and fees" on)' : 'taxes and fees not shown';
+        if (total && slide.price) amount = {amount: total.replace(/ Total Per Room$/, ''), unit: `Total Per Room (${slide.price})`, taxes: shown, label: taxes ? 'complete total verified' : 'as listed'};
+        else if (nightly) amount = {amount: nightly, unit: 'USD / Night', taxes: shown, label: 'as listed'};
+        else return null;
     } else {
         // Points mode also lists the cash rates; only a slide priced in points for the stay is a reward rate.
         const points = stayPoints(pointsOffer(slide) ?? '');
@@ -386,9 +390,8 @@ export function slideRate(slide: V2Slide, mode: 'cash' | 'points', taxes: boolea
     }
     return {label, qualifier, amount, ...slide.policy ? {cancellation: slide.policy} : {}, payment: mode === 'cash' ? 'cash' : 'points', ref};
 }
-/** C2 (live 2026-12-19, one-night stays): every cash slide read gave no rate ("no cash rates listed").
- * Value-free counts of the price words a dropped cash slide shows, so the next live run shows which
- * part the slide lacked; the cause is not yet observed, so no other reading is guessed here. */
+/** Value-free counts of the price words a cash slide without a readable price shows, so a trace says
+ * which part it lacked. */
 function cashShape(slide: V2Slide, position: number): void {
     const n = (pattern: RegExp) => slide.text.match(pattern)?.length ?? 0;
     trace({source: 'marriott', operation: 'rooms', stage: 'read', step: 'cash-slide-shape', phase: 'point', cause: 'unpriced', counts: {slide: position, title: slide.title ? 1 : 0, nightly: slide.price ? 1 : 0,
@@ -452,12 +455,14 @@ type Pair = Parameters<LayerReader['rooms']>[0]['rooms'][number];
 /** Each requested mode's outcome for one room beyond its rates, so a mode not read never looks like a
  * mode without rates (live 2026-10-21 Element/Aloft Miami: cash+points printed only "N rates (cash)").
  * A mode not read: its switch or stay (`skipped`), never reached, or its card did not open its rates
- * (`opened`); a mode read without a rate of it: "no <mode> rates listed". */
-export function modeNotes(payments: string[], modes: readonly ('cash' | 'points')[], skipped: ReadonlyMap<'cash' | 'points', string>, opened: ReadonlySet<'cash' | 'points'>, found: readonly Rate[], late: ReadonlySet<'cash' | 'points'> = new Set()): string[] {
+ * (`opened`); a mode read without a rate of it: "no <mode> rates listed". Cash rates the room showed
+ * without a readable price (`unpriced`) are not read, never "no cash rates listed". */
+export function modeNotes(payments: string[], modes: readonly ('cash' | 'points')[], skipped: ReadonlyMap<'cash' | 'points', string>, opened: ReadonlySet<'cash' | 'points'>, found: readonly Rate[], late: ReadonlySet<'cash' | 'points'> = new Set(), unpriced = 0): string[] {
     return (['cash', 'points'] as const).filter(mode => payments.includes(mode)).flatMap(mode => {
         if (skipped.has(mode)) return [`${mode} not read: ${skipped.get(mode)}`];
         if (!modes.includes(mode) || [...skipped.keys()].some(other => modes.indexOf(other) < modes.indexOf(mode))) return [`${mode} not read: an earlier mode switch on the room page failed`];
         if (!opened.has(mode)) return [`${mode} not read: ${late.has(mode) ? timedOutReason() : `the room card did not open its rates in ${mode} mode`}`];
+        if (mode === 'cash' && unpriced) return [`${unpriced} cash rates not read: the room card shows them, but their prices could not be read`];
         return found.some(rate => rate.payment === mode) ? [] : [`no ${mode} rates listed`];
     });
 }
@@ -482,6 +487,8 @@ async function readHotelRooms(b: MarriottBrowser, tabs: Tabs, pairs: Pair[], que
     const rates = new Map<string, Rate[]>(names.map(name => [normalName(name), []])), verified = new Map<Rate, {text: string; done: boolean}>();
     // Per requested mode, why it was not read (whole page), and per room the modes whose card opened its rates.
     const skipped = new Map<'cash' | 'points', string>(), late = new Set<'cash' | 'points'>(), opened = new Map<string, Set<'cash' | 'points'>>(names.map(name => [normalName(name), new Set()]));
+    // Per room, the cash rates its card showed without a readable price.
+    const unpriced = new Map<string, number>();
     let listed: string[] = [], links = new Map<string, string>(), taxes = false, modes: ('cash' | 'points')[] = [];
     // A mode read whose room list was not read in full: cards it could not name, or a read cut by its row bound.
     let partial: {named: number; cards: number; cut: boolean} | undefined;
@@ -540,7 +547,11 @@ async function readHotelRooms(b: MarriottBrowser, tabs: Tabs, pairs: Pair[], que
                 for (const name of read.listed) if (!listed.includes(name)) listed.push(name);
                 for (const name of read.single) single.add(normalName(name));
                 for (const [name, {slides}] of read.cards) {
-                    rates.get(name)?.push(...slides.flatMap((slide, i) => { const rate = slideRate(slide, mode, taxes, i); if (!rate && mode === 'cash') cashShape(slide, i); return rate ?? []; }));
+                    rates.get(name)?.push(...slides.flatMap((slide, i) => {
+                        const rate = slideRate(slide, mode, taxes, i);
+                        if (!rate && mode === 'cash') { cashShape(slide, i); unpriced.set(name, (unpriced.get(name) ?? 0) + 1); }
+                        return rate ?? [];
+                    }));
                     opened.get(name)?.add(mode);
                 }
                 // Rate Details for the rates to verify that were read in this mode, within the cards' page step;
@@ -585,12 +596,12 @@ async function readHotelRooms(b: MarriottBrowser, tabs: Tabs, pairs: Pair[], que
         // A requested mode whose cards the time did not let open.
         const lateMode = (['cash', 'points'] as const).some(mode => payments.includes(mode) && late.has(mode) && !opened.get(name)!.has(mode));
         if (!listed.some(value => normalName(value) === name)) { pages.push(unlistedRoom(listed, late.size > 0, partial, skipped)); continue; }
-        const notes = modeNotes(payments, modes, skipped, opened.get(name)!, found, late);
-        if (!found.length) { pages.push({status: 'not read', reason: [single.has(name) ? 'the room shows a single rate on its card, which could not be read' : 'the room card showed no rates', ...notes].join('; '), ...timedOut(lateMode)}); continue; }
+        const notes = modeNotes(payments, modes, skipped, opened.get(name)!, found, late, unpriced.get(name));
+        if (!found.length) { pages.push({status: 'not read', reason: [single.has(name) ? 'the room shows a single rate on its card, which could not be read' : unpriced.has(name) ? [] : 'the room card showed no rates', ...notes].flat().join('; '), ...timedOut(lateMode)}); continue; }
         let room: {description?: string; features: string[]} = {features: []}, detailsLate = false, detailsUndrawn = false;
         if (links.get(name)) try { const read = await readDetails(b, tabs, links.get(name)!); if (read === 'undrawn') detailsUndrawn = true; else room = read; } catch (error) { if (!slow(b, error)) throw error; detailsLate = true; }
         // A requested mode or the room details not read leaves the pair incomplete: printed, not saved, and in Retry.
-        pages.push({status: 'read', summary: `${[`${found.length} rates (${[...new Set(found.map(rate => rate.payment))].join(' and ')})`, ...found.some(rate => rate.payment === 'cash') ? [taxes ? 'cash totals include taxes and fees' : 'cash totals without verified taxes and fees'] : [], ...notes, ...detailsLate || detailsUndrawn ? [`room details not read: ${detailsLate ? timedOutReason() : 'their page\'s tab stopped drawing while it was read'}`] : []].join('; ')}.`, ...room, rates: found,
+        pages.push({status: 'read', summary: `${[`${found.length} rates (${[...new Set(found.map(rate => rate.payment))].join(' and ')})`, ...found.some(rate => rate.payment === 'cash') ? [`cash ${found.some(rate => rate.amount.unit === 'USD / Night') ? 'prices' : 'totals'} ${taxes ? 'include taxes and fees' : 'without verified taxes and fees'}`] : [], ...notes, ...detailsLate || detailsUndrawn ? [`room details not read: ${detailsLate ? timedOutReason() : 'their page\'s tab stopped drawing while it was read'}`] : []].join('; ')}.`, ...room, rates: found,
             verified: details.map(detail => detail.text), ...notes.some(note => / not read: /.test(note)) || detailsLate || detailsUndrawn ? {complete: false} : {}, ...timedOut(lateMode || detailsLate)});
     }
     return pages;

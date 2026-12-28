@@ -112,7 +112,8 @@ export interface V2Slide {clone: boolean; text: string; title: string | null; po
 /** `partial`: the card was cut by the read's row bound (its rates are not all read). */
 export interface V2Card {text: string; name: string | null; names: number; button: string | null; buttons: number; firstButton: number; price: string | null; fee: string | null; slides: V2Slide[]; partial: boolean}
 export const clean = (text: string | undefined) => (text ?? '').replace(/‌/g, '').replace(/\s+/g, ' ').trim();
-const nightlyOf = (text: string) => { const all = [...text.matchAll(/(?<![\d,.])(\d[\d,]*(?:\.\d{2})?)\s?USD Avg \/ Night/g)]; return all.length === 1 ? `${all[0]![1]}USD Avg / Night` : null; };
+/** The one nightly price shown, with its unit: "235USD Avg / Night", or for one night "264USD / Night" (live 2026-12-28). */
+export const nightlyOf = (text: string) => { const all = [...text.matchAll(/(?<![\d,.])(\d[\d,]*(?:\.\d{2})?)\s?USD (Avg )?\/ Night/g)]; return all.length === 1 ? `${all[0]![1]}USD ${all[0]![2] ?? ''}/ Night` : null; };
 export async function readCardsV2(b: MarriottBrowser, document: DocumentHandle): Promise<{cards: V2Card[]; complete: boolean}> {
     const read = await b.call('dom.read', {document, selector: cardParts, fields: ['text', 'tag', 'attributes'], attributeNames: ['class', 'data-testid'], limit: 200, maxTextPerRow: 2000});
     const cards: V2Card[] = [];
