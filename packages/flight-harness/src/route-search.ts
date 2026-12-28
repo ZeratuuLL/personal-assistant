@@ -53,12 +53,13 @@ export const stoppedOn=(reason:Reason|CoordinatorReason,last:Attempt|undefined):
 /** The label under which the search goes on signed out after the coordinator's stop, or undefined for a stop
  * that stays an error. When the last attempt is the search that follows a sign-in that worked, that sign-in
  * is never called failed (live 2026-12-27: its results could not be read, and the person was told the
- * sign-in had not completed): what is left is an account that is no longer confirmed. */
-export function signedOutLabel(reason:Reason|CoordinatorReason,last:Attempt|undefined):PricingSession|undefined {
+ * sign-in had not completed): what is left is an account that is no longer confirmed. `otherAccount`: that
+ * search ended because the site showed a different account (`RouteSearchError`). */
+export function signedOutLabel(reason:Reason|CoordinatorReason,last:Attempt|undefined,otherAccount=false):PricingSession|undefined {
  const cause=signInFailureCause(reason,last);
  if(!cause)return undefined;
  if(last?.operation!=='recovered-search')return signInFailed(cause,cause==='other_account');
- return reason==='invalid-evidence'?undefined:cause==='other_account'?sessionLostToOther:sessionLost;
+ return reason==='invalid-evidence'?undefined:cause==='other_account'||otherAccount?sessionLostToOther:sessionLost;
 }
 const traceLabel=(session:PricingSession)=>[session.reason,...(session.cause?[session.cause]:[])].join('.').replace(/_/g,'-');
 /** A points request read signed out: a fare without points is never returned in its place. */
@@ -168,7 +169,7 @@ export async function routedSearch(source:AccountSource,directory:string|undefin
  // The latest session search's classified failure with its validated code (for example the
  // adapter's SITE_CHANGED). The reason routes; the code is returned only if the coordinator
  // stops on exactly this failure (see `selectedCode`).
- let latest:{failure:SearchFailure;code:ErrorCode;detail?:PageRefusalDetail}|undefined;
+ let latest:{failure:SearchFailure;code:ErrorCode;detail?:PageRefusalDetail;otherAccount:boolean}|undefined;
  // The installation's recovery path, by the shared lane-selection rule (lane-selection.ts). A typed
  // refusal is terminal setup, never a reason to try another recovery route, and keeps its own code.
  const recover=dependencies.recover??installationRecovery(source);
@@ -199,7 +200,7 @@ export async function routedSearch(source:AccountSource,directory:string|undefin
     return result;
    }catch(error){
     const routed=classifyRouteError(error),failure=routed.failure;
-    latest={failure,code:routed.code,...(routed.detail?{detail:routed.detail}:{})};
+    latest={failure,code:routed.code,otherAccount:routed.otherAccount,...(routed.detail?{detail:routed.detail}:{})};
     let reason:unknown;
     try{const field=Object.getOwnPropertyDescriptor(failure,'reason');if(field&&'value' in field)reason=field.value;}catch{/* Observation cannot replace the route outcome. */}
     // Why the session search ended: its route reason, and the phase and code it was classified from.
@@ -217,7 +218,7 @@ export async function routedSearch(source:AccountSource,directory:string|undefin
    const reason=result.reason==='no-eligible-credential-path'&&last?last.reason==='none'?'unknown-error':last.reason:stoppedOn(result.reason,last);
    flightTrace('search','route','point',{outcome:'failed',error:closedLabel(reason),...(last?{cause:`${last.operation}.${last.phase}.${last.reason}`}:{}),counts:{attempts:result.attempts.length}});
    // The sign-in ended on the person's side: one more run, signed out, never an error.
-   const label=controller.signal.aborted||!signedOutSupported?undefined:signedOutLabel(reason,last);
+   const label=controller.signal.aborted||!signedOutSupported?undefined:signedOutLabel(reason,last,latest?.otherAccount);
    // However the person's turn ended, the reason they were asked is the refused saved login.
    if(label)return await signedOutSearch(label.cause!=='other_account'&&label.cause!=='not_set_up'&&savedLoginHold(profileDirectory)==='rejected'?
     savedLoginRefused(label.reason==='session_lost'?label:signInFailed('not_accepted'),source,query.profile):label);

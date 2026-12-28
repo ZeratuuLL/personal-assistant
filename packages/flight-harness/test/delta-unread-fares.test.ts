@@ -8,8 +8,8 @@ import {SearchCache,cachedSearch} from '../src/cache.js';
 import {applyFilters,productFilter} from '../src/filters.js';
 import {normalizeDeltaDomCapture} from '../src/providers/delta-normalize.js';
 import {deltaSearchFailure} from '../src/providers/delta-dom-search.js';
-import {deltaDomSearchFailures,validDeltaDomOption,type DeltaCellNotRead,type DeltaDomOption} from '../src/providers/delta/dom-protocol.js';
-import {cellOutcome,nothingRead,PanelClock,panelLeastMs,panelPassedOver,panelSettledMs,panelsTotalMs,partialFares,refusedSelection,unreadProducts} from '../src/providers/delta/fare-panels.js';
+import {deltaDomSearchFailures,validDeltaDomOption,type DeltaCellNotRead,type DeltaDomOption,type DeltaDomPageResult} from '../src/providers/delta/dom-protocol.js';
+import {cellOutcome,nothingRead,PanelClock,panelLeastMs,panelPassedOver,panelSettledMs,panelsTotalMs,partialFares,refusedSelection,restrictionStep,selectFare,unreadProducts} from '../src/providers/delta/fare-panels.js';
 import {unreadCardWords} from '../src/providers/delta/results-page.js';
 import {chosenFare} from '../src/providers/delta/search.js';
 import {renderResults} from '../src/render.js';
@@ -89,7 +89,27 @@ test('a chosen outbound fare that was not read is not one that is no longer offe
  assert.equal(chosenFare({fares:[],faresNotRead:[unreadCell('CFIRST')]},'First Classic'),'not-read');
  // The page's reason at the click itself: only its own refusal says that the fare is gone.
  assert.equal(refusedSelection({state:'waiting',reason:'fare-panel-family'}),'fare-panel-family');assert.equal(refusedSelection({state:'error',reason:'results-not-loaded'}),'results-not-loaded');
- assert.equal(refusedSelection({state:'error',reason:'selection-unavailable'}),'selection-unavailable');assert.equal(refusedSelection({state:'waiting'}),'selection-unavailable');
+ assert.equal(refusedSelection({state:'error',reason:'selection-unavailable'}),'selection-unavailable');assert.equal(refusedSelection({state:'waiting'}),'invalid-response');
+});
+
+test('choosing a Basic fare stops at an acknowledgement that could not read its panel, with that reason',async()=>{
+ const gone={state:'error',reason:'selection-unavailable'} as const,acted={state:'acted'} as const;
+ const run=async(product:'Main Basic'|'Main Classic',...answers:DeltaDomPageResult[])=>{
+  const steps:string[]=[],refused=await selectFare(product,async action=>{steps.push(action);return answers.shift()!;},async()=>{steps.push('settle');});
+  return {steps,refused:refused&&refusedSelection(refused)};
+ };
+ assert.deepEqual(await run('Main Basic',{state:'waiting',reason:'fare-panel-skeleton'},gone),{steps:['acknowledge-basic'],refused:'fare-panel-skeleton'});
+ assert.deepEqual(await run('Main Basic',gone),{steps:['acknowledge-basic'],refused:'selection-unavailable'});
+ assert.deepEqual(await run('Main Basic',{state:'waiting'},acted),{steps:['acknowledge-basic','select'],refused:undefined});
+ assert.deepEqual(await run('Main Basic',acted,acted),{steps:['acknowledge-basic','settle','select'],refused:undefined});
+ assert.deepEqual(await run('Main Classic',gone),{steps:['select'],refused:'selection-unavailable'});
+});
+
+test('a Basic restriction box that is missing or stays unticked is a page not understood, not a fare that is gone',()=>{
+ const box=(checked:boolean,type='checkbox')=>({tag:'input',props:{type,checked}});
+ assert.equal(restrictionStep('acknowledge-basic',box(false)),'click');assert.equal(restrictionStep('acknowledge-basic',box(true)),'ticked');assert.equal(restrictionStep('select',box(true)),'ticked');
+ for(const answer of [restrictionStep('select',box(false)),restrictionStep('select',null),restrictionStep('acknowledge-basic',null),restrictionStep('acknowledge-basic',box(false,'radio'))])assert.equal(answer,'unrecognized');
+ assert.equal(deltaSearchFailure('execution-select-page-unrecognized').code,'SITE_CHANGED');
 });
 
 test('an unread cell is labelled in the result and in its text, and never as sold out',()=>{
@@ -102,7 +122,7 @@ test('an unread cell is labelled in the result and in its text, and never as sol
  assert.match(lines(text,'DL103').fares!,/^   Main Classic.*; First: not read$/);
  assert.doesNotMatch(text,/unavailable/);
  assert.ok(text.includes('Note: First fares could not be read, or not all of them, on 2 flights (marked "not read"). That does not mean they are sold out or not offered; check them on the airline\'s site.'));
- assert.doesNotMatch(text,/price limit/);assert.match(text,/Fetched live for this request; not saved/);
+ assert.doesNotMatch(text,/price limit/);
 });
 
 test('a cabin filter keeps the label only where the unread cell may match; a price limit cannot confirm it',()=>{
@@ -150,7 +170,11 @@ test('a result with an unread cell is given but not saved',async t=>{
  const root=fs.mkdtempSync(path.join(scratch,'unread-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
  const cache=new SearchCache(root,Date.now,()=>'signed-out','signed_out');
  const gap=search(flight(1,{fares:[main],faresNotRead:[unreadCell('CFIRST')]})),whole=search(flight(1,{fares:[main,first]}));
- assert.equal((await cachedSearch(query,{},cache,async()=>gap)).outbound[0]!.faresNotRead!.length,1);
+ const live=/Fetched live for this request; not saved, because some fares were not read\./;
+ const given=await cachedSearch(query,{},cache,async()=>gap);assert.equal(given.outbound[0]!.faresNotRead!.length,1);assert.match(renderResults(given),live);
+ // Said also when the filters leave no flight that shows the unread fare.
+ const kept=await cachedSearch(query,{filters:{product:productFilter('=main')}},cache,async()=>gap);
+ assert.equal(kept.outbound.length,1);assert.equal(kept.outbound[0]!.faresNotRead,undefined);assert.match(renderResults(kept),live);
  assert.deepEqual(fs.readdirSync(root),[]);
  assert.equal((await cachedSearch(query,{},cache,async()=>whole)).cache!.source,'live');assert.equal(fs.readdirSync(root).length,1);
 });

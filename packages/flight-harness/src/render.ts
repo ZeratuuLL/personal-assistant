@@ -57,7 +57,7 @@ export function renderResults(result: SearchResult, limit = result.displayLimit 
   // A result Expedia itself served from its cache is stated in its own note.
   if (result.cache) lines.push(result.cache.source === "cache" ? `Cached snapshot from ${result.searchedAt}; not refreshed. Retained until ${result.cache.expiresAt}. Ask for a fresh search to refresh.` : "Fetched live for this request.");
   else if (expedia) lines.push("Fetched live for this request.");
-  else if ([...result.outbound, ...(result.inbound ?? [])].some(f => f.faresNotRead)) lines.push("Fetched live for this request; not saved, because some fares were not read.");
+  else if (result.notSaved) lines.push("Fetched live for this request; not saved, because some fares were not read.");
   group(result.query.outboundFlight ? `Return choices for ${result.query.outboundFlight} (${result.query.outboundFare})` : result.query.returnDate ? (complete ? "Round-trip itineraries" : "Initial outbound candidates") : "Outbound", result.outbound);
   if (result.inbound) group("Return", result.inbound);
   for (const warning of result.warnings) lines.push(`Note: ${clean(warning)}`);

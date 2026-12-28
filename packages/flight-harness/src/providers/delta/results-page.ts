@@ -4,7 +4,7 @@
  * (`DeltaDom`). Each call sees one consistent snapshot and performs at most one act, last. */
 import {attr, classes, id, Snapshot, type DeltaDom, type El, type Prefetch} from './dom.js';
 import {dateLabel, dateText, deltaOrigin, deltaPaths, providerErrorShown} from './page-rules.js';
-import {partialFares, unreadProducts} from './fare-panels.js';
+import {partialFares, restrictionStep, unreadProducts} from './fare-panels.js';
 import {flightTrace} from '../../flight-trace.js';
 import {deltaDomNativeCatalog, type DeltaCabinFamily, type DeltaCurrencyDiagnostic, type DeltaCurrencyNode, type DeltaDomCabin, type DeltaDomFare,
     type DeltaDomPageAction, type DeltaDomPageInput, type DeltaDomPageResult, type DeltaDomProduct, type DeltaDomRow, type DeltaDomSearchFailure, type DeltaDomSegment,
@@ -564,11 +564,11 @@ export async function deltaResultsPage(dom: DeltaDom, action: DeltaDomPageAction
             if (phase !== 'outbound' || !input.product || !fares.some(f => f.product === input.product && f.available)) return error(input.product && unread.includes(input.product) ? 'results-not-loaded' : 'selection-unavailable');
             const code = Object.keys(products).find(k => products[k as DeltaDomCabin] === input.product)!, basic = input.product.endsWith(' Basic');
             const check = basic ? await s.one('[data-testid="drawer-card-restriction-checkbox"]', element) : null;
-            if (basic && (!check || check.tag !== 'input' || check.props.type !== 'checkbox')) return error('selection-unavailable');
+            const box = basic ? restrictionStep(action, check) : undefined;
+            if (box === 'unrecognized') return error('page-unrecognized');
             // One acknowledgement click for an unacknowledged Basic fare; an acknowledged one
             // reports `waiting` and is never clicked again. Selection never acknowledges.
-            if (action === 'acknowledge-basic') { if (!check) return error('selection-unavailable'); if (check.props.checked === true) return {state: 'waiting'}; await click(check); return {state: 'acted'}; }
-            if (check && check.props.checked !== true) return error('selection-unavailable');
+            if (action === 'acknowledge-basic') { if (!box) return error('selection-unavailable'); if (box === 'ticked') return {state: 'waiting'}; await click(check); return {state: 'acted'}; }
             await click(await s.one(`#drawer-select-cta-${code}`, element)); return {state: 'acted'};
         }
         return error('page-unrecognized');

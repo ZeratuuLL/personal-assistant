@@ -2,6 +2,7 @@
  * Which failures of one panel may be passed over, with its cell labelled as not read, and how long a
  * search waits for such panels. Shared by both Delta flows. */
 import {deltaCabinProducts, type DeltaCellNotRead, type DeltaDomCabin, type DeltaDomFare, type DeltaDomPageResult, type DeltaDomProduct, type DeltaDomSearchFailure} from './dom-protocol.js';
+import type {El} from './dom.js';
 
 /** Closed: each says only that one flight's own drawer did not show what was expected, and is found after
  * that same look has checked the page's query, list and currency. Everything else stops the search. */
@@ -50,7 +51,23 @@ export function cellOutcome(look: DeltaDomPageResult, cabin: DeltaDomCabin, phas
     if (look.state === 'waiting' && look.reason && panelPassedOver(look.reason)) return {fares: [], notRead: {cabin, products: deltaCabinProducts(cabin, phase)}};
     return {failure: look.state === 'error' || look.state === 'waiting' && look.reason ? look.reason! : 'invalid-response'};
 }
-/** Why a fare could not be selected: the page's own reason, so that one it could not read is never called
- * one that is no longer offered. */
+/** Selects one fare: undefined, or the answer that refused it, after which nothing more is clicked. A Basic
+ * fare is acknowledged first, by at most one click on its own restriction box. Only a wait without a reason
+ * says that the box was ticked already; one with a reason could not read the panel. The one selection that
+ * follows rereads the panel and refuses an unacknowledged fare. */
+export async function selectFare(product: DeltaDomProduct, call: (action: 'acknowledge-basic' | 'select') => Promise<DeltaDomPageResult>, settle: () => Promise<void>): Promise<DeltaDomPageResult | undefined> {
+    if (product.endsWith(' Basic')) {
+        const acknowledged = await call('acknowledge-basic');
+        if (acknowledged.state === 'acted') await settle(); else if (acknowledged.state !== 'waiting' || acknowledged.reason) return acknowledged;
+    }
+    const selection = await call('select');
+    return selection.state === 'acted' ? undefined : selection;
+}
+/** Why a fare could not be selected: the page's own reason. Only the page's own word for it says that the
+ * fare is no longer offered; an answer without a reason does not. */
 export const refusedSelection = (result: DeltaDomPageResult): DeltaDomSearchFailure =>
-    result.state === 'error' || result.state === 'waiting' && result.reason ? result.reason! : 'selection-unavailable';
+    result.state === 'error' || result.state === 'waiting' && result.reason ? result.reason! : 'invalid-response';
+/** What a Basic fare's restriction box lets an action do. The fare was just read as available, so a box that
+ * is not there, or is still not ticked at the selection, is a page not understood, never a fare that is gone. */
+export const restrictionStep = (action: 'acknowledge-basic' | 'select', box: Pick<El, 'tag' | 'props'> | null): 'click' | 'ticked' | 'unrecognized' =>
+    !box || box.tag !== 'input' || box.props.type !== 'checkbox' ? 'unrecognized' : box.props.checked === true ? 'ticked' : action === 'select' ? 'unrecognized' : 'click';

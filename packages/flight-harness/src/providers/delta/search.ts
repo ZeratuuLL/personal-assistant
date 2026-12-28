@@ -15,7 +15,7 @@ import {deltaCabinProducts, deltaDomCabins, deltaDomNativeCatalog, deltaDomProdu
     type DeltaDomSearchFailure, type DeltaDomSearchRequest, type DeltaDomSearchResult, type DeltaExecutionFailure, type DeltaFarePanelDiagnostic, type deltaExecutionStages,
     type DeltaEmptyCells, type DeltaLayoutDiagnostic, type DeltaListDiagnostic, type DeltaQueryDiagnostic} from './dom-protocol.js';
 import {DomLimitError, primitiveFailure, type DeltaDom, type PrimitiveGrantLike} from './dom.js';
-import {cellOutcome, nothingRead, PanelClock, panelPassedOver, refusedSelection} from './fare-panels.js';
+import {cellOutcome, nothingRead, PanelClock, panelPassedOver, refusedSelection, selectFare} from './fare-panels.js';
 import {deltaFormStep, deltaSearchFormDiagnostic, DeltaFormMarks, type DeltaFormActResult, type DeltaFormState} from './form.js';
 import {deltaHomeUrl} from './account.js';
 import {deltaHandsOver, deltaObserverFor, deltaOffersContext, type DeltaObservation, type DeltaOffersObserver} from './observer.js';
@@ -378,13 +378,8 @@ export async function performDeltaPrimitiveSearch(request: DeltaDomSearchRequest
                 if (reopened.notRead) input = {...input, partial: true as const};
                 // At most one acknowledgement, then one selection.
                 observerPhase = 1; await ready();
-                const refused = (result: DeltaDomPageResult) => new SearchFailure(refusedSelection(result), undefined, undefined, result.state === 'error' ? result.query : undefined, result.state === 'error' ? result.layout : undefined);
-                if (product.endsWith(' Basic')) {
-                    const acknowledged = await call('acknowledge-basic', input);
-                    if (acknowledged.state === 'acted') await pause(150, controller.signal); else if (acknowledged.state !== 'waiting') throw refused(acknowledged);
-                }
-                const selection = await call('select', input);
-                if (selection.state !== 'acted') throw refused(selection);
+                const refused = await selectFare(product, action => call(action, input), () => pause(150, controller.signal));
+                if (refused) throw new SearchFailure(refusedSelection(refused), undefined, undefined, refused.state === 'error' ? refused.query : undefined, refused.state === 'error' ? refused.layout : undefined);
                 options = await capture('return');
             }
         }

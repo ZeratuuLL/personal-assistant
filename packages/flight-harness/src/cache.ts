@@ -72,7 +72,7 @@ export async function cachedSearch(query:FlightSearch,options:SearchOptions,cach
  // Only what a run read is kept: prices that were not read are never cached, and a page sample's
  // marker describes that run's page only, so it is neither stored nor replayed.
  // A result with a fare that was not read is not kept either: the gap would be served for a week.
- if(result.pricesNotRead||[...result.outbound,...(result.inbound??[])].some(o=>o.faresNotRead))return applyFilters(result,options.filters);
+ if(result.pricesNotRead||[...result.outbound,...(result.inbound??[])].some(o=>o.faresNotRead))return {...applyFilters(result,options.filters),...(result.pricesNotRead?{}:{notSaved:true as const})};
  const {siteShowsSignedIn:_shown,...stored}=result;cache.write(stored);
  return applyFilters({...result,cache:{source:'live',expiresAt:new Date(Date.parse(result.searchedAt)+RETENTION_MS).toISOString()}},options.filters);
 }

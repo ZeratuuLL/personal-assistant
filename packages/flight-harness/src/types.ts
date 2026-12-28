@@ -88,6 +88,8 @@ export interface SearchResult {
   siteShowsSignedIn?: true;
   /** Internal, never rendered or cached: a result whose prices were not read (providers/signed-out.ts). */
   pricesNotRead?: true;
+  /** Internal: read live and not kept, as some fares were not read (cache.ts). Filters may hide those fares. */
+  notSaved?: true;
 }
 /** The result with its label and sentence. */
 export function labelled(result: SearchResult, session: PricingSession): SearchResult {

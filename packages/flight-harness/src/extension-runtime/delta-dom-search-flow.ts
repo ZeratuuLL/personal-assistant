@@ -4,7 +4,7 @@ import {deltaExecutionCauses,type deltaExecutionStages,type DeltaExecutionFailur
 import {deltaResponseSegments} from '../providers/delta/response-segments.js';
 import {deltaCurrencyRows,deltaCurrencyIdentities} from '../providers/delta/currency-proof.js';
 import {validDeltaCapture,deltaCaptureMatches,type DeltaSearchQuery} from '../providers/delta/search-protocol.js';
-import {nothingRead,PanelClock,panelPassedOver,refusedSelection} from '../providers/delta/fare-panels.js';
+import {nothingRead,PanelClock,panelPassedOver,refusedSelection,selectFare} from '../providers/delta/fare-panels.js';
 import {AccountTab,AccountTabError,pause} from './account-tabs.js';
 import type {FlightPort} from './port.js';
 import {initialAccountIdentity,checkDeltaSession} from './account-flow.js';
@@ -29,18 +29,6 @@ export async function prepareDeltaSearchForm(owned:Pick<AccountTab,'ready'|'run'
   await pause(deltaFormPauseMs,signal);
  }
  return 'expired';
-}
-// A Basic fare is acknowledged by at most one click on its own restriction box;
-// an already acknowledged one reports `waiting`. One selection follows, which
-// rereads the panel and refuses an unacknowledged fare. Nothing is repeated.
-export async function selectDeltaFare(product:DeltaDomProduct,call:(action:'acknowledge-basic'|'select')=>Promise<DeltaDomPageResult>,settle:()=>Promise<void>):Promise<void> {
- const refused=(result:DeltaDomPageResult)=>new SearchFailure(refusedSelection(result),undefined,undefined,result.state==='error'?result.query:undefined,result.state==='error'?result.layout:undefined);
- if(product.endsWith(' Basic')){
-  const acknowledged=await call('acknowledge-basic');
-  if(acknowledged.state==='acted')await settle();else if(acknowledged.state!=='waiting')throw refused(acknowledged);
- }
- const selection=await call('select');
- if(selection.state!=='acted')throw refused(selection);
 }
 // The clock is injectable for the polling-boundary regression; production keeps
 // the same twenty-second preparation allowance and owned-document guards.
@@ -250,7 +238,8 @@ export async function performDeltaDomSearch(request:DeltaDomSearchRequest,port:F
    const beforeSelection=await owned.run('delta-search-observer','delta','read');
    const selectionEvidence=beforeSelection.state==='captured'?{currencyKeys:deltaCurrencyIdentities(beforeSelection.data,formQuery,'outbound'),currencyRows:deltaCurrencyRows(beforeSelection.data,formQuery,'outbound')}:undefined;
    await owned.run('delta-search-observer','delta','remove');await owned.run('delta-search-observer','delta','install');
-   await selectDeltaFare(product,action=>call(action,input,selectionEvidence),()=>pause(150,controller.signal));
+   const refused=await selectFare(product,action=>call(action,input,selectionEvidence),()=>pause(150,controller.signal));
+   if(refused)throw new SearchFailure(refusedSelection(refused),undefined,undefined,refused.state==='error'?refused.query:undefined,refused.state==='error'?refused.layout:undefined);
    await resultsGate('return');options=await capture('return');
    }
    mark('return-capture');

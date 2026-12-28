@@ -10,6 +10,7 @@ import {failedSignInNote,pricingHeader,pricingNote,sessionLost,sessionLostToOthe
 import {renderResults} from '../src/render.js';
 import {pricesNotShownSignedOut} from '../src/providers/signed-out.js';
 import type {FlightSearch,SearchResult,FlightOption} from '../src/types.js';
+import {accountRouteFailure,classifyRouteError} from '../src/route-errors.js';
 import type {Attempt} from '../src/provider-routes.js';
 
 const q:FlightSearch={provider:'delta',profile:'fixture',origin:'SEA',destination:'SFO',depart:'2099-02-02',returnDate:'2099-02-09',adults:1,children:0,points:false};
@@ -66,6 +67,19 @@ test('the coordinator reasons that stay errors have no cause',()=>{
  // Another account signed in after the recovery (the worker's identity-conflict) is other_account, never not_set_up.
  assert.equal(signInFailureCause('identity-conflict',last({reason:'identity-conflict'})),'other_account');
  assert.equal(signInFailureCause('credential-paths-exhausted',last({reason:'identity-conflict'})),'other_account');
+});
+
+test('a different account after a sign-in that worked is said for every airline, and changes no route',()=>{
+ const last=(operation:Attempt['operation'],f:ReturnType<typeof accountRouteFailure>['failure']):Attempt=>({route:'chrome',operation,phase:f.phase,outcome:'failure',reason:f.reason,eligibility:f.eligibility,cleanup:'confirmed',durationMs:1});
+ for(const source of [undefined,'delta','united'] as const){
+  const account=(status:'identity-mismatch'|'signed-out')=>classifyRouteError(accountRouteFailure({status,stage:'identity',lastPageState:'unobserved'},false,source));
+  const other=account('identity-mismatch'),out=account('signed-out');
+  // Routed as a signed-out session is, key for key: what may start a sign-in is unchanged.
+  assert.deepEqual(other.failure,out.failure);assert.deepEqual([other.code,other.failure.reason,other.failure.eligibility],['ACCOUNT_VERIFICATION_REQUIRED','session-required','credentials']);
+  const label=(error:typeof other,operation:Attempt['operation'])=>{const attempt=last(operation,error.failure);return signedOutLabel(stoppedOn('password-replay-blocked',attempt),attempt,error.otherAccount);};
+  assert.deepEqual(label(other,'recovered-search'),sessionLostToOther);assert.deepEqual(label(out,'recovered-search'),sessionLost);
+  assert.deepEqual(label(other,'recovery'),signInFailed('unknown'),'a sign-in that ended itself keeps its own cause');
+ }
 });
 
 const option=(fares:FlightOption['fares']):FlightOption=>({segments:[],fares} as unknown as FlightOption);
