@@ -116,6 +116,10 @@ func model(_ id: String, _ label: String) -> CatalogModel {
 let models = [model("a-opus", "Opus"), model("a-sonnet", "Sonnet"), model("opus", "Old")]
 check(rankModels(models, "opus").map(\.id) == ["a-opus", "opus"], "exact matches in catalog order")
 check(rankModels(models, "snt").map(\.id) == ["a-sonnet"], "letters in order")
+let opus = model("opus", "Opus 5.6")
+check(opus.isCurrent("opus", name: "Opus 5.6") && opus.isCurrent("opus", name: "Opus") && !opus.isCurrent("opus", name: "Opus 5.5")
+      && !opus.isCurrent("claude-opus-5-6", name: "Opus 5.6"), "a chat on an earlier version of a plain name")
+check(plainName("opus") == "Opus" && plainName("gpt-7") == nil, "plain names")
 check(models[0].effort(for: "max") == "high" && models[0].effort(for: "low") == "low", "effort fitting")
 
 let blocks = MarkdownBlock.parse("""

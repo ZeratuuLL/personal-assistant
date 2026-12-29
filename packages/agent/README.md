@@ -218,7 +218,9 @@ Creation resolves canonical aliases; known-family native launches pin that
 identity on fresh and resumed turns rather than using a vendor default.
 A plain name such as `sonnet` is resolved again to what Claude Code currently means
 by it whenever settings are saved, including an effort-only change; between changes
-the chat stays on the version it was saved with.
+the chat stays on the version it was saved with. When the name has moved on, the pickers list
+the newer version as another choice, and choosing it saves it. A chat that never recorded a
+version already runs the current one.
 `/turns` rejects settings fields.
 
 A saved chat on a model older than the offered versions still opens and continues

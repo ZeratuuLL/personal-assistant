@@ -35,8 +35,8 @@ execution model.
 
 The page shows a model by the [name the server sends](../agent/README.md#model-names) beside its
 ID. IDs stay in requests, saved choices and `data-` attributes, and the model search still finds
-them. With an older server that sends no names, the page shows the label from the model list, or
-the ID when there is none.
+them. With an older server that sends no names, the page shows a plain name such as "Opus", else the label from the model list,
+else the ID.
 
 ## Models no longer offered
 

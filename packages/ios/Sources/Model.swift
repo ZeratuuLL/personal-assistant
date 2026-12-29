@@ -26,24 +26,24 @@ struct CatalogState: Equatable {
     }
 
     /// What a person is shown instead of a model's ID: the name the server sent beside it, which needs
-    /// no model list. An older server sends none; then the list's label, else the ID.
-    func name(_ id: String, _ sent: String?) -> String { sent ?? (model(id) ?? olderModel(id))?.title ?? id }
+    /// no model list. An older server sends none; then the plain name, the list's label or the ID.
+    func name(_ id: String, _ sent: String?) -> String { sent ?? plainName(id) ?? (model(id) ?? olderModel(id))?.title ?? id }
 
     /// Why models cannot be chosen now; nil when the list is usable.
     func problem(_ runtime: String) -> String? {
         let name = Runtime.label(runtime)
         switch status {
         case "ok": return models.isEmpty ? "\(name) listed no models." : nil
-        case "loading": return "Loading \(name) models…"
+        case "loading": return "Loading the models for \(name)…"
         case "unsupported": return "\(name) does not provide a model list."
         default: break
         }
         switch reason {
         case "runtime_not_installed": return "\(name) is not installed on the Mac."
         case "runtime_not_logged_in": return "\(name) is not logged in. Log in with its own command-line tool on the Mac, then retry."
-        case "catalog_timeout": return "The \(name) model list took too long to load."
+        case "catalog_timeout": return "The model list for \(name) took too long to load."
         case "network": return "The agent server could not be reached."
-        default: return "The \(name) model list could not be loaded."
+        default: return "The model list for \(name) could not be loaded."
         }
     }
 }
@@ -542,7 +542,7 @@ struct Exchange: Identifiable {
 
     /// Save the choice for the next turn. It never rewrites earlier turns.
     func saveSettings(_ choice: Choice) async {
-        guard !savingSettings, !isRunning, choice.model != info.model || choice.effort != info.effort else { return }
+        guard !savingSettings, !isRunning, choice.model != info.model || choice.name != info.modelName || choice.effort != info.effort else { return }
         savingSettings = true
         settingsFailed = false
         settingsNote = nil

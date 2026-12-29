@@ -202,7 +202,7 @@ if (typeof document !== 'undefined') (() => {
         const edit = state.edit;
         if (!base || !edit) return;
         // Choosing the saved model again is not a change, even if its saved effort is unlisted.
-        if (model.id !== base.model) {
+        if (!isCurrent(model, base.model, modelName(state.conv.runtime, base.model, base.name))) {
           const final = oneWay(state.conv.runtime, base.model, base.name);
           if (final && !window.confirm(`Switch to ${model.label}? This cannot be undone. ${final}, `
             + 'so you will not be able to switch back.')) {
@@ -269,7 +269,7 @@ if (typeof document !== 'undefined') (() => {
     }
   }
 
-  // Settings saves not yet confirmed, as {conversation id: {model, effort, name}}, kept for this tab
+  // Settings saves not yet confirmed, as {conversation id: {model, effort, name, from}}, kept for this tab
   // so that navigating or reloading cannot forget one. A pair is written before its request
   // and removed only when the server confirms it or answers with a refusal.
   function storedUnconfirmed() {
@@ -320,11 +320,22 @@ if (typeof document !== 'undefined') (() => {
     return (catalog.older || []).find((model) => model.id === id) || null;
   }
 
+  // "Opus" for the plain name "opus", which states no version; any other ID as it is.
+  function plainName(id) {
+    return /^[a-z]+$/.test(id) ? id[0].toUpperCase() + id.slice(1) : id;
+  }
+
   // What a person is shown instead of a model's ID: the name the server sent beside it, which
-  // needs no model list. An older server sends none; then the list's label, else the ID.
+  // needs no model list. An older server sends none; then the plain name, the list's label or the ID.
   function modelName(runtime, id, sent) {
     const model = findModel(runtime, id) || olderModel(runtime, id);
-    return sent || (model ? model.label : id);
+    return sent || (plainName(id) === id && model ? model.label : plainName(id));
+  }
+
+  // Whether a listed model is the one a choice shows. A plain name may have moved on: a chat saved
+  // on Opus 5.5 is not on the Opus 5.6 that "opus" lists now. One without a version runs what is listed.
+  function isCurrent(model, id, name) {
+    return model.id === id && (name === model.label || name === plainName(id));
   }
 
   // Why switching away from a chat's saved model is final: the server accepts only an offered
@@ -577,7 +588,7 @@ if (typeof document !== 'undefined') (() => {
   function catalogText(runtime, catalog, context) {
     if (!runtime) return 'Choose a backend to see its models.';
     const name = backendLabel(runtime);
-    if (!catalog || catalog.status === 'loading') return `Loading ${name} models…`;
+    if (!catalog || catalog.status === 'loading') return `Loading the models for ${name}…`;
     const effect = context === 'create'
       ? 'A new chat needs a model from the list.'
       : 'Model and effort cannot be changed without the list. You can still send with the saved settings.';
@@ -586,9 +597,9 @@ if (typeof document !== 'undefined') (() => {
     const why = {
       runtime_not_installed: `${name} is not installed.`,
       runtime_not_logged_in: `${name} is not logged in. Log in with its own command-line tool, then retry.`,
-      catalog_timeout: `The ${name} model list took too long to load.`,
+      catalog_timeout: `The model list for ${name} took too long to load.`,
       network: 'Cannot reach the agent server.',
-    }[catalog.reason] || `The ${name} model list could not be loaded.`;
+    }[catalog.reason] || `The model list for ${name} could not be loaded.`;
     return `${why} ${effect}`;
   }
 
@@ -655,7 +666,7 @@ if (typeof document !== 'undefined') (() => {
           role: 'option', id: `${list.id}-option-${index}`, testid: 'model-option', 'data-value': model.id,
           class: active ? 'picker-option active' : 'picker-option',
           'aria-selected': String(active), 'aria-disabled': selectable(model) ? null : 'true',
-          'data-current': model.id === picker.committed,
+          'data-current': isCurrent(model, picker.committed, picker.text),
         },
         el('span', { class: 'picker-option-label', text: model.label }),
         detail ? el('span', { class: 'picker-option-detail', text: detail }) : null);
@@ -890,7 +901,8 @@ if (typeof document !== 'undefined') (() => {
     // still commit the save later, so the chat stays locked and unresolved.
     const unknown = state.unknown.get(id);
     const after = !!unknown && epoch >= unknown.epoch;
-    const landed = after && data.model === unknown.model && data.effort === unknown.effort;
+    const landed = after && data.model === unknown.model && data.effort === unknown.effort
+      && (!unknown.from || data.model_name !== unknown.from);
     if (landed) {
       state.unknown.delete(id);
       state.saving.delete(id);
@@ -1230,15 +1242,18 @@ if (typeof document !== 'undefined') (() => {
     if (!conv || !base || !edit || state.saving.has(conv.id)) return;
     const { id, runtime } = conv;
     const { model, effort, name } = edit;
-    if (model === base.model && effort === base.effort) {
+    const samePair = model === base.model && effort === base.effort;
+    if (samePair && name === base.name) {
       state.saved = { id, state: 'idle', message: '' };
       renderSettings();
       return;
     }
+    // The name before a move to the model's newer version, which the pair alone does not show.
+    const from = samePair ? base.name : undefined;
     state.saving.add(id);
     state.saved = { id, state: 'saving', message: '' };
     // Recorded before the request, so a reload in the middle of it still knows what was attempted.
-    storeUnconfirmed(id, { model, effort, name });
+    storeUnconfirmed(id, { model, effort, name, from });
     renderSettings();
     updateComposer();
     let meta = null;
@@ -1256,7 +1271,7 @@ if (typeof document !== 'undefined') (() => {
     const refused = failure instanceof ApiError
       && ((failure.status >= 400 && failure.status < 500) || failure.code === 'catalog_unavailable');
     if (failure && !refused) {
-      state.unknown.set(id, { model, effort, name, epoch: state.settingsEpoch, message: failure.message });
+      state.unknown.set(id, { model, effort, name, from, epoch: state.settingsEpoch, message: failure.message });
       if (viewing(id)) {
         state.saved = { id, state: 'checking', message: '' };
         renderSettings();
@@ -1303,8 +1318,8 @@ if (typeof document !== 'undefined') (() => {
     const legacy = !!models && (!model || !!older);
     const saving = state.saving.has(conv.id);
     const locked = isRunning(conv) || saving;
-    pickers.settings.setModels(models || []);
     pickers.settings.set(edit.model, shown(edit), legacy);
+    pickers.settings.setModels(models || []);
     pickers.settings.setDisabled(locked || !models);
     ui.settingsModel.placeholder = models ? 'Search models' : '';
     // Effort follows the chosen model, so a saved model the server does not know fixes it.
@@ -1319,7 +1334,7 @@ if (typeof document !== 'undefined') (() => {
     if (phase === 'saving') hint = 'Saving…';
     else if (phase === 'checking') hint = `Checking whether the change to ${shown(attempt)} · ${attempt.effort} effort was saved…`;
     else if (phase === 'unresolved') {
-      const differs = base.model !== attempt.model || base.effort !== attempt.effort;
+      const differs = shown(base) !== shown(attempt) || base.effort !== attempt.effort;
       hint = `Unconfirmed: the change to ${shown(attempt)} · ${attempt.effort} effort got no answer and may still be applied.`
         + (differs ? ` The server last showed ${shown(base)} · ${base.effort} effort.` : '')
         + ' Model, effort and Send stay locked until this chat shows the change. Reopening the chat or reloading checks again.';
@@ -1837,7 +1852,7 @@ if (typeof document !== 'undefined') (() => {
     // Saves this tab never saw confirmed, including one cut off by a reload, stay locked.
     for (const [id, pair] of Object.entries(storedUnconfirmed())) {
       if (!ID.test(id) || !pair || typeof pair.model !== 'string' || typeof pair.effort !== 'string') continue;
-      state.unknown.set(id, { model: pair.model, effort: pair.effort, name: pair.name, epoch: 0, message: '' });
+      state.unknown.set(id, { model: pair.model, effort: pair.effort, name: pair.name, from: pair.from, epoch: 0, message: '' });
       state.saving.add(id);
     }
     try {

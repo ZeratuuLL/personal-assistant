@@ -93,6 +93,19 @@ class NameTests(unittest.TestCase):
         self.assertEqual([_model_name("claude-code-local", turn["model"], turn["model_identity"])
                           for turn in turns([*store.records(chat), unrecorded])], ["Opus 5.5", "Opus 5.6", "Opus"])
 
+    def test_an_earlier_turn_has_the_exact_model_its_cli_was_launched_with(self):
+        for saved, argv, expected in (
+                (None, ["claude", "-p", "--model", "claude-opus-5-5", "--effort", "high"], "claude-opus-5-5"),
+                (None, ["claude", "-p", "--model", "opus", "--effort", "high"], None),
+                (None, None, None),
+                ("claude-opus-5-6", ["claude", "-p", "--model", "claude-opus-5-5"], "claude-opus-5-6")):
+            with self.subTest(saved=saved, argv=argv):
+                user = {"turn": 1, "type": "user", "model": "opus", "effort": "high"}
+                launch = {"turn": 1, "type": "launch", "model": "opus", "effort": "high"}
+                found = turns([user | ({"model_identity": saved} if saved else {}),
+                               launch | ({"argv": argv} if argv else {})])
+                self.assertEqual([(turn["model"], turn["model_identity"]) for turn in found], [("opus", expected)])
+
 
 class OfferTests(unittest.TestCase):
     def test_minimum_version_compares_numbers_and_judges_an_alias_by_what_it_resolves_to(self):

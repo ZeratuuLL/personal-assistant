@@ -18,6 +18,7 @@ struct NewChatChoice {
         guard !choice.model.isEmpty else { return }
         if let model = catalog.model(choice.model), model.selectable {
             if model.efforts?.contains(choice.effort) != true { choice.apply(model) }
+            choice.name = model.title
         } else {
             choice = Choice()
         }
@@ -94,9 +95,10 @@ struct ModelAndEffort: View {
         .foregroundStyle(.primary)
         .disabled(catalog.listed?.isEmpty != false)
         .sheet(isPresented: $picking) {
-            ModelPicker(models: catalog.listed ?? [], current: choice.model, leaving: catalog.oneWay(choice.model, name: choice.name)) { picked in
+            ModelPicker(models: catalog.listed ?? [], current: { $0.isCurrent(choice.model, name: name) }, leaving: catalog.oneWay(choice.model, name: choice.name)) { picked in
                 var next = choice
                 next.apply(picked)
+                if picked.isCurrent(choice.model, name: name) { next.name = choice.name }
                 change(next)
             }
         }
@@ -130,7 +132,7 @@ struct ModelAndEffort: View {
 
 private struct ModelPicker: View {
     let models: [CatalogModel]
-    let current: String
+    let current: (CatalogModel) -> Bool
     let leaving: String?  // why there is no way back to the current model, when there is none
     let pick: (CatalogModel) -> Void
     @Environment(\.dismiss) private var dismiss
@@ -152,7 +154,7 @@ private struct ModelPicker: View {
                             }
                         }
                         Spacer()
-                        if model.id == current { Image(systemName: "checkmark").foregroundStyle(.tint) }
+                        if current(model) { Image(systemName: "checkmark").foregroundStyle(.tint) }
                     }
                     .contentShape(Rectangle())
                 }
