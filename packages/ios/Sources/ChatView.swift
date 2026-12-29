@@ -115,36 +115,49 @@ private struct Composer: View {
             DraftPictures(draft: draft)
             row
         }
-        .padding(.horizontal, 12).padding(.vertical, 8)
+        .padding(.leading, 12).padding(.trailing, 8).padding(.vertical, 8)
         .frame(maxWidth: 760)
     }
 
     private var row: some View {
         HStack(alignment: .bottom, spacing: 8) {
             if let limits { PictureButton(draft: draft, limits: limits) }
-            VoiceButton(draft: draft, replying: running)
             TextField(running ? "Wait for reply…" : "Message", text: $draft.text, axis: .vertical)
                 .findsLocation(for: draft.text)
                 .lineLimit(1...7)
                 .padding(.horizontal, 14).padding(.vertical, 9)
                 .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 20))
                 .overlay(RoundedRectangle(cornerRadius: 20).stroke(Color(.separator), lineWidth: 0.5))
-            if running {
-                Button(action: stop) {
-                    if stopping || !canStop { ProgressView().frame(width: 36, height: 36) } else {
-                        Image(systemName: "stop.circle.fill").font(.system(size: 34))
-                    }
+            HStack(spacing: 4) {
+                VoiceButton(draft: draft, replying: running)
+                if running {
+                    Button(action: stop) { RowIcon(name: stopping || !canStop ? nil : "stop.circle.fill") }
+                        .disabled(stopping || !canStop)
+                        .accessibilityLabel(stopping ? "Stopping" : "Stop")
+                } else {
+                    Button(action: send) { RowIcon(name: "arrow.up.circle.fill") }
+                        // Pictures could go without the words that are still on their way.
+                        .disabled(!canSend || app.voice.isBusy)
+                        .keyboardShortcut(.return, modifiers: .command)
+                        .accessibilityLabel("Send")
                 }
-                .disabled(stopping || !canStop)
-                .accessibilityLabel(stopping ? "Stopping" : "Stop")
-            } else {
-                Button(action: send) { Image(systemName: "arrow.up.circle.fill").font(.system(size: 34)) }
-                    // Pictures could go without the words that are still on their way.
-                    .disabled(!canSend || app.voice.isBusy)
-                    .keyboardShortcut(.return, modifiers: .command)
-                    .accessibilityLabel("Send")
             }
+            .padding(.vertical, -2)  // centred on a field with one line, which is 40 high
         }
+    }
+}
+
+/// The label of a button beside the message box: a symbol, or a spinner without one. It is as large to
+/// tap in every state, so that nothing in the row moves.
+struct RowIcon: View {
+    let name: String?
+
+    var body: some View {
+        ZStack {
+            if let name { Image(systemName: name).font(.system(size: 34)) } else { ProgressView() }
+        }
+        .frame(width: 44, height: 44)
+        .contentShape(Rectangle())
     }
 }
 

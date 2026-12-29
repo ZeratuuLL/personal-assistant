@@ -153,7 +153,7 @@ small grey cards labelled "Thinking". Some models share a summary or only headin
 
 ## Speak a message
 
-Tap the microphone beside the message box, speak, tap the red Stop, read the text, tap Send.
+Tap the microphone to the right of the message box, speak, tap the red Stop, read the text, tap Send.
 The first time, iOS asks whether the app may use the microphone.
 
 - The phone only records. After Stop it uploads the whole recording to the agent server, which

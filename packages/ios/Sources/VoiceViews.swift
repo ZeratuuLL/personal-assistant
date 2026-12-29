@@ -9,9 +9,7 @@ struct VoiceButton: View {
     var body: some View {
         let voice = app.voice
         Button { voice.isRecording ? app.writeRecording(into: draft) : record() } label: {
-            if voice.state == .working { ProgressView().frame(width: 36, height: 36) } else {
-                Image(systemName: voice.isRecording ? "stop.circle.fill" : "mic.circle.fill").font(.system(size: 34))
-            }
+            RowIcon(name: voice.state == .working ? nil : voice.isRecording ? "stop.circle.fill" : "mic.circle.fill")
         }
         .disabled(!voice.isRecording && (replying || !voice.canRecord))
         .tint(voice.isRecording ? .red : .accent)  // red, unlike the Stop that ends a reply
