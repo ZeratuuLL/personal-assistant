@@ -261,9 +261,9 @@ struct AgentAPI {
         return parts.url
     }
 
-    func runtimes() async throws -> [Runtime] {
+    func runtimes(timeout: TimeInterval = 60) async throws -> [Runtime] {
         struct Body: Decodable { let runtimes: [Runtime] }
-        return try await call("v1/runtimes", as: Body.self).runtimes
+        return try await call("v1/runtimes", timeout: timeout, as: Body.self).runtimes
     }
 
     func catalog(_ runtime: String, refresh: Bool) async throws -> Catalog {
@@ -303,6 +303,25 @@ struct AgentAPI {
     func dismiss(_ id: String, turn: Int) async throws {
         struct Body: Decodable {}
         _ = try await call("v1/conversations/\(id)/dismiss", body: ["turn": turn], as: Body.self)
+    }
+
+    /// The words of a finished recording. The answer can take minutes, so a short question first
+    /// finds out whether the Mac answers at all.
+    func transcribe(_ recording: URL) async throws -> String {
+        _ = try await runtimes(timeout: 15)
+        struct Body: Decodable { let text: String }
+        var request = try makeRequest("v1/transcriptions", body: nil)
+        request.httpMethod = "POST"
+        request.setValue("audio/mp4", forHTTPHeaderField: "Content-Type")
+        request.timeoutInterval = 150  // the server gives up earlier and says why
+        do {
+            return try await answer(as: Body.self) { [request] in
+                try await Self.session.upload(for: request, fromFile: recording)
+            }.text
+        } catch let error as APIError where [404, 415].contains(error.status) {
+            throw APIError(status: error.status, code: error.code,
+                           message: "The agent server on the Mac is an older version that cannot do this. Update and restart it.")
+        }
     }
 
     /// Send one message and deliver the reply's events until the stream ends. Never retried.
@@ -365,9 +384,13 @@ struct AgentAPI {
                                     as type: T.Type) async throws -> T {
         var request = try makeRequest(path, body: body)
         request.timeoutInterval = timeout
+        return try await answer(as: type) { [request] in try await Self.session.data(for: request) }
+    }
+
+    private func answer<T: Decodable>(as type: T.Type, _ exchange: () async throws -> (Data, URLResponse)) async throws -> T {
         let data: Data, response: URLResponse
         do {
-            (data, response) = try await Self.session.data(for: request)
+            (data, response) = try await exchange()
         } catch {
             throw Self.unreachable(error, server)
         }

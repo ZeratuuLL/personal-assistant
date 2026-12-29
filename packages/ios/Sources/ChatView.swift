@@ -48,6 +48,7 @@ struct ChatScreen: View {
             if let text = chat?.notice ?? new.problem {
                 Banner(text: text) { chat?.notice = nil; new.problem = nil }
             }
+            VoiceNotice(draft: chat?.draft ?? new.draft)
             // One box for both states, so that typing goes on while the chat is created.
             let shown = chat?.stoppable
             Composer(draft: chat?.draft ?? new.draft, canSend: chat?.canSend ?? canCreate,
@@ -92,6 +93,7 @@ private struct Banner: View {
 }
 
 private struct Composer: View {
+    @Environment(AppModel.self) private var app
     @Bindable var draft: Draft
     let canSend: Bool
     let running: Bool
@@ -102,7 +104,7 @@ private struct Composer: View {
 
     var body: some View {
         HStack(alignment: .bottom, spacing: 8) {
-            VoiceButton()
+            VoiceButton(draft: draft, replying: running)
             TextField(running ? "Wait for the reply to finish…" : "Message", text: $draft.text, axis: .vertical)
                 .lineLimit(1...7)
                 .padding(.horizontal, 14).padding(.vertical, 9)
@@ -118,7 +120,7 @@ private struct Composer: View {
                 .accessibilityLabel(stopping ? "Stopping" : "Stop")
             } else {
                 Button(action: send) { Image(systemName: "arrow.up.circle.fill").font(.system(size: 34)) }
-                    .disabled(!canSend)
+                    .disabled(!canSend || app.voice.isRecording)
                     .keyboardShortcut(.return, modifiers: .command)
                     .accessibilityLabel("Send")
             }

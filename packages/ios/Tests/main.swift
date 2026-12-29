@@ -192,5 +192,54 @@ draft.text = "typed since"
 draft.giveBack("first")
 check(draft.text == "first\n\ntyped since", "an unsent message comes back in front of what was typed since")
 
+let translate = Draft()
+translate.text = "Translate into English:"
+translate.add(spoken: "我明天十点要去 Palo Alto 开会")
+check(translate.text == "Translate into English:\n我明天十点要去 Palo Alto 开会", "spoken text goes on a new line after what was typed")
+let empty = Draft()
+empty.add(spoken: "hi")
+check(empty.text == "hi", "spoken text in an empty box")
+
+// A recording, from Record until its text is in a message box. This microphone writes a fixed file.
+@MainActor final class MadeUpMicrophone: Microphone {
+    var permitted = true
+    func allowed() async -> Bool { permitted }
+    func start(_ file: URL) throws { try Data("sound".utf8).write(to: file) }
+    func stop() {}
+}
+let folder = URL(filePath: "dist/voice-checks")
+try? FileManager.default.removeItem(at: folder)
+let microphone = MadeUpMicrophone(), voice = Voice(microphone: microphone, folder: folder)
+var kept: Bool { FileManager.default.fileExists(atPath: voice.file.path) }
+let chatA = Draft(), chatB = Draft()
+
+microphone.permitted = false
+await voice.record()
+if case .blocked(let why) = voice.state { check(why.contains("Settings"), "a refused microphone says where to allow it") } else { check(false, "refused") }
+microphone.permitted = true
+await voice.record()
+check(voice.isRecording && !voice.canRecord && kept, "recording")
+check(try voice.file.deletingLastPathComponent().resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true, "no backup of it")
+voice.stop()
+voice.shown = chatA
+await voice.write(into: chatA) { check(try Data(contentsOf: $0) == Data("sound".utf8) && voice.state == .working, "the recording is handed over"); return "one" }
+check(chatA.text == "one" && voice.state == .idle && !kept, "text into the box on screen, and the recording is gone")
+
+await voice.record()
+voice.stop()
+await voice.write(into: chatA) { _ in voice.shown = chatB; return "two" }
+check(chatA.text == "one" && chatB.text.isEmpty && voice.state == .kept(Voice.unplaced) && kept && !voice.canRecord, "another box on screen: no text anywhere, the recording stays")
+await voice.write(into: chatB) { _ in throw APIError(status: 422, code: "no_speech", message: "No speech was heard in it.") }
+check(voice.state == .kept("Your recording was not turned into text. No speech was heard in it.") && kept && chatB.text.isEmpty, "a failure gives its reason and keeps the recording")
+let reopened = Voice(microphone: microphone, folder: folder)
+check(reopened.state == .kept(Voice.unplaced), "it is still there after the app was closed")
+await voice.write(into: chatB) { _ in "two" }
+check(chatB.text == "two" && !kept && Voice(microphone: microphone, folder: folder).state == .idle, "Try again puts it into the box where it was tapped")
+await voice.record()
+voice.stop()
+voice.delete()
+check(voice.state == .idle && !kept && chatB.text == "two", "Delete removes the recording and leaves the box")
+try? FileManager.default.removeItem(at: folder)
+
 print(failures == 0 ? "All checks passed." : "\(failures) failed.")
 exit(failures == 0 ? 0 : 1)

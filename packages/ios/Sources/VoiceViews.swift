@@ -1,40 +1,86 @@
 import SwiftUI
 
-/// Records with the microphone and stops. For now it only shows how long the recording is.
+/// Record, and Stop while recording. It also tells `Voice` which message box is on screen.
 struct VoiceButton: View {
-    @State private var recorder = Recorder()
-    @State private var since: Date?
-    @State private var note = ""
-
-    private var file: URL { URL.temporaryDirectory.appending(path: "recording.m4a") }
+    let draft: Draft
+    let replying: Bool
+    @Environment(AppModel.self) private var app
 
     var body: some View {
-        HStack(spacing: 4) {
-            if let since { Text(since, style: .timer).monospacedDigit() } else { Text(note) }
-            Button { since == nil ? record() : stop() } label: {
-                Image(systemName: since == nil ? "mic.circle.fill" : "stop.circle.fill").font(.system(size: 34))
-                    .foregroundStyle(since == nil ? AnyShapeStyle(.tint) : AnyShapeStyle(.red))
+        let voice = app.voice
+        Button { voice.isRecording ? stop() : record() } label: {
+            if voice.state == .working { ProgressView().frame(width: 36, height: 36) } else {
+                Image(systemName: voice.isRecording ? "stop.circle.fill" : "mic.circle.fill").font(.system(size: 34))
             }
-            .accessibilityLabel(since == nil ? "Record" : "Stop recording")
         }
-        .font(.footnote)
+        .disabled(!voice.isRecording && (replying || !voice.canRecord))
+        .tint(voice.isRecording ? .red : .accent)  // red, unlike the Stop that ends a reply
+        .accessibilityLabel(voice.isRecording ? "Stop recording" : voice.state == .working ? "Turning your recording into text" : "Record")
+        .onAppear { voice.shown = draft }
+        .onDisappear { if voice.shown === draft { voice.shown = nil } }
     }
 
     private func record() {
         Task {
-            guard await Recorder.allowed() else { note = "Not allowed"; return }
-            do {
-                try recorder.start(file)
-                since = .now
-            } catch { note = "\(error)" }
+            await app.voice.record()
+            app.streamsChanged()
         }
     }
 
     private func stop() {
-        let seconds = since.map { -$0.timeIntervalSinceNow } ?? 0
-        recorder.stop()
-        since = nil
-        let size = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int) ?? 0
-        note = "Recorded \(Int(seconds)) s, \(size) bytes"
+        app.voice.stop()
+        app.streamsChanged()
+        app.writeRecording(into: draft)
+    }
+}
+
+/// What the recording is doing, above the message box. Nothing when there is none.
+struct VoiceNotice: View {
+    let draft: Draft
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        Group {
+            switch app.voice.state {
+            case .idle: EmptyView()
+            case .recording(let since):
+                HStack(spacing: 8) {
+                    Circle().fill(.red).frame(width: 10, height: 10)
+                    Text("Recording")
+                    Text(since, style: .timer).monospacedDigit()
+                }
+            case .working:
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Turning your recording into text…")
+                }
+            case .kept(let reason):
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("\(reason) Try again puts the text in this chat.", systemImage: "waveform").foregroundStyle(.orange)
+                    HStack {
+                        Button("Try again") { app.writeRecording(into: draft) }
+                        Button("Delete", role: .destructive) { app.voice.delete() }
+                    }
+                    .buttonStyle(.bordered)
+                }
+            case .blocked(let reason):
+                HStack(alignment: .top) {
+                    Label(reason, systemImage: "mic.slash.fill").foregroundStyle(.orange)
+                    Spacer(minLength: 8)
+                    Button("Close", systemImage: "xmark") { app.voice.delete() }.labelStyle(.iconOnly).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .font(.footnote)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 16).padding(.top, app.voice.state == .idle ? 0 : 10)
+        .frame(maxWidth: 760)
+    }
+}
+
+extension AppModel {
+    func writeRecording(into draft: Draft) {
+        guard let api else { return }
+        Task { await voice.write(into: draft, api.transcribe) }
     }
 }

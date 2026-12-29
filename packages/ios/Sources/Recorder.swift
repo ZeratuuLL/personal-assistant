@@ -1,11 +1,11 @@
 import AVFoundation
 
 /// The microphone, recording speech into a file: AAC in m4a, about 0.24 MB a minute.
-@MainActor final class Recorder {
+@MainActor final class Recorder: Microphone {
     private var recorder: AVAudioRecorder?
 
-    /// Whether this app may use the microphone. iOS asks the person the first time only.
-    static func allowed() async -> Bool { await AVAudioApplication.requestRecordPermission() }
+    /// iOS asks the person the first time only.
+    func allowed() async -> Bool { await AVAudioApplication.requestRecordPermission() }
 
     func start(_ file: URL) throws {
         let session = AVAudioSession.sharedInstance()
