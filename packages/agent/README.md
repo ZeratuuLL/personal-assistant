@@ -99,8 +99,8 @@ Open <http://127.0.0.1:8377/> on your Mac. The server serves the UI directly;
 there is no separate frontend process to start.
 
 Create a chat by choosing its backend, model and effort. Open the model picker to
-browse, or type part of a name or ID to see the closest matches. Select a result
-to use its exact model ID; typing a search alone does not select an arbitrary
+browse, or type part of a name or ID to see the closest matches. The website and the
+iPhone app show [names](#model-names), never IDs. Select a result to use that model; typing a search alone does not select an arbitrary
 model. Effort choices follow the selected model's supported levels.
 Native catalogs come from their installed CLIs; API catalogs list the supported
 public API models independently of key enrollment. Claude and GPT models are offered
@@ -218,7 +218,9 @@ Creation resolves canonical aliases; known-family native launches pin that
 identity on fresh and resumed turns rather than using a vendor default.
 A plain name such as `sonnet` is resolved again to what Claude Code currently means
 by it whenever settings are saved, including an effort-only change; between changes
-the chat stays on the version it was saved with.
+the chat stays on the version it was saved with. When the name has moved on, the pickers list
+the newer version as another choice, and choosing it saves it. A chat that never recorded a
+version already runs the current one.
 `/turns` rejects settings fields.
 
 A saved chat on a model older than the offered versions still opens and continues
@@ -299,6 +301,21 @@ ID states no version is not offered, except the local models. The catalog answer
 (`GET /v1/runtimes/{name}/models`) gives the offered entries as `models` and the backend's
 other entries, in the same shape, as `older`. If no listed model is new enough, the list is
 empty and new chats cannot start on that backend.
+
+### Model names
+
+The server sends the name to show beside each model ID: `model_name` for a chat, in the list
+and in settings answers, and for each turn. It comes from the saved chat alone, so it does not
+wait for the backend's model list, and models no longer listed have one too.
+
+- `claude-haiku-4-5-20251001` is "Haiku 4.5", or "Claude Haiku 4.5" on `anthropic-api`, and
+  `gpt-6.3-astra` is "GPT-6.3-Astra". Local models have the names in the table above.
+- A plain name such as `opus` is "Opus 5.5" when the chat or turn recorded that version, else
+  "Opus". A turn records it as `model_identity`. For an earlier turn it is the model that the
+  saved command line launched, if that names one.
+- An ID of any other form is shown as it is.
+
+A catalog `label` follows the same rules, but for an ID of another form it is the backend's own label.
 
 ### Conversation list, live events and delete API
 

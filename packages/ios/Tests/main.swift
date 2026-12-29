@@ -37,10 +37,17 @@ let transcript = try AgentAPI.decoder.decode(Transcript.self, from: Data("""
 """.utf8))
 check(transcript.messages[0].reason == "login required" && transcript.messages[0].errorCode == "runtime_not_logged_in"
       && transcript.turns[0].dismissed, "a failed, dismissed turn")
+check(transcript.modelName == nil && transcript.turns[0].modelName == nil, "a chat from a server that sends no model names")
+let named = try AgentAPI.decoder.decode(Transcript.self, from: Data("""
+{"model": "opus", "model_name": "Opus 5.6", "effort": "high", "messages": [],
+ "turns": [{"turn": 1, "model": "opus", "model_name": "Opus", "effort": "high", "dismissed": false}]}
+""".utf8))
+check(named.model == "opus" && named.modelName == "Opus 5.6" && named.turns[0].modelName == "Opus", "model names beside their IDs")
 let listed = try AgentAPI.decoder.decode(Conversation.self, from: Data("""
-{"id": "x", "runtime": "r", "model": "m", "effort": "e", "created_at": "2026-01-02T03:04:05.123456+00:00", "preview": "p"}
+{"id": "x", "runtime": "r", "model": "m", "model_name": "M 1", "effort": "e", "created_at": "2026-01-02T03:04:05.123456+00:00", "preview": "p"}
 """.utf8))
 check(listed.date.map { Int($0.timeIntervalSince1970) } == 1767323045, "the server's microsecond timestamps")
+check(listed.modelName == "M 1", "a listed chat's model name")
 
 func list(_ chat: String, _ extra: String) throws -> ConversationList {
     try AgentAPI.decoder.decode(ConversationList.self, from: Data(#"{"conversations": [{"id": "x", "runtime": "r", "model": "m", "effort": "e", "created_at": "2026-01-02T03:04:05.123456+00:00", "preview": null\#(chat)}]\#(extra)}"#.utf8))
@@ -132,6 +139,10 @@ func model(_ id: String, _ label: String) -> CatalogModel {
 let models = [model("a-opus", "Opus"), model("a-sonnet", "Sonnet"), model("opus", "Old")]
 check(rankModels(models, "opus").map(\.id) == ["a-opus", "opus"], "exact matches in catalog order")
 check(rankModels(models, "snt").map(\.id) == ["a-sonnet"], "letters in order")
+let opus = model("opus", "Opus 5.6")
+check(opus.isCurrent("opus", name: "Opus 5.6") && opus.isCurrent("opus", name: "Opus") && !opus.isCurrent("opus", name: "Opus 5.5")
+      && !opus.isCurrent("claude-opus-5-6", name: "Opus 5.6"), "a chat on an earlier version of a plain name")
+check(plainName("opus") == "Opus" && plainName("gpt-7") == nil, "plain names")
 check(models[0].effort(for: "max") == "high" && models[0].effort(for: "low") == "low", "effort fitting")
 
 let blocks = MarkdownBlock.parse("""

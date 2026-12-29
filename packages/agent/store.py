@@ -313,6 +313,9 @@ class Store:
         """Append one durable record with the next sequence number."""
         if type_ == "end" and fields.get("status") != "completed" and "reply" in fields:
             raise ValueError("unsuccessful turns cannot save a reply")
+        if type_ == "user" and (identity := self.meta(conversation_id).get("model_identity")):
+            # What a name such as "opus" stands for now. The chat's own metadata changes later.
+            fields["model_identity"] = identity
         with self._log(conversation_id) as (log, saved):
             return self._append_log(log, saved, turn, type_, **fields)
 
@@ -370,17 +373,20 @@ def messages(records: list[dict]) -> list[dict]:
 
 
 def turns(records: list[dict], dismissed=(), *, default_runtime: str | None = None) -> list[dict]:
-    """One ``{turn, model, effort, dismissed}`` per turn, in order.
+    """One ``{turn, model, effort, model_identity, dismissed}`` per turn, in order.
 
     Settings come from the accepted user record and are refined by launch.
     Legacy records without runtime can use original_runtime from metadata as
     default_runtime; never substitute the newly selected backend after a switch.
+    ``model_identity`` is the exact model: the user record's or, in a turn saved before it was kept
+    there, the one its CLI was launched with. It is null when the turn recorded only a plain name.
     """
     result: dict[int, dict] = {}
     for record in records:
         if record["type"] == "user":
             result[record["turn"]] = {"turn": record["turn"], "model": record.get("model"),
-                                      "effort": record.get("effort"), "dismissed": record["turn"] in dismissed}
+                                      "effort": record.get("effort"), "model_identity": record.get("model_identity"),
+                                      "dismissed": record["turn"] in dismissed}
             runtime = record.get("runtime", default_runtime)
             if runtime is not None:
                 result[record["turn"]]["runtime"] = runtime
@@ -388,6 +394,10 @@ def turns(records: list[dict], dismissed=(), *, default_runtime: str | None = No
             result[record["turn"]].update({key: record[key] for key in ("model", "effort") if key in record})
             if "runtime" in record:
                 result[record["turn"]]["runtime"] = record["runtime"]
+            argv, found = record.get("argv", ()), result[record["turn"]]
+            if found["model_identity"] is None and "--model" in argv:
+                launched = argv[argv.index("--model") + 1]
+                found["model_identity"] = launched if launched != found["model"] else None
     return list(result.values())
 
 

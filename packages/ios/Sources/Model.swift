@@ -20,27 +20,30 @@ struct CatalogState: Equatable {
 
     /// Why switching away from a chat's saved model is final: the server accepts only an offered
     /// model as a new choice. Nil for an offered model, and while the list is not known.
-    func oneWay(_ id: String) -> String? {
+    func oneWay(_ id: String, name: String?) -> String? {
         guard listed != nil, !id.isEmpty, model(id) == nil else { return nil }
-        if let older = olderModel(id) { return "This chat uses \(older.title), which is no longer offered" }
-        return "This chat uses “\(id)”, which is not in the current model list"
+        return "This chat uses \(self.name(id, name)), which is \(olderModel(id) == nil ? "not in the current model list" : "no longer offered")"
     }
+
+    /// What a person is shown instead of a model's ID: the name the server sent beside it, which needs
+    /// no model list. An older server sends none; then the plain name, the list's label or the ID.
+    func name(_ id: String, _ sent: String?) -> String { sent ?? plainName(id) ?? (model(id) ?? olderModel(id))?.title ?? id }
 
     /// Why models cannot be chosen now; nil when the list is usable.
     func problem(_ runtime: String) -> String? {
         let name = Runtime.label(runtime)
         switch status {
         case "ok": return models.isEmpty ? "\(name) listed no models." : nil
-        case "loading": return "Loading \(name) models…"
+        case "loading": return "Loading the models for \(name)…"
         case "unsupported": return "\(name) does not provide a model list."
         default: break
         }
         switch reason {
         case "runtime_not_installed": return "\(name) is not installed on the Mac."
         case "runtime_not_logged_in": return "\(name) is not logged in. Log in with its own command-line tool on the Mac, then retry."
-        case "catalog_timeout": return "The \(name) model list took too long to load."
+        case "catalog_timeout": return "The model list for \(name) took too long to load."
         case "network": return "The agent server could not be reached."
-        default: return "The \(name) model list could not be loaded."
+        default: return "The model list for \(name) could not be loaded."
         }
     }
 }
@@ -61,6 +64,7 @@ struct Preferences: Codable {
 /// A model and effort being chosen.
 struct Choice: Equatable {
     var model = ""
+    var name: String?  // the model's, as the server gave it
     var effort = ""
     var note: String?
 
@@ -70,6 +74,7 @@ struct Choice: Equatable {
         note = !effort.isEmpty && fitted != effort
             ? "Effort changed from \(effort) to \(fitted): \(next.title) does not support \(effort)." : nil
         model = next.id
+        name = next.title
         effort = fitted
     }
 }
@@ -218,6 +223,9 @@ struct ListNotice: Equatable {
         chats[id] = nil
     }
 
+    /// What a person is shown instead of a model's ID.
+    func name(_ model: String, _ sent: String?, runtime: String) -> String { (catalogs[runtime] ?? CatalogState()).name(model, sent) }
+
     /// The server's word, or this device's own stream where the list is older or does not say.
     func isRunning(_ item: Conversation) -> Bool { item.running == true || chats[item.id]?.live?.ended == false }
 
@@ -288,6 +296,7 @@ struct Exchange: Identifiable {
     var calls: [ToolCall] = []
     var live: LiveTurn?
     var model: String?
+    var modelName: String?
     var effort: String?
     var showsSettings = false
     var id: Int { turn ?? -1 }
@@ -369,6 +378,7 @@ struct Exchange: Identifiable {
         // A read that overlapped a settings change may carry either side of it.
         if trustSettings || (epoch == settingsEpoch && !savingSettings) {
             info.model = read.model
+            info.modelName = read.modelName
             info.effort = read.effort
         }
         guard let live else { return }
@@ -573,7 +583,7 @@ struct Exchange: Identifiable {
 
     /// Save the choice for the next turn. It never rewrites earlier turns.
     func saveSettings(_ choice: Choice) async {
-        guard !savingSettings, !isRunning, choice.model != info.model || choice.effort != info.effort else { return }
+        guard !savingSettings, !isRunning, choice.model != info.model || choice.name != info.modelName || choice.effort != info.effort else { return }
         savingSettings = true
         settingsFailed = false
         settingsNote = nil
@@ -582,6 +592,7 @@ struct Exchange: Identifiable {
             let item = try await api.saveSettings(id, model: choice.model, effort: choice.effort)
             settingsEpoch += 1
             info.model = item.model
+            info.modelName = item.modelName
             info.effort = item.effort
             settingsNote = [choice.note, "Saved. Your next message uses these settings."].compactMap { $0 }.joined(separator: " ")
         } catch {
@@ -594,7 +605,7 @@ struct Exchange: Identifiable {
             } else {
                 await load(trustSettings: true)
                 settingsNote = loadError == nil
-                    ? "The change got no answer. The server now shows \(info.model) · \(info.effort)."
+                    ? "The change got no answer. The server now shows \(app?.name(info.model, info.modelName, runtime: runtime) ?? info.model) · \(info.effort)."
                     : "The change got no answer, so it may or may not be saved."
             }
         }
@@ -625,8 +636,12 @@ struct Exchange: Identifiable {
         }
         // Only a change of model or effort is announced.
         var previous: Exchange?
-        for at in list.indices where list[at].model != nil {
-            list[at].showsSettings = previous == nil || previous?.model != list[at].model || previous?.effort != list[at].effort
+        for at in list.indices {
+            guard let model = list[at].model else { continue }
+            // A turn not read back yet runs with the chat's settings, which stay as they are meanwhile.
+            let sent = list[at].turn.flatMap { turns[$0]?.modelName } ?? (list[at].live == nil ? nil : info.modelName)
+            list[at].modelName = app?.name(model, sent, runtime: runtime) ?? sent ?? model
+            list[at].showsSettings = previous == nil || previous?.modelName != list[at].modelName || previous?.effort != list[at].effort
             previous = list[at]
         }
         return list

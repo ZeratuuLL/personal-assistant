@@ -185,7 +185,7 @@ private struct ExchangeView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if exchange.showsSettings, let model = exchange.model {
+            if exchange.showsSettings, let model = exchange.modelName {
                 Text([model, exchange.effort].compactMap { $0 }.joined(separator: " · "))
                     .font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity)
             }

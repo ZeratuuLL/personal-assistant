@@ -84,6 +84,7 @@ struct ChatList: View {
 }
 
 private struct ChatRow: View {
+    @Environment(AppModel.self) private var app
     let item: Conversation
     let running: Bool
 
@@ -102,7 +103,7 @@ private struct ChatRow: View {
                 }
             }
             HStack {
-                Text("\(Runtime.label(item.runtime)) · \(item.model) · \(item.effort)").lineLimit(1).truncationMode(.middle)
+                Text("\(Runtime.label(item.runtime)) · \(app.name(item.model, item.modelName, runtime: item.runtime)) · \(item.effort)").lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 8)
                 if let date = item.date { Text(Self.time(date)).layoutPriority(1) }
             }

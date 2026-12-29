@@ -23,6 +23,9 @@ struct CatalogModel: Decodable, Identifiable, Hashable {
     let defaultEffort: String?
 
     var title: String { label.flatMap { $0.isEmpty ? nil : $0 } ?? id }
+    /// Whether this is the model a choice shows. A plain name may have moved on: a chat saved on Opus 5.5
+    /// is not on the Opus 5.6 that "opus" lists now. One without a version runs what is listed.
+    func isCurrent(_ id: String, name: String) -> Bool { self.id == id && (name == title || name == plainName(id) ?? id) }
     /// A model can be chosen only when the catalog says which efforts it takes.
     var selectable: Bool { !(efforts ?? []).isEmpty }
 
@@ -33,6 +36,11 @@ struct CatalogModel: Decodable, Identifiable, Hashable {
         if let defaultEffort, listed.contains(defaultEffort) { return defaultEffort }
         return listed.first ?? ""
     }
+}
+
+/// "Opus" for the plain name "opus", which states no version. Nil for any other ID.
+func plainName(_ id: String) -> String? {
+    id.range(of: "^[a-z]+$", options: .regularExpression) == nil ? nil : id.capitalized
 }
 
 struct Catalog: Decodable, Equatable {
@@ -47,6 +55,7 @@ struct Conversation: Decodable, Identifiable, Equatable {
     let id: String
     let runtime: String
     var model: String
+    var modelName: String?  // what a person is shown instead of the ID; absent on older servers
     var effort: String
     let createdAt: String
     var preview: String?
@@ -93,6 +102,7 @@ struct Message: Decodable, Equatable {
 struct TurnInfo: Decodable, Equatable {
     let turn: Int
     let model: String?
+    let modelName: String?  // absent on older servers
     let effort: String?
     let dismissed: Bool
     let calls: [ToolCall]?  // absent on older servers
@@ -100,6 +110,7 @@ struct TurnInfo: Decodable, Equatable {
 
 struct Transcript: Decodable, Equatable {
     var model: String
+    var modelName: String?  // absent on older servers
     var effort: String
     let messages: [Message]
     let turns: [TurnInfo]

@@ -35,6 +35,10 @@ turn's ``status`` and, when the turn did not complete, the ``error_code`` and
 ``store.messages``). ``turns`` lists, per turn, the model and effort that turn was
 accepted with (legacy records may lack these settings) and whether it was dismissed.
 
+Metadata and each of ``turns`` also have ``model_name``, what a person is shown instead of the ID
+in ``model`` (``_model_name``). A turn has ``model_identity`` too, the exact model, null when its
+records do not say it (``store.turns``).
+
 Each of ``turns`` also has ``calls``, its tool calls in order as ``{tool, outcome, at}``:
 the tool's display name; ``completed``, ``failed``, ``cancelled`` or ``uncertain``, null while
 the call runs; and how many UTF-16 code units of the turn's reply came before it. The stream
@@ -156,7 +160,7 @@ from ..todo import reminders
 from ..todo.models import TodoError
 from ..todo.store import Store as TodoStore
 from . import origin, runtimes, store as storage
-from .model_catalog import Catalogs
+from .model_catalog import Catalogs, stated_name
 from .api import splash
 from .api.usage import summarize
 from .runner import Busy, Events, Turns, recover
@@ -237,7 +241,19 @@ def _pictures(body: dict) -> list[bytes]:
 
 
 def _public(meta: dict) -> dict:
-    return {key: meta[key] for key in ("id", "runtime", "model", "effort", "created_at")}
+    return {**{key: meta[key] for key in ("id", "runtime", "model", "effort", "created_at")},
+            "model_name": _model_name(meta["runtime"], meta["model"], meta.get("model_identity"))}
+
+
+def _model_name(runtime: str | None, model: str | None, identity: str | None) -> str | None:
+    """What clients show for a saved model. It needs no catalog, so it is there while one loads or fails
+    and for a model no longer listed. A plain name such as "opus" gets a version only from ``identity``,
+    what it was recorded to stand for. An ID that states no name stays as it is."""
+    if model is None:
+        return None
+    local = next((entry.label for entry in splash.MODELS if entry.id == model), None)
+    plain = model.capitalize() if re.fullmatch("[a-z]+", model) else model
+    return local or stated_name(identity or model, runtime) or plain
 
 
 def _hostname(url: str) -> str | None:
@@ -382,7 +398,9 @@ class Handler(BaseHTTPRequestHandler):
                                             default_runtime=meta.get("original_runtime", meta["runtime"]))
                 return self._json(200, {**_public(meta), "next_actor": storage.next_actor(records),
                                         "messages": storage.messages(records),
-                                        "turns": [{**turn, "usage": usage.get(turn["turn"]),
+                                        "turns": [{**turn, "model_name": _model_name(
+                                                       turn.get("runtime"), turn["model"], turn["model_identity"]),
+                                                   "usage": usage.get(turn["turn"]),
                                                    "calls": calls.get(turn["turn"], [])}
                                                   for turn in saved_turns]})
             if method == "POST" and parts[3:] == ["turns"]:
