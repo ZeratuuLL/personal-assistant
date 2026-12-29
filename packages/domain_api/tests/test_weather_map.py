@@ -1,9 +1,12 @@
 """The ``weather`` and ``map`` definitions: rows A1 to A4 build their commands, a bad request is
-rejected before any step, and an area endpoint says why it needs clarification."""
+rejected before any step, an area endpoint says why it needs clarification, and a failure's
+private trace holds no position."""
 import datetime
+import json
 import unittest
 
-from packages.domain_api import definition, errors, results
+import packages.domain_api.tests  # noqa: F401  gives the traces a test home, also under ``discover -s``
+from packages.domain_api import definition, dispatch, errors, results, trace
 from packages.domain_api.validate import Request, validate
 
 TOMORROW = (datetime.date.today() + datetime.timedelta(days=1)).isoformat()
@@ -85,6 +88,29 @@ class WeatherMapTest(unittest.TestCase):
                     self.assertEqual(result["error"], public_code)
                     for phrase in meaning:
                         self.assertIn(phrase, result["message"])
+
+    def test_a_failure_trace_keeps_the_code_and_no_position(self):
+        link = "https://www.google.com/maps/dir/?api=1&origin=47.6205%2C-122.3493"
+        weather = {"operation": "day", "latitude": 47.6205, "longitude": -122.3493, "timezone": "America/Los_Angeles",
+                   "date": "today"}
+        route = {"operation": "route", "origin_coordinates": "47.6205,-122.3493", "destination_place_id": "ChIJ_x"}
+        cases = (
+            ("weather", weather, "failed", {"status": "failed", "place": {"latitude": 47.6205, "longitude": -122.3493}}),
+            ("map", route, "network_error", {"status": "network_error", "origin": {"label": "47.6205, -122.3493"}, "maps_url": link}),
+        )
+        for tool, arguments, code, output in cases:
+            for printed in (output, json.dumps(output)):
+                with self.subTest(tool=tool, printed=type(printed).__name__):
+                    request, call_id = validate(tool, arguments, DEFINITIONS), trace.call_id_for()
+                    dispatch._shape(request, {
+                        "status": "completed", "exit_code": 2, "output": printed,
+                        "stderr": f"{code}: no answer for 47.6205,-122.3493 {link}\n"}, call_id)
+                    record = trace.lookup(call_id)
+                    self.assertIsNotNone(record, "no trace was stored, so nothing was checked")
+                    self.assertEqual((code, 2, sorted(request.arguments)),
+                                     tuple(record["trace"][key] for key in ("code", "exit_code", "fields")))
+                    self.assertEqual(f"exit status 2, code {code}", record["error"]["message"])
+                    self.assertNotRegex(json.dumps(record), r"47\.62|122\.34")
 
 
 if __name__ == "__main__":
