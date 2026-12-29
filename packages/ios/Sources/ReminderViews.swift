@@ -16,11 +16,15 @@ struct ReminderScreen: View {
                     Label("\(problem) This is the last list read.", systemImage: "wifi.exclamationmark").font(.footnote).foregroundStyle(.orange)
                 }
                 if reminders.refused {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Label("Notifications are off for this app, so no reminder can alert on this iPhone.", systemImage: "bell.slash.fill")
-                            .font(.footnote).foregroundStyle(.orange)
-                        Button("Open Settings", action: openSettings).font(.footnote).buttonStyle(.bordered)
+                    Label {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Notifications are off for this app, so no reminder can alert on this iPhone.").foregroundStyle(.orange)
+                            Button("Open Settings", action: openSettings).buttonStyle(.bordered)
+                        }
+                    } icon: {
+                        Image(systemName: "bell.slash.fill").foregroundStyle(.orange)
                     }
+                    .font(.footnote)
                 }
                 section("Upcoming", sections.upcoming)
                 section("Time passed", sections.passed)
