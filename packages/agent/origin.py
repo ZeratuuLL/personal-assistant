@@ -25,8 +25,9 @@ UNKNOWN_DEVICE = "unknown device"
 MAX_ACCURACY_M = 100_000
 # Why there is no reading: the client's own reasons, and ``not_sent`` for a message without a usable one.
 REASONS = {
-    "off": "Location sharing is off on the {} that sent this message. Its switch is in this assistant itself, not in "
-           "the device's settings: in the iPhone app under the app's own Settings, on the web page under the chat list.",
+    "off": "Location sharing is off on the {} that sent this message. Tell the person where its switch is: in this "
+           "assistant itself, not in the device's settings. In the iPhone app it is under the app's own Settings, on "
+           "the web page under the chat list.",
     "not_allowed": "The {} that sent this message is not allowed to use its location. Tell the person where to allow "
                    "it. In the iPhone app: tap 'Allow it in iOS Settings' in the app's own Settings or, if that is not "
                    "there, tap a message box and iOS asks. On the web page: allow location for this page in the browser's "

@@ -35,9 +35,9 @@ class OriginTests(unittest.TestCase):
             answer = origin.read({"device": IPHONE, "location": {"unavailable": reason}})
             self.assertEqual((answer["status"], answer["error"]), ("error", f"location_{reason}"))
         self.assertEqual(origin.read({"device": IPHONE, "location": {"unavailable": "off"}})["message"],
-                         "Location sharing is off on the iPhone that sent this message. Its switch is in this assistant "
-                         "itself, not in the device's settings: in the iPhone app under the app's own Settings, on the "
-                         "web page under the chat list. " + END)
+                         "Location sharing is off on the iPhone that sent this message. Tell the person where its switch is: "
+                         "in this assistant itself, not in the device's settings. In the iPhone app it is under the app's "
+                         "own Settings, on the web page under the chat list. " + END)
         self.assertEqual(origin.read({"device": IPHONE, "location": {"unavailable": "not_allowed"}})["message"],
                          "The iPhone that sent this message is not allowed to use its location. Tell the person where to "
                          "allow it. In the iPhone app: tap 'Allow it in iOS Settings' in the app's own Settings or, if "
