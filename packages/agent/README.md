@@ -362,6 +362,9 @@ the website and the iPhone app show them as bubbles. A chat read gives them as
 `turns[].calls`; a stream gives `call_started` and `call_ended`. The
 [server](server.py) module text has the fields.
 Arguments and answers stay in the file: no chat read or stream carries them.
+A `location` call that found no location has the outcome `completed` and also a `note`, such as
+"Location is off", for clients to show instead. It is a fixed text for the saved reason,
+worked out on reading, so chats saved earlier have it too.
 For Codex and Claude Code they are read from the CLI's own output, where an odd tool
 record never fails the reply. The start of a call in an unknown shape is skipped, so that
 call has no bubble. An unreadable result of a recognized call leaves its bubble with an

@@ -65,6 +65,17 @@ class CallsTests(unittest.TestCase):
         self.assertEqual(calls(records), {1: [first, {"tool": "Unknown tool", "outcome": "failed", "at": 9}]})
 
 
+    def test_a_location_call_that_found_none_has_a_note_on_both_kinds_of_backend(self):
+        for runtime in ("codex-local", "anthropic-api"):
+            records = self.records(("user", {"runtime": runtime}))
+            for call_id, data in (("a", {"available": False, "reason": "off"}), ("b", {"available": True})):
+                records += self.records(("tool_call", {"call_id": call_id, "name": "location", "arguments": {}}),
+                                        ("tool_result", {"call_id": call_id, "result": {"status": "ok", "data": data},
+                                                         "outcome": "completed"}))
+            found = {"tool": "Location", "outcome": "completed", "at": 0}
+            self.assertEqual(calls(records), {1: [{**found, "note": "Location is off"}, found]})
+
+
 class CallPlaceTests(unittest.TestCase):
     """A call's place on the live stream is the place saved for it."""
 

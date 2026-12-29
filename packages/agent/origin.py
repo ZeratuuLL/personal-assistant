@@ -15,6 +15,8 @@ is left out of an otherwise good reading.
 import datetime
 from zoneinfo import ZoneInfo
 
+from .assistant_mode import LOCATION
+
 KINDS = {"iphone": "iPhone", "ipad": "iPad", "mac": "Mac", "windows": "Windows computer",
          "linux": "Linux computer", "android": "Android device", "other": "other device"}
 CLIENTS = {"app": "{}", "browser": "{} (browser)", "terminal": "Terminal on the {}"}
@@ -28,6 +30,9 @@ REASONS = {
     "failed": "The {} that sent this message could not find its location.",
     "not_sent": "No location came with this message.",
 }
+# What a chat shows for a call that found no location; ``unavailable`` is the tool server's own reason.
+NOTES = {"off": "Location is off", "not_allowed": "Location is not allowed", "not_ready": "Location was not ready",
+         "failed": "Location was not found", "not_sent": "No location was sent", "unavailable": "Location is unavailable"}
 
 
 def _device(value) -> str:
@@ -85,3 +90,13 @@ def read(body: dict, now: datetime.datetime | None = None) -> dict:
     reason = given if given in tuple(REASONS) else "not_sent"
     return {"available": False, "device": device, "reason": reason,
             "message": f"{REASONS[reason].format(device)} Ask for a place."}
+
+
+def note(tool: str, result) -> dict:
+    """``{"note": text}`` for a ``location`` call that found no location, by its reason; otherwise empty."""
+    try:
+        if tool == LOCATION and result["data"]["available"] is False:
+            return {"note": NOTES[result["data"]["reason"]]}
+    except (KeyError, TypeError):
+        pass
+    return {}

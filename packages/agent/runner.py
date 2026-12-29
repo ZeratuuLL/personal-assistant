@@ -599,7 +599,8 @@ class Turns:
                 if not (turn.stop and turn.ordinary):
                     turn.events.put(("call_ended", {"turn": turn.number, "call_id": item.call_id,
                                                     "outcome": item.outcome if turn.ordinary
-                                                    else shown_outcome(item.result)}))
+                                                    else shown_outcome(item.result),
+                                                    **message_origin.note(turn.called[item.call_id], item.result)}))
             elif isinstance(item, Usage):
                 self.store.append(turn.conversation_id, turn.number, "usage", data=item.data)
             elif isinstance(item, Continuation):

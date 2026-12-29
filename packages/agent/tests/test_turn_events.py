@@ -139,8 +139,9 @@ class SavedCallsTests(unittest.TestCase):
         body = {"status": "ok", "data": self.turn.origin}
         records, streamed = self.feed(ToolCall("l", "location", {}), ToolResult("l", body))
         self.assertEqual((records[0]["name"], records[1]["result"]), ("location", body))
-        self.assertEqual([(name, data.get("tool"), data.get("outcome")) for name, data in streamed],
-                         [("call_started", "Location", None), ("call_ended", None, "completed")])
+        self.assertEqual([(name, data.get("tool"), data.get("outcome"), data.get("note")) for name, data in streamed],
+                         [("call_started", "Location", None, None),
+                          ("call_ended", None, "completed", "No location was sent")])
 
     def test_the_tool_server_gets_the_location_of_its_own_running_reply_only(self):
         def asked(token):
