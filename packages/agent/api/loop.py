@@ -44,7 +44,7 @@ class APIRuntime:
             check_cancel(cancel)
             call = registry.begin(event.name, event.arguments,
                                   lambda item: callbacks.tool_event({**item, "call_id": event.call_id}),
-                                  event.call_id, on_child=own_child)
+                                  event.call_id, on_child=own_child, location=callbacks.location)
             with guard:
                 active.append(call)
             if cancel.cancelled:

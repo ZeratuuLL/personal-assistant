@@ -9,6 +9,10 @@ from collections.abc import Iterable
 from . import dispatch, errors, generate, results, trace
 
 EXPAND_SKILL_DETAILS = "expand_skill_details"
+LOCATION = "location"
+# The answer when no app holds the message: a standalone host, or an app that did not answer.
+NO_APP_LOCATION = {"available": False, "device": "unknown device", "reason": "unavailable",
+                   "message": "No location is available here. Ask for a place."}
 
 
 def loader_definition() -> dict:
@@ -19,10 +23,23 @@ def loader_definition() -> dict:
                              "properties": {"name": {"type": "string", "enum": list(generate.SKILLS)}}}}
 
 
+def location_definition() -> dict:
+    """Where the current message was sent from; answered from the message, without a command."""
+    return {"name": LOCATION,
+            "description": (
+                "Return where the device that sent the current message is: latitude, longitude, accuracy in metres, "
+                "time zone, the device and when it measured the position. Call it when the request depends on where "
+                "the person is, such as \"here\", \"near me\" or the local weather, and no place was named. It "
+                "answers for the current message only: an earlier answer is not current, and another message may "
+                "come from another device. A computer's position is the computer's own. When no location is "
+                "available it says why; then ask for a place instead of guessing."),
+            "input_schema": {"type": "object", "additionalProperties": False, "properties": {}}}
+
+
 def visible_definitions(loaded_skills: Iterable[str], *, definitions=None) -> list[dict]:
     """Fresh model declarations for authoritative loaded skills, never execution permission.
 
-    The loader comes first; functional entries retain tools_document canonical order
+    The loader and ``location`` come first; functional entries retain tools_document canonical order
     and their complete maintained schemas. Tools no skill names are always visible.
     No history is parsed or visibility state retained here.
     """
@@ -32,7 +49,7 @@ def visible_definitions(loaded_skills: Iterable[str], *, definitions=None) -> li
             raise generate.UnknownSkill(skill)
     associated = {name for names in generate.SKILL_TOOLS.values() for name in names}
     selected = {name for skill in loaded for name in generate.SKILL_TOOLS[skill]}
-    return [loader_definition(), *(entry for entry in generate.tools_document(definitions)["tools"]
+    return [loader_definition(), location_definition(), *(entry for entry in generate.tools_document(definitions)["tools"]
                                    if entry["name"] not in associated or entry["name"] in selected)]
 
 
@@ -51,8 +68,15 @@ def expand_skill_details(arguments) -> str | dict:
         return {"status": "error", "error": errors.UNKNOWN_CODE, "message": errors.UNKNOWN_MESSAGE}
 
 
+def location_result(arguments, read=None) -> dict:
+    """``read()`` gives the app's answer for the current message, or None when it gave none."""
+    if arguments:
+        return results.invalid_parameter(None)
+    return {"status": "ok", "data": (read() if read is not None else None) or NO_APP_LOCATION}
+
+
 class Registry:
-    """The task tools of the maintained definitions and the skill loader, by exact name."""
+    """The task tools of the maintained definitions, the skill loader and ``location``, by exact name."""
 
     def __init__(self, *, definitions=None, root=None, browser_installation=None):
         from .browser_installation import checked
@@ -60,15 +84,18 @@ class Registry:
         self.definitions = dispatch._definitions() if definitions is None else definitions
         self.root = root
 
-    def begin(self, name, arguments, sink=None, call_id=None, *, on_child=None):
+    def begin(self, name, arguments, sink=None, call_id=None, *, on_child=None, location=None):
         """Return a cancellable call; only ``wait()``'s value belongs in model context.
 
         ``on_child({pid, pgid, call_id})`` must durably record ownership before
         returning. A raised exception prevents utility work. The runner may obtain
         OS start identity while the child is blocked at its launch barrier.
+        ``location()`` gives the app's answer for the message being replied to.
         """
         if name == EXPAND_SKILL_DETAILS:
             return dispatch.Dispatched(trace.call_id_for(call_id), settled=expand_skill_details(arguments))
+        if name == LOCATION:
+            return dispatch.Dispatched(trace.call_id_for(call_id), settled=location_result(arguments, location))
         return dispatch.begin(name, arguments, sink, call_id,
                               definitions=self.definitions, root=self.root, on_child=on_child,
                               browser_installation=self.browser_installation)

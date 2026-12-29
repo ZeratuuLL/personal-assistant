@@ -52,7 +52,7 @@ HOME_SETTING = "PA_AGENT_HOME"
 DEFAULT_HOME = Path.home() / "Library" / "Application Support" / "Personal Assistant" / "agent"
 PREVIEW_CHARS = 80
 TOOL_LABELS = {"calendar": "Calendar", "flight": "Flight search", "gmail": "Gmail", "hotel": "Hotel search",
-               "map": "Maps", "notion": "Notion", "slack": "Slack", "todo": "To-do list", "weather": "Weather"}
+               "location": "Location", "map": "Maps", "notion": "Notion", "slack": "Slack", "todo": "To-do list", "weather": "Weather"}
 # A word cut by the preview's end. Chinese and Japanese are written without spaces, so their
 # characters are not part of one and the preview may end between any two of them.
 _CUT_WORD = re.compile(r"(?:[^\W\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]|['\u2019-])+$")

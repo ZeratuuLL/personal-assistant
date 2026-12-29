@@ -14,6 +14,7 @@ from pathlib import Path
 SERVER_NAME = "pa"
 CALL_LIMIT_SECONDS = 64_800
 SKILL_TEXT = "expand_skill_details"   # the tool server's documentation binding
+LOCATION = "location"                 # the tool server's answer from the message itself
 SINK_ENV, TOKEN_ENV = "PA_EVENT_SINK", "PA_EVENT_TOKEN"
 TEXT_FILE = Path(__file__).resolve().with_name("assistant-mode.md")
 
@@ -29,7 +30,7 @@ def text() -> str:
 
 def bindings() -> list[str]:
     """All public bindings exposed by the native MCP server from startup."""
-    return [SKILL_TEXT, *(tool["name"] for tool in _generate().tools_document()["tools"])]
+    return [SKILL_TEXT, LOCATION, *(tool["name"] for tool in _generate().tools_document()["tools"])]
 
 
 def text_with_skills() -> str:

@@ -304,10 +304,12 @@ class ManagedCallbacks:
     ``event`` is synchronous and ordered: persist calls before dispatch and results
     before the next request. ``tool_event`` carries app-only progress and readiness.
     ``on_child`` must durably record utility ownership before releasing launch.
+    ``location`` gives the ``location`` tool's answer for this turn's message.
     """
     event: Callable[[RuntimeEvent], None]
     tool_event: Callable[[dict], None]
     on_child: Callable[[dict], None]
+    location: Callable[[], dict]
 
 
 class ManagedRuntime(Protocol):
