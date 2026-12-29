@@ -1,7 +1,7 @@
 # Personal Assistant iPhone app
 
 A native SwiftUI client for the [agent server](../agent/README.md): saved chats,
-streaming replies, tool progress and sign-in notices, and model and effort
+streaming replies, pictures, tool progress and sign-in notices, and model and effort
 choices, plus a list of reminders that alert on the phone. It uses the same HTTP interface and rules as the
 [browser app](../app/README.md). iOS 17.4 or later, iPhone and iPad.
 
@@ -19,8 +19,8 @@ no entitlements, so a free Apple account can sign it. The tool that installs it
 adds the signature.
 
 `packages/ios/test.sh` checks event parsing, a live turn's state, decoding, addresses,
-model search, Markdown, which alerts the reminders need and the location fields of a message on
-the Mac. It does not run the app.
+model search, Markdown, shrinking pictures, which alerts the reminders need and the location
+fields of a message on the Mac. It does not run the app.
 
 ## Publish a release for Sidelight
 
@@ -93,6 +93,15 @@ The address stays on the device. iOS refuses plain `http://` addresses here.
   leaves the list at once, and the server moves its files to its `trash` folder on
   the Mac. The app cannot restore it yet. If the server refuses, for example while
   the chat is replying, or does not confirm, the chat comes back with the reason.
+- The picture button adds pictures from the library or the camera to the next message, up
+  to the number the server allows (4). A message can be pictures alone.
+- Pictures are sent as JPEG, at most 2000 pixels on the longer side and usually about half a
+  megabyte (at most 1 MB): big enough for the model to read small print, small enough to send
+  in a second or two. The original in Photos is not changed.
+- A picture is turned upright before it is sent, and its location and camera details are left
+  out. The app keeps no copy on the phone: a chat's pictures come from the Mac, and a photo
+  taken in the app is not saved to Photos.
+- An older agent server cannot take pictures, so there the picture button does not show.
 - The backend is fixed per chat. Model and effort changes apply to the next message.
 - A chat saved on a model that is no longer offered keeps working, and its effort can
   change while the backend still lists it. Switching to another model asks first,
@@ -147,10 +156,12 @@ Each message carries the phone's time zone, so that "at 5 pm" means the time whe
 ## Layout
 
 - `Sources/API.swift`: requests, event stream parsing and error wording
-- `Sources/Draft.swift`: the unsent text in a message box
+- `Sources/Draft.swift`: the unsent text and pictures in a message box
 - `Sources/LiveTurn.swift`: a turn shown live, across the streams that carry it
 - `Sources/Location.swift`: the phone's position for a message, and its switch in Settings
 - `Sources/Markdown.swift`: a reply as blocks, from Foundation's Markdown parser
+- `Sources/PictureCoder.swift`: shrinks a picture for sending or showing
+- `Sources/Pictures.swift`: picking, taking and showing pictures
 - `Sources/Model.swift`: app and chat state, sending, joining and reading back
 - `Sources/Reminder.swift`: a reminder, its requests, and the rule for which alerts to set
 - `Sources/Reminders.swift`: reading the list, the iOS notifications, and changes

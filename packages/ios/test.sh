@@ -3,5 +3,5 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 mkdir -p dist
-xcrun swiftc -swift-version 5 Sources/API.swift Sources/Draft.swift Sources/LiveTurn.swift Sources/Location.swift Sources/Markdown.swift Sources/Reminder.swift Tests/main.swift -o dist/checks
+xcrun swiftc -swift-version 5 Sources/API.swift Sources/Draft.swift Sources/LiveTurn.swift Sources/Location.swift Sources/Markdown.swift Sources/PictureCoder.swift Sources/Reminder.swift Tests/main.swift -o dist/checks
 dist/checks

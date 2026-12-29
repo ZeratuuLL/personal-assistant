@@ -1646,6 +1646,18 @@ if (typeof document !== 'undefined') (() => {
       })));
   }
 
+  // The pictures of a user message. One already on screen keeps its element, because every
+  // render rebuilds the thread and the browser does not cache the file.
+  function pictureNodes(id, names) {
+    return names.map((name, index) => {
+      const src = `v1/conversations/${id}/pictures/${name}`;
+      return ui.thread.querySelector(`img[src="${src}"]`) || el('img', {
+        class: 'picture', testid: 'picture', src,
+        alt: names.length > 1 ? `Your picture ${index + 1} of ${names.length}` : 'Your picture',
+      });
+    });
+  }
+
   function renderExchange(conv, exchange) {
     const status = exchange.user.status;
     const settings = exchange.settings;
@@ -1659,7 +1671,10 @@ if (typeof document !== 'undefined') (() => {
         text: [settings.model, settings.effort ? `${settings.effort} effort` : null].filter(Boolean).join(' · '),
       }));
     }
-    node.append(message('user', exchange.user.text), ...replyNodes(exchange));
+    const { text, pictures } = exchange.user;
+    if (pictures) node.append(el('div', { class: 'pictures' }, ...pictureNodes(conv.id, pictures)));
+    if (text || !pictures) node.append(message('user', text));
+    node.append(...replyNodes(exchange));
     if (!exchange.assistant && status === 'running') {
       const started = !exchange.live || exchange.live.turn !== null;
       const lost = exchange.live && !exchange.live.controller;

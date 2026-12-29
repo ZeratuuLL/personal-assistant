@@ -30,11 +30,13 @@ def grouped_turns(records):
     return turns
 
 
-def public_history(records):
+def public_history(records, pictures=None):
+    """The turns as ordered entries. ``pictures(row)`` gives the pictures of a user row that has some."""
     history = []
     for turn, rows in grouped_turns(records).items():
         end = next((row for row in rows if row["type"] == "end"), None)
-        entries = [public_entry(row) for row in rows if row["type"] == "user"]
+        entries = [{**public_entry(row), **({"pictures": pictures(row)} if row.get("pictures") else {})}
+                   for row in rows if row["type"] == "user"]
         if end and "history" in end:
             entries.extend(public_entry(row) for row in end["history"])
         else:

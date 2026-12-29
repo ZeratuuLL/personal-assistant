@@ -1,7 +1,9 @@
 """Public history projection and provider-native continuation, with no elision."""
+import base64
 import copy
 import hashlib
 import json
+from pathlib import Path
 
 from ..runtimes.base import AssistantMessage, ToolCall
 from .transport import ProviderError, decode_json
@@ -118,11 +120,34 @@ def result_text(entry):
     return result if isinstance(result, str) else encoded(result)
 
 
+def _picture_data(picture):
+    return base64.b64encode(Path(picture["path"]).read_bytes()).decode("ascii")
+
+
+def _picture_message(provider, entry):
+    """A user message's pictures in order, then its text when it has some.
+
+    https://platform.claude.com/docs/en/build-with-claude/vision
+    https://developers.openai.com/api/docs/guides/images-vision
+    """
+    if provider == "openai":
+        content = [{"type": "input_image", "image_url": f"data:{picture['media_type']};base64,{_picture_data(picture)}"}
+                   for picture in entry["pictures"]]
+    else:
+        content = [{"type": "image", "source": {"type": "base64", "media_type": picture["media_type"],
+                                                "data": _picture_data(picture)}} for picture in entry["pictures"]]
+    if entry["text"]:
+        content.append({"type": "input_text" if provider == "openai" else "text", "text": entry["text"]})
+    return {"role": "user", "content": content}
+
+
 def history_input(provider, history):
     output = []
     for entry in history:
         kind = entry["type"]
-        if kind in ("user", "assistant"):
+        if kind == "user" and "pictures" in entry:
+            item = _picture_message(provider, entry)
+        elif kind in ("user", "assistant"):
             item = {"role": kind, "content": entry["text"]}
         elif kind in ("turn_end", "assistant_observation", "native_tool_attempt", "native_tool_result"):
             # Engine-owned history data, not an actual user submission or reply.
