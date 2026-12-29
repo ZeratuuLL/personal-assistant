@@ -164,6 +164,18 @@ check([nil, "completed", "failed", "cancelled", "uncertain"].map { call("Maps", 
       == ["Calling tool Maps…", "Tool Maps succeeded", "Tool Maps failed", "Tool Maps stopped", "Tool Maps interrupted, result unknown"], "every line")
 check(rain.line(count: 3) == "Tool Weather succeeded (3 calls)", "the number of calls")
 
+var question = Question()
+func answer(_ sharing: Sharing) { question.answered(sharing) }
+check(question.put(.unasked) && !question.put(.unasked), "asked once, not at every key while the question shows")
+answer(.on)
+check(!question.put(.on), "no question once allowed")
+answer(.unasked)  // the Allow Once ended, with no message box on screen
+check(question.put(.unasked), "the next tap into a box asks again")
+question.returned()  // left without an answer
+check(question.put(.unasked), "an unanswered question is put again after coming back")
+answer(.refused)
+check(!question.put(.refused) && !question.put(.off), "no second question after Don't Allow or Off")
+
 let noted = try AgentAPI.decoder.decode([ToolCall].self, from: Data("""
 [{"tool": "Location", "outcome": "completed", "note": "Location is off", "at": 0},
  {"tool": "Location", "outcome": "completed", "note": "Location is off", "at": 0},

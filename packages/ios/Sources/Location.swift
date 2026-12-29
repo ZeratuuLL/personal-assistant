@@ -20,6 +20,22 @@ enum Sharing {
     }
 }
 
+/// iOS's question. It is put only while iOS has no answer, and once until it is answered or the app
+/// comes back to the front, so an Allow Once that has ended is asked for again.
+struct Question {
+    private(set) var open = false
+
+    /// Whether to put the question now.
+    mutating func put(_ sharing: Sharing) -> Bool {
+        guard sharing == .unasked, !open else { return false }
+        open = true
+        return true
+    }
+
+    mutating func answered(_ sharing: Sharing) { if sharing != .unasked { open = false } }
+    mutating func returned() { open = false }
+}
+
 struct Position: Equatable {
     let latitude: Double
     let longitude: Double
@@ -56,15 +72,17 @@ func originFields(kind: String, _ sharing: Sharing, _ position: Position?, faile
     @ObservationIgnored private var failed = false
     @ObservationIgnored private var idle: Task<Void, Never>?
     @ObservationIgnored private var boxInUse = false  // someone is in a message box
-    @ObservationIgnored private var inFront = true
-    @ObservationIgnored private var asked = false  // since the app last came to the front
-    @ObservationIgnored fileprivate private(set) var asking = false  // the question may be on screen
+    @ObservationIgnored fileprivate private(set) var question = Question()
 
     override private init() {
         status = manager.authorizationStatus
         super.init()
         manager.desiredAccuracy = kCLLocationAccuracyNearestTenMeters
         manager.delegate = self
+        // Followed here, because no message box may be on screen when the app leaves or returns.
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(left), name: UIApplication.didEnterBackgroundNotification, object: nil)
+        center.addObserver(self, selector: #selector(returned), name: UIApplication.didBecomeActiveNotification, object: nil)
     }
 
     var sharing: Sharing {
@@ -76,7 +94,7 @@ func originFields(kind: String, _ sharing: Sharing, _ position: Position?, faile
     func share(_ on: Bool) {
         choice = on
         UserDefaults.standard.set(on, forKey: "shareLocation")
-        if !on { drop() } else if sharing == .unasked { ask() }
+        if on { ask() } else { drop() }
     }
 
     /// Someone tapped into a message box, or left it.
@@ -90,20 +108,17 @@ func originFields(kind: String, _ sharing: Sharing, _ position: Position?, faile
         if text.isEmpty { stop() } else { begin() }
     }
 
-    func appMoved(to phase: ScenePhase) {
-        if phase == .background {
-            (inFront, asked) = (false, false)
-            stop()
-        } else if phase == .active {
-            (inFront, asking) = (true, false)
-            if boxInUse { begin() }  // an Allow Once may have ended meanwhile
-        }
+    @objc private func left() { stop() }
+
+    @objc private func returned() {
+        question.returned()
+        if boxInUse { begin() }  // an Allow Once may have ended meanwhile
     }
 
     /// Look for the position until they send, clear the text or pause for a minute. While iOS has no
-    /// answer, let it ask first, once each time the app comes to the front.
+    /// answer, let it ask first.
     private func begin() {
-        if sharing == .unasked, inFront, !asked { ask() }
+        ask()
         guard sharing == .on else { return }
         manager.startUpdatingLocation()
         idle?.cancel()
@@ -114,7 +129,7 @@ func originFields(kind: String, _ sharing: Sharing, _ position: Position?, faile
     }
 
     private func ask() {
-        (asked, asking) = (true, true)
+        guard UIApplication.shared.applicationState == .active, question.put(sharing) else { return }
         manager.requestWhenInUseAuthorization()
     }
 
@@ -147,6 +162,7 @@ func originFields(kind: String, _ sharing: Sharing, _ position: Position?, faile
     nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         MainActor.assumeIsolated {
             status = self.manager.authorizationStatus
+            question.answered(sharing)
             if boxInUse { begin() }
         }
     }
@@ -201,12 +217,11 @@ private struct FindsLocation: ViewModifier {
         content
             .focused($inUse)
             .onChange(of: inUse) {
-                if !inUse, Locator.shared.asking { interrupted = true }
+                if !inUse, Locator.shared.question.open { interrupted = true }
                 Locator.shared.box(inUse: inUse, text: text)
             }
             .onChange(of: text) { Locator.shared.writing(text) }
             .onChange(of: phase) {
-                Locator.shared.appMoved(to: phase)
                 if phase == .active, interrupted { (interrupted, inUse) = (false, true) }
             }
             .onDisappear { Locator.shared.box(inUse: false, text: "") }
