@@ -12,6 +12,7 @@ struct LiveTurn: Equatable {
     }
 
     let userText: String
+    let pictures: Int  // how many the message has
     let model: String?
     let effort: String?
     let after: Int  // the last saved turn when this was sent
@@ -26,8 +27,9 @@ struct LiveTurn: Equatable {
     private var arrived = ""           // text of this stream not shown yet
     private var replaces = false       // this stream repeats the reply from its start
 
-    init(userText: String, model: String?, effort: String?, after: Int = 0, turn: Int? = nil) {
+    init(userText: String, pictures: Int = 0, model: String?, effort: String?, after: Int = 0, turn: Int? = nil) {
         self.userText = userText
+        self.pictures = pictures
         self.model = model
         self.effort = effort
         self.after = after
