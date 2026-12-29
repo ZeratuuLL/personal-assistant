@@ -204,6 +204,7 @@ class SplashTransport(Transport):
 class SplashRuntime(OpenAIRuntime):
     name = "local-api"   # "-api": the store reads its turns as app-owned ones
     executable = "splash"
+    reasoning_summary = None   # it always sends the whole thinking
 
     def __init__(self):
         super().__init__(transport=SplashTransport(), key_loader=lambda provider: _Key(), models=MODELS)

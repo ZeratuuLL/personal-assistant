@@ -19,7 +19,7 @@ from .api.usage import summarize
 from .context import NativeHistoryUnavailable, owned_clocks, public_history
 from .model_catalog import family as model_family
 from .runtimes.base import (RUNTIME_ERROR_CODES, AssistantMessage, Cancellation, Continuation, Final,
-                            Launch, ManagedCallbacks, ManagedRequest, Native, Picture, Text, ToolCall,
+                            Launch, ManagedCallbacks, ManagedRequest, Native, Picture, Text, Thinking, ToolCall,
                             ToolResult, TurnContext, Usage, shown_outcome)
 from .store import HIDDEN_TOOL, Store, open_turn, tool_label, utf16_length
 
@@ -62,17 +62,24 @@ class Busy(Exception):
 
 
 def summary(events: list) -> list:
-    """What a client joining after ``events`` needs: the start, the text as one event, and the calls.
+    """What a client joining after ``events`` needs: the start, the text as one event, the thinking and the calls.
 
-    Every ``call_started`` and ``call_ended`` is repeated in order; ``at`` places the call in the text. A task tool
-    that has not ended keeps its start and its latest readiness sentence, in the order the calls started.
+    Every ``call_started`` and ``call_ended`` is repeated in order, and among them each block of thinking as one
+    event; ``at`` places them in the text. A task tool that has not ended keeps its start and its latest readiness
+    sentence, in the order the calls started.
     """
-    started, text, shown, calls = events[0], "", [], {}
+    started, text, shown, blocks, calls = events[0], "", [], {}, {}
     for name, data in events[1:]:
         if name == "text":
             text += data["text"]
         elif name in ("call_started", "call_ended"):
             shown.append((name, data))
+        elif name == "thinking":
+            if data["index"] in blocks:
+                blocks[data["index"]]["text"] += data["text"]
+            else:
+                blocks[data["index"]] = dict(data)
+                shown.append((name, blocks[data["index"]]))
         elif name == "tool_result":
             calls.pop(data["call_id"], None)
         else:
@@ -134,6 +141,9 @@ class _Turn:
         self.ordinary = False
         self.launch_acknowledged = False
         self.reply = []
+        self.streamed = 0               # UTF-16 units of all reply text received
+        self.thinking = None            # the open block: its ``index``, ``at``, ``after`` and pieces of ``text``
+        self.blocks = 0                 # how many blocks of thinking were started
         self.said = 0                   # UTF-16 units of the reply before the next call, as ``store.calls`` counts
         self.done = threading.Event()
         self.token = None
@@ -418,6 +428,7 @@ class Turns:
             if turn.stop:
                 status, error_code = turn.stop, None
             turn.settled = True
+            self._end_thinking(turn)
             records = self.store.records(turn.conversation_id)
             for call_id in sorted(turn.pending):
                 self.store.append(turn.conversation_id, turn.number, "tool_result",
@@ -586,6 +597,8 @@ class Turns:
         with turn.guard:
             if turn.settled or turn.driver_done:
                 return
+            if not isinstance(item, Thinking):
+                self._end_thinking(turn)
             # Results of already dispatched calls remain evidence during cancellation. A stopped CLI's
             # late calls are saved too, and a result only when it is the tool's own; neither is streamed.
             if turn.stop and not (isinstance(item, (Continuation, Usage))
@@ -593,7 +606,7 @@ class Turns:
                                   and (not turn.ordinary or item.result is not None)
                                   or turn.ordinary and isinstance(item, ToolCall)):
                 return
-            if turn.ordinary and not isinstance(item, (Text, Usage, ToolCall, ToolResult)):
+            if turn.ordinary and not isinstance(item, (Text, Thinking, Usage, ToolCall, ToolResult)):
                 raise ValueError("unsupported ordinary CLI event")
             # A CLI's printed calls are for display and never fail its reply.
             if turn.ordinary and (isinstance(item, ToolCall) and item.call_id in turn.called or
@@ -604,7 +617,10 @@ class Turns:
                     self.store.append(turn.conversation_id, turn.number, "assistant_fragment", text=item.text)
                 turn.events.put(("text", {"turn": turn.number, "text": item.text}))
                 turn.reply.append(item.text)
+                turn.streamed += utf16_length(item.text)
                 turn.said += 0 if turn.managed else utf16_length(item.text)
+            elif isinstance(item, Thinking):
+                self._think(turn, item)
             elif isinstance(item, AssistantMessage):
                 self.store.append(turn.conversation_id, turn.number, "assistant", text=item.text)
                 turn.said += utf16_length(item.text)
@@ -635,6 +651,28 @@ class Turns:
                 self.store.set_continuation(turn.conversation_id, item.provider, item.data)
             else:
                 raise ValueError("unsupported runtime callback event")
+
+    def _think(self, turn: _Turn, piece: Thinking) -> None:
+        """Stream one piece, in the open block when it has the same place in the reply, else in a new one."""
+        after = sum(name != HIDDEN_TOOL for name in turn.called.values()) + piece.calls_before
+        block = turn.thinking
+        if block and (block["at"], block["after"]) != (turn.streamed, after):
+            self._end_thinking(turn)
+            block = None
+        if block is None:
+            if not piece.text.strip():
+                return
+            block = turn.thinking = {"index": turn.blocks, "at": turn.streamed, "after": after, "text": []}
+            turn.blocks += 1
+        block["text"].append(piece.text)
+        turn.events.put(("thinking", {"turn": turn.number, **block, "text": piece.text}))
+
+    def _end_thinking(self, turn: _Turn) -> None:
+        """Save the open block of thinking, if there is one."""
+        block, turn.thinking = turn.thinking, None
+        if block:
+            self.store.append(turn.conversation_id, turn.number, "thinking", text="".join(block["text"]),
+                              at=block["at"], after=block["after"])
 
     def _on_child(self, turn: _Turn, child: dict) -> None:
         """Durably own a still-blocked utility before its launch barrier releases."""

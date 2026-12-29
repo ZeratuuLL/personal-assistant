@@ -167,7 +167,7 @@ class Runtime(Protocol):
         one and never starts a fresh session for an existing conversation.
         """
 
-    def parse(self, line: str) -> list["Text | Native | Final | ToolCall | ToolResult"]:
+    def parse(self, line: str) -> list["Text | Thinking | Native | Final | ToolCall | ToolResult"]:
         """Meaning of one stdout line, without its newline.
 
         A task call of our tool server is given with its arguments, and its result as printed when it
@@ -177,6 +177,17 @@ class Runtime(Protocol):
 
     def exit_error(self, exit_code: int, stderr: str) -> str:
         """Error code for a turn that ended without one clean ``Final``."""
+
+
+@dataclass(frozen=True)
+class Thinking:
+    """A piece of the model's thinking, to show and save for the person only: never reply text or history.
+
+    A parser starts each of the provider's thinking items with a blank-line piece. ``calls_before`` is how
+    many shown calls precede it in a response whose calls are given only once it is complete.
+    """
+    text: str
+    calls_before: int = 0
 
 
 @dataclass(frozen=True)
@@ -252,7 +263,7 @@ class Continuation:
     data: object
 
 
-RuntimeEvent = Text | AssistantMessage | ToolCall | ToolResult | Usage | Continuation | Native
+RuntimeEvent = Text | Thinking | AssistantMessage | ToolCall | ToolResult | Usage | Continuation | Native
 
 
 class Cancellation:

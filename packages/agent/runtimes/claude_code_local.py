@@ -12,8 +12,8 @@ import threading
 from pathlib import Path
 
 from .. import assistant_mode
-from .base import (CatalogFailed, CatalogModel, Final, Launch, Native, Text, ToolCall, ToolResult, TurnContext,
-                   printed_result, usable)
+from .base import (CatalogFailed, CatalogModel, Final, Launch, Native, Text, Thinking, ToolCall, ToolResult,
+                   TurnContext, printed_result, usable)
 
 DENIED_TOOLS = ("mcp__claude_ai_*", "Bash", "Read", "Edit", "Write", "NotebookEdit")
 DESCRIPTION_LIMIT = 20_000
@@ -59,7 +59,8 @@ class ClaudeCodeLocal:
                 "timeout": limit_ms}}})
         argv = ["-p", *session, "--model", model, "--effort", effort,
                 "--permission-mode", "dontAsk", "--permission-prompts", "none",
-                "--setting-sources", "", "--system-prompt", policy,
+                "--setting-sources", "", "--settings", json.dumps({"showThinkingSummaries": True}),
+                "--system-prompt", policy,
                 "--system-prompt-snapshot", "off",
                 "--mcp-config", str(config), "--strict-mcp-config",
                 "--tools", "", "--allowedTools", *registered,
@@ -84,7 +85,7 @@ class ClaudeCodeLocal:
         # Runtime objects are shared; each stdout reader owns its stream state.
         self._reader = threading.local()
 
-    def parse(self, line: str) -> list[Text | Native | Final | ToolCall | ToolResult]:
+    def parse(self, line: str) -> list[Text | Thinking | Native | Final | ToolCall | ToolResult]:
         event = json.loads(line)
         kind = event.get("type")
         if kind == "system" and event.get("subtype") == "init":
@@ -105,6 +106,11 @@ class ClaudeCodeLocal:
                 self._reader.streamed.add(self._reader.message)
                 text = item["content_block"].get("text", "")
                 return [Text(text)] if text else []
+            elif item_type == "content_block_start" and item.get("content_block", {}).get("type") == "thinking":
+                return [Thinking("\n\n")]
+            elif item_type == "content_block_delta" and item.get("delta", {}).get("type") == "thinking_delta":
+                piece = item["delta"].get("thinking")
+                return [Thinking(piece)] if isinstance(piece, str) and piece else []
             elif item_type == "content_block_delta" and item.get("delta", {}).get("type") == "text_delta":
                 return [Text(item["delta"]["text"])]
             elif item_type == "content_block_stop" and item.get("index") in self._reader.text_blocks:
