@@ -31,9 +31,10 @@ class OriginTests(unittest.TestCase):
             self.assertEqual(origin.read({"device": {"kind": kind, "client": client}, "location": READING})["data"]["device"], name)
 
     def test_no_location_is_an_error_with_the_clients_reason(self):
-        for reason in ("off", "not_allowed", "not_ready", "failed"):
-            answer = origin.read({"device": IPHONE, "location": {"unavailable": reason}})
+        for reason in ("off", "not_allowed", "not_ready", "failed", "not_sent"):
+            answer = origin.read({"device": {"kind": "mac", "client": "terminal"}, "location": {"unavailable": reason}})
             self.assertEqual((answer["status"], answer["error"]), ("error", f"location_{reason}"))
+            self.assertIn("Terminal on the Mac that sent this message", answer["message"])
         self.assertEqual(origin.read({"device": IPHONE, "location": {"unavailable": "off"}})["message"],
                          "Location sharing is off on the iPhone that sent this message. Tell the person where its switch is: "
                          "in this assistant itself, not in the device's settings. In the iPhone app it is under the app's "
@@ -51,7 +52,7 @@ class OriginTests(unittest.TestCase):
             with self.subTest(body=body):
                 self.assertEqual(origin.read(body), {
                     "status": "error", "error": "location_not_sent",
-                    "message": "No location came with this message. " + END})
+                    "message": "The unknown device that sent this message gave no location. " + END})
 
     def test_an_unknown_time_zone_is_left_out_and_the_times_are_utc(self):
         for zone in ("Mars/Olympus", "../etc/passwd", "", 5, None):

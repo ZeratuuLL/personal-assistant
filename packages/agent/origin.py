@@ -34,7 +34,7 @@ REASONS = {
                    "settings, then turn on the switch under the chat list.",
     "not_ready": "The {} that sent this message had not found its location yet.",
     "failed": "The {} that sent this message could not find its location.",
-    "not_sent": "No location came with this message.",
+    "not_sent": "The {} that sent this message gave no location.",
 }
 
 
