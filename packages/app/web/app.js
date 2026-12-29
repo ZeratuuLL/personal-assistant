@@ -1782,14 +1782,17 @@ if (typeof document !== 'undefined') (() => {
     const selection = window.getSelection();
     if (selection.isCollapsed || event.target.closest?.('input, textarea')) return;
     const range = selection.getRangeAt(0);
-    if (![...ui.thread.querySelectorAll('.thinking')].some((card) => range.intersectsNode(card))) return;
+    const cards = [...ui.thread.querySelectorAll('.thinking')].filter((card) => range.intersectsNode(card));
+    if (!cards.length) return;
+    event.preventDefault();
+    // Wholly inside one card there is nothing else to copy.
+    if (cards[0].contains(range.commonAncestorContainer)) return;
     const copy = el('div', { class: 'copying' }, range.cloneContents());
     for (const card of copy.querySelectorAll('.thinking')) card.remove();
     document.body.append(copy);  // innerText needs the layout for its line breaks
     event.clipboardData.setData('text/plain', copy.innerText);
     event.clipboardData.setData('text/html', copy.innerHTML);
     copy.remove();
-    event.preventDefault();
   }
 
   // The pictures of a user message. One already on screen keeps its element, because every
