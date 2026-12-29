@@ -1,6 +1,9 @@
 // Checks of the pieces that need no device: event parsing, a live turn, decoding, addresses, model
-// ranking and Markdown blocks. Run by test.sh as a plain macOS program.
+// ranking, Markdown blocks, a draft and shrinking pictures. Run by test.sh as a plain macOS program.
+import CoreGraphics
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 
 var failures = 0
 func check(_ passed: Bool, _ what: String, line: Int = #line) {
@@ -44,6 +47,15 @@ func list(_ chat: String, _ extra: String) throws -> ConversationList {
 let joinable = try list(#", "running": true"#, #", "follow": true"#), older = try list("", "")
 check(joinable.follow == true && joinable.conversations[0].running == true, "a list from a server whose turns can be joined")
 check(older.follow == nil && older.conversations[0].running == nil, "a list from an older server")
+let taking = try list("", #", "picture_limits": {"count": 4, "bytes": 1048576}"#)
+check(taking.pictureLimits == PictureLimits(count: 4, bytes: 1048576) && older.pictureLimits == nil, "whether a server takes pictures")
+
+let pictured = try AgentAPI.decoder.decode(Transcript.self, from: Data("""
+{"model": "m", "effort": "e", "turns": [], "messages": [
+ {"turn": 1, "role": "user", "text": "", "status": "completed", "error_code": null, "reason": null, "pictures": ["1-1.jpg", "1-2.jpg"]},
+ {"turn": 2, "role": "user", "text": "hi", "status": "running", "error_code": null, "reason": null}]}
+""".utf8))
+check(pictured.messages.map(\.pictures) == [["1-1.jpg", "1-2.jpg"], nil], "messages with and without pictures")
 
 // A live turn across its streams.
 func apply(_ live: inout LiveTurn, _ stream: UUID, _ events: [TurnEvent]) -> Bool {
@@ -191,6 +203,66 @@ check(draft.take() == "first" && draft.isBlank, "sending takes the text and empt
 draft.text = "typed since"
 draft.giveBack("first")
 check(draft.text == "first\n\ntyped since", "an unsent message comes back in front of what was typed since")
+
+let one = Data([1]), two = Data([2])
+let album = Draft()
+check(!album.isReady, "an empty box has nothing to send")
+album.pictures = [one]
+check(album.isReady && album.isBlank, "a picture needs no text")
+album.preparing = 1
+check(!album.isReady, "a picture still being prepared is waited for")
+album.preparing = 0
+check(album.take() == "" && album.takePictures() == [one] && !album.isReady, "sending takes the pictures")
+album.text = "typed since"
+album.pictures = [two]
+album.giveBack("", pictures: [one])
+check(album.text == "typed since" && album.pictures == [one, two], "unsent pictures come back in front, without adding to the text")
+
+/// A JPEG whose upper half, as stored, is red and whose lower half is blue.
+func photo(_ width: Int, _ height: Int, _ properties: [CFString: Any] = [:]) -> Data {
+    let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+    context.setFillColor(CGColor(srgbRed: 0, green: 0, blue: 1, alpha: 1))
+    context.fill(CGRect(x: 0, y: 0, width: width, height: height / 2))
+    context.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
+    context.fill(CGRect(x: 0, y: height / 2, width: width, height: height - height / 2))
+    let data = NSMutableData()
+    let destination = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil)!
+    CGImageDestinationAddImage(destination, context.makeImage()!, properties as CFDictionary)
+    CGImageDestinationFinalize(destination)
+    return data as Data
+}
+func properties(_ jpeg: Data) -> [CFString: Any] {
+    CGImageSourceCopyPropertiesAtIndex(CGImageSourceCreateWithData(jpeg as CFData, nil)!, 0, nil) as! [CFString: Any]
+}
+func size(_ jpeg: Data?) -> [Int]? {
+    jpeg.map(properties).map { [$0[kCGImagePropertyPixelWidth] as! Int, $0[kCGImagePropertyPixelHeight] as! Int] }
+}
+/// Whether the middle of the left edge is red.
+func redLeft(_ jpeg: Data) -> Bool {
+    let image = CGImageSourceCreateImageAtIndex(CGImageSourceCreateWithData(jpeg as CFData, nil)!, 0, nil)!
+    var pixel = [UInt8](repeating: 0, count: 4)
+    let context = CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+    context.draw(image, in: CGRect(x: -10, y: -image.height / 2, width: image.width, height: image.height))
+    return pixel[0] > 200 && pixel[2] < 50
+}
+let mebibyte = 1_048_576
+let large = PictureCoder.jpeg(from: photo(4000, 3000), limit: mebibyte)
+check(size(large) == [2000, 1500] && large!.count <= mebibyte, "a large picture is shrunk")
+check(size(PictureCoder.jpeg(from: photo(400, 300), limit: mebibyte)) == [400, 300], "a small one is not enlarged")
+check(PictureCoder.jpeg(from: Data("no picture".utf8), limit: mebibyte) == nil, "a file that is not a picture")
+let quality = PictureCoder.jpeg(from: photo(4000, 3000), limit: large!.count - 1)
+check(quality.map { $0.count < large!.count } == true && size(quality) == [2000, 1500], "a lower limit costs quality, not size")
+// Tag 8: stored lying down, shown after a quarter turn to the left, which puts the stored top on the left.
+let tagged = photo(4000, 3000, [kCGImagePropertyOrientation: 8, kCGImagePropertyExifDictionary: [kCGImagePropertyExifLensModel: "Lens"],
+    kCGImagePropertyTIFFDictionary: [kCGImagePropertyTIFFModel: "Camera"],
+    kCGImagePropertyGPSDictionary: [kCGImagePropertyGPSLatitude: 1.5, kCGImagePropertyGPSLatitudeRef: "N"]])
+let upright = PictureCoder.jpeg(from: tagged, limit: mebibyte)!
+check(size(upright) == [1500, 2000] && redLeft(upright), "a photo is turned upright")
+check(properties(tagged)[kCGImagePropertyGPSDictionary] != nil && properties(upright)[kCGImagePropertyGPSDictionary] == nil
+      && properties(upright)[kCGImagePropertyOrientation] == nil && upright.range(of: Data("Lens".utf8)) == nil && upright.range(of: Data("Camera".utf8)) == nil
+      && tagged.range(of: Data("Lens".utf8)) != nil && tagged.range(of: Data("Camera".utf8)) != nil, "its location, camera and turn are not in the copy")
 
 print(failures == 0 ? "All checks passed." : "\(failures) failed.")
 exit(failures == 0 ? 0 : 1)

@@ -50,7 +50,7 @@ struct ChatScreen: View {
             }
             // One box for both states, so that typing goes on while the chat is created.
             let shown = chat?.stoppable
-            Composer(draft: chat?.draft ?? new.draft, canSend: chat?.canSend ?? canCreate,
+            Composer(draft: chat?.draft ?? new.draft, limits: app.pictureLimits, canSend: chat?.canSend ?? canCreate,
                      running: chat?.isRunning ?? new.creating, stopping: chat?.stopping ?? false, canStop: shown != nil,
                      send: { if let chat { Task { await chat.send() } } else { create() } },
                      stop: { if let chat, let shown { Task { await chat.stop(shown) } } })
@@ -60,13 +60,13 @@ struct ChatScreen: View {
 
     private var title: String {
         guard let chat else { return "New chat" }
-        let first = chat.info.preview.flatMap { $0.isEmpty ? nil : $0 } ?? chat.exchanges.first?.user
+        let first = chat.info.preview.flatMap { $0.isEmpty ? nil : $0 } ?? chat.exchanges.first.flatMap { $0.user.isEmpty ? nil : $0.user }
         // The bar shortens it to the width there is, with an ellipsis.
         return first.map { $0.split(whereSeparator: \.isNewline).joined(separator: " ") } ?? Runtime.label(chat.runtime)
     }
 
     private var canCreate: Bool {
-        !new.creating && !new.draft.isBlank
+        !new.creating && new.draft.isReady
             && app.runtimes.contains { $0.name == setup.runtime && $0.installed }
             && app.catalogs[setup.runtime]?.model(setup.choice.model)?.efforts?.contains(setup.choice.effort) == true
     }
@@ -93,6 +93,7 @@ private struct Banner: View {
 
 private struct Composer: View {
     @Bindable var draft: Draft
+    let limits: PictureLimits?
     let canSend: Bool
     let running: Bool
     let stopping: Bool
@@ -101,7 +102,17 @@ private struct Composer: View {
     let stop: () -> Void
 
     var body: some View {
+        VStack(spacing: 8) {
+            DraftPictures(draft: draft)
+            row
+        }
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .frame(maxWidth: 760)
+    }
+
+    private var row: some View {
         HStack(alignment: .bottom, spacing: 8) {
+            if let limits { PictureButton(draft: draft, limits: limits) }
             TextField(running ? "Wait for the reply to finish…" : "Message", text: $draft.text, axis: .vertical)
                 .lineLimit(1...7)
                 .padding(.horizontal, 14).padding(.vertical, 9)
@@ -122,8 +133,6 @@ private struct Composer: View {
                     .accessibilityLabel("Send")
             }
         }
-        .padding(.horizontal, 12).padding(.vertical, 8)
-        .frame(maxWidth: 760)
     }
 }
 
@@ -179,14 +188,17 @@ private struct ExchangeView: View {
                 Text([model, exchange.effort].compactMap { $0 }.joined(separator: " · "))
                     .font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity)
             }
-            HStack {
-                Spacer(minLength: 48)
-                Text(exchange.user)
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 14).padding(.vertical, 9)
-                    .background(Color.userBubble, in: RoundedRectangle(cornerRadius: 18))
-                    .contextMenu { Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = exchange.user } }
-                    .accessibilityLabel("You: \(exchange.user)")
+            if !exchange.pictures.isEmpty { MessagePictures(api: chat.api, pictures: exchange.pictures) }
+            if !exchange.user.isEmpty {
+                HStack {
+                    Spacer(minLength: 48)
+                    Text(exchange.user)
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14).padding(.vertical, 9)
+                        .background(Color.userBubble, in: RoundedRectangle(cornerRadius: 18))
+                        .contextMenu { Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = exchange.user } }
+                        .accessibilityLabel("You: \(exchange.user)")
+                }
             }
             let parts = replyParts(exchange.reply ?? exchange.live?.text, exchange.live?.bubbles ?? exchange.calls)
             ForEach(parts.indices, id: \.self) { index in

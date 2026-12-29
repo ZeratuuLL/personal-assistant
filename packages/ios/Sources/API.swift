@@ -63,6 +63,13 @@ struct ConversationList: Decodable, Equatable {
     let conversations: [Conversation]
     /// The server keeps a turn running without a listener and lets clients join it. Absent on older ones.
     let follow: Bool?
+    /// What one message may carry. Absent on servers that take no pictures.
+    let pictureLimits: PictureLimits?
+}
+
+struct PictureLimits: Decodable, Equatable {
+    let count: Int
+    let bytes: Int  // each
 }
 
 struct Message: Decodable, Equatable {
@@ -72,6 +79,7 @@ struct Message: Decodable, Equatable {
     let status: String?
     let errorCode: String?
     let reason: String?
+    let pictures: [String]?  // file names, in order; only on a message that has some
 }
 
 struct TurnInfo: Decodable, Equatable {
@@ -309,8 +317,15 @@ struct AgentAPI {
     ///
     /// Throws only when the turn was refused or got no answer at all. A stream that breaks
     /// later just returns: what the server saved is read back either way.
-    func turn(_ id: String, text: String, onEvent: @MainActor (TurnEvent) -> Void) async throws {
-        try await stream(makeRequest("v1/conversations/\(id)/turns", body: ["text": text]), onEvent)
+    func turn(_ id: String, text: String, pictures: [Data], onEvent: @MainActor (TurnEvent) -> Void) async throws {
+        var body: [String: Any] = ["text": text]
+        if !pictures.isEmpty { body["pictures"] = pictures.map { $0.base64EncodedString() } }
+        try await stream(makeRequest("v1/conversations/\(id)/turns", body: body), onEvent)
+    }
+
+    /// One picture of a chat, as the JPEG file that was sent.
+    func picture(_ id: String, name: String) async throws -> Data {
+        try await answer("v1/conversations/\(id)/pictures/\(name)")
     }
 
     /// Join the turn in progress: its text so far, every tool call so far, the progress and prompts
@@ -363,6 +378,16 @@ struct AgentAPI {
 
     private func call<T: Decodable>(_ path: String, body: [String: Any]? = nil, timeout: TimeInterval = 60,
                                     as type: T.Type) async throws -> T {
+        let data = try await answer(path, body: body, timeout: timeout)
+        do {
+            return try Self.decoder.decode(type, from: data)
+        } catch {
+            throw APIError(status: 0, code: "not_agent_server",
+                           message: "Something answered at this address, but not a Personal Assistant agent server.")
+        }
+    }
+
+    private func answer(_ path: String, body: [String: Any]? = nil, timeout: TimeInterval = 60) async throws -> Data {
         var request = try makeRequest(path, body: body)
         request.timeoutInterval = timeout
         let data: Data, response: URLResponse
@@ -372,12 +397,7 @@ struct AgentAPI {
             throw Self.unreachable(error, server)
         }
         guard (200..<300).contains(Self.status(response)) else { throw refusal(Self.status(response), data) }
-        do {
-            return try Self.decoder.decode(type, from: data)
-        } catch {
-            throw APIError(status: 0, code: "not_agent_server",
-                           message: "Something answered at this address, but not a Personal Assistant agent server.")
-        }
+        return data
     }
 
     private static func status(_ response: URLResponse) -> Int { (response as? HTTPURLResponse)?.statusCode ?? 0 }
