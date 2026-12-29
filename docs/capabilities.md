@@ -43,7 +43,8 @@ and plan departures around your schedule and preferences.
 ## Place information
 
 Retrieve opening hours, aggregate ratings, attributed reviews, and website links
-for precisely identified places without scraping or persistent caching.
+for precisely identified places, and find places near a position, without scraping
+or persistent caching.
 
 - Google Maps
 

@@ -13,7 +13,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from subprocess import TimeoutExpired
 
-from . import assistant_mode, procs
+from . import assistant_mode, origin as message_origin, procs
 from .api.usage import summarize
 from .context import NativeHistoryUnavailable, owned_clocks, public_history
 from .model_catalog import family as model_family
@@ -110,9 +110,11 @@ class Events:
 
 
 class _Turn:
-    def __init__(self, conversation_id: str, number: int):
+    def __init__(self, conversation_id: str, number: int, origin: dict | None = None):
         self.conversation_id = conversation_id
         self.number = number
+        # The ``location`` tool's answer for this reply's message: held here only, never saved or logged.
+        self.origin = message_origin.read({}) if origin is None else origin
         self.events = Events()
         self.guard = threading.Lock()   # orders stop requests against the spawn
         self.stop: str | None = None    # "cancelled" or "interrupted" once requested
@@ -221,6 +223,9 @@ class EventSink:
                         if isinstance(mark, str) and mark in self._marks:
                             self._marks[mark] = True
                     return
+                if hello.get("ask") == "location":
+                    connection.sendall((json.dumps(turn.origin) + "\n").encode("utf-8"))
+                    return
                 with self._changed:
                     self._open[connection] = token
                 for line in reader:
@@ -290,10 +295,11 @@ class Turns:
                 raise Busy(conversation_id)
             return change()
 
-    def start(self, conversation_id: str, text: str, timezone=None) -> Events:
+    def start(self, conversation_id: str, text: str, timezone=None, *, origin: dict | None = None) -> Events:
         """Record the user message and run the turn; the sender reads the returned events from position 0.
 
         ``timezone`` is the sending device's zone name, for this turn's clock line only.
+        ``origin`` is ``origin.read`` of the message; it stays in memory with this turn.
         """
         lock, entry = self._conversation_locks(conversation_id)
         with entry:  # the turn lock is only ever taken here, so ``when_idle`` can rely on its state
@@ -302,7 +308,7 @@ class Turns:
             raise Busy(conversation_id)
         try:
             saved = self.store.records(conversation_id)
-            turn = _Turn(conversation_id, saved[-1]["turn"] + 1 if saved else 1)
+            turn = _Turn(conversation_id, saved[-1]["turn"] + 1 if saved else 1, origin)
             turn.meta = self.store.meta(conversation_id)
             user = self.store.append(conversation_id, turn.number, "user", text=text, next_actor="agent",
                                      **{key: turn.meta[key] for key in ("runtime", "model", "effort")})
@@ -541,7 +547,7 @@ class Turns:
         request = ManagedRequest(turn.conversation_id, turn.number, meta["runtime"], meta["model"], meta["effort"],
                                  public_history(records), continuation, context_updates=updates, browser_installation=self.browser_installation)
         callbacks = ManagedCallbacks(lambda item: self._event(turn, item), turn.tool_event,
-                                     lambda child: self._on_child(turn, child))
+                                     lambda child: self._on_child(turn, child), lambda: turn.origin)
         final = runtime.run(request, callbacks, turn.cancel)
         if not isinstance(final, Final):
             raise ValueError("managed driver did not return Final")

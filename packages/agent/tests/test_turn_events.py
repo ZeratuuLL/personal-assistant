@@ -1,13 +1,17 @@
 """A running turn's events: what a joining client gets first, that it then misses and repeats nothing,
-and which tool calls and answers of a CLI turn are saved."""
+which tool calls and answers of a CLI turn are saved, and what its tool server is told of the message's location."""
+import os
 import shutil
 import unittest
 import uuid
 from pathlib import Path
+from unittest import mock
 
+from packages.agent import origin
 from packages.agent.runner import Events, Turns, _Turn
 from packages.agent.runtimes.base import Text, ToolCall, ToolResult
 from packages.agent.store import Store
+from packages.domain_api import mcp_server
 
 WORK = Path(__file__).resolve().parents[3] / ".dev" / "test-work"
 
@@ -129,6 +133,26 @@ class SavedCallsTests(unittest.TestCase):
                          [("w1", w1, "completed"), ("m1", None, "completed"), ("m2", None, "failed"), ("w2", w2, "completed")])
         self.assertEqual([(data["call_id"], data["outcome"]) for name, data in streamed if name == "call_ended"],
                          [("w1", "completed"), ("m1", "completed"), ("m2", "failed"), ("w2", "completed")])
+
+
+    def test_a_location_call_is_shown_and_saved_with_its_answer(self):
+        body = {"status": "ok", "data": self.turn.origin}
+        records, streamed = self.feed(ToolCall("l", "location", {}), ToolResult("l", body))
+        self.assertEqual((records[0]["name"], records[1]["result"]), ("location", body))
+        self.assertEqual([(name, data.get("tool"), data.get("outcome")) for name, data in streamed],
+                         [("call_started", "Location", None), ("call_ended", None, "completed")])
+
+    def test_the_tool_server_gets_the_location_of_its_own_running_reply_only(self):
+        def asked(token):
+            with mock.patch.dict(os.environ, {mcp_server.SINK_ENV: self.turns.sink.address, mcp_server.TOKEN_ENV: token}):
+                return mcp_server.app_location()
+
+        other = _Turn(self.turn.conversation_id, 2, origin.read({"device": {"kind": "mac", "client": "browser"}}))
+        mine, theirs = self.turns.sink.open(self.turn), self.turns.sink.open(other)
+        self.assertEqual((asked(mine)["device"], asked(theirs)["device"]), ("unknown device", "Mac (browser)"))
+        self.assertIsNone(asked("wrong"))
+        self.turns.sink.drain(theirs, lambda: False)
+        self.assertIsNone(asked(theirs))
 
 
 if __name__ == "__main__":

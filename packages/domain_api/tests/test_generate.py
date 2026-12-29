@@ -28,7 +28,8 @@ class BuilderTest(unittest.TestCase):
         for loaded, names in cases:
             with self.subTest(loaded=loaded):
                 self.assertEqual(invoke.visible_definitions(loaded),
-                                 [invoke.loader_definition(), *(self.tools[name] for name in names)])
+                                 [invoke.loader_definition(), invoke.location_definition(),
+                                  *(self.tools[name] for name in names)])
         with self.assertRaises(generate.UnknownSkill):
             invoke.visible_definitions(["not-a-skill"])
 

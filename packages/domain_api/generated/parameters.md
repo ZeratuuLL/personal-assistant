@@ -197,7 +197,7 @@ Rules:
 
 ## map
 
-Google Maps facts for one precisely identified place (hours, rating, reviews, website), and driving or transit routes with distance, travel time and arrive-by planning. Uses billed Google Maps APIs.
+Google Maps facts for one precisely identified place (hours, rating, reviews, website), places near given coordinates, and driving or transit routes with distance, travel time and arrive-by planning. Uses billed Google Maps APIs.
 
 | Parameter | Type or values | Description |
 | --- | --- | --- |
@@ -205,6 +205,8 @@ Google Maps facts for one precisely identified place (hours, rating, reviews, we
 | `place_id` | string | Google place identifier of the place. |
 | `include` | list of `hours` \| `rating` \| `reviews` \| `website` | Which facts to return. |
 | `language_code` | string | Language for the place facts, such as en or fr. |
+| `near_coordinates` | string | The point to search around, as latitude,longitude such as 47.6205,-122.3493. |
+| `search` | string | What to look for around the point, such as coffee or pharmacy. |
 | `origin_address` | string | Where the trip starts, as a full street address. |
 | `origin_query` | string | Where the trip starts, as a named place with its city. |
 | `origin_place_id` | string | Where the trip starts, as a Google place identifier. |
@@ -227,6 +229,7 @@ Google Maps facts for one precisely identified place (hours, rating, reviews, we
 | Operation (`operation`) | Effect | Required | Also accepted |
 | --- | --- | --- | --- |
 | `place` | read | `include` | `query`, `place_id`, `language_code` |
+| `nearby` | read | `near_coordinates`, `search` | `language_code` |
 | `route` | read | — | `origin_address`, `origin_query`, `origin_place_id`, `origin_coordinates`, `destination_address`, `destination_query`, `destination_place_id`, `destination_coordinates`, `modes`, `depart_at`, `arrive_by`, `arrival_deadline`, `earliest_departure`, `time_zone`, `buffer_minutes`, `transit_preference`, `rail_only`, `units` |
 
 Rules:

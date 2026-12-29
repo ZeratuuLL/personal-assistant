@@ -14,6 +14,8 @@
 	<key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
 	<key>LSRequiresIPhoneOS</key><true/>
 	<key>MinimumOSVersion</key><string>17.4</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Your position goes with the messages you send, so the assistant can use it when you ask about where you are, such as the weather here. You can turn this off in the app's Settings.</string>
 	<key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
 	<key>UIRequiredDeviceCapabilities</key><array><string>arm64</string></array>
 	<key>UIApplicationSceneManifest</key>

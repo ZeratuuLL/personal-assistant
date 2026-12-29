@@ -221,5 +221,20 @@ let full = AlertChanges(many, set: many.suffix(60).map(\.alert), shown: [], now:
 check(full.add.map(\.id) == (1...10).map { "r\($0)" } && full.remove == (61...70).map { "r\($0)" }, "only the soonest 60 are set, and a later one makes room")
 check(ReminderChange(done: true).body.keys.sorted() == ["status"] && ReminderChange(due: noon).body.keys.sorted() == ["due", "timezone"], "an edit sends only what changed")
 
+// Where a message says it was written: the landmark is the Space Needle.
+let writtenAt = Date(timeIntervalSince1970: 1_798_532_102)
+func origin(_ sharing: Sharing, age: TimeInterval?, failed: Bool = false) -> NSDictionary {
+    let position = age.map { _ in Position(latitude: 47.6205, longitude: -122.3493, accuracy: 35, at: writtenAt) }
+    return originFields(kind: "iphone", sharing, position, failed: failed, now: writtenAt + (age ?? 0),
+                        zone: TimeZone(identifier: "America/Los_Angeles")!)["location"] as! NSDictionary
+}
+let fresh: NSDictionary = ["latitude": 47.6205, "longitude": -122.3493, "accuracy_m": 35.0,
+                          "at": "2026-12-29T08:15:02Z", "time_zone": "America/Los_Angeles"]
+check(origin(.on, age: 0) == fresh && origin(.on, age: 120, failed: true) == fresh, "a position up to 2 minutes old goes with a message")
+check(origin(.on, age: 121) == ["unavailable": "not_ready"] && origin(.on, age: nil) == ["unavailable": "not_ready"], "an older one never does")
+check(origin(.on, age: nil, failed: true) == ["unavailable": "failed"], "the phone could not find its position")
+check(origin(.off, age: 0) == ["unavailable": "off"] && origin(.refused, age: 0) == ["unavailable": "not_allowed"], "no position without the switch and permission")
+check(originFields(kind: "ipad", .off, nil)["device"] as? NSDictionary == ["kind": "ipad", "client": "app"], "the device is named")
+
 print(failures == 0 ? "All checks passed." : "\(failures) failed.")
 exit(failures == 0 ? 0 : 1)

@@ -227,9 +227,9 @@ def _stop(client: httpx.Client, conversation_id: str, turn: int | None) -> None:
 
 
 def _message(text: str) -> dict:
-    """The turn request, with this Mac's time zone name when it can be read."""
+    """The turn request: the terminal names its device and time zone, and has no location to give."""
     zone = os.path.realpath("/etc/localtime").partition("/zoneinfo/")[2]
-    return {"text": text, **({"timezone": zone} if zone else {})}
+    return {"text": text, "device": {"kind": "mac", "client": "terminal"}, **({"timezone": zone} if zone else {})}
 
 
 def _turn(client: httpx.Client, conversation_id: str, text: str) -> None:

@@ -312,8 +312,9 @@ struct AgentAPI {
     ///
     /// Throws only when the turn was refused or got no answer at all. A stream that breaks
     /// later just returns: what the server saved is read back either way.
-    func turn(_ id: String, text: String, onEvent: @MainActor (TurnEvent) -> Void) async throws {
-        try await stream(makeRequest("v1/conversations/\(id)/turns", body: ["text": text, "timezone": TimeZone.current.identifier]), onEvent)
+    func turn(_ id: String, text: String, origin: [String: Any], onEvent: @MainActor (TurnEvent) -> Void) async throws {
+        let message = origin.merging(["text": text, "timezone": TimeZone.current.identifier]) { $1 }
+        try await stream(makeRequest("v1/conversations/\(id)/turns", body: message), onEvent)
     }
 
     /// Join the turn in progress: its text so far, every tool call so far, the progress and prompts

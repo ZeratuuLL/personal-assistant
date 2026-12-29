@@ -295,6 +295,33 @@ browser page and the terminal chat send theirs, and the assistant then sees the 
 there beside the UTC time. Without it, the assistant asks for the zone before it saves a
 clock time. Codex is told not to add this Mac's own time zone, which would stand in for it.
 
+### Device and location of a message
+
+`POST /v1/conversations/{id}/turns` takes `text` and, optionally, the device that sends
+the message and that device's location:
+
+```json
+{"text": "...",
+ "device": {"kind": "iphone", "client": "app"},
+ "location": {"latitude": 47.6205, "longitude": -122.3493, "accuracy_m": 35,
+              "at": "2026-12-29T08:15:02Z", "time_zone": "America/Los_Angeles"}}
+```
+
+A client without a position sends `"location": {"unavailable": REASON}` with `off`,
+`not_allowed`, `not_ready` or `failed`. [`origin.py`](origin.py) has the accepted values. A
+field that is not in this form counts as absent: the message is still accepted. Clients send
+only a reading at most two minutes old, and never wait for one before sending. The
+terminal chat names its device and has no location.
+
+The assistant sees none of this unless it calls the `location` tool. The tool answers for
+the message being replied to, never from another device, an earlier message or the
+network address, and says why when there is no location. It gives its times in the device's
+own time zone, with the offset, or in UTC when no known zone came with the reading. An unused reading stays in the
+server's memory until that reply ends and is not saved or logged. Once the tool is
+called, its answer is saved in the chat like any tool answer and goes to the model's
+provider. The Codex and Claude Code tool server asks for it over the turn's private
+loopback address; an API chat reads it in the server.
+
 ### Runtime task integration (developers)
 
 The [domain API](../domain_api/README.md) owns validation, dispatch and

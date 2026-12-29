@@ -9,7 +9,7 @@ Routes (JSON bodies; errors are ``{"error": {"code", "message"}}``):
 - ``POST /v1/conversations`` ``{runtime, model, effort}`` -> 201 metadata
 - ``GET /v1/conversations`` -> ``{"conversations": [metadata plus preview and running], "follow": true}``
 - ``GET /v1/conversations/{id}`` -> metadata plus ``next_actor``, ``messages`` and ``turns``
-- ``POST /v1/conversations/{id}/turns`` ``{text, timezone?}`` -> ``text/event-stream``
+- ``POST /v1/conversations/{id}/turns`` ``{text, timezone?, device?, location?}`` -> ``text/event-stream``
 - ``GET /v1/conversations/{id}/events`` -> ``text/event-stream`` of the running turn
 - ``POST /v1/conversations/{id}/settings`` ``{model, effort, runtime?}`` -> 200 metadata
 - ``POST /v1/conversations/{id}/dismiss`` ``{turn}`` -> 200 ``{turn, dismissed}``
@@ -82,6 +82,10 @@ leaves the list for every client; a running turn refuses it with 409 ``turn_in_p
 No route restores it or empties the trash, and the runtime's own session data stays. A
 request that was waiting on it, like any later one, gets 404 ``not_found``.
 
+A turn's ``device`` and ``location`` say which device sent the message and where it was
+(see ``origin``). They are held in memory for that reply's ``location`` tool only, never
+saved or logged; a field not in the documented form counts as absent.
+
 A turn stream carries ``turn_started``, ``text`` events, then one of
 ``turn_completed``, ``turn_failed`` or ``turn_cancelled``. ``text`` events are the
 reply as it arrives and are saved only if the turn completes; the final event
@@ -133,7 +137,7 @@ from ..app import WEB_DIR
 from ..todo import reminders
 from ..todo.models import TodoError
 from ..todo.store import Store as TodoStore
-from . import runtimes, store as storage
+from . import origin, runtimes, store as storage
 from .model_catalog import Catalogs
 from .api.usage import summarize
 from .runner import Busy, Events, Turns, recover
@@ -427,7 +431,8 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(body.get("text"), str) or not body["text"]:
             raise _Reply(400, "invalid_request", "A turn needs non-empty text.")
         try:
-            events = self.server.turns.start(conversation_id, body["text"], body.get("timezone"))
+            events = self.server.turns.start(conversation_id, body["text"], body.get("timezone"),
+                                             origin=origin.read(body))
         except Busy:
             raise _Reply(409, "turn_in_progress", "This conversation already has a turn in progress.") from None
         self._stream(events)

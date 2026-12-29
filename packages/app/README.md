@@ -67,6 +67,26 @@ the backend verifies and resumes the existing request. No finished button or
 acknowledgement is required. Login timeouts are returned explicitly, with no
 automatic retry.
 
+## This device's location
+
+`Share this device's location`, under the chat list, is off until turned on in each browser.
+Every message names the kind of device the browser runs on. With the switch on it also carries
+that device's own position, which the assistant sees only through its Location tool.
+
+- The browser asks for permission only when the switch is clicked. While a message is written,
+  the page looks up the position, at most every 30 seconds and only if the browser says it is
+  already allowed. If the browser would have to ask again, or cannot say, the switch goes off. It also
+  goes off, and the held position is dropped, as soon as the browser reports the permission lost.
+- Send never waits. It takes the position in the same step as the text. Without one from the
+  last 2 minutes the message says why: off, not allowed, not found yet, or failed.
+- Positions stay in the page's memory for at most 2 minutes. Only the switch is stored.
+- The page must be opened over HTTPS or on `127.0.0.1`. On a Mac, macOS must also allow the
+  browser under Location Services.
+- An iPad's browser calls itself a Mac and is told apart by its touch screen. An iPhone set to
+  request desktop websites is therefore named as an iPad.
+
+`web/location.js` owns this. The [agent package](../agent/README.md) owns the message fields.
+
 ## Tool calls in a reply
 
 A small line marks where each of the app's tools was called: `Calling tool Weather…` while it
