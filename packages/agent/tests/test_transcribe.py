@@ -1,12 +1,24 @@
-"""The speech step's one request and what each answer becomes. No test here reaches a network."""
+"""The speech step's one request and what each answer becomes, and the server's request for it.
+No test here reaches a network: the step gets a made-up transport, the server a made-up step."""
+import http.client
+import json
+import shutil
+import threading
 import unittest
+import uuid
 from email.parser import BytesParser
 from email.policy import HTTP
+from pathlib import Path
 
 import httpx
 
 from packages.agent import transcribe
 from packages.agent.credentials import ApiKey, ApiKeyRequired, CredentialError
+from packages.agent.runner import Turns
+from packages.agent.server import MAX_AUDIO_BYTES, Server
+from packages.agent.store import Store
+
+WORK = Path(__file__).resolve().parents[3] / ".dev" / "test-work"
 
 
 def fields(request):
@@ -79,6 +91,65 @@ class OpenAITests(unittest.TestCase):
             with self.subTest(error=error):
                 self.assertEqual(self.failure(httpx.Response(200, json={"text": "never"}), key_loader), expected)
                 self.assertEqual(self.requests, [])
+
+
+class RequestTests(unittest.TestCase):
+    """The real HTTP server with a step that returns fixed words."""
+
+    def setUp(self):
+        self.root = WORK / uuid.uuid4().hex
+        self.addCleanup(shutil.rmtree, self.root)
+        self.heard = []
+        self.failure = None
+
+        def step(audio, media_type):
+            self.heard.append((audio, media_type))
+            if self.failure:
+                raise self.failure
+            return "查一下 weather"
+
+        store = Store(self.root)
+        self.server = Server(0, store, Turns(store, "", None), transcriber=step)
+        self.addCleanup(self.server.server_close)
+        thread = threading.Thread(target=self.server.serve_forever)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(self.server.shutdown)
+
+    def ask(self, method="POST", path="/v1/transcriptions", body=b"sound", **headers):
+        connection = http.client.HTTPConnection(*self.server.server_address, timeout=10)
+        self.addCleanup(connection.close)
+        names = {"Content-Type": "audio/mp4", **{name.replace("_", "-"): value for name, value in headers.items()}}
+        connection.request(method, path, body, names)
+        response = connection.getresponse()
+        answer = json.loads(response.read())
+        return response.status, answer.get("error", {}).get("code") or answer
+
+    def test_a_recording_comes_back_as_text_and_leaves_nothing_behind(self):
+        before = sorted(self.root.rglob("*"))
+        self.assertEqual(self.ask(), (200, {"text": "查一下 weather"}))
+        self.assertEqual(self.heard, [(b"sound", "audio/mp4")])
+        self.assertEqual(sorted(self.root.rglob("*")), before)
+
+    def test_the_steps_failure_is_the_answer(self):
+        self.failure = transcribe.TranscriptionFailed("no_speech", "No speech.", 422)
+        self.assertEqual(self.ask(), (422, "no_speech"))
+
+    def test_other_requests_never_reach_the_step(self):
+        for expected, request in [
+            ((400, "invalid_request"), {"body": b""}),
+            ((413, "audio_too_large"), {"body": None, "Content_Length": str(MAX_AUDIO_BYTES + 1)}),
+            ((415, "content_type_invalid"), {"Content_Type": "application/json", "body": b"{}"}),
+            ((415, "content_type_invalid"), {"Content_Type": "multipart/form-data; boundary=x"}),
+            ((415, "content_type_invalid"), {"path": "/v1/conversations"}),
+            ((403, "cors_not_allowed"), {"method": "OPTIONS", "body": None}),
+            ((403, "origin_not_allowed"), {"Origin": "https://elsewhere.example"}),
+            ((403, "host_not_allowed"), {"Host": "elsewhere.example"}),
+            ((404, "not_found"), {"method": "GET", "body": None}),
+        ]:
+            with self.subTest(request=request):
+                self.assertEqual(self.ask(**request), expected)
+        self.assertEqual(self.heard, [])
 
 
 if __name__ == "__main__":

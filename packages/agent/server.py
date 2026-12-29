@@ -15,6 +15,7 @@ Routes (JSON bodies; errors are ``{"error": {"code", "message"}}``):
 - ``POST /v1/conversations/{id}/dismiss`` ``{turn}`` -> 200 ``{turn, dismissed}``
 - ``POST /v1/conversations/{id}/delete`` ``{}`` -> 200 ``{id, deleted}``
 - ``POST /v1/conversations/{id}/cancel`` ``{turn?}`` -> 200 once the final record is written
+- ``POST /v1/transcriptions`` with a recording as ``audio/mp4`` -> 200 ``{text}``
 
 Metadata is ``{id, runtime, model, effort, created_at}``; ``model`` and ``effort``
 are the conversation's current settings, and ``preview`` is the start of its first
@@ -92,13 +93,18 @@ readiness sentence, then continues with the live events. Without a turn in progr
 Cancel with a ``turn`` stops only that turn: 409 ``not_running`` when another one, or
 none, is in progress.
 
+``transcriptions`` turns one finished recording into text and does nothing else: it starts no
+turn, belongs to no conversation and keeps neither the recording nor the text. Without words
+the answer is an error whose message is a sentence for the person (see ``transcribe``).
+
 The listener binds 127.0.0.1 only. A request is served only when its ``Host`` names
 a loopback name or the one name given with ``serve --allow-host`` (any port), which
 is how a private proxy on this Mac reaches it; forwarded headers are never read.
 An ``Origin`` header must name one of the same hosts, ``OPTIONS`` is always
 refused, no response carries a cross-origin grant, and a POST is accepted only as
-``application/json``, so a page from another site cannot drive the service or read
-from it. Every response forbids caching, framing and content loaded from elsewhere.
+``application/json``, or ``audio/mp4`` for a recording, which a page cannot send elsewhere
+without asking by ``OPTIONS`` first. So a page from another site cannot drive the service or
+read from it. Every response forbids caching, framing and content loaded from elsewhere.
 """
 import json
 import re
@@ -113,7 +119,7 @@ from urllib.parse import urlsplit
 from filelock import FileLock, Timeout
 
 from ..app import WEB_DIR
-from . import runtimes, store as storage
+from . import runtimes, store as storage, transcribe
 from .model_catalog import Catalogs
 from .api.usage import summarize
 from .runner import Busy, Events, Turns, recover
@@ -122,6 +128,8 @@ HOST = "127.0.0.1"
 DEFAULT_PORT = 8377
 ALLOWED_HOSTNAMES = ("127.0.0.1", "localhost")
 MAX_BODY_BYTES = 1 << 20
+AUDIO_TYPE = "audio/mp4"
+MAX_AUDIO_BYTES = 16 << 20
 # The repository checkout this server runs from; runtimes work here so they find its skills.
 SKILL_CHECKOUT = Path(__file__).resolve().parents[2]
 CONFIG_FIELDS = ("runtime", "model", "effort")
@@ -240,6 +248,14 @@ class Handler(BaseHTTPRequestHandler):
             raise _Reply(400, "invalid_request", "The request body must be a JSON object.")
         return body
 
+    def _audio(self) -> bytes:
+        length = self.headers.get("Content-Length") or ""
+        if not length.isdecimal() or int(length) == 0:
+            raise _Reply(400, "invalid_request", "The request carries no recording.")
+        if int(length) > MAX_AUDIO_BYTES:
+            raise _Reply(413, "audio_too_large", "The recording is too long to turn into text.")
+        return self.rfile.read(int(length))
+
     def _route(self, method: str) -> None:
         hostnames = self.server.hostnames
         if _hostname("//" + self.headers.get("Host", "")) not in hostnames:
@@ -249,9 +265,10 @@ class Handler(BaseHTTPRequestHandler):
             raise _Reply(403, "origin_not_allowed", "This service does not answer requests from that origin.")
         if method == "OPTIONS":
             raise _Reply(403, "cors_not_allowed", "This service grants no cross-origin access.")
-        if method == "POST" and self.headers.get_content_type() != "application/json":
-            raise _Reply(415, "content_type_invalid", "POST requests must be application/json.")
         parts = [part for part in urlsplit(self.path).path.split("/") if part]
+        wanted = AUDIO_TYPE if parts == ["v1", "transcriptions"] else "application/json"
+        if method == "POST" and self.headers.get_content_type() != wanted:
+            raise _Reply(415, "content_type_invalid", f"This POST request must be {wanted}.")
         store, turns = self.server.store, self.server.turns
         if method == "GET" and not parts:
             return self._static(WEB_INDEX)
@@ -279,6 +296,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"conversations": listed, "follow": True})
         if (method, parts) == ("POST", ["v1", "conversations"]):
             return self._create(self._body())
+        if (method, parts) == ("POST", ["v1", "transcriptions"]):
+            try:
+                return self._json(200, {"text": self.server.transcriber(self._audio(), AUDIO_TYPE)})
+            except transcribe.TranscriptionFailed as failure:
+                raise _Reply(failure.status, failure.code, failure.message) from None
         if parts[:2] == ["v1", "conversations"] and len(parts) in (3, 4):
             meta = store.meta(parts[2])
             if method == "GET" and len(parts) == 3:
@@ -416,8 +438,9 @@ class Server(ThreadingHTTPServer):
     request_queue_size = 32
 
     def __init__(self, port: int, store: storage.Store, turns: Turns, allow_host: str | None = None,
-                 catalogs: Catalogs | None = None):
+                 catalogs: Catalogs | None = None, transcriber: transcribe.Transcriber | None = None):
         self.store, self.turns = store, turns
+        self.transcriber = transcriber or transcribe.openai()
         # Probed runtimes start where their turns run, so both see the same configuration.
         self.catalogs = catalogs or Catalogs(turns.lookup, turns.cwd)
         # Host names this server answers for, on any port; the listener itself stays on loopback.
@@ -425,7 +448,8 @@ class Server(ThreadingHTTPServer):
         super().__init__((HOST, port), Handler)
 
 
-def serve(port: int = DEFAULT_PORT, allow_host: str | None = None, *, browser_installation=None) -> int:
+def serve(port: int = DEFAULT_PORT, allow_host: str | None = None, *, browser_installation=None,
+          transcriber: transcribe.Transcriber | None = None) -> int:
     store = storage.Store(storage.home())
     lock = FileLock(str(store.lock_path), mode=0o600)
     try:
@@ -437,7 +461,7 @@ def serve(port: int = DEFAULT_PORT, allow_host: str | None = None, *, browser_in
         recover(store)
         turns = Turns(store, str(SKILL_CHECKOUT), runtimes.get, browser_installation=browser_installation)
         try:
-            httpd = Server(port, store, turns, allow_host)
+            httpd = Server(port, store, turns, allow_host, transcriber=transcriber)
         except OSError as error:
             print(f"Cannot listen on {HOST}:{port}: {error.strerror or error}", file=sys.stderr)
             return 1
