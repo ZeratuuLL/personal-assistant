@@ -1,9 +1,9 @@
 ---
 name: todo
-description: Manage saved tasks and notes, including implied personal needs and lookup by people or locations. Use to add, find, edit, complete, reopen or delete records, or when the user asks what to buy, do or discuss somewhere or with someone.
+description: Manage saved tasks, reminders and notes, including implied personal needs and lookup by people or locations. Use to add, find, edit, complete, reopen or delete records, when the user asks to be reminded of something, or when the user asks what to buy, do or discuss somewhere or with someone.
 ---
 
-# Tasks and saved notes
+# Tasks, reminders and saved notes
 
 Use `todo` for lookups and changes; select the action with `operation`. The tool
 owns the record format, validation and storage. Refer to records by their returned
@@ -57,7 +57,8 @@ genuinely new add, use a new ID. If a new add unexpectedly returns
 When the same record is already open, the tool returns it unchanged with
 `duplicate_of`. Report that, and do not claim that different notes or timing
 were saved; update the record only when authorized. Use `allow_duplicate` only when
-the user wants a separate record.
+the user wants a separate record. A [reminder](#reminders) at another time is saved
+without it.
 
 ## People and locations
 
@@ -97,11 +98,57 @@ a saved zone need it.
 
 ## Dates
 
-Resolve relative dates in the user's established IANA timezone, save that
-`timezone`, and say what was stored. `due` is a date such as `2027-03-08`, or an
-RFC 3339 timestamp with seconds and offset. `due_before` and `due_after` are dates
-and include that day. Keep vague wording such as "next week" in
-`due_text`; do not invent a date. Due values do not send reminders.
+Each message comes with the current UTC time and usually the local time and zone of
+the device it was sent from. Resolve relative dates in that zone, or in the zone of a
+place the user names, save that `timezone`, and say what was stored. `due` is a date
+such as `2027-03-08`, or an RFC 3339 timestamp with seconds and offset. `due_before`
+and `due_after` are dates and include that day. Keep vague wording such as "next week"
+in `due_text`; do not invent a date.
+
+## Reminders
+
+A reminder is a task whose `due` is an exact time. The user's iPhone app shows it in
+its Reminders tab and, if notifications are allowed, alerts once at that moment. A
+task with only a date, or none, never alerts. A reminder is a fixed moment: it does
+not move when the phone changes time zone.
+
+```json
+{"operation":"add","text":"Call the dentist","due":"2027-03-08T09:00:00-08:00","timezone":"America/Los_Angeles","request_id":"<new random UUID>"}
+```
+
+When the user asks to be reminded, choose the time like this:
+
+| The user gives | Save |
+| --- | --- |
+| "in 20 minutes" | The current time plus that |
+| A clock time without a day | Today, when that time is still ahead |
+| A day without a time, or "morning" | 9:00 am that day |
+| "afternoon", "evening" | 3:00 pm, 7:00 pm |
+| No day or time | A task without `due`; then ask when, and `update` that task with the answer |
+
+- **Zone.** A clock time means the zone described under [Dates](#dates). When the
+  message came without one and the user has not named it, ask for the zone before
+  saving; the zone of the computer you run on does not answer this. "In 20 minutes"
+  needs none: save the UTC time ending in `Z`, without `timezone`.
+- **A time already past.** Do not save it. Ask which time the user means.
+- **Repeating.** Reminders alert once. Say so, and offer to save the next one.
+- **Same words.** Another time is saved as a new reminder. The same time returns the
+  one already open. When `duplicate_of` names a task without `due`, update that task
+  with the time.
+- **Existing reminders.** Change one only when the user asks for it. One whose time
+  has passed has simply done its job: it was not wrong, so do not mention, move or
+  complete it.
+- **Changing the time.** Send `due` and `timezone` together. Clearing `due` or
+  completing or deleting the task ends the alert.
+
+In the reply, name the exact date, time and zone you saved, and say when you chose
+the hour yourself. You cannot see the phone, so about the alert say only one of these
+sentences, in the user's language, without further promises or doubts:
+
+- Saved or moved: "An up-to-date iPhone app with notifications allowed will alert you
+  then, if it is open now or you open it before that time."
+- Cancelled: "Your iPhone drops the alert now if the app is open, otherwise when you
+  next open it."
 
 ## Edit, complete, reopen and delete
 

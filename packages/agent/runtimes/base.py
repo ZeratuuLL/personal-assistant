@@ -11,12 +11,20 @@ from dataclasses import dataclass, field
 from pathlib import Path
 import threading
 from collections.abc import Callable
-from typing import Protocol
+from typing import Protocol, TypedDict
 
 # Codes a description may report through ``Final`` or ``exit_error``.
 RUNTIME_ERROR_CODES = ("runtime_not_logged_in", "model_or_effort_rejected", "effort_unsupported",
                        "session_unavailable", "runtime_failed", "context_limit_exceeded",
-                       "api_key_required", "api_key_rejected")
+                       "api_key_required", "api_key_rejected", "local_model_start_failed")
+
+
+class Refused(Exception):
+    """A message that cannot run now, refused before anything of it is saved. ``message`` is for the person."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code, self.message = code, message
 
 
 @dataclass(frozen=True)
@@ -38,6 +46,12 @@ class Final:
     error_code: str | None = None
 
 
+class Picture(TypedDict):
+    """One picture of a user message."""
+    path: str         # absolute path of the saved file; a readable file when the backend is called
+    media_type: str   # "image/jpeg" today; decide by this, not by the file name
+
+
 @dataclass(frozen=True)
 class TurnContext:
     """What the driver gives ``launch`` for one turn: where it runs, a private folder, and its event sink."""
@@ -50,14 +64,21 @@ class TurnContext:
     # Trusted app clock for this launch, separate from the user input.
     context_update: str = ""
     browser_installation: object = None
+    # The current message. Earlier pictures live in the CLI's own session and are not given again.
+    text: str = ""
+    pictures: tuple[Picture, ...] = ()
 
 
 @dataclass(frozen=True)
 class Launch:
-    """What ``launch`` returns: arguments, added environment, and per-turn files the driver removes at the end."""
+    """What ``launch`` returns: arguments, added environment, and per-turn files the driver removes at the end.
+
+    ``stdin`` is written to the process in place of the message's text; None means the text.
+    """
     argv: list[str]
     env: dict[str, str] = field(default_factory=dict, repr=False)
     files: tuple[Path, ...] = ()
+    stdin: str | None = field(default=None, repr=False)
 
 
 # Reasons a description may give for a model catalog it could not read (``CatalogFailed``,
@@ -285,7 +306,12 @@ class Cancellation:
 
 @dataclass(frozen=True)
 class ManagedRequest:
-    """Public history through the current question, selected settings and separate private continuation."""
+    """Public history through the current question, selected settings and separate private continuation.
+
+    A ``user`` entry of ``history`` has ``pictures``, a list of ``Picture`` in order, only when its
+    message has some. The driver reads the files and sends every picture of every user entry on each
+    request, before that message's text, which can be empty. A picture it cannot read or send fails the turn.
+    """
     conversation_id: str
     turn: int
     runtime: str
@@ -304,10 +330,12 @@ class ManagedCallbacks:
     ``event`` is synchronous and ordered: persist calls before dispatch and results
     before the next request. ``tool_event`` carries app-only progress and readiness.
     ``on_child`` must durably record utility ownership before releasing launch.
+    ``location`` gives the ``location`` tool's result for this turn's message.
     """
     event: Callable[[RuntimeEvent], None]
     tool_event: Callable[[dict], None]
     on_child: Callable[[dict], None]
+    location: Callable[[], dict]
 
 
 class ManagedRuntime(Protocol):
@@ -315,6 +343,9 @@ class ManagedRuntime(Protocol):
 
     ``run`` returns one Final after owned work stops. Cancellation aborts HTTP
     and domain work and prevents new requests. History is inert and work never retries.
+
+    A driver may also have ``reserve(model) -> release``: called before a message is saved, it
+    holds what the turn needs or raises ``Refused``; ``release()`` is called once the turn's work ended.
     """
     name: str
     efforts: tuple[str, ...]

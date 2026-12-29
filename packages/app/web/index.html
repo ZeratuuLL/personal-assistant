@@ -8,6 +8,7 @@
   <title>Agent</title>
   <link rel="stylesheet" href="ui/app.css">
   <script src="ui/commonmark.min.js" defer></script>
+  <script src="ui/location.js" defer></script>
   <script src="ui/app.js" defer></script>
 </head>
 <body>
@@ -19,6 +20,11 @@
       </header>
       <ul class="session-list" id="session-list" data-testid="session-list" aria-label="Saved chats"></ul>
       <p class="session-empty" id="session-empty" hidden>No chats yet. Start one with New chat.</p>
+      <footer class="sidebar-foot">
+        <label class="switch"><input type="checkbox" role="switch" id="location-switch" data-testid="location-switch"
+               aria-describedby="location-hint" autocomplete="off"> Share this device’s location</label>
+        <p class="hint" id="location-hint" role="status"></p>
+      </footer>
     </aside>
 
     <main class="main" id="main">

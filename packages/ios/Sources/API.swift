@@ -10,7 +10,8 @@ struct Runtime: Decodable, Identifiable, Equatable {
 
     static func label(_ name: String) -> String {
         ["claude-code-local": "Claude Code", "codex-local": "Codex",
-         "openai-api": "OpenAI API", "anthropic-api": "Anthropic API"][name] ?? name
+         "openai-api": "OpenAI API", "anthropic-api": "Anthropic API",
+         "local-api": "Local models"][name] ?? name
     }
 }
 
@@ -22,6 +23,9 @@ struct CatalogModel: Decodable, Identifiable, Hashable {
     let defaultEffort: String?
 
     var title: String { label.flatMap { $0.isEmpty ? nil : $0 } ?? id }
+    /// Whether this is the model a choice shows. A plain name may have moved on: a chat saved on Opus 5.5
+    /// is not on the Opus 5.6 that "opus" lists now. One without a version runs what is listed.
+    func isCurrent(_ id: String, name: String) -> Bool { self.id == id && (name == title || name == plainName(id) ?? id) }
     /// A model can be chosen only when the catalog says which efforts it takes.
     var selectable: Bool { !(efforts ?? []).isEmpty }
 
@@ -32,6 +36,11 @@ struct CatalogModel: Decodable, Identifiable, Hashable {
         if let defaultEffort, listed.contains(defaultEffort) { return defaultEffort }
         return listed.first ?? ""
     }
+}
+
+/// "Opus" for the plain name "opus", which states no version. Nil for any other ID.
+func plainName(_ id: String) -> String? {
+    id.range(of: "^[a-z]+$", options: .regularExpression) == nil ? nil : id.capitalized
 }
 
 struct Catalog: Decodable, Equatable {
@@ -46,6 +55,7 @@ struct Conversation: Decodable, Identifiable, Equatable {
     let id: String
     let runtime: String
     var model: String
+    var modelName: String?  // what a person is shown instead of the ID; absent on older servers
     var effort: String
     let createdAt: String
     var preview: String?
@@ -53,16 +63,30 @@ struct Conversation: Decodable, Identifiable, Equatable {
 
     var title: String { preview.flatMap { $0.isEmpty ? nil : $0 } ?? "No messages yet" }
 
-    var date: Date? {
-        let style = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
-        return (try? style.parse(createdAt)) ?? (try? Date.ISO8601FormatStyle().parse(createdAt))
-    }
+    var date: Date? { Date(server: createdAt) }
 }
 
 struct ConversationList: Decodable, Equatable {
     let conversations: [Conversation]
     /// The server keeps a turn running without a listener and lets clients join it. Absent on older ones.
     let follow: Bool?
+    /// What one message may carry. Absent on servers that take no pictures.
+    let pictureLimits: PictureLimits?
+}
+
+struct PictureLimits: Decodable, Equatable {
+    let count: Int
+    let bytes: Int  // each
+
+    /// Why a message with that many pictures cannot be sent to a server with these limits; nil when it can.
+    static func refusal(_ pictures: Int, _ limits: PictureLimits?) -> String? {
+        guard pictures > 0 else { return nil }
+        guard let limits else {
+            return "The agent server on the Mac cannot take pictures. Update and restart it, or remove the pictures to send the text."
+        }
+        guard pictures > limits.count else { return nil }
+        return "A message can have at most \(limits.count) pictures. Remove \(pictures - limits.count) to send this one."
+    }
 }
 
 struct Message: Decodable, Equatable {
@@ -72,11 +96,13 @@ struct Message: Decodable, Equatable {
     let status: String?
     let errorCode: String?
     let reason: String?
+    let pictures: [String]?  // file names, in order; only on a message that has some
 }
 
 struct TurnInfo: Decodable, Equatable {
     let turn: Int
     let model: String?
+    let modelName: String?  // absent on older servers
     let effort: String?
     let dismissed: Bool
     let calls: [ToolCall]?  // absent on older servers
@@ -84,6 +110,7 @@ struct TurnInfo: Decodable, Equatable {
 
 struct Transcript: Decodable, Equatable {
     var model: String
+    var modelName: String?  // absent on older servers
     var effort: String
     let messages: [Message]
     let turns: [TurnInfo]
@@ -239,6 +266,12 @@ struct AgentAPI {
     static let decoder: JSONDecoder = {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
+        decoder.dateDecodingStrategy = .custom {
+            let value = try $0.singleValueContainer()
+            let text = try value.decode(String.self)
+            guard let date = Date(server: text) else { throw DecodingError.dataCorruptedError(in: value, debugDescription: text) }
+            return date
+        }
         return decoder
     }()
 
@@ -310,14 +343,9 @@ struct AgentAPI {
     func transcribe(_ recording: URL) async throws -> String {
         _ = try await runtimes(timeout: 15)
         struct Body: Decodable { let text: String }
-        var request = try makeRequest("v1/transcriptions", body: nil)
-        request.httpMethod = "POST"
-        request.setValue("audio/mp4", forHTTPHeaderField: "Content-Type")
-        request.timeoutInterval = 150  // the server gives up earlier and says why
         do {
-            return try await answer(as: Body.self) { [request] in
-                try await Self.session.upload(for: request, fromFile: recording)
-            }.text
+            // The server gives up earlier and says why.
+            return try await call("v1/transcriptions", audio: recording, timeout: 150, as: Body.self).text
         } catch let error as APIError where [404, 415].contains(error.status) {
             throw APIError(status: error.status, code: error.code,
                            message: "The agent server on the Mac is an older version that cannot do this. Update and restart it.")
@@ -328,8 +356,16 @@ struct AgentAPI {
     ///
     /// Throws only when the turn was refused or got no answer at all. A stream that breaks
     /// later just returns: what the server saved is read back either way.
-    func turn(_ id: String, text: String, onEvent: @MainActor (TurnEvent) -> Void) async throws {
-        try await stream(makeRequest("v1/conversations/\(id)/turns", body: ["text": text]), onEvent)
+    func turn(_ id: String, text: String, pictures: [Data], origin: [String: Any],
+              onEvent: @MainActor (TurnEvent) -> Void) async throws {
+        var message = origin.merging(["text": text, "timezone": TimeZone.current.identifier]) { $1 }
+        if !pictures.isEmpty { message["pictures"] = pictures.map { $0.base64EncodedString() } }
+        try await stream(makeRequest("v1/conversations/\(id)/turns", body: message), onEvent)
+    }
+
+    /// One picture of a chat, as the JPEG file that was sent.
+    func picture(_ id: String, name: String) async throws -> Data {
+        try await answer("v1/conversations/\(id)/pictures/\(name)")
     }
 
     /// Join the turn in progress: its text so far, every tool call so far, the progress and prompts
@@ -380,27 +416,34 @@ struct AgentAPI {
         return request
     }
 
-    private func call<T: Decodable>(_ path: String, body: [String: Any]? = nil, timeout: TimeInterval = 60,
-                                    as type: T.Type) async throws -> T {
-        var request = try makeRequest(path, body: body)
-        request.timeoutInterval = timeout
-        return try await answer(as: type) { [request] in try await Self.session.data(for: request) }
-    }
-
-    private func answer<T: Decodable>(as type: T.Type, _ exchange: () async throws -> (Data, URLResponse)) async throws -> T {
-        let data: Data, response: URLResponse
-        do {
-            (data, response) = try await exchange()
-        } catch {
-            throw Self.unreachable(error, server)
-        }
-        guard (200..<300).contains(Self.status(response)) else { throw refusal(Self.status(response), data) }
+    func call<T: Decodable>(_ path: String, body: [String: Any]? = nil, audio: URL? = nil, timeout: TimeInterval = 60,
+                            as type: T.Type) async throws -> T {
+        let data = try await answer(path, body: body, audio: audio, timeout: timeout)
         do {
             return try Self.decoder.decode(type, from: data)
         } catch {
             throw APIError(status: 0, code: "not_agent_server",
                            message: "Something answered at this address, but not a Personal Assistant agent server.")
         }
+    }
+
+    private func answer(_ path: String, body: [String: Any]? = nil, audio: URL? = nil, timeout: TimeInterval = 60) async throws -> Data {
+        var request = try makeRequest(path, body: body)
+        request.timeoutInterval = timeout
+        let data: Data, response: URLResponse
+        do {
+            if let audio {
+                request.httpMethod = "POST"
+                request.setValue("audio/mp4", forHTTPHeaderField: "Content-Type")
+                (data, response) = try await Self.session.upload(for: request, fromFile: audio)
+            } else {
+                (data, response) = try await Self.session.data(for: request)
+            }
+        } catch {
+            throw Self.unreachable(error, server)
+        }
+        guard (200..<300).contains(Self.status(response)) else { throw refusal(Self.status(response), data) }
+        return data
     }
 
     private static func status(_ response: URLResponse) -> Int { (response as? HTTPURLResponse)?.statusCode ?? 0 }

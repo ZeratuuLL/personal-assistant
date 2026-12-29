@@ -1,13 +1,21 @@
 """A running turn's events: what a joining client gets first, that it then misses and repeats nothing,
-and which tool calls and answers of a CLI turn are saved."""
+which tool calls and answers of a CLI turn are saved, and what its tool server is told of the message's location."""
+import json
+import os
 import shutil
 import unittest
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
+from packages.agent import origin
+from packages.agent.api import wire
+from packages.agent.context import owned_clocks, public_history
 from packages.agent.runner import Events, Turns, _Turn
-from packages.agent.runtimes.base import Text, ToolCall, ToolResult
+from packages.agent.runtimes.base import Text, ToolCall, ToolResult, printed_result
 from packages.agent.store import Store
+from packages.domain_api import mcp_server
 
 WORK = Path(__file__).resolve().parents[3] / ".dev" / "test-work"
 
@@ -129,6 +137,51 @@ class SavedCallsTests(unittest.TestCase):
                          [("w1", w1, "completed"), ("m1", None, "completed"), ("m2", None, "failed"), ("w2", w2, "completed")])
         self.assertEqual([(data["call_id"], data["outcome"]) for name, data in streamed if name == "call_ended"],
                          [("w1", "completed"), ("m1", "completed"), ("m2", "failed"), ("w2", "completed")])
+
+
+    def test_a_location_call_is_shown_and_saved_with_its_answer(self):
+        body = json.dumps(self.turn.origin)
+        records, streamed = self.feed(ToolCall("l", "location", {}), ToolResult("l", *printed_result(body)))
+        self.assertEqual((records[0]["name"], records[1]["result"]), ("location", self.turn.origin))
+        self.assertEqual([(name, data.get("tool"), data.get("outcome")) for name, data in streamed],
+                         [("call_started", "Location", None), ("call_ended", None, "failed")])
+
+    def test_the_tool_server_gets_the_location_of_its_own_running_reply_only(self):
+        def asked(token):
+            with mock.patch.dict(os.environ, {mcp_server.SINK_ENV: self.turns.sink.address, mcp_server.TOKEN_ENV: token}):
+                return mcp_server.app_location()
+
+        other = _Turn(self.turn.conversation_id, 2, origin.read({"location": {"unavailable": "off"}}))
+        mine, theirs = self.turns.sink.open(self.turn), self.turns.sink.open(other)
+        self.assertEqual((asked(mine)["error"], asked(theirs)["error"]), ("location_not_sent", "location_off"))
+        self.assertIsNone(asked("wrong"))
+        self.turns.sink.drain(theirs, lambda: False)
+        self.assertIsNone(asked(theirs))
+
+
+class StoppedBeforeLaunchTests(unittest.TestCase):
+    def test_a_chat_whose_message_was_stopped_at_once_can_continue(self):
+        root = WORK / uuid.uuid4().hex
+        self.addCleanup(shutil.rmtree, root)
+        store = Store(root)
+        turn = _Turn(store.create("openai-api", "m", "low")["id"], 1)
+        turn.meta, turn.stop = store.meta(turn.conversation_id), "cancelled"
+        store.append(turn.conversation_id, 1, "user", text="first", runtime="openai-api")
+        # A runtime without ``run``: the stopped turn must not reach it.
+        outcome = Turns(store, "", None)._managed(turn, SimpleNamespace(provider="openai"),
+                                                  store.records(turn.conversation_id), "clock 1")
+        self.assertEqual(outcome, ("cancelled", None))
+        store.append(turn.conversation_id, 1, "end", status="cancelled")
+        store.append(turn.conversation_id, 2, "user", text="second", runtime="openai-api")
+        records = store.records(turn.conversation_id)
+        _, native, _ = wire.initial(
+            "openai", public_history(records), None, bootstrap={"prefix": [], "tools": []},
+            target={"model": "m", "protocol": wire.PROTOCOLS["openai"], "credential_binding": "key"},
+            context_updates=[*owned_clocks(records, None), {"turn": 2, "text": "clock 2"}])
+        self.assertEqual(native, [
+            {"role": "user", "content": "first"}, {"role": "developer", "content": "clock 1"},
+            {"role": "user", "content": '{"type":"turn_end","status":"cancelled"}'},
+            {"role": "user", "content": "second"}, {"role": "developer", "content": "clock 2"}])
 
 
 if __name__ == "__main__":

@@ -3,6 +3,7 @@ from contextlib import contextmanager
 from datetime import date, datetime
 import json
 import os
+from pathlib import Path
 import re
 import uuid
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -14,6 +15,17 @@ MAX_BYTES = 8 * 1024 * 1024
 MAX_ITEMS = 10_000
 UUID_PATTERN = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
 INSTANT_PATTERN = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})")
+
+
+def separate_root():
+    """The to-do folder of a server that keeps its chats elsewhere, or None for the person's own list.
+
+    The routes and every tool process ask here. ``PA_AGENT_HOME`` may also name the usual folder,
+    ``DEFAULT_HOME`` in ``packages/agent/store.py``; the list is then the person's own.
+    """
+    chosen = os.environ.get("PA_AGENT_HOME")
+    home = Path(chosen).expanduser().resolve() if chosen else None
+    return home / "todo" if home and home != (files.device_root() / "agent").resolve() else None
 
 
 def stored_text(value, limit, *, empty=False):
@@ -147,9 +159,13 @@ def re_full_hash(value):
 
 class Store:
     def __init__(self, root=None, *, id_factory=None):
+        separate = separate_root() if root is None else None
         try:
-            self.root = files.outside_checkout(files.device_root() / "todo" if root is None else root)
-            self.boundary = files.device_root() if root is None else self.root
+            if separate:  # test data, so a checkout's ignored folder is allowed
+                self.root = self.boundary = separate
+            else:
+                self.root = files.outside_checkout(files.device_root() / "todo" if root is None else root)
+                self.boundary = files.device_root() if root is None else self.root
         except files.StateError as error:
             raise TodoError("STORAGE_ERROR", str(error)) from None
         self.path = self.root / "todos.json"

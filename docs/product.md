@@ -18,9 +18,12 @@ OpenAI/Anthropic API runtimes own prompts, the agent/tool loop, complete typed
 history and compatible private continuation state, using enrolled API keys.
 They preserve outcomes without silent compaction, truncation or action replay.
 
-## Future local model
+## Local models
 
-A local LLM engine will reuse the owned runtime. It is unimplemented and out of scope.
+The same owned runtime also runs models on this Mac, served by Splash. The agent server
+starts and stops Splash itself, and a chat's model requests go only to that process. There
+is no key, hosted model or fallback to one; task tools still reach their own services. See
+[local models](../packages/agent/README.md#local-models).
 
 ## Shared conversation and tool behavior
 

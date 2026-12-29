@@ -25,6 +25,25 @@ class StoreTests(StoreCase):
             Store(checkout / "todo")
         self.assertEqual(caught.exception.code, "STORAGE_ERROR")
 
+    def test_a_server_with_its_own_storage_keeps_its_own_list_there(self):
+        own = self.home.parent / "agent"  # under this repository, which the person's list may not be
+        with patch.dict(os.environ, {"PA_AGENT_HOME": str(own)}):
+            add_operation(Store(), text="One")
+        self.assertTrue((own / "todo" / "todos.json").exists())
+        self.assertFalse(files.device_root().exists())
+        self.assertEqual(Store().root, files.device_root() / "todo")
+
+    def test_the_usual_storage_folder_means_the_persons_own_list(self):
+        usual = files.device_root() / "agent"
+        usual.mkdir(parents=True)
+        link = self.home / "link"
+        link.symlink_to(usual)
+        for chosen in ("", str(usual), f"{usual}/", "~" + str(usual).removeprefix(str(self.home)), str(link)):
+            with self.subTest(chosen), patch.dict(os.environ, {"PA_AGENT_HOME": chosen}):
+                self.assertEqual(Store().root, files.device_root() / "todo")
+        with patch.dict(os.environ, {"PA_AGENT_HOME": f"{usual}-test"}):
+            self.assertEqual(Store().root, files.device_root().resolve() / "agent-test" / "todo")
+
     def test_commit_creates_private_snapshot_and_backup(self):
         add_operation(self.store, text="One", id_factory=lambda: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
         first = self.store.path.read_bytes()

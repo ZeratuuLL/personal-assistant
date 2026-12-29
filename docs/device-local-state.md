@@ -69,6 +69,10 @@ native visible text/status/SID and owned API typed history/continuation;
 see [storage](../packages/agent/README.md#where-the-transcript-is-saved).
 No keys or authenticated profiles are copied into worktrees or between devices.
 
+`local-models.json` in the application directory names this Mac's folder of model files for the
+[local models](../packages/agent/README.md#local-models). Every agent server on the Mac reads it,
+whatever its own storage folder. It belongs to the device and is never committed.
+
 Old inactive browser profiles may remain in a worktree. What matters is that
 current tools use the device store and do not silently fall back to those copies.
 Archiving retained originals is optional maintenance, separate from verifying
@@ -101,7 +105,8 @@ credentials need to be copied into a new worktree. Set up each device separately
 do not copy authenticated browser profiles between devices. Linux/Windows Slack storage
 uses XDG/LocalAppData.
 Tasks and saved notes use `todo/`: the current `todos.json`, the previous snapshot
-`todos.json.bak` and a lock. See [todo recovery](../packages/todo/README.md#storage-and-recovery).
+`todos.json.bak` and a lock. A test server whose `PA_AGENT_HOME` names another folder
+than the usual `agent/` keeps a separate list there. See [todo recovery](../packages/todo/README.md#storage-and-recovery).
 Device stores beneath the user's home are allowed when home itself manages
 dotfiles with Git; storage inside a nested project checkout is still rejected,
 including paths that resolve there through a symlink.

@@ -1,7 +1,7 @@
 # Personal Assistant agent: local setup guide
 
 A server with browser and terminal chat clients that runs on your Mac. Choose
-an OpenAI API, Anthropic API, Codex or Claude Code runtime, model and effort. The
+an OpenAI API, Anthropic API, Codex, Claude Code or local model runtime, model and effort. The
 server saves your sessions so either client can reopen them later. A responsive
 browser interface also works on your phone through private Tailscale access.
 
@@ -35,6 +35,7 @@ You need:
   with support for `--system-prompt-snapshot off` (available since 2.1.257)
 - for an API runtime, that provider's key [enrolled below](#api-key-enrollment)
 - for [spoken messages](#spoken-messages) from the iPhone app, the OpenAI key, whatever runtime you use
+- for `local-api`, Splash (`splash`) and the [model files](#local-models)
 
 Check that the commands are on your `PATH`:
 
@@ -99,12 +100,12 @@ Open <http://127.0.0.1:8377/> on your Mac. The server serves the UI directly;
 there is no separate frontend process to start.
 
 Create a chat by choosing its backend, model and effort. Open the model picker to
-browse, or type part of a name or ID to see the closest matches. Select a result
-to use its exact model ID; typing a search alone does not select an arbitrary
+browse, or type part of a name or ID to see the closest matches. The website and the
+iPhone app show [names](#model-names), never IDs. Select a result to use that model; typing a search alone does not select an arbitrary
 model. Effort choices follow the selected model's supported levels.
 Native catalogs come from their installed CLIs; API catalogs list the supported
-public API models independently of key enrollment. Every backend offers only
-Claude 5 or newer and GPT 6.2 or newer. Catalogs load automatically. If loading
+public API models independently of key enrollment. Claude and GPT models are offered
+only from Claude 5 and GPT 6.2 on. Catalogs load automatically. If loading
 fails, use Retry. A catalog failure blocks new model selections, but an
 existing session can continue with its unchanged saved settings. A saved model
 older than the offered versions remains visible and can still change its effort.
@@ -174,9 +175,9 @@ Claude Code takes a plain name such as `sonnet` or `opus`. Codex needs a full
 model ID such as `gpt-6.3-astra`.
 Substitute a model your own CLI supports if these names are not available to you.
 
-- **Runtime:** `codex-local`, `claude-code-local`, `openai-api` or `anthropic-api`.
-  The chat lists them; native entries are marked unavailable if their command is
-  not on the server's `PATH`. API entries do not require a native CLI.
+- **Runtime:** `codex-local`, `claude-code-local`, `openai-api`, `anthropic-api` or
+  `local-api`. The chat lists them; native entries and `local-api` are marked unavailable
+  if their command is not on the server's `PATH`. The two hosted API entries need no command.
 - **Model:** choose one the selected runtime lists. The server checks new
   selections against that catalog and sends the selected ID to that runtime. Provider
   availability can still change; a later runtime refusal is reported as
@@ -218,7 +219,9 @@ Creation resolves canonical aliases; known-family native launches pin that
 identity on fresh and resumed turns rather than using a vendor default.
 A plain name such as `sonnet` is resolved again to what Claude Code currently means
 by it whenever settings are saved, including an effort-only change; between changes
-the chat stays on the version it was saved with.
+the chat stays on the version it was saved with. When the name has moved on, the pickers list
+the newer version as another choice, and choosing it saves it. A chat that never recorded a
+version already runs the current one.
 `/turns` rejects settings fields.
 
 A saved chat on a model older than the offered versions still opens and continues
@@ -245,16 +248,75 @@ checked. To add a model, add its entry there from those pages. Keep the entry of
 model that is no longer offered: saved chats use it. Costs include the higher prices some models charge for long prompts: above 272,000
 input tokens for the OpenAI models and above 100,000 for Claude Haiku 5.5.
 
+### Local models
+
+`local-api` answers with a model that [Splash](https://github.com/incoai/splash) runs on this
+Mac. It uses the same loop, tools, saved history and settings rules as the API runtimes. It
+needs no key, and its cost shows as unknown. It offers:
+
+| Model | ID | Efforts (default in bold) |
+| --- | --- | --- |
+| Muse Glimmer 1.5 30B INT4 | `muse-glimmer-1.5-30b-int4` | low, medium, high, **xhigh** |
+| Qwen4 35B-A3B UD-Q4 | `qwen4-35b-a3b-ud-q4` | none, low, **high**, xhigh |
+| Qwen4 35B-A3B Q8 | `qwen4-35b-a3b-q8` | none, low, **high**, xhigh |
+
+**Setup.** Put `splash` (tested with 1.9.3) on the server's `PATH`. Name the folder that holds the
+model files in `~/Library/Application Support/Personal Assistant/local-models.json`:
+
+```json
+{"models_dir": "/path/to/models"}
+```
+
+[`api/splash.py`](api/splash.py) lists each model's files below that folder and the options Splash
+starts with. Each model's draft must already be in the Hugging Face cache, because Splash starts
+with `--offline` and downloads nothing. The file is read for every message, so a correction needs
+no restart.
+
+**One model at a time.** The first message starts Splash and loads the model. Chats on the same
+model share it. A message for another model replaces it, unless a turn is still using it: then the
+message is refused and not saved. After a load, Splash reads the chat again from the start, so the
+first reply in a long chat takes longer. After 10 idle minutes Splash frees the model's memory and
+keeps a small process, which the next message wakes.
+
+**Process.** The server starts Splash on `127.0.0.1:18391` and stops it before it exits. If the
+server was killed, its next start ends the Splash it left behind. A model request goes only to the
+process the server started: a Splash started by hand, or by another agent server on this Mac, is
+neither used nor stopped, and the turn fails while it holds the port. Splash's log, temporary cache
+and process record are in `splash/` in the [storage folder](#where-the-transcript-is-saved).
+
+| Message | What to do |
+| --- | --- |
+| "Splash is not installed on the Mac." | Put `splash` on the server's `PATH` |
+| "Local model files were not found…" | Correct `local-models.json` or restore the files |
+| "Another chat is replying with a different local model…" | Send again when that reply has finished |
+| "Splash could not load the model…" | Read `splash/splash.log`; free memory, or stop the other program on port 18391 |
+
+Chats are limited to 128K tokens.
+
 ### Oldest offered version
 
-`MINIMUM_VERSIONS` in [`model_catalog.py`](model_catalog.py) sets the oldest
-version for all four backends. A newer model that Codex or Claude Code lists
-appears without an edit. A plain name such as `opus` counts as the model it
-currently resolves to. An entry whose ID states no version is not offered. The catalog answer
-(`GET /v1/runtimes/{name}/models`) gives the offered entries as `models` and the
-backend's other entries, in the same shape, as `older`. If no
-listed model is new enough, the list is empty and new chats cannot start on that
-backend.
+`MINIMUM_VERSIONS` in [`model_catalog.py`](model_catalog.py) sets the oldest Claude and GPT
+version for every backend. A newer model that Codex or Claude Code lists appears without an
+edit. A plain name such as `opus` counts as the model it currently resolves to. An entry whose
+ID states no version is not offered, except the local models. The catalog answer
+(`GET /v1/runtimes/{name}/models`) gives the offered entries as `models` and the backend's
+other entries, in the same shape, as `older`. If no listed model is new enough, the list is
+empty and new chats cannot start on that backend.
+
+### Model names
+
+The server sends the name to show beside each model ID: `model_name` for a chat, in the list
+and in settings answers, and for each turn. It comes from the saved chat alone, so it does not
+wait for the backend's model list, and models no longer listed have one too.
+
+- `claude-haiku-4-5-20251001` is "Haiku 4.5", or "Claude Haiku 4.5" on `anthropic-api`, and
+  `gpt-6.3-astra` is "GPT-6.3-Astra". Local models have the names in the table above.
+- A plain name such as `opus` is "Opus 5.5" when the chat or turn recorded that version, else
+  "Opus". A turn records it as `model_identity`. For an earlier turn it is the model that the
+  saved command line launched, if that names one.
+- An ID of any other form is shown as it is.
+
+A catalog `label` follows the same rules, but for an ID of another form it is the backend's own label.
 
 ### Conversation list, live events and delete API
 
@@ -262,7 +324,8 @@ backend.
 the message is longer than the preview, the preview ends at a word boundary with
 an ellipsis; a single word longer than half the preview is cut, also with an
 ellipsis. `running` says whether the chat has a turn in progress now, and
-`follow: true` beside the list says that this server has the `events` request below.
+`follow: true` beside the list says that this server has the `events` request below, and
+`picture_limits` that it takes [pictures](#pictures-with-a-message).
 
 A turn runs on the server until it ends by itself, someone stops it or the server
 stops, whether or not a client is connected. `GET /v1/conversations/{id}/events`
@@ -283,6 +346,62 @@ in progress.
 storage folder: the chat leaves the list but stays on disk, and nothing removes it
 from the trash automatically. Session data the native CLI or its vendor keeps for
 that chat is not touched.
+
+### Reminders API
+
+`/v1/reminders` lists, adds and changes the to-do list's tasks that have an exact time, for
+the iPhone app. The [server](server.py) module text has the requests and fields, and the
+[to-do guide](../todo/README.md#reminders) says what counts as a reminder. The server
+sends no alert: the app sets it on the phone when it reads the list.
+
+A turn request can carry `timezone`, the IANA zone name of the device it came from. The
+browser page and the terminal chat send theirs, and the assistant then sees the local time
+there beside the UTC time. Without it, the assistant asks for the zone before it saves a
+clock time. Codex is told not to add this Mac's own time zone, which would stand in for it.
+
+### Device and location of a message
+
+`POST /v1/conversations/{id}/turns` takes `text` and, optionally, the device that sends
+the message and that device's location:
+
+```json
+{"text": "...",
+ "device": {"kind": "iphone", "client": "app"},
+ "location": {"latitude": 47.6205, "longitude": -122.3493, "accuracy_m": 35,
+              "at": "2026-12-29T08:15:02Z", "time_zone": "America/Los_Angeles"}}
+```
+
+A client without a position sends `"location": {"unavailable": REASON}` with `off`,
+`not_allowed`, `not_ready` or `failed`. [`origin.py`](origin.py) has the accepted values. A
+field that is not in this form counts as absent: the message is still accepted. Clients send
+only a reading at most two minutes old, and never wait for one before sending. The
+terminal chat names its device and has no location.
+
+The assistant sees none of this unless it calls the `location` tool. The tool answers for
+the message being replied to, never from another device, an earlier message or the
+network address, and says why when there is no location. It gives its times in the device's
+own time zone, with the offset, or in UTC when no known zone came with the reading. An unused reading stays in the
+server's memory until that reply ends and is not saved or logged. Once the tool is
+called, its answer is saved in the chat like any tool answer and goes to the model's
+provider. The Codex and Claude Code tool server asks for it over the turn's private
+loopback address; an API or local chat reads it in the server.
+
+### Pictures with a message
+
+`POST /v1/conversations/{id}/turns` takes `{"text": "...", "pictures": ["..."]}`.
+`pictures` is optional: up to four strings, each the base64 of one JPEG file of at most
+1 MiB (1,048,576 bytes). `text` may be empty only beside pictures. Anything else is refused
+with 400 `invalid_request`, and nothing is saved or sent. `picture_limits` in the
+conversation list gives both limits; send pictures only to a server that answers with it.
+
+A saved user message lists its pictures by name, such as `"pictures": ["1-1.jpg"]`, and
+`GET /v1/conversations/{id}/pictures/{name}` returns the file. A chat that starts with
+pictures and no text is called "Picture" or "2 pictures" in the list. Deleting a chat moves
+its pictures to the trash with it. Copies that the native CLI or its vendor keeps are not touched.
+
+Every backend takes pictures. An API or local chat sends every earlier picture again with each message.
+A new backend must send the pictures or fail the turn, never leave them out silently.
+[`runtimes/base.py`](runtimes/base.py) describes how a backend receives them.
 
 ### Spoken messages
 
@@ -379,8 +498,11 @@ The server saves each conversation under its storage folder, shown in the
     chat-id/       one folder per chat, named by its id
       meta.json    fixed runtime/family, current model/effort, native SID, dismissed turns
       turns.jsonl  visible messages/status/settings; tool calls and answers; API usage
+      pictures/    pictures sent with messages, named by turn and order
   trash/           deleted chats, one folder each, kept until you remove them
   turns/           private per-turn launch configuration
+  todo/            a test server's own to-do list, only in another folder than this one
+  splash/          Splash's log, temporary cache and process record (local models)
 ```
 
 Only completed turns save a reply. Failed/cancelled turns retain the message and
@@ -388,7 +510,7 @@ status; native partial text and tool calls with their answers may be kept locall
 full skill results and typed outcomes. Missing replies never authorize replay.
 Native full history stays with the vendor; chats never import another backend's history.
 
-The folder and files are readable only by you. Chat text and tool answers are stored there in plain
+The folder and files are readable only by you. Chat text, pictures and tool answers are stored there in plain
 form, so treat it as private. The app stores its own transcripts locally and adds
 no remote logging or storage. Messages still go to the selected backend service, and
 [recordings](#spoken-messages) to OpenAI; each service controls its own retention,
@@ -412,7 +534,9 @@ Shell B needs no change: run
 
 A test-only folder still uses your normal Codex and Claude Code logins, and the
 runtimes may add new sessions to their own stores. Only this app's saved
-transcripts are separate.
+transcripts and the to-do list with its reminders are separate. The assistant's other
+tools still act on your real accounts. Setting `PA_AGENT_HOME` to the usual folder above
+is the same as not setting it: your own to-do list is used.
 
 ## Restart the server and reopen a chat
 
@@ -523,7 +647,7 @@ folder says so and exits.
 | Start it with a separate private folder | A | `PA_AGENT_HOME="$HOME/Library/Application Support/Personal Assistant/agent-test" bin/agent serve` |
 | New Claude Code chat | B | `bin/agent chat --runtime claude-code-local --model sonnet --effort high` |
 | New Codex chat | B | `bin/agent chat --runtime codex-local --model gpt-6.3-astra --effort high` |
-| Choose a new API chat | B | `bin/agent chat`, then select `openai-api` or `anthropic-api` |
+| Choose a new API chat | B | `bin/agent chat`, then select `openai-api`, `anthropic-api` or `local-api` |
 | Enroll an API key privately | Interactive terminal | `bin/agent auth enroll openai` (or `anthropic`) |
 | Check API enrollment | Interactive terminal | `bin/agent auth status` |
 | Reopen a chat | B | the `Resume with:` command printed when you left it |

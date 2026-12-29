@@ -38,6 +38,7 @@ class StoreCase(unittest.TestCase):
         isolated = patch.dict(os.environ, {"HOME": str(self.home), "XDG_DATA_HOME": str(self.home / ".local/share")})
         isolated.start()
         self.addCleanup(isolated.stop)
+        os.environ.pop("PA_AGENT_HOME", None)
         self.store = Store(id_factory=lambda: "99999999-9999-4999-8999-999999999999")
 
     def snapshots(self):

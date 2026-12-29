@@ -1,4 +1,4 @@
-"""Plain-text rendering for non-review place facts."""
+"""Plain-text rendering for non-review place facts and nearby candidates."""
 import unicodedata
 
 
@@ -21,11 +21,14 @@ def render(result):
         lines.append(clean(result["message"]))
     for row in result.get("candidates", []):
         lines.append(f'Candidate: {clean(row.get("label", ""))} | place_id: {clean(row.get("place_id", ""))}')
+        if "straight_line_distance_meters" in row:
+            lines.append(f'  {row["straight_line_distance_meters"]} m in a straight line | Google Maps: {clean(row["google_maps_uri"], 4096)}')
         for attribution in row.get("attributions", []):
             lines.append("  Additional attribution: " + clean(attribution.get("provider", "")) +
                          (" " + clean(attribution["uri"], 4096) if attribution.get("uri") else ""))
     groups = result.get("groups")
     if not isinstance(groups, dict):
+        lines.extend(result.get("warnings", []))
         lines.append("Source: Google Maps — https://maps.google.com/")
         return "\n".join(lines)
     hours = groups.get("hours", {})

@@ -1,7 +1,9 @@
 """Public history projection and provider-native continuation, with no elision."""
+import base64
 import copy
 import hashlib
 import json
+from pathlib import Path
 
 from ..runtimes.base import AssistantMessage, ToolCall
 from .transport import ProviderError, decode_json
@@ -16,11 +18,19 @@ BOOTSTRAP_UPGRADES = {
     "openai": ((
         "d59b3ba501c0bfde82dd7bf29fc43727a626124ffdd80a001c6daf470772966b",  # 0a13e8b8
         "8b7f1c9ba006eea1cf8f0f4f282345f9523543273a763347729bd960b398bf88",  # 4b1c5356: returned URLs
-    ), "a6a1cc4c540f863f652b7ec2a55a5841d9775aa5582e3e244b1e5b429ab9b4ed"),  # todo skill
+        "a6a1cc4c540f863f652b7ec2a55a5841d9775aa5582e3e244b1e5b429ab9b4ed",  # todo skill
+        "3b4768c77b5085541642ae7529f68c048b84e5a56a7f2c4c93da234e63bcc475",  # 7bbd99dc
+        "9054f9cb1eac8e0ef804b4e8b47a6ee2fca469d8afbb78437e0c1e3aede974fb",  # reminders branch
+        "b91bdcb7bce60bc45b66dee7c5be155c138e734a2b65bedd17704a8abd2a3866",  # location branch
+    ), "38c6c4d13f0ba90ce0f93ccc3750eb95115f32d8a9148b7986b8eb1caf451628"),  # reminders and location joined
     "anthropic": ((
         "207e8b230cb9a85126781b02d65363e3676a800eabe6d97ac55febcb4eadf246",
         "1017953769e6d83feeb422f8c5c08dfdef067eb02223db46e7561d06451bdde3",
-    ), "16c4415233eb73317c1b8201db97fbd331808df853da6593d0e76067b425aef8"),
+        "16c4415233eb73317c1b8201db97fbd331808df853da6593d0e76067b425aef8",
+        "e88988e0dd8284bdcfef84ad666e59858798f1ec223fd6ec3ecf2063d79f6bef",  # 7bbd99dc
+        "8b9ea2403432af445fef16e173708a85541c74a418263b80b125e56958bccf78",  # reminders branch
+        "b1dc00f43a0f555ed103dabba1de7d04292a3211bec648c33808d12e7138c974",  # location branch
+    ), "f6d399a23b5642ae066a17153a3fef7ada3daaa581bf39f45bf8122d8d4a56ab"),
 }
 
 
@@ -110,11 +120,34 @@ def result_text(entry):
     return result if isinstance(result, str) else encoded(result)
 
 
+def _picture_data(picture):
+    return base64.b64encode(Path(picture["path"]).read_bytes()).decode("ascii")
+
+
+def _picture_message(provider, entry):
+    """A user message's pictures in order, then its text when it has some.
+
+    https://platform.claude.com/docs/en/build-with-claude/vision
+    https://developers.openai.com/api/docs/guides/images-vision
+    """
+    if provider == "openai":
+        content = [{"type": "input_image", "image_url": f"data:{picture['media_type']};base64,{_picture_data(picture)}"}
+                   for picture in entry["pictures"]]
+    else:
+        content = [{"type": "image", "source": {"type": "base64", "media_type": picture["media_type"],
+                                                "data": _picture_data(picture)}} for picture in entry["pictures"]]
+    if entry["text"]:
+        content.append({"type": "input_text" if provider == "openai" else "text", "text": entry["text"]})
+    return {"role": "user", "content": content}
+
+
 def history_input(provider, history):
     output = []
     for entry in history:
         kind = entry["type"]
-        if kind in ("user", "assistant"):
+        if kind == "user" and "pictures" in entry:
+            item = _picture_message(provider, entry)
+        elif kind in ("user", "assistant"):
             item = {"role": kind, "content": entry["text"]}
         elif kind in ("turn_end", "assistant_observation", "native_tool_attempt", "native_tool_result"):
             # Engine-owned history data, not an actual user submission or reply.

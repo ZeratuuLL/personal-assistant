@@ -1,6 +1,6 @@
 {
   "tool": "map",
-  "description": "Google Maps facts for one precisely identified place (hours, rating, reviews, website), and driving or transit routes with distance, travel time and arrive-by planning. Uses billed Google Maps APIs.",
+  "description": "Google Maps facts for one precisely identified place (hours, rating, reviews, website), places near given coordinates, and driving or transit routes with distance, travel time and arrive-by planning. Uses billed Google Maps APIs.",
   "selector": "operation",
   "launcher": ["bin/route-plan"],
   "command": ["$words", "$fields", "--json"],
@@ -13,6 +13,11 @@
       "items": {"type": "string", "enum": ["hours", "rating", "reviews", "website"]}
     },
     "language_code": {"type": "string", "description": "Language for the place facts, such as en or fr.", "pattern": "^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$"},
+    "near_coordinates": {
+      "type": "string", "description": "The point to search around, as latitude,longitude such as 47.6205,-122.3493.",
+      "pattern": "^-?[0-9]+(\\.[0-9]+)?,-?[0-9]+(\\.[0-9]+)?$"
+    },
+    "search": {"type": "string", "description": "What to look for around the point, such as coffee or pharmacy.", "minLength": 1, "maxLength": 100},
     "origin_address": {"type": "string", "description": "Where the trip starts, as a full street address.", "minLength": 1, "maxLength": 300, "option": "--origin"},
     "origin_query": {"type": "string", "description": "Where the trip starts, as a named place with its city.", "minLength": 1, "maxLength": 300},
     "origin_place_id": {"type": "string", "description": "Where the trip starts, as a Google place identifier.", "minLength": 1, "maxLength": 300, "pattern": "^[A-Za-z0-9_-]+$"},
@@ -74,6 +79,19 @@
                  {"flag": "--json"}]
       },
       "examples": [{"operation": "place", "query": "Space Needle, Seattle, WA", "include": ["hours", "rating"]}]
+    },
+    "nearby": {
+      "description": "Up to five places matching a search around given coordinates, nearest first, with their place identifiers and straight-line distances.",
+      "effect": "read", "fields": ["near_coordinates", "search", "language_code"], "required": ["near_coordinates", "search"],
+      "command": {
+        "launcher": ["bin/place-info"],
+        "args": ["nearby",
+                 {"option": "--search", "field": "search"},
+                 {"option": "--language-code", "field": "language_code"},
+                 {"flag": "--json"},
+                 "--", {"field": "near_coordinates"}]
+      },
+      "examples": [{"operation": "nearby", "near_coordinates": "47.6205,-122.3493", "search": "coffee"}]
     },
     "route": {
       "description": "Route distance and travel time between two places by driving and/or transit, with depart-at, arrive-by or a deadline.",

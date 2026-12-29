@@ -24,6 +24,10 @@ class APIRuntime:
         self.catalog = tuple(m.catalog() for m in self.models)
         self.efforts = tuple(dict.fromkeys(e for m in self.models for e in m.efforts))
 
+    def bootstrap(self, continuation):
+        """The instructions and first tools this turn starts from; ``wire.initial`` checks them against the saved ones."""
+        return wire.bootstrap(self.provider, assistant_mode.text_with_skills())
+
     def _invoke(self, event, callbacks, cancel, registry):
         # Register before starting work; child launch checks stop at its ownership barrier.
         guard, active = threading.Lock(), []
@@ -44,7 +48,7 @@ class APIRuntime:
             check_cancel(cancel)
             call = registry.begin(event.name, event.arguments,
                                   lambda item: callbacks.tool_event({**item, "call_id": event.call_id}),
-                                  event.call_id, on_child=own_child)
+                                  event.call_id, on_child=own_child, location=callbacks.location)
             with guard:
                 active.append(call)
             if cancel.cancelled:
@@ -67,7 +71,7 @@ class APIRuntime:
             elif installation is not None and installation != getattr(registry, "browser_installation", None):
                 # An injected registry is only checked against an installation the request names.
                 raise ValueError("registry installation mismatch")
-            bootstrap = wire.bootstrap(self.provider, assistant_mode.text_with_skills())
+            bootstrap = self.bootstrap(request.continuation)
             target = {"model": request.model, "protocol": self.history_wire_format,
                       "credential_binding": key.private_binding(self.provider)}
             public, native, state = wire.initial(
