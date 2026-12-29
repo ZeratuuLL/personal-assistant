@@ -26,10 +26,10 @@ MAX_ACCURACY_M = 100_000
 REASONS = {
     "off": "Location sharing is off on the {} that sent this message. Its switch is in this assistant itself, not in "
            "the device's settings: in the iPhone app under the app's own Settings, on the web page under the chat list.",
-    "not_allowed": "The {} that sent this message is not allowed to use its location. To allow it in the iPhone app: "
-                   "tap 'Allow it in iOS Settings' in the app's own Settings or, if that is not there, tap a message box "
-                   "and iOS asks. On the web page: allow location for this page in the browser's settings, then turn on "
-                   "the switch under the chat list.",
+    "not_allowed": "The {} that sent this message is not allowed to use its location. Tell the person where to allow "
+                   "it. In the iPhone app: tap 'Allow it in iOS Settings' in the app's own Settings or, if that is not "
+                   "there, tap a message box and iOS asks. On the web page: allow location for this page in the browser's "
+                   "settings, then turn on the switch under the chat list.",
     "not_ready": "The {} that sent this message had not found its location yet.",
     "failed": "The {} that sent this message could not find its location.",
     "not_sent": "No location came with this message.",
