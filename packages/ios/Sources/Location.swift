@@ -1,10 +1,24 @@
-// The phone's own position, sent with a message while the switch in Settings is on. It is found while
-// a message is written, and Send takes the newest one without waiting. It is held in memory only:
-// nothing but the switch itself is saved on the phone, and nothing is logged.
+// The phone's own position, sent with a message unless the person turned that off. It is found while a
+// message is written, and Send takes the newest one without waiting. It is held in memory only: nothing
+// but the choice in Settings is saved on the phone, and nothing is logged.
 import CoreLocation
 import SwiftUI
 
-enum Sharing { case off, refused, on }
+enum Sharing {
+    case off, unasked, refused, on
+
+    /// The choice in Settings, nil when never made, and iOS's permission, nil while it has no answer.
+    /// Only a choice of Off turns sharing off. Only `unasked` lets the app make iOS ask.
+    init(choice: Bool?, allowed: Bool?) {
+        if choice == false { self = .off } else {
+            switch allowed {
+            case nil: self = .unasked
+            case false?: self = .refused
+            case true?: self = .on
+            }
+        }
+    }
+}
 
 struct Position: Equatable {
     let latitude: Double
@@ -21,7 +35,7 @@ func originFields(kind: String, _ sharing: Sharing, _ position: Position?, faile
                   now: Date = .now, zone: TimeZone = .current) -> [String: Any] {
     let location: [String: Any]
     if sharing != .on {
-        location = ["unavailable": sharing == .off ? "off" : "not_allowed"]
+        location = ["unavailable": sharing == .off ? "off" : "not_allowed"]  // iOS may not have asked yet
     } else if let position, now.timeIntervalSince(position.at) <= Position.usable {
         location = ["latitude": position.latitude, "longitude": position.longitude, "accuracy_m": position.accuracy,
                     "at": position.at.formatted(.iso8601), "time_zone": zone.identifier]
@@ -35,12 +49,16 @@ func originFields(kind: String, _ sharing: Sharing, _ position: Position?, faile
 @MainActor @Observable final class Locator: NSObject, CLLocationManagerDelegate {
     static let shared = Locator()
 
-    private var wanted = UserDefaults.standard.bool(forKey: "shareLocation")
+    private var choice = UserDefaults.standard.object(forKey: "shareLocation") as? Bool
     private var status: CLAuthorizationStatus
     @ObservationIgnored private let manager = CLLocationManager()
     @ObservationIgnored private var position: Position?  // the newest one only
     @ObservationIgnored private var failed = false
     @ObservationIgnored private var idle: Task<Void, Never>?
+    @ObservationIgnored private var boxInUse = false  // someone is in a message box
+    @ObservationIgnored private var inFront = true
+    @ObservationIgnored private var asked = false  // since the app last came to the front
+    @ObservationIgnored fileprivate private(set) var asking = false  // the question may be on screen
 
     override private init() {
         status = manager.authorizationStatus
@@ -49,24 +67,44 @@ func originFields(kind: String, _ sharing: Sharing, _ position: Position?, faile
         manager.delegate = self
     }
 
-    /// Without an answer from the person the switch is off: they were never asked, or their Allow Once
-    /// ended. After a refusal it stays on and says why nothing is sent, and works once iOS allows it.
     var sharing: Sharing {
-        guard wanted, status != .notDetermined else { return .off }
-        return status == .authorizedWhenInUse || status == .authorizedAlways ? .on : .refused
+        Sharing(choice: choice, allowed: status == .notDetermined ? nil
+                : status == .authorizedWhenInUse || status == .authorizedAlways)
     }
 
-    /// The switch. Turning it on is the only thing that makes iOS ask.
+    /// The switch in Settings.
     func share(_ on: Bool) {
-        wanted = on
+        choice = on
         UserDefaults.standard.set(on, forKey: "shareLocation")
-        if on, status == .notDetermined { manager.requestWhenInUseAuthorization() }
-        if !on { drop() }
+        if !on { drop() } else if sharing == .unasked { ask() }
     }
 
-    /// Someone is writing: look for the position until they send, clear the text or pause for a minute.
+    /// Someone tapped into a message box, or left it.
+    func box(inUse: Bool, text: String) {
+        boxInUse = inUse
+        if inUse { begin() } else if text.isEmpty { stop() }
+    }
+
+    /// The text in the box changed.
     func writing(_ text: String) {
-        guard !text.isEmpty, sharing == .on else { return stop() }
+        if text.isEmpty { stop() } else { begin() }
+    }
+
+    func appMoved(to phase: ScenePhase) {
+        if phase == .background {
+            (inFront, asked) = (false, false)
+            stop()
+        } else if phase == .active {
+            (inFront, asking) = (true, false)
+            if boxInUse { begin() }  // an Allow Once may have ended meanwhile
+        }
+    }
+
+    /// Look for the position until they send, clear the text or pause for a minute. While iOS has no
+    /// answer, let it ask first, once each time the app comes to the front.
+    private func begin() {
+        if sharing == .unasked, inFront, !asked { ask() }
+        guard sharing == .on else { return }
         manager.startUpdatingLocation()
         idle?.cancel()
         idle = Task {
@@ -75,8 +113,13 @@ func originFields(kind: String, _ sharing: Sharing, _ position: Position?, faile
         }
     }
 
+    private func ask() {
+        (asked, asking) = (true, true)
+        manager.requestWhenInUseAuthorization()
+    }
+
     /// Stop looking. What was found is dropped once it is too old to send.
-    func stop() {
+    private func stop() {
         manager.stopUpdatingLocation()
         idle?.cancel()
         guard position != nil else { return }
@@ -102,7 +145,10 @@ func originFields(kind: String, _ sharing: Sharing, _ position: Position?, faile
 
     // Core Location calls these on the main thread, where the manager was made.
     nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
-        MainActor.assumeIsolated { status = self.manager.authorizationStatus }
+        MainActor.assumeIsolated {
+            status = self.manager.authorizationStatus
+            if boxInUse { begin() }
+        }
     }
 
     nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
@@ -124,6 +170,9 @@ struct LocationSection: View {
     var body: some View {
         Section {
             Toggle("Share my location", isOn: Binding(get: { locator.sharing != .off }, set: locator.share))
+            if locator.sharing == .unasked {
+                Text("iOS will ask the next time you tap a message box.").foregroundStyle(.secondary)
+            }
             if locator.sharing == .refused {
                 Label("Not allowed. iOS does not let this app use your location, so none is sent.", systemImage: "location.slash.fill")
                     .foregroundStyle(.red)
@@ -132,24 +181,35 @@ struct LocationSection: View {
                 }
             }
         } footer: {
-            Text("While you write, this device finds its position and sends it with your message. The assistant sees it only when it looks it up, for example for the weather here. If you choose Allow Once, sharing turns off again after you leave the app.")
+            Text("On until you turn it off. While you write, this device finds its position and, when available, sends it to your Mac with your message. The assistant sees it only when it looks it up, for example for the weather here. iOS asks the first time you tap a message box, and again after an Allow Once has ended.")
         }
     }
 }
 
 extension View {
-    /// Look for the position while this text is being written, and only with the app in front.
-    func locates(whileWriting text: String) -> some View { modifier(Locating(text: text)) }
+    /// On a message box: find the position for the message being written in it, with this as its text.
+    func findsLocation(for text: String) -> some View { modifier(FindsLocation(text: text)) }
 }
 
-private struct Locating: ViewModifier {
+private struct FindsLocation: ViewModifier {
     let text: String
+    @FocusState private var inUse: Bool
+    @State private var interrupted = false  // iOS's question took the keyboard away
     @Environment(\.scenePhase) private var phase
 
     func body(content: Content) -> some View {
         content
+            .focused($inUse)
+            .onChange(of: inUse) {
+                if !inUse, Locator.shared.asking { interrupted = true }
+                Locator.shared.box(inUse: inUse, text: text)
+            }
             .onChange(of: text) { Locator.shared.writing(text) }
-            .onChange(of: phase) { if phase == .background { Locator.shared.stop() } }
+            .onChange(of: phase) {
+                Locator.shared.appMoved(to: phase)
+                if phase == .active, interrupted { (interrupted, inUse) = (false, true) }
+            }
+            .onDisappear { Locator.shared.box(inUse: false, text: "") }
     }
 }
 #endif

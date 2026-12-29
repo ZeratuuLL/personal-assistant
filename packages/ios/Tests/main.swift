@@ -164,6 +164,18 @@ check([nil, "completed", "failed", "cancelled", "uncertain"].map { call("Maps", 
       == ["Calling tool Maps…", "Tool Maps succeeded", "Tool Maps failed", "Tool Maps stopped", "Tool Maps interrupted, result unknown"], "every line")
 check(rain.line(count: 3) == "Tool Weather succeeded (3 calls)", "the number of calls")
 
+let noted = try AgentAPI.decoder.decode([ToolCall].self, from: Data("""
+[{"tool": "Location", "outcome": "completed", "note": "Location is off", "at": 0},
+ {"tool": "Location", "outcome": "completed", "note": "Location is off", "at": 0},
+ {"tool": "Location", "outcome": "completed", "note": "Location is not allowed", "at": 0},
+ {"tool": "Location", "outcome": "completed", "at": 0}]
+""".utf8))
+check(replyParts("", noted).map { if case .call(let call, let count) = $0 { call.line(count: count) } else { "" } }
+      == ["Location is off (2 calls)", "Location is not allowed", "Tool Location succeeded"], "a note replaces the outcome, and only equal notes share a bubble")
+var liveNoted = [ToolCall(id: "a", tool: "Location", at: 0)]
+events("event: call_ended\ndata: {\"call_id\": \"a\", \"outcome\": \"completed\", \"note\": \"Location is off\"}\n\n").forEach { liveNoted.apply($0) }
+check(liveNoted[0].line() == "Location is off", "a live call's note")
+
 check(transcript.turns[0].calls == nil, "a turn from a server that does not report calls")
 let called = try AgentAPI.decoder.decode(TurnInfo.self, from: Data("""
 {"turn": 1, "model": "m", "effort": "e", "dismissed": false, "usage": null,
@@ -204,7 +216,12 @@ let sent: NSDictionary = ["latitude": 47.6205, "longitude": -122.3493, "accuracy
 check(origin(.on, age: 0) == sent && origin(.on, age: 120, failed: true) == sent, "a position up to 2 minutes old goes with a message")
 check(origin(.on, age: 121) == ["unavailable": "not_ready"] && origin(.on, age: nil) == ["unavailable": "not_ready"], "an older one never does")
 check(origin(.on, age: nil, failed: true) == ["unavailable": "failed"], "the phone could not find its position")
-check(origin(.off, age: 0) == ["unavailable": "off"] && origin(.refused, age: 0) == ["unavailable": "not_allowed"], "no position without the switch and permission")
+check(origin(.off, age: 0) == ["unavailable": "off"] && origin(.refused, age: 0) == ["unavailable": "not_allowed"]
+      && origin(.unasked, age: 0) == ["unavailable": "not_allowed"], "no position after a choice of Off or without permission")
+let permissions: [Bool?] = [nil, false, true]
+check([nil, true].allSatisfy { choice in permissions.map { Sharing(choice: choice, allowed: $0) } == [.unasked, .refused, .on] },
+      "never chosen is like on: iOS is asked only while it has no answer")
+check(permissions.allSatisfy { Sharing(choice: false, allowed: $0) == .off }, "a saved Off stays off and never asks")
 check(originFields(kind: "ipad", .off, nil)["device"] as? NSDictionary == ["kind": "ipad", "client": "app"], "the device is named")
 
 print(failures == 0 ? "All checks passed." : "\(failures) failed.")
