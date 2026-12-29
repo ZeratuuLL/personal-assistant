@@ -17,7 +17,7 @@ struct PictureButton: View {
     @State private var choosing = false
     @State private var chosen: [PhotosPickerItem] = []
     @State private var takingPhoto = false
-    @State private var problem: String?
+    @State private var failed = false
 
     private var room: Int { limits.count - draft.pictures.count - draft.preparing }
 
@@ -50,10 +50,10 @@ struct PictureButton: View {
             }
             .ignoresSafeArea()
         }
-        .alert("Picture not added", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
+        .alert("Picture not added", isPresented: $failed) {
             Button("OK") {}
         } message: {
-            Text(problem ?? "")
+            Text("It could not be read.")
         }
     }
 
@@ -63,10 +63,7 @@ struct PictureButton: View {
     }
 
     /// Read and shrink pictures one by one, in the order they were chosen.
-    private func add(_ chosen: [() async -> Data?]) {
-        // An unsent message can have come back into the box while the picker was open.
-        let files = chosen.prefix(max(room, 0))
-        if files.count < chosen.count { problem = "A message can have at most \(limits.count) pictures." }
+    private func add(_ files: [() async -> Data?]) {
         draft.preparing += files.count
         let limit = limits.bytes
         Task {
@@ -74,7 +71,7 @@ struct PictureButton: View {
                 let original = await file()
                 let picture = await Task.detached { original.flatMap { PictureCoder.jpeg(from: $0, limit: limit) } }.value
                 draft.preparing -= 1
-                if let picture { draft.pictures.append(picture) } else { problem = "It could not be read." }
+                if let picture { draft.pictures.append(picture) } else { failed = true }
             }
         }
     }
@@ -126,12 +123,13 @@ struct DraftPictures: View {
         if !draft.pictures.isEmpty || draft.preparing > 0 {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    ForEach(draft.pictures.indices, id: \.self) { index in
-                        let source = PictureSource.sent(draft.pictures[index])
+                    // Each row holds its picture: Send empties the draft while the rows are still drawn.
+                    ForEach(Array(draft.pictures.enumerated()), id: \.offset) { index, picture in
+                        let source = PictureSource.sent(picture)
                         PictureView(api: nil, source: source, square: 64).id(source)
                             .accessibilityLabel("Picture \(index + 1)")
                             .overlay(alignment: .topTrailing) {
-                                Button { draft.pictures.remove(at: index) } label: {
+                                Button { draft.pictures.firstIndex(of: picture).map { _ = draft.pictures.remove(at: $0) } } label: {
                                     Image(systemName: "xmark.circle.fill").font(.system(size: 20))
                                         .symbolRenderingMode(.palette).foregroundStyle(.white, .black.opacity(0.6))
                                         .padding(3).frame(width: 40, height: 40, alignment: .topTrailing)
