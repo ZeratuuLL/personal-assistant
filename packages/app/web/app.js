@@ -1044,10 +1044,11 @@ if (typeof document !== 'undefined') (() => {
     hideBanner();
     // Taken now: anything typed while a new chat is created stays as the next draft.
     const text = ui.composer.value;
+    const origin = messageOrigin();  // the device and its position; see location.js
     ui.composer.value = '';
     autoGrow();
     if (state.route.name === 'conv') {
-      startTurn(state.conv.id, text);
+      startTurn(state.conv.id, text, origin);
       return;
     }
     const { runtime, model, effort } = state.draft;
@@ -1072,7 +1073,7 @@ if (typeof document !== 'undefined') (() => {
     state.conv = { ...meta, next_actor: 'user', messages: [], turns: [] };
     state.base = null;
     state.edit = null;
-    startTurn(meta.id, text);
+    startTurn(meta.id, text, origin);
     location.hash = `#/c/${meta.id}`;
   }
 
@@ -1082,7 +1083,7 @@ if (typeof document !== 'undefined') (() => {
     autoGrow();
   }
 
-  async function startTurn(id, text) {
+  async function startTurn(id, text, origin) {
     const live = newLive(state.conv && state.conv.id === id ? state.conv : null, null, text);
     const controller = new AbortController();
     live.controller = controller;
@@ -1094,7 +1095,7 @@ if (typeof document !== 'undefined') (() => {
 
     let response;
     try {
-      response = await request(`v1/conversations/${id}/turns`, { text }, controller.signal);
+      response = await request(`v1/conversations/${id}/turns`, { text, ...origin }, controller.signal);
       if (!response.ok) throw await errorFrom(response);
     } catch (error) {
       // Refused, or no answer at all: the text goes back to the composer for the user to decide.

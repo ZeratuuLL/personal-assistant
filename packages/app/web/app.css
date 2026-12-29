@@ -126,6 +126,23 @@ h1, h2, p { margin: 0; }
   font-weight: 650;
 }
 
+.sidebar-foot {
+  padding: 8px 16px;
+  padding-bottom: max(8px, env(safe-area-inset-bottom));
+  border-top: 1px solid var(--border);
+}
+
+.switch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.switch input { width: 20px; height: 20px; accent-color: var(--accent); }
+
 .main {
   display: flex;
   flex-direction: column;
