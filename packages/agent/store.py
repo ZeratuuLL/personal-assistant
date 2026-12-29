@@ -341,7 +341,8 @@ def turns(records: list[dict], dismissed=(), *, default_runtime: str | None = No
     Settings come from the accepted user record and are refined by launch.
     Legacy records without runtime can use original_runtime from metadata as
     default_runtime; never substitute the newly selected backend after a switch.
-    ``model_identity`` is the exact model, null for a turn saved before it was recorded.
+    ``model_identity`` is the exact model: the user record's or, in a turn saved before it was kept
+    there, the one its CLI was launched with. It is null when the turn recorded only a plain name.
     """
     result: dict[int, dict] = {}
     for record in records:
@@ -356,6 +357,10 @@ def turns(records: list[dict], dismissed=(), *, default_runtime: str | None = No
             result[record["turn"]].update({key: record[key] for key in ("model", "effort") if key in record})
             if "runtime" in record:
                 result[record["turn"]]["runtime"] = record["runtime"]
+            argv, found = record.get("argv", ()), result[record["turn"]]
+            if found["model_identity"] is None and "--model" in argv:
+                launched = argv[argv.index("--model") + 1]
+                found["model_identity"] = launched if launched != found["model"] else None
     return list(result.values())
 
 

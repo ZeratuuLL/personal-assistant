@@ -29,8 +29,8 @@ turn's ``status`` and, when the turn did not complete, the ``error_code`` and
 accepted with (legacy records may lack these settings) and whether it was dismissed.
 
 Metadata and each of ``turns`` also have ``model_name``, what a person is shown instead of the ID
-in ``model`` (``_model_name``). A turn has ``model_identity`` too, the exact model, null when it
-was not recorded.
+in ``model`` (``_model_name``). A turn has ``model_identity`` too, the exact model, null when its
+records do not say it (``store.turns``).
 
 Each of ``turns`` also has ``calls``, its tool calls in order as ``{tool, outcome, at}``:
 the tool's display name; ``completed``, ``failed``, ``cancelled`` or ``uncertain``, null while

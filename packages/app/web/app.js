@@ -137,7 +137,10 @@ if (typeof document !== 'undefined') (() => {
   const CATALOG_REFUSALS = ['catalog_unavailable', 'model_not_in_catalog', 'effort_invalid'];
   const PREFS_KEY = 'agent-ui.new-chat';
   const UNCONFIRMED_KEY = 'agent-ui.unconfirmed-settings';
-  const BACKEND_LABELS = { 'claude-code-local': 'Claude Code', 'codex-local': 'Codex' };
+  const BACKEND_LABELS = {
+    'claude-code-local': 'Claude Code', 'codex-local': 'Codex',
+    'openai-api': 'OpenAI API', 'anthropic-api': 'Anthropic API', 'local-api': 'Local models',
+  };
   const ENDED = { failed: 'Failed', cancelled: 'Cancelled', interrupted: 'Interrupted' };
   const ID = /^[0-9a-f]{32}$/;
 

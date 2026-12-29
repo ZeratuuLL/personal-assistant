@@ -309,7 +309,8 @@ wait for the backend's model list, and models no longer listed have one too.
 - `claude-haiku-4-5-20251001` is "Haiku 4.5", or "Claude Haiku 4.5" on `anthropic-api`, and
   `gpt-6.3-astra` is "GPT-6.3-Astra". Local models have the names in the table above.
 - A plain name such as `opus` is "Opus 5.5" when the chat or turn recorded that version, else
-  "Opus". Turns record it as `model_identity`; those saved before this was added do not have it.
+  "Opus". A turn records it as `model_identity`. For an earlier turn it is the model that the
+  saved command line launched, if that names one.
 - An ID of any other form is shown as it is.
 
 A catalog `label` follows the same rules, but for an ID of another form it is the backend's own label.

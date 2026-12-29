@@ -6,7 +6,7 @@ from pathlib import Path
 
 from packages.agent.runner import Turns, _Turn
 from packages.agent.runtimes.base import AssistantMessage, Text, ToolCall, ToolResult
-from packages.agent.store import Missing, Store, calls, shorten
+from packages.agent.store import Missing, Store, calls, shorten, turns
 
 WORK = Path(__file__).resolve().parents[3] / ".dev" / "test-store"
 
@@ -63,6 +63,21 @@ class CallsTests(unittest.TestCase):
             ("tool_call", {"call_id": "b", "name": "invented", "arguments": {}}),
             ("tool_result", {"call_id": "b", "result": {"status": "rejected"}, "outcome": "failed"}))
         self.assertEqual(calls(records), {1: [first, {"tool": "Unknown tool", "outcome": "failed", "at": 9}]})
+
+
+class TurnModelTests(unittest.TestCase):
+    def test_an_earlier_turn_has_the_exact_model_its_cli_was_launched_with(self):
+        for saved, argv, expected in (
+                (None, ["claude", "-p", "--model", "claude-opus-5-5", "--effort", "high"], "claude-opus-5-5"),
+                (None, ["claude", "-p", "--model", "opus", "--effort", "high"], None),
+                (None, None, None),
+                ("claude-opus-5-6", ["claude", "-p", "--model", "claude-opus-5-5"], "claude-opus-5-6")):
+            with self.subTest(saved=saved, argv=argv):
+                user = {"turn": 1, "type": "user", "model": "opus", "effort": "high"}
+                launch = {"turn": 1, "type": "launch", "model": "opus", "effort": "high"}
+                found = turns([user | ({"model_identity": saved} if saved else {}),
+                               launch | ({"argv": argv} if argv else {})])
+                self.assertEqual([(turn["model"], turn["model_identity"]) for turn in found], [("opus", expected)])
 
 
 class CallPlaceTests(unittest.TestCase):
