@@ -12,10 +12,12 @@ from . import usage, wire
 from .anthropic import AnthropicStream
 from .models import MODELS
 from .openai import OpenAIStream
-from .transport import ProviderError, Transport, check_cancel
+from .transport import ProviderError, SummaryRefused, Transport, check_cancel
 
 
 class APIRuntime:
+    reasoning_summary = None   # what an OpenAI request asks of the summary of its thinking
+
     def __init__(self, *, transport=None, registry=None, key_loader=None, models=None):
         self.transport = transport if transport is not None else Transport()
         self.registry = registry
@@ -91,10 +93,11 @@ class APIRuntime:
                 check_cancel(cancel)
 
             attempts = 0
+            summary, partial = self.reasoning_summary, {}
             while True:
                 check_cancel(cancel)
                 payload = wire.payload(self.provider, request.model, request.effort, native, bootstrap, allowance,
-                                       tools=wire.request_tools(self.provider, public))
+                                       tools=wire.request_tools(self.provider, public), summary=summary)
                 emit(Continuation(self.provider, copy.deepcopy(state)))
                 check_cancel(cancel)
                 parser = OpenAIStream(emit) if self.provider == "openai" else AnthropicStream(emit)
@@ -109,6 +112,12 @@ class APIRuntime:
                     events = parser.finish()
                     if parser.usage is None:
                         raise ProviderError()
+                except SummaryRefused:
+                    if summary is None:
+                        raise
+                    # Ask again without it, once a turn. What the refused request cost is not known.
+                    summary, partial = None, {"complete": False, "cost_usd": None}
+                    continue
                 finally:
                     if parser.usage is not None:
                         measured = usage.normalize(self.provider, parser.usage, model)
@@ -118,7 +127,7 @@ class APIRuntime:
                         total = usage.add(total, measured)
                         # Usage is evidence, permitted until driver completion
                         # even after Stop; it cannot continue the conversation.
-                        callbacks.event(Usage({**copy.deepcopy(total), "requests": attempts}))
+                        callbacks.event(Usage({**copy.deepcopy(total), "requests": attempts, **partial}))
                 # Validate all IDs before any side effect from this response.
                 ids = [event.call_id for event in events if isinstance(event, ToolCall)]
                 if len(set(ids)) != len(ids) or seen.intersection(ids):
@@ -168,6 +177,7 @@ class APIRuntime:
 class OpenAIRuntime(APIRuntime):
     provider = "openai"
     name = "openai-api"
+    reasoning_summary = "auto"
     history_wire_format = wire.PROTOCOLS["openai"]
 
 

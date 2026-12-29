@@ -5,7 +5,10 @@ import hashlib
 import json
 from pathlib import Path
 
+from ..assistant_mode import SKILL_TEXT
+from ..context import public_history
 from ..runtimes.base import AssistantMessage, ToolCall
+from ..store import utf16_length
 from .transport import ProviderError, decode_json
 
 PROTOCOLS = {"openai": "responses-v1", "anthropic": "messages-2026-10-21"}
@@ -313,6 +316,51 @@ def public_event(event):
             "arguments": copy.deepcopy(event.arguments)}
 
 
+def shown_calls(provider, output):
+    """How many of a response's items or blocks are calls that a person sees; reading a skill is not one."""
+    kind = "function_call" if provider == "openai" else "tool_use"
+    return sum(item.get("type") == kind and item.get("name") != SKILL_TEXT for item in output)
+
+
+def earlier_thinking(records, continuation):
+    """Thinking in a local chat's saved responses, per turn as ``store.thinking`` gives it.
+
+    For turns from before thinking was recorded. Each response is placed by its ``anchor``, which as in
+    ``initial`` never goes back; a state that does not fit its records gives none.
+    """
+    try:
+        place, turn, anchor = {}, None, 0   # by anchor: the turn, its text and its shown calls so far
+        for entry in public_history(records, lambda row: None):
+            if entry["turn"] != turn:
+                turn, at, after = entry["turn"], 0, 0
+            if entry["type"] == "assistant":
+                at += utf16_length(entry["text"])
+                continue
+            after += entry["type"] == "tool_call" and entry["name"] != SKILL_TEXT
+            anchor += 1
+            if entry["type"] != "turn_end":
+                place[anchor] = turn, at, after
+        found, previous = {}, 0
+        for response in continuation["responses"]:
+            anchor = response["anchor"]
+            if type(anchor) is not int or anchor < previous:
+                return {}
+            previous = anchor
+            turn, at, after = place[anchor]
+            for index, item in enumerate(response["output"]):
+                if item["type"] == "message":
+                    at += sum(utf16_length(block.get("text", block.get("refusal"))) for block in item["content"])
+                elif item["type"] == "reasoning":
+                    # Splash saves the same thinking in both.
+                    text = "\n\n".join(part["text"] for part in item.get("summary") or item.get("content") or ())
+                    if text.strip():
+                        found.setdefault(turn, []).append(
+                            {"text": text, "at": at, "after": after + shown_calls("openai", response["output"][:index])})
+        return found
+    except (KeyError, TypeError, AttributeError):
+        return {}
+
+
 def bootstrap(provider, policy):
     from ...domain_api.invoke import loader_definition
     loader = loader_definition()
@@ -323,19 +371,21 @@ def bootstrap(provider, policy):
     return {"system": policy, "tools": [{**loader, "strict": False}]}
 
 
-def payload(provider, model, effort, wire, bootstrap, max_output, *, tools):
+def payload(provider, model, effort, wire, bootstrap, max_output, *, tools, summary=None):
     if provider == "openai":
         return {"model": model, "input": wire,
                 "stream": True, "store": False, "truncation": "disabled", "tool_choice": "auto",
                 "service_tier": "default",
-                "include": ["reasoning.encrypted_content"], "reasoning": {"effort": effort},
+                "include": ["reasoning.encrypted_content"],
+                "reasoning": {"effort": effort, **({"summary": summary} if summary else {})},
                 "max_output_tokens": max_output, "tools": copy.deepcopy(tools)}
     # Requests only grow, so thinking stays valid. A chat can still outlive a release that changes a
     # tool, or predate offer_loaded_tools: current models refuse it unless its old thinking is dropped.
     # https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks
     return {"model": model, "system": bootstrap["system"], "messages": wire, "stream": True,
             "max_tokens": max_output,
-            "thinking": {"type": "adaptive", "block_binding": {"prefix_mismatch_behavior": "drop_block"}},
+            "thinking": {"type": "adaptive", "display": "summarized",
+                         "block_binding": {"prefix_mismatch_behavior": "drop_block"}},
             "service_tier": "standard_only", "speed": "standard",
             "output_config": {"effort": effort}, "tool_choice": {"type": "auto"},
             "tools": copy.deepcopy(tools)}

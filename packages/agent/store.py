@@ -21,7 +21,8 @@ A turn's records, in order: ``user`` (``text``, ``next_actor`` and, only when th
 pictures, ``pictures`` as ``[{name, media_type}]``, never their bytes), ``launch`` when a
 runtime was started, and ``end`` (``status``, ``next_actor``, the ``error_code`` and
 ``reason`` of a turn that did not complete, the ``reply`` of one that did). Reply
-text is also saved as it arrives (``assistant_fragment``), and an older ``end`` may hold a
+text is also saved as it arrives (``assistant_fragment``), each block of the model's thinking
+as ``thinking`` when it ends (``text``, ``at``, ``after``; see ``thinking``), and an older ``end`` may hold a
 ``history`` of ordered assistant segments and tools. ``tool_call`` and ``tool_result``
 records append between the text pieces as calls start and end, so an unfinished turn keeps
 them, each call with its arguments and its result with the full public answer. On the CLIs skill
@@ -431,6 +432,16 @@ def calls(records: list[dict]) -> dict[int, list[dict]]:
             found[turn][record["call_id"]]["outcome"] = (shown_outcome(record["result"]) if turn in api
                                                            else record.get("outcome") or "uncertain")
     return {turn: list(by_id.values()) for turn, by_id in found.items()}
+
+
+def thinking(records: list[dict]) -> dict[int, list[dict]]:
+    """Per turn, its blocks of thinking in order as ``{text, at, after}``: ``at`` as in ``calls``, and
+    ``after`` is how many of the turn's ``calls`` came before the block."""
+    found: dict[int, list[dict]] = {}
+    for record in records:
+        if record["type"] == "thinking":
+            found.setdefault(record["turn"], []).append({key: record[key] for key in ("text", "at", "after")})
+    return found
 
 
 def status(records: list[dict], turn: int) -> str | None:

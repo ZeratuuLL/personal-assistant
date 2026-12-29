@@ -296,12 +296,14 @@ struct Exchange: Identifiable {
     var reason: String?
     var reply: String?
     var calls: [ToolCall] = []
+    var thinking: [Thinking] = []
     var live: LiveTurn?
     var model: String?
     var modelName: String?
     var effort: String?
     var showsSettings = false
     var id: Int { turn ?? -1 }
+    var thoughts: [Thinking] { live?.thinking ?? thinking }
 }
 
 @MainActor @Observable final class Chat: Identifiable {
@@ -542,12 +544,15 @@ struct Exchange: Identifiable {
         if unanswered, let turn = live?.turn { sent[turn] = outgoing }
         if event == .started(turn: 1) { Task { await app?.refresh() } }  // the list now has a preview for it
         if case .callEnded = event { Task { await app?.reminders.refresh() } }  // it may have changed a reminder
-        if case .text = event, flush == nil {
+        switch event {
+        case .text, .thinking:
+            guard flush == nil else { return }
             flush = Task {
                 try? await Task.sleep(for: .milliseconds(80))
                 flush = nil
                 live?.show()
             }
+        default: break
         }
     }
 
@@ -622,7 +627,7 @@ struct Exchange: Identifiable {
         for message in saved?.messages ?? [] where turns[message.turn]?.dismissed != true {
             if message.role == "user" {
                 list.append(Exchange(turn: message.turn, user: message.text, pictures: pictures(message.turn, message.pictures ?? []), status: message.status ?? "running",
-                                     reason: message.reason, calls: turns[message.turn]?.calls ?? [], model: turns[message.turn]?.model, effort: turns[message.turn]?.effort))
+                                     reason: message.reason, calls: turns[message.turn]?.calls ?? [], thinking: turns[message.turn]?.thinking ?? [], model: turns[message.turn]?.model, effort: turns[message.turn]?.effort))
             } else if list.last?.turn == message.turn {
                 list[list.count - 1].reply = message.text
             }

@@ -107,5 +107,18 @@ when the outcome was never confirmed. Neighbouring calls of one tool with the sa
 share a line with their count. The lines are saved with the chat, also for a reply that was
 cut off. They show no arguments or results.
 
+## Thinking in a reply
+
+What the model was thinking, when its backend sends any, stands where it happened in the reply,
+as a quieter card labelled `Thinking`. It arrives live and is saved with the chat, also for a
+reply that was stopped. A card is about six lines high: the latest lines while it arrives, the first
+ones afterwards, with `Show all` for the rest and `Show less` at both ends of an opened card.
+
+`Hide thinking`, at the top of a chat that has any, hides or shows it all, also while a reply
+runs. The choice is kept in this browser for every chat. Tool calls that only thinking had
+kept apart then share a line again.
+
+Thinking is left out of what is copied from the page, and of titles and previews.
+
 The [agent integration guide](../agent/README.md#runtime-task-integration-developers)
 owns event routes, private storage, tool registration and runtime settings.
