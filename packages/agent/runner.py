@@ -290,8 +290,11 @@ class Turns:
                 raise Busy(conversation_id)
             return change()
 
-    def start(self, conversation_id: str, text: str) -> Events:
-        """Record the user message and run the turn; the sender reads the returned events from position 0."""
+    def start(self, conversation_id: str, text: str, timezone=None) -> Events:
+        """Record the user message and run the turn; the sender reads the returned events from position 0.
+
+        ``timezone`` is the sending device's zone name, for this turn's clock line only.
+        """
         lock, entry = self._conversation_locks(conversation_id)
         with entry:  # the turn lock is only ever taken here, so ``when_idle`` can rely on its state
             acquired = lock.acquire(blocking=False)
@@ -309,7 +312,7 @@ class Turns:
         except BaseException:
             lock.release()
             raise
-        threading.Thread(target=self._run, args=(turn, text, lock), daemon=True).start()
+        threading.Thread(target=self._run, args=(turn, text, lock, timezone), daemon=True).start()
         return turn.events
 
     def events(self, conversation_id: str) -> Events | None:
@@ -354,9 +357,9 @@ class Turns:
             raise stop_error
         return accepted
 
-    def _run(self, turn: _Turn, text: str, lock: threading.Lock) -> None:
+    def _run(self, turn: _Turn, text: str, lock: threading.Lock, timezone) -> None:
         try:
-            status, error_code = self._drive(turn, text)
+            status, error_code = self._drive(turn, text, timezone)
         except Exception as error:
             status, error_code = "failed", ("session_unavailable" if isinstance(error, NativeHistoryUnavailable)
                                              else "runtime_failed")
@@ -408,12 +411,12 @@ class Turns:
             final = [(f"turn_{status}", fields)]
         turn.events.end(*final)
 
-    def _drive(self, turn: _Turn, text: str) -> tuple[str, str | None]:
+    def _drive(self, turn: _Turn, text: str, timezone) -> tuple[str, str | None]:
         meta = turn.meta
         name = meta["runtime"]
         runtime = self.lookup(name)
         records = self.store.records(turn.conversation_id)
-        clock = assistant_mode.context_update()
+        clock = assistant_mode.context_update(timezone=timezone)
         if callable(getattr(runtime, "run", None)):
             return self._managed(turn, runtime, records, clock)
         executable = shutil.which(runtime.executable) if runtime else None

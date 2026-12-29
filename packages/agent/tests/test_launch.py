@@ -22,6 +22,15 @@ class LaunchTests(unittest.TestCase):
         instant = datetime.datetime(2026, 12, 9, 23, 30, tzinfo=datetime.timezone(datetime.timedelta(hours=-8)))
         self.assertEqual(assistant_mode.context_update(now=instant), "Current date and time (UTC): 2026-12-10T07:30:00Z\n")
 
+    def test_the_sending_device_adds_its_local_time_and_an_unknown_zone_adds_nothing(self):
+        instant = datetime.datetime(2027, 1, 5, 2, 0, tzinfo=datetime.timezone.utc)
+        plain = "Current date and time (UTC): 2027-01-05T02:00:00Z\n"
+        self.assertEqual(assistant_mode.context_update(now=instant, timezone="America/Los_Angeles"), plain
+                         + "Time on the device this message came from: Monday 2027-01-04T18:00:00-08:00, "
+                           "time zone America/Los_Angeles\n")
+        for unknown in (None, "", "Mars/Base", "America", "../x", 5, ["UTC"]):
+            self.assertEqual(assistant_mode.context_update(now=instant, timezone=unknown), plain)
+
     def test_fresh_and_resumed_launches_use_the_supplied_clock(self):
         clock = "Current date and time (UTC): 2026-12-12T23:30:00Z\n"
         SCRATCH.mkdir(parents=True, exist_ok=True)

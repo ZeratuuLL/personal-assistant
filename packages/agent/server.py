@@ -9,7 +9,7 @@ Routes (JSON bodies; errors are ``{"error": {"code", "message"}}``):
 - ``POST /v1/conversations`` ``{runtime, model, effort}`` -> 201 metadata
 - ``GET /v1/conversations`` -> ``{"conversations": [metadata plus preview and running], "follow": true}``
 - ``GET /v1/conversations/{id}`` -> metadata plus ``next_actor``, ``messages`` and ``turns``
-- ``POST /v1/conversations/{id}/turns`` ``{text}`` -> ``text/event-stream``
+- ``POST /v1/conversations/{id}/turns`` ``{text, timezone?}`` -> ``text/event-stream``
 - ``GET /v1/conversations/{id}/events`` -> ``text/event-stream`` of the running turn
 - ``POST /v1/conversations/{id}/settings`` ``{model, effort, runtime?}`` -> 200 metadata
 - ``POST /v1/conversations/{id}/dismiss`` ``{turn}`` -> 200 ``{turn, dismissed}``
@@ -61,6 +61,10 @@ stands in for a model's own. Refusals: 400 ``invalid_request`` for a blank model
 not list or a model whose efforts are unknown. A refusal saves and launches
 nothing. The ``efforts`` in ``GET /v1/runtimes`` are every documented value and
 decide nothing.
+
+``timezone`` in a turn request is the IANA zone name of the device that sent the message. The
+assistant sees the local time there beside the UTC time of that turn. A missing or unknown name
+is ignored: the turn then has the UTC time only.
 
 Settings select the model and effort for the next turn. The backend and model
 family stay fixed; any runtime field is refused. Unknown family permits only the
@@ -423,7 +427,7 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(body.get("text"), str) or not body["text"]:
             raise _Reply(400, "invalid_request", "A turn needs non-empty text.")
         try:
-            events = self.server.turns.start(conversation_id, body["text"])
+            events = self.server.turns.start(conversation_id, body["text"], body.get("timezone"))
         except Busy:
             raise _Reply(409, "turn_in_progress", "This conversation already has a turn in progress.") from None
         self._stream(events)

@@ -1094,7 +1094,8 @@ if (typeof document !== 'undefined') (() => {
 
     let response;
     try {
-      response = await request(`v1/conversations/${id}/turns`, { text }, controller.signal);
+      response = await request(`v1/conversations/${id}/turns`,
+        { text, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }, controller.signal);
       if (!response.ok) throw await errorFrom(response);
     } catch (error) {
       // Refused, or no answer at all: the text goes back to the composer for the user to decide.

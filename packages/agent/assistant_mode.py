@@ -10,6 +10,7 @@ import datetime
 import json
 import os
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 SERVER_NAME = "pa"
 CALL_LIMIT_SECONDS = 64_800
@@ -47,13 +48,22 @@ def text_for_turn(context_update: str = "") -> str:
     return policy + ("\n" + context_update if context_update else "")
 
 
-def context_update(*, now: datetime.datetime | None = None) -> str:
+def _device_time(now: datetime.datetime, zone) -> str:
+    """The local time where the message was sent; empty for a missing or unknown zone name."""
+    try:
+        local = now.astimezone(ZoneInfo(zone))
+    except (ZoneInfoNotFoundError, ValueError, TypeError, OSError):
+        return ""
+    return f"Time on the device this message came from: {local:%A} {local.isoformat(timespec='seconds')}, time zone {zone}\n"
+
+
+def context_update(*, now: datetime.datetime | None = None, timezone: str | None = None) -> str:
     """Capture one logical-turn clock update to append without replacing the saved prefix."""
     now = datetime.datetime.now(datetime.timezone.utc) if now is None else now
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("logical clock must include a timezone")
     timestamp = now.astimezone(datetime.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
-    return f"Current date and time (UTC): {timestamp}\n"
+    return f"Current date and time (UTC): {timestamp}\n" + _device_time(now, timezone)
 
 
 def tool_storage() -> dict:
