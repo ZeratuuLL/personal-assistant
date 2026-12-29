@@ -49,9 +49,11 @@ operations, for the agent server's `/v1/reminders` routes, which the iPhone app 
 
 ## Storage and recovery
 
-The store is `todo/` in the [device directory](../../docs/device-local-state.md). For an
-agent server started with its own `PA_AGENT_HOME`, and for its tools, it is `todo/` in
-that folder instead, which may be inside a checkout because it holds test data. The files are
+The store is `todo/` in the [device directory](../../docs/device-local-state.md). When
+`PA_AGENT_HOME` names another folder than the agent server's usual one, as for a test
+server, the server and its tools use `todo/` in that folder instead. That may be inside a
+checkout because it holds test data. Unset, or set to the usual folder, it means your own
+list; `separate_root` in [`store.py`](store.py) is the only place that decides. The files are
 `todos.json`, the previous snapshot `todos.json.bak`, and `todo.lock`. Every
 operation takes the lock without waiting; a second one gets `BUSY`. A change
 validates and writes the whole next snapshot atomically. If the write fails midway,
@@ -86,8 +88,8 @@ can produce; it does not guard against every hand edit. These gaps are accepted:
 ## Maintenance
 
 `bin/todo OPERATION [--json]` is the private backend. It reads one JSON object of
-the operation's fields from standard input. Set `PA_AGENT_HOME` to an isolated folder
-when trying changes, so that it does not open your real list.
+the operation's fields from standard input. Set `PA_AGENT_HOME` to another folder than
+the usual one when trying changes, so that it does not open your real list.
 
 ```bash
 uv run --frozen python -m unittest discover -s packages/todo/tests

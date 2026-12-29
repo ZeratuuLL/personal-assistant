@@ -18,9 +18,14 @@ INSTANT_PATTERN = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?
 
 
 def separate_root():
-    """The list of a server started with its own ``PA_AGENT_HOME``, or None for the person's own list."""
-    home = os.environ.get("PA_AGENT_HOME")
-    return Path(home).expanduser().absolute() / "todo" if home else None
+    """The to-do folder of a server that keeps its chats elsewhere, or None for the person's own list.
+
+    The routes and every tool process ask here. ``PA_AGENT_HOME`` may also name the usual folder,
+    ``DEFAULT_HOME`` in ``packages/agent/store.py``; the list is then the person's own.
+    """
+    chosen = os.environ.get("PA_AGENT_HOME")
+    home = Path(chosen).expanduser().resolve() if chosen else None
+    return home / "todo" if home and home != (files.device_root() / "agent").resolve() else None
 
 
 def stored_text(value, limit, *, empty=False):

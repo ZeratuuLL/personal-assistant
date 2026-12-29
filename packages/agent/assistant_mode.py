@@ -16,7 +16,7 @@ SERVER_NAME = "pa"
 CALL_LIMIT_SECONDS = 64_800
 SKILL_TEXT = "expand_skill_details"   # the tool server's documentation binding
 SINK_ENV, TOKEN_ENV = "PA_EVENT_SINK", "PA_EVENT_TOKEN"
-HOME_SETTING = "PA_AGENT_HOME"        # the server's own storage folder; its to-do list is there too
+HOME_SETTING = "PA_AGENT_HOME"        # the server's storage folder; ``packages/todo/store.py`` says which list it means
 TEXT_FILE = Path(__file__).resolve().with_name("assistant-mode.md")
 
 

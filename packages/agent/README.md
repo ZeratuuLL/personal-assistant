@@ -373,7 +373,7 @@ The server saves each conversation under its storage folder, shown in the
       turns.jsonl  visible messages/status/settings; tool calls and answers; API usage
   trash/           deleted chats, one folder each, kept until you remove them
   turns/           private per-turn launch configuration
-  todo/            the to-do list, only for a server started with PA_AGENT_HOME
+  todo/            a test server's own to-do list, only in another folder than this one
 ```
 
 Only completed turns save a reply. Failed/cancelled turns retain the message and
@@ -405,7 +405,8 @@ Shell B needs no change: run
 A test-only folder still uses your normal Codex and Claude Code logins, and the
 runtimes may add new sessions to their own stores. Only this app's saved
 transcripts and the to-do list with its reminders are separate. The assistant's other
-tools still act on your real accounts.
+tools still act on your real accounts. Setting `PA_AGENT_HOME` to the usual folder above
+is the same as not setting it: your own to-do list is used.
 
 ## Restart the server and reopen a chat
 
