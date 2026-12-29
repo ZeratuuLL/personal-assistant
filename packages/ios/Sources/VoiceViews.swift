@@ -75,11 +75,11 @@ struct VoiceNotice: View {
 extension AppModel {
     /// Stop, or Try again, in the message box of `draft`.
     func writeRecording(into draft: Draft) {
-        guard let api else { return }
-        let writing = voice.write(into: draft, api.transcribe)
+        guard let api, let writing = voice.write(into: draft, api.transcribe) else { return }
         streamsChanged()
         Task {
-            await writing?.value
+            await writing.value
+            if voice.state == .idle { Locator.shared.spoke() }  // its text is in the box
             streamsChanged()
         }
     }
