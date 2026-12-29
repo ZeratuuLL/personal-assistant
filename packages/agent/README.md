@@ -297,6 +297,7 @@ A saved user message lists its pictures by name, such as `"pictures": ["1-1.jpg"
 pictures and no text is called "Picture" or "2 pictures" in the list. Deleting a chat moves
 its pictures to the trash with it. Copies that the native CLI or its vendor keeps are not touched.
 
+All four backends take pictures. An API chat sends every earlier picture again with each message.
 A new backend must send the pictures or fail the turn, never leave them out silently.
 [`runtimes/base.py`](runtimes/base.py) describes how a backend receives them.
 
