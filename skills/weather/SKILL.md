@@ -28,7 +28,13 @@ loop or diagnostic investigation.
 
 ## Choose the place
 
-1. If the user gave coordinates, use them. Otherwise use `search` with the place
+1. If the user gave coordinates, use them. For "here", "near me" or a request about
+   where the user is now, call the `location` tool and pass its `latitude`,
+   `longitude` and `time_zone` (as `timezone`) to `day`, without a `search`. Use only
+   an answer given for the current message; call it again for a later message,
+   because the person may have moved or changed device. If it has no location, say
+   why and ask for a place; do not use an earlier answer. It gives no country: pass
+   `country` only when the user has said it. Otherwise use `search` with the place
    name or postal code; include `country` when known.
 2. The candidates are never chosen for you. Pick one only when the request
    identifies it (city plus state or country, a postal code, the user's established

@@ -21,6 +21,13 @@ Choose a precise endpoint input:
 Use the corresponding input independently for each endpoint. If several candidates
 are returned, clarify the endpoint and repeat with its place ID; do not guess.
 
+For "here", "from my location" or an unnamed start that means where the user is now,
+call the `location` tool and pass its `coordinates` as `origin_coordinates` (or
+`destination_coordinates`), and its `time_zone` when the request names none. Use only
+an answer given for the current message; call it again for a later message, because
+the person may have moved or changed device. If it has no location, say why and ask
+for a place; do not use an earlier answer.
+
 ```json
 {"operation":"route","origin_query":"Space Needle, Seattle, WA","destination_query":"Seattle-Tacoma International Airport, SeaTac, WA","modes":["drive","transit"],"depart_at":"now","time_zone":"America/Los_Angeles"}
 ```
