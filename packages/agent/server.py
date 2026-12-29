@@ -66,6 +66,10 @@ nothing. A running turn retains its accepted settings. A turn request itself
 never carries settings (``config_immutable``); saved settings remain usable even
 when a later catalog does not list them. Native continuations keep their saved session.
 
+A turn whose backend cannot take it now is refused with 409 and saves nothing. This happens with
+local models: ``local_model_not_installed``, ``local_model_files_missing`` or, while another chat's
+turn holds a different local model, ``local_model_busy``.
+
 Dismiss marks a failed, cancelled or interrupted turn as hidden for the browser
 UI. Nothing is removed: the turn's records and its place in ``messages`` stay.
 
