@@ -841,10 +841,16 @@ if (typeof document !== 'undefined') (() => {
       if (!quiet && error.code !== 'replaced') showBanner(error.message);
       return;
     }
-    // A reply started from another device in the chat that is open here.
+    // A reply started, or settings changed, from another device in the chat that is open here.
     const { conv } = state;
-    if (conv && viewing(conv.id) && !isRunning(conv)
-      && state.conversations.some((item) => item.id === conv.id && item.running)) recover(conv.id);
+    const item = conv && viewing(conv.id) && !isRunning(conv) && state.conversations.find(({ id }) => id === conv.id);
+    if (!item) return;
+    if (!state.saving.has(conv.id) && ['model', 'model_name', 'effort'].some((key) => item[key] !== conv[key])) {
+      Object.assign(conv, { model: item.model, model_name: item.model_name, effort: item.effort });
+      syncSettings(conv);
+      renderSettings();
+    }
+    if (item.running) recover(conv.id);
   }
 
   // The list tells of replies started elsewhere. It is read while it is on screen, and on a
