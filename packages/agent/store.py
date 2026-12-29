@@ -23,7 +23,8 @@ text is also saved as it arrives (``assistant_fragment``), and an older ``end`` 
 records append between the text pieces as calls start and end, so an unfinished turn keeps
 them, each call with its arguments and its result with the full public answer. On the CLIs skill
 loads are left out, and a result holds null when the CLI did not print the tool's own answer or
-the answer is not kept (``runner.ANSWER_NOT_KEPT``). API turns also append their usage.
+the answer is not kept (``runner.ANSWER_NOT_KEPT``). API turns also append their usage,
+and have a ``launch``, which holds their clock, even when a stop came before the runtime started.
 
 ``meta.json`` holds the conversation's runtime, its *current* model and effort
 (``set_settings``), the runtime's own session state (``native``) and, once a turn

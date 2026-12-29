@@ -546,10 +546,11 @@ class Turns:
         updates = owned_clocks(records, continuation)
         turn.managed = True
         with turn.guard:
-            if turn.stop:
-                return turn.stop, None
+            # Also for a turn already stopped: its message stays in the history, which needs its clock.
             self.store.append(turn.conversation_id, turn.number, "launch", clock=clock,
                               **{key: meta[key] for key in ("runtime", "model", "effort")})
+            if turn.stop:
+                return turn.stop, None
             turn.launch_acknowledged = True
         updates.append({"turn": turn.number, "text": clock})
         request = ManagedRequest(turn.conversation_id, turn.number, meta["runtime"], meta["model"], meta["effort"],
