@@ -16,7 +16,7 @@ import httpx
 from packages.agent import transcribe
 from packages.agent.credentials import ApiKey, ApiKeyRequired, CredentialError
 from packages.agent.runner import Turns
-from packages.agent.server import MAX_AUDIO_BYTES, Server
+from packages.agent.server import MAX_AUDIO_BYTES, MAX_BODY_BYTES, MAX_TURN_BODY_BYTES, Server
 from packages.agent.store import Store
 
 WORK = Path(__file__).resolve().parents[3] / ".dev" / "test-work"
@@ -109,8 +109,8 @@ class RequestTests(unittest.TestCase):
                 raise self.failure
             return "查一下 weather"
 
-        store = Store(self.root)
-        self.server = Server(0, store, Turns(store, "", None), transcriber=step)
+        self.store = Store(self.root)
+        self.server = Server(0, self.store, Turns(self.store, "", None), transcriber=step)
         self.addCleanup(self.server.server_close)
         thread = threading.Thread(target=self.server.serve_forever)
         thread.start()
@@ -124,6 +124,7 @@ class RequestTests(unittest.TestCase):
         connection.request(method, path, body, names)
         response = connection.getresponse()
         answer = json.loads(response.read())
+        self.message = answer.get("error", {}).get("message")
         return response.status, answer.get("error", {}).get("code") or answer
 
     def test_a_recording_comes_back_as_text_and_leaves_nothing_behind(self):
@@ -160,6 +161,30 @@ class RequestTests(unittest.TestCase):
             with self.subTest(request=request):
                 self.assertEqual(self.ask(**request), expected)
         self.assertEqual(self.heard, [])
+
+    def test_recordings_picture_turns_and_other_requests_keep_their_own_limits(self):
+        self.assertEqual(self.ask(body=bytes(MAX_TURN_BODY_BYTES + 1))[0], 200)
+        chat = self.store.create("none", "m", "low")["id"]
+        turn = f"/v1/conversations/{chat}/turns"
+        # Not a picture, so that it is refused after the length was accepted, and no turn starts.
+        body = b'{"text": "", "pictures": ["x"]}'.ljust(MAX_TURN_BODY_BYTES)
+        self.assertEqual(self.ask(path=turn, body=body, Content_Type="application/json"), (400, "invalid_request"))
+        self.assertIn("base64 of a JPEG", self.message)
+        body = b'{"text": "hi"}'.ljust(MAX_BODY_BYTES + 1)
+        self.assertEqual(self.ask(path=turn, body=body, Content_Type="application/json"), (400, "invalid_request"))
+        self.assertIn("length", self.message)
+        # These are refused before the body is read, so only its length is sent.
+        for path, length, content_type, reason in [
+            (turn, MAX_TURN_BODY_BYTES + 1, "application/json", "length"),
+            ("/v1/conversations", MAX_BODY_BYTES + 1, "application/json", "length"),
+            (turn, MAX_BODY_BYTES, "audio/mp4", "must be application/json"),
+            ("/v1/transcriptions", MAX_BODY_BYTES, "application/json", "must be audio/mp4"),
+        ]:
+            with self.subTest(path=path, length=length, content_type=content_type):
+                self.assertIn(self.ask(path=path, body=None, Content_Length=str(length), Content_Type=content_type)[0], (400, 415))
+                self.assertIn(reason, self.message)
+        self.assertEqual(len(self.heard), 1)
+        self.assertEqual(self.store.records(chat), [])
 
 
 if __name__ == "__main__":
