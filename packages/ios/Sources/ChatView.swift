@@ -102,6 +102,7 @@ private struct Composer: View {
 
     var body: some View {
         HStack(alignment: .bottom, spacing: 8) {
+            VoiceButton()
             TextField(running ? "Wait for the reply to finish…" : "Message", text: $draft.text, axis: .vertical)
                 .lineLimit(1...7)
                 .padding(.horizontal, 14).padding(.vertical, 9)

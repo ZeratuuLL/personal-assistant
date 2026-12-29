@@ -13,6 +13,7 @@
 	<key>CFBundleVersion</key><string>1</string>
 	<key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
 	<key>LSRequiresIPhoneOS</key><true/>
+	<key>NSMicrophoneUsageDescription</key><string>Records what you say when you tap Record, so that your Mac can turn it into text.</string>
 	<key>MinimumOSVersion</key><string>17.4</string>
 	<key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
 	<key>UIRequiredDeviceCapabilities</key><array><string>arm64</string></array>
