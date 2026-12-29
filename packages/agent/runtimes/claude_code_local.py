@@ -51,7 +51,8 @@ class ClaudeCodeLocal:
             {"mcpServers": {assistant_mode.SERVER_NAME: {
                 "command": assistant_mode.server_command(context.checkout),
                 "args": installation.startup_args() if installation else [],
-                "env": {assistant_mode.SINK_ENV: context.sink_address, assistant_mode.TOKEN_ENV: context.sink_token},
+                "env": {assistant_mode.SINK_ENV: context.sink_address, assistant_mode.TOKEN_ENV: context.sink_token,
+                        **assistant_mode.tool_storage()},
                 "timeout": limit_ms}}})
         argv = ["-p", *session, "--model", model, "--effort", effort,
                 "--permission-mode", "dontAsk", "--permission-prompts", "none",

@@ -7,7 +7,7 @@ Launch (the driver prepends the resolved ``codex``; the prompt arrives on stdin)
 
     exec --json --model M -c model_reasoning_effort="E" --ignore-user-config
          -c mcp_servers.pa.command="CHECKOUT/bin/pa-tools" -c mcp_servers.pa.args=[]
-         -c mcp_servers.pa.env_vars=["PA_EVENT_SINK","PA_EVENT_TOKEN"]
+         -c mcp_servers.pa.env_vars=["PA_EVENT_SINK","PA_EVENT_TOKEN"]   (and "PA_AGENT_HOME" when it is set)
          -c mcp_servers.pa.enabled_tools=[...] -c mcp_servers.pa.tool_timeout_sec=LIMIT
          -c mcp_servers.pa.startup_timeout_sec=60
          -c mcp_servers.pa.tool_input_schema_max_bytes=20000
@@ -109,7 +109,7 @@ class CodexLocal:
         settings = {
             f"{server}.command": assistant_mode.server_command(context.checkout),
             f"{server}.args": installation.startup_args() if installation else [],
-            f"{server}.env_vars": [assistant_mode.SINK_ENV, assistant_mode.TOKEN_ENV],
+            f"{server}.env_vars": [assistant_mode.SINK_ENV, assistant_mode.TOKEN_ENV, *assistant_mode.tool_storage()],
             f"{server}.enabled_tools": assistant_mode.bindings(),
             f"{server}.tool_timeout_sec": assistant_mode.CALL_LIMIT_SECONDS,
             f"{server}.startup_timeout_sec": SERVER_START_SECONDS,

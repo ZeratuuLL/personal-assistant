@@ -1,9 +1,11 @@
 """The clock line of a turn, and the command each native runtime is started with."""
 import datetime
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from packages.agent import assistant_mode
 from packages.agent.runtimes.base import TurnContext
@@ -33,6 +35,22 @@ class LaunchTests(unittest.TestCase):
             for native in ({}, {"thread_id": "saved"}):
                 argv = CodexLocal().launch("model", "high", native, context).argv
                 self.assertIn("developer_instructions=" + json.dumps(policy), argv)
+
+    def test_native_tools_get_the_storage_the_server_was_started_with(self):
+        def tool_environment(private):
+            context = TurnContext("c", 1, REPO, Path(private) / "turns", "sink", "token")
+            claude = ClaudeCodeLocal().launch("model", "high", {}, context)
+            saved = json.loads(claude.files[0].read_text())["mcpServers"]["pa"]["env"]
+            passed = next(word for word in CodexLocal().launch("model", "high", {}, context).argv
+                          if word.startswith("mcp_servers.pa.env_vars="))
+            return saved.get("PA_AGENT_HOME"), "PA_AGENT_HOME" in json.loads(passed.partition("=")[2])
+
+        SCRATCH.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as private, patch.dict(os.environ):
+            os.environ.pop("PA_AGENT_HOME", None)
+            self.assertEqual(tool_environment(private), (None, False))
+            os.environ["PA_AGENT_HOME"] = private
+            self.assertEqual(tool_environment(private), (private, True))
 
 
 if __name__ == "__main__":

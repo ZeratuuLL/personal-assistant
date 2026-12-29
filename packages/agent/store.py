@@ -44,11 +44,10 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .assistant_mode import SKILL_TEXT as HIDDEN_TOOL  # reading instructions is not shown as a tool call
+from .assistant_mode import HOME_SETTING, SKILL_TEXT as HIDDEN_TOOL  # reading instructions is not shown as a tool call
 from .model_catalog import family as stated_family
 from .runtimes.base import shown_outcome
 
-HOME_SETTING = "PA_AGENT_HOME"
 DEFAULT_HOME = Path.home() / "Library" / "Application Support" / "Personal Assistant" / "agent"
 PREVIEW_CHARS = 80
 TOOL_LABELS = {"calendar": "Calendar", "flight": "Flight search", "gmail": "Gmail", "hotel": "Hotel search",

@@ -15,6 +15,7 @@ SERVER_NAME = "pa"
 CALL_LIMIT_SECONDS = 64_800
 SKILL_TEXT = "expand_skill_details"   # the tool server's documentation binding
 SINK_ENV, TOKEN_ENV = "PA_EVENT_SINK", "PA_EVENT_TOKEN"
+HOME_SETTING = "PA_AGENT_HOME"        # the server's own storage folder; its to-do list is there too
 TEXT_FILE = Path(__file__).resolve().with_name("assistant-mode.md")
 
 
@@ -53,6 +54,12 @@ def context_update(*, now: datetime.datetime | None = None) -> str:
         raise ValueError("logical clock must include a timezone")
     timestamp = now.astimezone(datetime.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
     return f"Current date and time (UTC): {timestamp}\n"
+
+
+def tool_storage() -> dict:
+    """The storage setting this server was started with, which its tools need too; empty without one."""
+    chosen = os.environ.get(HOME_SETTING)
+    return {HOME_SETTING: chosen} if chosen else {}
 
 
 def server_command(checkout: Path) -> str:
