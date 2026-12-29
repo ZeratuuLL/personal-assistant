@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 import threading
 from collections.abc import Callable
-from typing import Protocol
+from typing import Protocol, TypedDict
 
 # Codes a description may report through ``Final`` or ``exit_error``.
 RUNTIME_ERROR_CODES = ("runtime_not_logged_in", "model_or_effort_rejected", "effort_unsupported",
@@ -38,6 +38,12 @@ class Final:
     error_code: str | None = None
 
 
+class Picture(TypedDict):
+    """One picture of a user message."""
+    path: str         # absolute path of the saved file; a readable file when the backend is called
+    media_type: str   # "image/jpeg" today; decide by this, not by the file name
+
+
 @dataclass(frozen=True)
 class TurnContext:
     """What the driver gives ``launch`` for one turn: where it runs, a private folder, and its event sink."""
@@ -50,14 +56,21 @@ class TurnContext:
     # Trusted app clock for this launch, separate from the user input.
     context_update: str = ""
     browser_installation: object = None
+    # The current message. Earlier pictures live in the CLI's own session and are not given again.
+    text: str = ""
+    pictures: tuple[Picture, ...] = ()
 
 
 @dataclass(frozen=True)
 class Launch:
-    """What ``launch`` returns: arguments, added environment, and per-turn files the driver removes at the end."""
+    """What ``launch`` returns: arguments, added environment, and per-turn files the driver removes at the end.
+
+    ``stdin`` is written to the process in place of the message's text; None means the text.
+    """
     argv: list[str]
     env: dict[str, str] = field(default_factory=dict, repr=False)
     files: tuple[Path, ...] = ()
+    stdin: str | None = field(default=None, repr=False)
 
 
 # Reasons a description may give for a model catalog it could not read (``CatalogFailed``,

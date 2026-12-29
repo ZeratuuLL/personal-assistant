@@ -9,6 +9,7 @@ import socket
 import sys
 import threading
 import time
+from collections.abc import Sequence
 from contextlib import closing, contextmanager
 from pathlib import Path
 from subprocess import TimeoutExpired
@@ -18,8 +19,8 @@ from .api.usage import summarize
 from .context import NativeHistoryUnavailable, owned_clocks, public_history
 from .model_catalog import family as model_family
 from .runtimes.base import (RUNTIME_ERROR_CODES, AssistantMessage, Cancellation, Continuation, Final,
-                            Launch, ManagedCallbacks, ManagedRequest, Native, Text, ToolCall, ToolResult,
-                            TurnContext, Usage, shown_outcome)
+                            Launch, ManagedCallbacks, ManagedRequest, Native, Picture, Text, ToolCall,
+                            ToolResult, TurnContext, Usage, shown_outcome)
 from .store import HIDDEN_TOOL, Store, open_turn, tool_label, utf16_length
 
 STDERR_KEPT_CHARS = 65536
@@ -113,6 +114,7 @@ class _Turn:
     def __init__(self, conversation_id: str, number: int):
         self.conversation_id = conversation_id
         self.number = number
+        self.pictures: tuple[Picture, ...] = ()  # the message's saved pictures, in order
         self.events = Events()
         self.guard = threading.Lock()   # orders stop requests against the spawn
         self.stop: str | None = None    # "cancelled" or "interrupted" once requested
@@ -290,8 +292,11 @@ class Turns:
                 raise Busy(conversation_id)
             return change()
 
-    def start(self, conversation_id: str, text: str) -> Events:
-        """Record the user message and run the turn; the sender reads the returned events from position 0."""
+    def start(self, conversation_id: str, text: str, pictures: Sequence[bytes] = ()) -> Events:
+        """Record the user message, with its pictures saved first, and run the turn.
+
+        The sender reads the returned events from position 0.
+        """
         lock, entry = self._conversation_locks(conversation_id)
         with entry:  # the turn lock is only ever taken here, so ``when_idle`` can rely on its state
             acquired = lock.acquire(blocking=False)
@@ -301,8 +306,12 @@ class Turns:
             saved = self.store.records(conversation_id)
             turn = _Turn(conversation_id, saved[-1]["turn"] + 1 if saved else 1)
             turn.meta = self.store.meta(conversation_id)
-            user = self.store.append(conversation_id, turn.number, "user", text=text, next_actor="agent",
+            # The files come first, so a record never names a picture that was not saved.
+            attached = ({"pictures": self.store.save_pictures(conversation_id, turn.number, pictures)}
+                        if pictures else {})
+            user = self.store.append(conversation_id, turn.number, "user", text=text, **attached, next_actor="agent",
                                      **{key: turn.meta[key] for key in ("runtime", "model", "effort")})
+            turn.pictures = tuple(self.store.pictures(conversation_id, user))
             turn.events.put(("turn_started", {"seq": user["seq"], "turn": turn.number}))
             with self._guard:
                 self._running[conversation_id] = turn
@@ -435,7 +444,8 @@ class Turns:
                 raise NativeHistoryUnavailable()
         turn.token = self.sink.open(turn)
         context = TurnContext(turn.conversation_id, turn.number, Path(self.cwd), self.store.root / "turns",
-                              self.sink.address, turn.token, context_update=clock, browser_installation=self.browser_installation)
+                              self.sink.address, turn.token, context_update=clock, browser_installation=self.browser_installation,
+                              text=text, pictures=turn.pictures)
         launch_with = (runtime.launch(model, meta["effort"], dict(turn.native), context)
                        if hasattr(runtime, "launch") else Launch(runtime.argv(model, meta["effort"], turn.native)))
         turn.files = launch_with.files
@@ -456,7 +466,7 @@ class Turns:
                 launch["child"] = child
             self.store.append(turn.conversation_id, turn.number, "launch", **launch, argv=argv, clock=clock)
             turn.launch_acknowledged = True
-        return self._read_cli(turn, proc, runtime, text)
+        return self._read_cli(turn, proc, runtime, text if launch_with.stdin is None else launch_with.stdin)
 
     def _read_cli(self, turn, proc, runtime, text):
         # Keep the process-group leader unreaped until owned pipes have drained.

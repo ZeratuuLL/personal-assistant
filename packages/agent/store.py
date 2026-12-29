@@ -1,11 +1,12 @@
 """Server-owned conversation records: metadata and an append-only turn log.
 
 Layout under the storage root (``PA_AGENT_HOME``, default the Mac application-data
-folder): ``server.lock``, ``conversations/<id>/meta.json`` and
-``conversations/<id>/turns.jsonl``. Directories are 0700 and files 0600. Each turn
-record is one complete JSON line flushed before execution proceeds. Log readers
-and writers share an OS lock. An incomplete crash tail is archived privately in
-the conversation's incomplete-records/ directory before log repair; completed
+folder): ``server.lock``, ``conversations/<id>/meta.json``,
+``conversations/<id>/turns.jsonl`` and, for the pictures sent with a message,
+``conversations/<id>/pictures/<turn>-<n>.jpg``, n from 1 in the order sent.
+Directories are 0700 and files 0600. Each turn record is one complete JSON line
+flushed before execution proceeds. Log readers and writers share an OS lock. An
+incomplete crash tail is archived privately in the conversation's incomplete-records/ directory before log repair; completed
 records and their schema stay unchanged. A runtime's own session data
 lives wherever that runtime keeps it and is never touched here. A conversation
 exists for readers once its ``meta.json`` does; a new one gets its turn log first,
@@ -15,7 +16,8 @@ Deleting a conversation (``delete``) moves its whole folder to ``trash/<id>`` un
 same root, with the same permissions. Nothing here reads, restores or empties the trash,
 and the runtime's own session data stays where it is.
 
-A turn's records, in order: ``user`` (``text``, ``next_actor``), ``launch`` when a
+A turn's records, in order: ``user`` (``text``, ``next_actor`` and, only when the message has
+pictures, ``pictures`` as ``[{name, media_type}]``, never their bytes), ``launch`` when a
 runtime was started, and ``end`` (``status``, ``next_actor``, the ``error_code`` and
 ``reason`` of a turn that did not complete, the ``reply`` of one that did). Reply
 text is also saved as it arrives (``assistant_fragment``), and an older ``end`` may hold a
@@ -40,13 +42,14 @@ import os
 import re
 import threading
 import uuid
+from collections.abc import Sequence
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
 from .assistant_mode import SKILL_TEXT as HIDDEN_TOOL  # reading instructions is not shown as a tool call
 from .model_catalog import family as stated_family
-from .runtimes.base import shown_outcome
+from .runtimes.base import Picture, shown_outcome
 
 HOME_SETTING = "PA_AGENT_HOME"
 DEFAULT_HOME = Path.home() / "Library" / "Application Support" / "Personal Assistant" / "agent"
@@ -60,10 +63,11 @@ _CUT_WORD = re.compile(r"(?:[^\W\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]|['\u201
 DISMISSIBLE = ("failed", "cancelled", "interrupted")
 
 _ID = re.compile(r"[0-9a-f]{32}")
+_PICTURE_NAME = re.compile(r"[0-9]+-[0-9]+\.jpg")
 
 
 class Missing(KeyError):
-    """There is no such conversation: a wrong id, or one that was deleted."""
+    """There is no such conversation or picture: a wrong id or name, or a deleted conversation."""
 
 
 def shorten(text: str, limit: int = PREVIEW_CHARS) -> str:
@@ -90,11 +94,11 @@ def _private_dir(path: Path) -> None:
     os.chmod(path, 0o700)
 
 
-def _write_private(path: Path, text: str) -> None:
+def _write_private(path: Path, data: str | bytes) -> None:
     pending = path.with_name(path.name + ".tmp")
     fd = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        handle.write(text)
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(data.encode("utf-8") if isinstance(data, str) else data)
         handle.flush()
         os.fsync(handle.fileno())
     os.chmod(pending, 0o600)
@@ -201,6 +205,29 @@ class Store:
             self.meta(conversation_id)
             _private_dir(self.trash)
             os.rename(self._dir(conversation_id), self.trash / conversation_id)
+
+    def save_pictures(self, conversation_id: str, turn: int, pictures: Sequence[bytes]) -> list[dict]:
+        """Write a message's JPEG files and return the ``pictures`` entries for its ``user`` record."""
+        folder = self._dir(conversation_id) / "pictures"
+        _private_dir(folder)
+        entries = []
+        for number, data in enumerate(pictures, 1):
+            name = f"{turn}-{number}.jpg"
+            _write_private(folder / name, data)
+            entries.append({"name": name, "media_type": "image/jpeg"})
+        return entries
+
+    def picture_path(self, conversation_id: str, name: str) -> Path:
+        """A saved picture's file; ``Missing`` when there is none by that name."""
+        path = self._dir(conversation_id) / "pictures" / name
+        if not _PICTURE_NAME.fullmatch(name) or not path.is_file():
+            raise Missing(name)
+        return path
+
+    def pictures(self, conversation_id: str, record: dict) -> list[Picture]:
+        """The pictures of a ``user`` record as a backend receives them; empty when it has none."""
+        return [{"path": str(self.picture_path(conversation_id, entry["name"])), "media_type": entry["media_type"]}
+                for entry in record.get("pictures", ())]
 
     def preview(self, conversation_id: str) -> str:
         """The start of the first committed user message on one line; empty before any message."""

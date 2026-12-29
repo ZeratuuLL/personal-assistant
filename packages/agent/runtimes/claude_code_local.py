@@ -2,11 +2,14 @@
 
 Claude owns provider HTTP, authentication and the model loop. The app supplies
 policy and the full public task-tool inventory from startup, and preserves native
-session IDs and streamed text.
+session IDs and streamed text. A message with pictures is sent as one stream-json input line, because
+plain text input cannot carry them; a message without pictures is sent as plain text.
 History preparation and process cleanup belong to the shared turn driver.
 """
+import base64
 import json
 import threading
+from pathlib import Path
 
 from .. import assistant_mode
 from .base import (CatalogFailed, CatalogModel, Final, Launch, Native, Text, ToolCall, ToolResult, TurnContext,
@@ -65,7 +68,16 @@ class ClaudeCodeLocal:
                "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT": str(limit_ms),
                "CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH": str(DESCRIPTION_LIMIT),
                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
-        return Launch(argv, env, (config,))
+        if not context.pictures:
+            return Launch(argv, env, (config,))
+        content = [{"type": "image", "source": {
+            "type": "base64", "media_type": picture["media_type"],
+            "data": base64.b64encode(Path(picture["path"]).read_bytes()).decode("ascii")}}
+            for picture in context.pictures]
+        if context.text:
+            content.append({"type": "text", "text": context.text})
+        message = {"type": "user", "message": {"role": "user", "content": content}}
+        return Launch([*argv, "--input-format", "stream-json"], env, (config,), json.dumps(message) + "\n")
 
     def __init__(self):
         # Runtime objects are shared; each stdout reader owns its stream state.
