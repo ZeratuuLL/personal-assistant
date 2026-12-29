@@ -49,6 +49,9 @@ check(joinable.follow == true && joinable.conversations[0].running == true, "a l
 check(older.follow == nil && older.conversations[0].running == nil, "a list from an older server")
 let taking = try list("", #", "picture_limits": {"count": 4, "bytes": 1048576}"#)
 check(taking.pictureLimits == PictureLimits(count: 4, bytes: 1048576) && older.pictureLimits == nil, "whether a server takes pictures")
+check([0, 1, 4].allSatisfy { PictureLimits.refusal($0, taking.pictureLimits) == nil } && PictureLimits.refusal(0, nil) == nil, "messages the server takes")
+check(PictureLimits.refusal(6, taking.pictureLimits)?.contains("at most 4 pictures. Remove 2") == true, "too many pictures say how many to remove")
+check(PictureLimits.refusal(1, nil)?.contains("cannot take pictures") == true, "no picture goes to an older server")
 
 let pictured = try AgentAPI.decoder.decode(Transcript.self, from: Data("""
 {"model": "m", "effort": "e", "turns": [], "messages": [
@@ -79,6 +82,13 @@ live.end(second)
 check(live.text == "one two three four five" && live.ended, "a joined stream shows the reply once, then goes on")
 let third = live.join()
 check(!live.apply(.started(turn: 3), from: third) && live.turn == 2, "a stream of another turn is reported")
+
+// An unanswered message and the saved ones it may be.
+let unanswered = LiveTurn(userText: "", pictures: 2, model: nil, effort: nil, after: 0)
+check(pictured.messages.map(unanswered.mayBe) == [true, false], "a finished message with the same text and number of pictures may be it")
+check(!LiveTurn(userText: "", pictures: 1, model: nil, effort: nil).mayBe(pictured.messages[0]), "another number of pictures is another message")
+check(!LiveTurn(userText: "", pictures: 2, model: nil, effort: nil, after: 1).mayBe(pictured.messages[0]), "an earlier message is not it")
+check(!LiveTurn(userText: "", pictures: 2, model: nil, effort: nil, turn: 3).mayBe(pictured.messages[0]), "an answered message is known by its number")
 
 var waiting = LiveTurn(userText: "hi", model: nil, effort: nil, turn: 1)
 let calls = waiting.stream

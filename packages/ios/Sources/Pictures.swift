@@ -17,7 +17,7 @@ struct PictureButton: View {
     @State private var choosing = false
     @State private var chosen: [PhotosPickerItem] = []
     @State private var takingPhoto = false
-    @State private var failed = false
+    @State private var problem: String?
 
     private var room: Int { limits.count - draft.pictures.count - draft.preparing }
 
@@ -50,10 +50,10 @@ struct PictureButton: View {
             }
             .ignoresSafeArea()
         }
-        .alert("Picture not added", isPresented: $failed) {
+        .alert("Picture not added", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
             Button("OK") {}
         } message: {
-            Text("It could not be read.")
+            Text(problem ?? "")
         }
     }
 
@@ -63,7 +63,10 @@ struct PictureButton: View {
     }
 
     /// Read and shrink pictures one by one, in the order they were chosen.
-    private func add(_ files: [() async -> Data?]) {
+    private func add(_ chosen: [() async -> Data?]) {
+        // An unsent message can have come back into the box while the picker was open.
+        let files = chosen.prefix(max(room, 0))
+        if files.count < chosen.count { problem = "A message can have at most \(limits.count) pictures." }
         draft.preparing += files.count
         let limit = limits.bytes
         Task {
@@ -71,7 +74,7 @@ struct PictureButton: View {
                 let original = await file()
                 let picture = await Task.detached { original.flatMap { PictureCoder.jpeg(from: $0, limit: limit) } }.value
                 draft.preparing -= 1
-                if let picture { draft.pictures.append(picture) } else { failed = true }
+                if let picture { draft.pictures.append(picture) } else { problem = "It could not be read." }
             }
         }
     }

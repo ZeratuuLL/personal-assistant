@@ -39,6 +39,12 @@ struct LiveTurn: Equatable {
     /// Everything open calls are asking for now, in the order the calls started.
     var prompts: [Call] { calls.filter { $0.message != nil } }
 
+    /// Whether a saved message may be this one, sent without an answer so far.
+    func mayBe(_ message: Message) -> Bool {
+        turn == nil && message.role == "user" && message.turn > after
+            && message.text == userText && (message.pictures ?? []).count == pictures
+    }
+
     /// Retire the stream and expect another one. The text shown stays until that one has text.
     mutating func join() -> UUID {
         stream = UUID()

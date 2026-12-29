@@ -100,12 +100,6 @@ struct ListNotice: Equatable {
 
     var api: AgentAPI? { server.map(AgentAPI.init) }
 
-    /// Why a draft cannot be sent to this server: an older one would drop its pictures without a word.
-    func pictureRefusal(_ draft: Draft) -> String? {
-        draft.pictures.isEmpty || pictureLimits != nil ? nil
-            : "The agent server on the Mac cannot take pictures. Update and restart it, or remove the pictures to send the text."
-    }
-
     func use(_ address: URL, runtimes found: [Runtime] = []) {
         UserDefaults.standard.set(address.absoluteString, forKey: "server")
         guard address != server else { return }
@@ -386,8 +380,7 @@ struct Exchange: Identifiable {
             // Whether an unanswered message arrived is settled by a read that began after its stream was over.
             guard live.stream == ended else { return }
             var arrived: Message?
-            for message in read.messages where message.role == "user" && message.turn > live.after
-                && message.text == live.userText && (message.pictures ?? []).count == live.pictures {
+            for message in read.messages where live.mayBe(message) {
                 // Nothing is decided while a picture cannot be read; the next read tries again.
                 guard let same = await samePictures(message) else { return }
                 if same { arrived = message; break }
@@ -469,16 +462,19 @@ struct Exchange: Identifiable {
 
     func send() async {
         guard canSend else { return }
-        if let refusal = app?.pictureRefusal(draft) {
-            notice = refusal
-            return
-        }
         await send(draft.take(), pictures: draft.takePictures())
     }
 
     func send(_ text: String, pictures: [Data]) async {
         guard ready else {
             draft.giveBack(text, pictures: pictures)
+            return
+        }
+        // Asked here, because the answer can change while a new chat is created. After a change of
+        // server it is about another one than this chat's.
+        if let app, app.server == api.server, let refusal = PictureLimits.refusal(pictures.count, app.pictureLimits) {
+            draft.giveBack(text, pictures: pictures)
+            notice = refusal
             return
         }
         notice = nil
@@ -612,7 +608,9 @@ struct Exchange: Identifiable {
             }
         }
         if let live {
-            if let at = list.firstIndex(where: { $0.turn == live.turn || (live.turn == nil && $0.status == "running" && $0.user == live.userText && $0.pictures.count == live.pictures) }) {
+            // An unanswered message is not shown beside the saved one it may be.
+            let turn = live.turn ?? saved?.messages.last(where: live.mayBe)?.turn
+            if let at = list.firstIndex(where: { $0.turn == turn }) {
                 if list[at].status == "running" { list[at].live = live }
             } else {
                 list.append(Exchange(turn: live.turn, user: live.userText, pictures: pictures(live.turn), live: live, model: live.model, effort: live.effort))
@@ -644,7 +642,7 @@ struct Exchange: Identifiable {
     /// the chat takes over.
     func send(runtime: String, choice: Choice, app: AppModel, opened: (Chat) -> Void) async {
         guard !creating else { return }
-        problem = app.pictureRefusal(draft)
+        problem = PictureLimits.refusal(draft.pictures.count, app.pictureLimits)
         guard problem == nil else { return }
         let text = draft.take(), pictures = draft.takePictures()
         creating = true

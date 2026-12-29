@@ -70,6 +70,16 @@ struct ConversationList: Decodable, Equatable {
 struct PictureLimits: Decodable, Equatable {
     let count: Int
     let bytes: Int  // each
+
+    /// Why a message with that many pictures cannot be sent to a server with these limits; nil when it can.
+    static func refusal(_ pictures: Int, _ limits: PictureLimits?) -> String? {
+        guard pictures > 0 else { return nil }
+        guard let limits else {
+            return "The agent server on the Mac cannot take pictures. Update and restart it, or remove the pictures to send the text."
+        }
+        guard pictures > limits.count else { return nil }
+        return "A message can have at most \(limits.count) pictures. Remove \(pictures - limits.count) to send this one."
+    }
 }
 
 struct Message: Decodable, Equatable {
