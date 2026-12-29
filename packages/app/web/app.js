@@ -77,27 +77,40 @@ function callLine({ tool, outcome }, count = 1) {
   return count > 1 ? `${line} (${count} calls)` : line;
 }
 
-// Pure: a reply's text with its calls ({tool, outcome, at}) where they happened, as an ordered
-// list of {text} and {call, count}. `at` is how much of the text came before the call.
-// Neighbouring calls of one tool with the same outcome share an entry. A saved turn that ended
-// without a reply has calls but no text; a running one has its text so far. The iPhone app
-// follows the same rule.
-function replyParts(text, calls) {
+// Pure: a reply's text with its calls ({tool, outcome, at}) and its thinking ({text, at, after})
+// where they happened, as an ordered list of {text}, {call, count} and {thinking}. `at` is how much
+// of the text came before, `after` how many of the calls. Neighbouring calls of one tool with the
+// same outcome share an entry, as do neighbouring blocks of thinking. A saved turn that ended
+// without a reply has no text; a running one has its text so far. The iPhone app follows the same rule.
+function replyParts(text, calls, thinking) {
   const whole = text || '';
   const parts = [];
   let done = 0;
-  const upTo = (end) => {
+  let blocks = (thinking || []).filter((block) => block.text.trim());
+  const upTo = (at) => {
+    const end = Math.min(at, whole.length);
     if (end <= done) return;
     parts.push({ text: whole.slice(done, end) });
     done = end;
   };
-  for (const call of calls || []) {
-    upTo(Math.min(call.at, whole.length));
-    const last = parts[parts.length - 1];
+  const think = (count) => {
+    for (const block of blocks.filter(({ after }) => after <= count)) {
+      upTo(block.at);
+      const last = parts.at(-1);
+      if (last && last.thinking) last.thinking += `\n\n${block.text.trim()}`;
+      else parts.push({ thinking: block.text.trim() });
+    }
+    blocks = blocks.filter(({ after }) => after > count);
+  };
+  for (const [index, call] of (calls || []).entries()) {
+    think(index);
+    upTo(call.at);
+    const last = parts.at(-1);
     if (last && last.call && call.outcome !== null && last.call.tool === call.tool
       && last.call.outcome === call.outcome && last.call.at === call.at) last.count += 1;
     else parts.push({ call, count: 1 });
   }
+  think(Infinity);
   upTo(whole.length);
   return parts;
 }
@@ -114,13 +127,22 @@ function applyCall(live, name, data) {
   return true;
 }
 
+// Add one `thinking` event to a live reply's blocks; true when it began a new block.
+function applyThinking(live, { index, at, after, text }) {
+  const block = live.thinking.find((item) => item.index === index);
+  if (block) block.text += text;
+  else live.thinking.push({ index, at, after, text });
+  return !block;
+}
+
 globalThis.rankModels = rankModels;
 globalThis.safeHref = safeHref;
 globalThis.callLine = callLine;
 globalThis.replyParts = replyParts;
 globalThis.applyCall = applyCall;
+globalThis.applyThinking = applyThinking;
 if (typeof module === 'object' && module && module.exports) {
-  module.exports = { rankModels, safeHref, callLine, replyParts, applyCall };
+  module.exports = { rankModels, safeHref, callLine, replyParts, applyCall, applyThinking };
 }
 
 if (typeof document !== 'undefined') (() => {
@@ -136,6 +158,7 @@ if (typeof document !== 'undefined') (() => {
   // Refusals that mean this page's copy of a catalog is out of date.
   const CATALOG_REFUSALS = ['catalog_unavailable', 'model_not_in_catalog', 'effort_invalid'];
   const PREFS_KEY = 'agent-ui.new-chat';
+  const THINKING_KEY = 'agent-ui.thinking';  // 'hidden' or 'shown', for all chats in this browser
   const UNCONFIRMED_KEY = 'agent-ui.unconfirmed-settings';
   const BACKEND_LABELS = {
     'claude-code-local': 'Claude Code', 'codex-local': 'Codex',
@@ -147,7 +170,7 @@ if (typeof document !== 'undefined') (() => {
   const $ = (id) => document.getElementById(id);
   const ui = {
     app: $('app'), main: $('main'), sessionList: $('session-list'), sessionEmpty: $('session-empty'),
-    newChat: $('new-chat'), title: $('main-title'), sub: $('main-sub'), remove: $('delete'),
+    newChat: $('new-chat'), title: $('main-title'), sub: $('main-sub'), thinking: $('thinking'), remove: $('delete'),
     setup: $('setup'), runtime: $('runtime-select'), model: $('model-input'), effort: $('effort-select'),
     modelBrowse: $('model-browse'), modelList: $('model-list'), setupNotes: $('setup-notes'),
     settings: $('settings'), backend: $('settings-backend'), settingsModel: $('settings-model'),
@@ -176,6 +199,8 @@ if (typeof document !== 'undefined') (() => {
     streams: new Map(),   // conversation id -> the live reply shown there; see newLive
     retryTimer: 0,
     creating: false,
+    hideThinking: false,
+    openCards: new Set(), // the thinking cards shown in full; see thinkingCard
   };
 
   const notes = { create: createNotes(ui.setupNotes, ui.setup), settings: createNotes(ui.settingsNotes, ui.settings) };
@@ -950,6 +975,7 @@ if (typeof document !== 'undefined') (() => {
       turn, userText, text: '',
       ready: new Map(),     // open call id -> what that call asks the person to do now
       calls: [],            // its tool calls, for applyCall and replyParts
+      thinking: [],         // its blocks of thinking, collected also while hidden; for applyThinking and replyParts
       model: conv ? conv.model : null, model_name: conv ? conv.model_name : null, effort: conv ? conv.effort : null,
       acknowledged: false,  // whether the server has accepted the message
       controller: null,
@@ -1022,7 +1048,10 @@ if (typeof document !== 'undefined') (() => {
           live.turn = data.turn;
           live.ready.clear();
           live.calls = [];
-          renderMain({ scroll: sent });
+          live.thinking = [];
+          // A stream joined again repeats what is on screen, so that stays until the repeat is in.
+          if (sent) renderMain({ scroll: true });
+          else scheduleStreamRender(id, live, true);
         } else if (name === 'text' && typeof data.text === 'string') {
           text += data.text;
           live.text = text;
@@ -1033,8 +1062,11 @@ if (typeof document !== 'undefined') (() => {
         } else if (name === 'tool_result') {
           live.ready.delete(data.call_id);
           renderMain();
+        } else if (name === 'thinking') {
+          const began = applyThinking(live, data);  // it may be the chat's first, which brings the button
+          if (began || !state.hideThinking) scheduleStreamRender(id, live, began);
         } else if (applyCall(live, name, data)) {
-          renderMain();
+          scheduleStreamRender(id, live, true);
         } else if (['turn_completed', 'turn_failed', 'turn_cancelled'].includes(name)) {
           ended = true;
         }
@@ -1155,21 +1187,28 @@ if (typeof document !== 'undefined') (() => {
   }
 
   // A reply arrives in pieces, and Markdown cannot be rendered piece by piece: what a
-  // character means can depend on text that has not arrived. So the whole reply so far is
-  // rendered again, at most once per frame however fast the pieces come. With tool calls in
-  // the reply that is the text after the last one; what is before it no longer changes.
-  function scheduleStreamRender(id, stream) {
+  // character means can depend on text that has not arrived. So what is arriving is rendered
+  // again, at most once per frame however fast the pieces come. That is the reply's last part,
+  // text or thinking; what is before it no longer changes. `whole` asks for the whole chat,
+  // which is also drawn when another part has become the last one.
+  function scheduleStreamRender(id, stream, whole = false) {
+    stream.whole ||= whole;
     if (stream.frame) return;
     stream.frame = requestAnimationFrame(() => {
       stream.frame = 0;
       if (!viewing(id) || state.streams.get(id) !== stream) return;
-      const bubble = ui.thread.querySelector('[data-stream]');
-      const last = (stream.calls || []).at(-1);
-      const text = last ? stream.text.slice(last.at) : stream.text;
-      if (!bubble || !text.trim()) return;
+      const node = ui.thread.querySelector('[data-stream]');
+      const parts = liveParts(stream);
+      if (stream.whole || (node && node.dataset.stream !== streamMark(parts))) {
+        stream.whole = false;
+        renderMain();
+        return;
+      }
+      const { text, thinking } = parts.at(-1);
+      if (!node || !(thinking || text).trim()) return;
       const stick = nearBottom();
-      bubble.removeAttribute('data-empty');
-      renderMarkdown(bubble.querySelector('.md'), text);
+      node.removeAttribute('data-empty');
+      renderMarkdown(node.querySelector('.md'), thinking || text);
       if (stick) scrollToBottom();
     });
   }
@@ -1446,6 +1485,8 @@ if (typeof document !== 'undefined') (() => {
     ui.setup.hidden = !isNew;
     ui.settings.hidden = isNew || !state.conv;
     ui.remove.hidden = isNew || !state.conv || isRunning(state.conv);
+    ui.thinking.textContent = state.hideThinking ? 'Show thinking' : 'Hide thinking';
+    if (isNew || !state.conv) ui.thinking.hidden = true;  // else renderThread decides
     ui.newChat.setAttribute('aria-pressed', String(route === 'new'));
     if (isNew) {
       notes.settings.clear();
@@ -1507,12 +1548,14 @@ if (typeof document !== 'undefined') (() => {
         });
       }
     }
+    ui.thinking.hidden = !exchanges.some(({ live, info }) => ((live || info || {}).thinking || []).length);
     if (!exchanges.length) {
       ui.thread.replaceChildren(el('div', { class: 'empty' }, el('p', { text: 'No messages yet. Say hello.' })));
       return;
     }
     markBadges(conv, exchanges);
     ui.thread.replaceChildren(...exchanges.map((exchange) => renderExchange(conv, exchange)));
+    fitThinking();
     if (stick) scrollToBottom();
   }
 
@@ -1662,19 +1705,91 @@ if (typeof document !== 'undefined') (() => {
     return node;
   }
 
-  // A reply, saved or live, as its text with a small line where each tool was called. While
-  // text can still arrive, the last text is the one the stream writes into.
-  function replyNodes({ user, assistant, live, info }) {
+  // The parts of a running reply. Text can still arrive, so there is always a last part to
+  // write into: the thinking under way, else a text, which may be empty so far.
+  function liveParts(live) {
+    const parts = replyParts(live.text, live.calls, state.hideThinking ? [] : live.thinking);
+    if (!parts.length || parts.at(-1).call) parts.push({ text: '' });
+    return parts;
+  }
+
+  // Says which part a running reply is writing into, so that a frame sees when it is another one.
+  function streamMark(parts) {
+    return `${parts.length} ${parts.at(-1).thinking ? 'thinking' : 'text'}`;
+  }
+
+  // A reply, saved or live, as its text with a small line where each tool was called and a card
+  // where the model was thinking.
+  function replyNodes(id, { turn, user, assistant, live, info }) {
     const streaming = !assistant && user.status === 'running' && live;
-    const parts = replyParts(assistant ? assistant.text : streaming ? live.text : null,
-      streaming ? live.calls : info && info.calls);
-    if (streaming && (!parts.length || parts.at(-1).call)) parts.push({ text: '' });
-    return parts.map(({ text, call, count }, index) => (call
-      ? el('p', { class: 'tool-call', testid: 'tool-call', 'data-outcome': call.outcome || 'open', text: callLine(call, count) })
-      : message('assistant', text, {
-        'data-stream': streaming && index === parts.length - 1 ? '' : null,
-        'data-empty': text.trim() ? null : '',
-      })));
+    const parts = streaming ? liveParts(live)
+      : replyParts(assistant && assistant.text, info && info.calls, !state.hideThinking && info ? info.thinking : []);
+    let cards = 0;
+    return parts.map(({ text, call, count, thinking }, index) => {
+      const mark = streaming && index === parts.length - 1 ? streamMark(parts) : null;
+      if (call) return el('p', { class: 'tool-call', testid: 'tool-call', 'data-outcome': call.outcome || 'open', text: callLine(call, count) });
+      if (thinking) return thinkingCard(thinking, `${id} ${turn} ${cards++}`, mark);
+      return message('assistant', text, { 'data-stream': mark, 'data-empty': text.trim() ? null : '' });
+    });
+  }
+
+  // One stretch of thinking, about six lines high: the latest ones while it arrives (`mark` is
+  // set), then the first ones with a button for the rest. `key` remembers that button's state,
+  // because every render rebuilds the thread.
+  function thinkingCard(text, key, mark) {
+    const body = el('div', { class: 'md' });
+    renderMarkdown(body, text);
+    const more = el('button', { type: 'button', class: 'thinking-more', onclick: () => show(!state.openCards.has(key)) });
+    const card = el('div', { class: 'thinking', testid: 'thinking', 'data-stream': mark },
+      el('div', { class: 'thinking-head' }, el('span', { text: mark ? 'Thinking…' : 'Thinking' }), mark ? null : more),
+      el('div', { class: 'thinking-text' }, body));
+    const show = (open) => {
+      if (open) state.openCards.add(key);
+      else state.openCards.delete(key);
+      card.toggleAttribute('data-open', open);
+      more.textContent = open ? 'Show less' : 'Show all';
+      more.setAttribute('aria-expanded', String(open));
+    };
+    if (!mark) show(state.openCards.has(key));
+    return card;
+  }
+
+  // Mark the cards that hold more than they show; only those offer the rest.
+  function fitThinking() {
+    for (const card of ui.thread.querySelectorAll('.thinking:not([data-stream])')) {
+      const box = card.querySelector('.thinking-text');
+      card.toggleAttribute('data-long', card.hasAttribute('data-open') || box.scrollHeight > box.clientHeight + 1);
+    }
+  }
+
+  // Show or hide all thinking and keep the reader's place: at the end of the chat, else at the
+  // exchange that starts in or below the view, else as far from the end as before.
+  function toggleThinking() {
+    state.hideThinking = !state.hideThinking;
+    try { localStorage.setItem(THINKING_KEY, state.hideThinking ? 'hidden' : 'shown'); } catch { /* storage unavailable */ }
+    const { thread } = ui;
+    const { top } = thread.getBoundingClientRect();
+    const at = [...thread.children].findIndex((node) => node.getBoundingClientRect().top >= top);
+    const edge = () => (at < 0 ? thread.scrollHeight - thread.scrollTop : thread.children[at].getBoundingClientRect().top);
+    const before = nearBottom() ? null : edge();
+    renderMain();
+    if (before !== null) thread.scrollTop += edge() - before;
+  }
+
+  // Thinking is never copied. The browser leaves it out of what is selected on screen but not
+  // always out of what it copies, so a selection across a card is written here without it.
+  function copyWithoutThinking(event) {
+    const selection = window.getSelection();
+    if (selection.isCollapsed || event.target.closest?.('input, textarea')) return;
+    const range = selection.getRangeAt(0);
+    if (![...ui.thread.querySelectorAll('.thinking')].some((card) => range.intersectsNode(card))) return;
+    const copy = el('div', { class: 'copying' }, range.cloneContents());
+    for (const card of copy.querySelectorAll('.thinking')) card.remove();
+    document.body.append(copy);  // innerText needs the layout for its line breaks
+    event.clipboardData.setData('text/plain', copy.innerText);
+    event.clipboardData.setData('text/html', copy.innerHTML);
+    copy.remove();
+    event.preventDefault();
   }
 
   // The pictures of a user message. One already on screen keeps its element, because every
@@ -1705,7 +1820,7 @@ if (typeof document !== 'undefined') (() => {
     const { text, pictures } = exchange.user;
     if (pictures) node.append(el('div', { class: 'pictures' }, ...pictureNodes(conv.id, pictures)));
     if (text || !pictures) node.append(message('user', text));
-    node.append(...replyNodes(exchange));
+    node.append(...replyNodes(conv.id, exchange));
     if (!exchange.assistant && status === 'running') {
       const started = !exchange.live || exchange.live.turn !== null;
       const lost = exchange.live && !exchange.live.controller;
@@ -1852,7 +1967,9 @@ if (typeof document !== 'undefined') (() => {
       state.edit.note = '';
       persistSettings();
     });
+    ui.thinking.addEventListener('click', toggleThinking);
     ui.remove.addEventListener('click', deleteChat);
+    document.addEventListener('copy', copyWithoutThinking);
     ui.bannerClose.addEventListener('click', hideBanner);
     window.addEventListener('hashchange', onRoute);
     // The page is looked at again or the network is back. A stream or read from before may be
@@ -1867,10 +1984,12 @@ if (typeof document !== 'undefined') (() => {
     setInterval(pollList, LIST_MS);
     if (window.visualViewport) window.visualViewport.addEventListener('resize', fitViewport);
     window.addEventListener('resize', fitViewport);
+    window.addEventListener('resize', fitThinking);
     fitViewport();
   }
 
   async function start() {
+    try { state.hideThinking = localStorage.getItem(THINKING_KEY) === 'hidden'; } catch { /* storage unavailable */ }
     wire();
     // Saves this tab never saw confirmed, including one cut off by a reload, stay locked.
     for (const [id, pair] of Object.entries(storedUnconfirmed())) {
