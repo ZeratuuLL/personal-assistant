@@ -112,7 +112,7 @@ in the list gives both limits, and its presence says that this server takes pict
 message with pictures has their names as ``pictures``; ``GET .../pictures/{name}`` returns
 the file as ``image/jpeg``, or 404 ``not_found`` for an unknown name or a deleted conversation.
 
-A turn stream carries ``turn_started``, ``text`` events, then one of
+A turn stream carries ``turn_started``, ``text`` and ``thinking`` events, then one of
 ``turn_completed``, ``turn_failed`` or ``turn_cancelled``. ``text`` events are the
 reply as it arrives and are saved only if the turn completes; the final event
 carries the saved ``next_actor`` and, for a failed turn, ``error_code`` and
@@ -125,8 +125,9 @@ is silent.
 
 ``events`` joins the running turn, for any number of clients at once. It starts with
 ``turn_started``, one ``text`` with the whole reply so far if there is any, every
-``call_started`` and ``call_ended`` so far, and each open task tool's start and latest
-readiness sentence, then continues with the live events. Without a turn in progress it is 409 ``not_running``; the saved chat then has the outcome.
+``call_started`` and ``call_ended`` so far with one ``thinking`` per block among them, and each
+open task tool's start and latest readiness sentence, then continues with the live events. Without
+a turn in progress it is 409 ``not_running``; the saved chat then has the outcome.
 Cancel with a ``turn`` stops only that turn: 409 ``not_running`` when another one, or
 none, is in progress.
 

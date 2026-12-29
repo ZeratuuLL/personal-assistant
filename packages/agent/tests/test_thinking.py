@@ -346,3 +346,16 @@ class EarlierLocalChatTests(ChatCase):
     def test_a_hosted_chat_or_a_state_that_does_not_fit_gives_none(self):
         self.assertEqual(self.read("openai-api"), {})
         self.assertEqual(self.read(last=40), {})
+
+    def test_responses_out_of_order_give_none(self):
+        chat = self.store.create("local-api", "m", "low")["id"]
+        for number in (1, 2):
+            self.store.append(chat, number, "user", text="Hello", runtime="local-api")
+            self.store.append(chat, number, "end", status="completed", reply="Done.")
+        records = self.store.records(chat)
+
+        def rebuilt(*anchors):
+            return wire.earlier_thinking(records, {"responses": [
+                {"anchor": anchor, "output": self.LAST} for anchor in anchors]})
+        self.assertEqual(rebuilt(1, 3), {1: [block("EF", 0, 0)], 2: [block("EF", 0, 0)]})
+        self.assertEqual((rebuilt(3, 1), rebuilt(1.0, 3)), ({}, {}))

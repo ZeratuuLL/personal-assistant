@@ -325,8 +325,8 @@ def shown_calls(provider, output):
 def earlier_thinking(records, continuation):
     """Thinking in a local chat's saved responses, per turn as ``store.thinking`` gives it.
 
-    For turns from before thinking was recorded. Each response is placed by its ``anchor``, as in ``initial``;
-    a state that does not fit its records gives none.
+    For turns from before thinking was recorded. Each response is placed by its ``anchor``, which as in
+    ``initial`` never goes back; a state that does not fit its records gives none.
     """
     try:
         place, turn, anchor = {}, None, 0   # by anchor: the turn, its text and its shown calls so far
@@ -340,9 +340,13 @@ def earlier_thinking(records, continuation):
             anchor += 1
             if entry["type"] != "turn_end":
                 place[anchor] = turn, at, after
-        found = {}
+        found, previous = {}, 0
         for response in continuation["responses"]:
-            turn, at, after = place[response["anchor"]]
+            anchor = response["anchor"]
+            if type(anchor) is not int or anchor < previous:
+                return {}
+            previous = anchor
+            turn, at, after = place[anchor]
             for index, item in enumerate(response["output"]):
                 if item["type"] == "message":
                     at += sum(utf16_length(block.get("text", block.get("refusal"))) for block in item["content"])

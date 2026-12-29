@@ -6,6 +6,7 @@ what its output lines mean and how a failure is named.
 Launch (the driver prepends the resolved ``codex``; the prompt arrives on stdin)::
 
     exec --json --model M -c model_reasoning_effort="E" --ignore-user-config
+         -c model_reasoning_summary="auto"
          -c mcp_servers.pa.command="CHECKOUT/bin/pa-tools" -c mcp_servers.pa.args=[]
          -c mcp_servers.pa.env_vars=["PA_EVENT_SINK","PA_EVENT_TOKEN"]   (and "PA_AGENT_HOME" when it is set)
          -c mcp_servers.pa.enabled_tools=[...] -c mcp_servers.pa.tool_timeout_sec=LIMIT
