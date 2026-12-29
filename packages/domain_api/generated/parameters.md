@@ -385,7 +385,7 @@ Rules:
 
 ## todo
 
-The person's saved tasks, reminders and notes: add, find, edit, complete, reopen and delete them. Lookup matches exact people and locations or a text search. A task due at an exact time is a reminder: the person's iPhone app sets a one-time alert for it. After saving one, tell the person its exact date, time and zone. About the alert say only this, in the person's language: 'Your iPhone app sets the alert now if it is open, otherwise when you next open it.' Never say that the alert is certainly set, or that anything is missing or not done yet. The tool itself changes only the saved list.
+The person's saved tasks, reminders and notes: add, find, edit, complete, reopen and delete them. Lookup matches exact people and locations or a text search. A task due at an exact time is a reminder: the person's iPhone app alerts once at that time if notifications are allowed there. After saving one, tell the person its exact date, time and zone. About the alert say only this, in the person's language: 'Your iPhone app picks it up now if it is open, otherwise when you next open it.' Never say that the alert is certainly set, or that anything is missing or not done yet. The tool itself changes only the saved list.
 
 | Parameter | Type or values | Description |
 | --- | --- | --- |

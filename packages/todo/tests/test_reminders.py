@@ -49,6 +49,20 @@ class ReminderTests(StoreCase):
         self.assertEqual(self.add(), made)
         self.assertNotEqual(self.add(SECOND)["id"], made["id"])
 
+    def test_the_same_words_are_saved_once_for_each_moment(self):
+        def add(due):
+            result = add_operation(self.store, text="Stretch", due_value=due)
+            return result["item"]["ordinal"], result["created"]
+        self.assertEqual(add("2027-01-05T09:00:00-08:00"), (1, True))
+        self.assertEqual(add("2027-01-05T17:00:00-08:00"), (2, True))
+        self.assertEqual(add("2027-01-05T17:00:00-08:00"), (2, False))
+        self.assertEqual(add("2027-01-06T01:00:00Z"), (2, False))  # the same moment, written in UTC
+
+    def test_a_task_without_a_due_value_is_returned_so_that_it_can_get_the_time(self):
+        undated = add_operation(self.store, text="Stretch")["item"]["id"]
+        timed = add_operation(self.store, text="stretch.", due_value="2027-01-05T09:00:00-08:00")
+        self.assertEqual(timed["duplicate_of"], undated)
+
     def test_change_complete_reopen_and_delete(self):
         made = self.add()["id"]
         moved = reminders.change(self.store, made, {"text": "Walk", "due": "2027-01-05T09:00:00-05:00",

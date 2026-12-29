@@ -6,7 +6,7 @@ import unicodedata
 from zoneinfo import ZoneInfo
 
 from .models import (TodoError, association_key, association_values, canonical_add, due,
-                     due_point, due_text, fingerprint, normalize_title, notes, parse_ref,
+                     due_point, due_text, fingerprint, moment, normalize_title, notes, parse_ref,
                      request_uuid, title, utc_iso, utc_now, zone)
 
 
@@ -64,7 +64,12 @@ def add_operation(store, *, text, note="", people_values=(), location_values=(),
                         != {association_key(value) for value in canonical["locations"]}):
                     return False
                 return item["kind"] == "task" or item["notes"] == canonical["notes"]
-            duplicate = next((item for item in document["items"] if is_duplicate(item)), None)
+            same = [item for item in document["items"] if is_duplicate(item)]
+            exact = moment(canonical)
+            if exact:  # a reminder: the one at that moment, else a task still without any due value
+                same = ([item for item in same if moment(item) == exact]
+                        or [item for item in same if item["due"] is None])
+            duplicate = same[0] if same else None
         if duplicate is not None:
             changed = False
             if request_id:

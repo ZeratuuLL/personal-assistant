@@ -27,7 +27,8 @@ current state, even once completed or deleted. The same ID with other fields is
 `REQUEST_ID_CONFLICT`.
 
 **Duplicates.** An open task with the same kind, normalized title, people and
-locations is returned unchanged; notes also compare their details.
+locations is returned unchanged; notes also compare their details. When the new task has
+an exact time, only a task due at that same moment counts, or else one without a due value.
 `allow_duplicate` skips this comparison, never the request ID check.
 
 **Due values.** A due date has no time of day. Sorting needs no time zone, but

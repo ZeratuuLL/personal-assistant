@@ -195,6 +195,11 @@ def parse_ref(value):
     return "id", task_uuid(value)
 
 
+def moment(item):
+    """The instant a task is due when it has an exact time; None for a date alone or no due value."""
+    return due_point(item) if len(item.get("due") or "") > 10 else None
+
+
 def due_point(item, query_zone=None, *, end_of_day=False):
     value = item.get("due")
     if not value:

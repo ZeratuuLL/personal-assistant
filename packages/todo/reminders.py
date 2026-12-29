@@ -3,16 +3,14 @@
 They have no store of their own. Each function here uses the ordinary operations, so a
 reminder follows the same validation, revisions and lock as every other record.
 """
-from datetime import datetime
-
-from .models import TodoError, invalid
+from .models import TodoError, invalid, moment
 from .operations import add_operation, find_item, transition_operation, update_operation
 
 RECENT_COMPLETED = 50
 
 
 def is_reminder(item):
-    return item["kind"] == "task" and len(item.get("due") or "") > 10  # a date alone is 10 characters
+    return item["kind"] == "task" and moment(item) is not None
 
 
 def public(item):
@@ -24,7 +22,7 @@ def listed(document):
     """Every open reminder by time, then the most recently completed ones, newest first."""
     found = [item for item in document["items"] if is_reminder(item)]
     waiting = sorted((item for item in found if item["status"] == "open"),
-                     key=lambda item: (datetime.fromisoformat(item["due"]), item["ordinal"]))
+                     key=lambda item: (moment(item), item["ordinal"]))
     done = sorted((item for item in found if item["status"] == "completed"),
                   key=lambda item: (item["completed_at"], item["ordinal"]), reverse=True)
     return {"list": document["store_id"], "version": document["generation"],

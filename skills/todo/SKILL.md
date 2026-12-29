@@ -57,7 +57,8 @@ genuinely new add, use a new ID. If a new add unexpectedly returns
 When the same record is already open, the tool returns it unchanged with
 `duplicate_of`. Report that, and do not claim that different notes or timing
 were saved; update the record only when authorized. Use `allow_duplicate` only when
-the user wants a separate record. A [reminder](#reminders) at another time is one.
+the user wants a separate record. A [reminder](#reminders) at another time is saved
+without it.
 
 ## People and locations
 
@@ -107,9 +108,9 @@ in `due_text`; do not invent a date.
 ## Reminders
 
 A reminder is a task whose `due` is an exact time. The user's iPhone app shows it in
-its Reminders tab and alerts once at that moment. A task with only a date, or none,
-never alerts. A reminder is a fixed moment: it does not move when the phone changes
-time zone.
+its Reminders tab and, if notifications are allowed, alerts once at that moment. A
+task with only a date, or none, never alerts. A reminder is a fixed moment: it does
+not move when the phone changes time zone.
 
 ```json
 {"operation":"add","text":"Call the dentist","due":"2027-03-08T09:00:00-08:00","timezone":"America/Los_Angeles","request_id":"<new random UUID>"}
@@ -121,7 +122,8 @@ When the user asks to be reminded, choose the time like this:
 | --- | --- |
 | "in 20 minutes" | The current time plus that |
 | A clock time without a day | Today, when that time is still ahead |
-| A day without a time, or only morning, afternoon or evening | That day at the hour the tool's `due` field gives |
+| A day without a time, or "morning" | 9:00 am that day |
+| "afternoon", "evening" | 3:00 pm, 7:00 pm |
 | No day or time | A task without `due`; then ask when, and `update` that task with the answer |
 
 - **Zone.** A clock time means the zone described under [Dates](#dates). When the
@@ -130,15 +132,15 @@ When the user asks to be reminded, choose the time like this:
   needs none: save the UTC time ending in `Z`, without `timezone`.
 - **A time already past.** Do not save it. Ask which time the user means.
 - **Repeating.** Reminders alert once. Say so, and offer to save the next one.
-- **Same words, another time.** When an add returns `duplicate_of`: if that task has
-  no `due`, update it with the time; if it has another time, add again with
-  `allow_duplicate` and a new `request_id`.
+- **Same words.** Another time is saved as a new reminder. The same time returns the
+  one already open. When `duplicate_of` names a task without `due`, update that task
+  with the time.
 - **Changing the time.** Send `due` and `timezone` together. Clearing `due` or
   completing or deleting the task ends the alert.
 
 In the reply, name the exact date, time and zone you saved, and say when you chose
 the hour yourself. About the alert, say only this, in the user's language: "Your
-iPhone app sets the alert now if it is open, otherwise when you next open it." You
+iPhone app picks it up now if it is open, otherwise when you next open it." You
 cannot see the phone, so never say that the alert is certainly set, or that
 anything is missing or not done yet.
 
