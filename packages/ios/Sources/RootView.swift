@@ -8,7 +8,7 @@ struct RootView: View {
             if app.server == nil {
                 NavigationStack { ServerForm(first: true) }
             } else {
-                ChatList()
+                Tabs()
             }
         }
         .tint(.accent)

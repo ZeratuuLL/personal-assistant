@@ -53,10 +53,7 @@ struct Conversation: Decodable, Identifiable, Equatable {
 
     var title: String { preview.flatMap { $0.isEmpty ? nil : $0 } ?? "No messages yet" }
 
-    var date: Date? {
-        let style = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
-        return (try? style.parse(createdAt)) ?? (try? Date.ISO8601FormatStyle().parse(createdAt))
-    }
+    var date: Date? { Date(server: createdAt) }
 }
 
 struct ConversationList: Decodable, Equatable {
@@ -239,6 +236,12 @@ struct AgentAPI {
     static let decoder: JSONDecoder = {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
+        decoder.dateDecodingStrategy = .custom {
+            let value = try $0.singleValueContainer()
+            let text = try value.decode(String.self)
+            guard let date = Date(server: text) else { throw DecodingError.dataCorruptedError(in: value, debugDescription: text) }
+            return date
+        }
         return decoder
     }()
 
@@ -310,7 +313,7 @@ struct AgentAPI {
     /// Throws only when the turn was refused or got no answer at all. A stream that breaks
     /// later just returns: what the server saved is read back either way.
     func turn(_ id: String, text: String, onEvent: @MainActor (TurnEvent) -> Void) async throws {
-        try await stream(makeRequest("v1/conversations/\(id)/turns", body: ["text": text]), onEvent)
+        try await stream(makeRequest("v1/conversations/\(id)/turns", body: ["text": text, "timezone": TimeZone.current.identifier]), onEvent)
     }
 
     /// Join the turn in progress: its text so far, every tool call so far, the progress and prompts
@@ -361,8 +364,8 @@ struct AgentAPI {
         return request
     }
 
-    private func call<T: Decodable>(_ path: String, body: [String: Any]? = nil, timeout: TimeInterval = 60,
-                                    as type: T.Type) async throws -> T {
+    func call<T: Decodable>(_ path: String, body: [String: Any]? = nil, timeout: TimeInterval = 60,
+                            as type: T.Type) async throws -> T {
         var request = try makeRequest(path, body: body)
         request.timeoutInterval = timeout
         let data: Data, response: URLResponse

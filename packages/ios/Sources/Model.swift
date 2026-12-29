@@ -91,11 +91,16 @@ struct ListNotice: Equatable {
     private(set) var listError: String?
     var listNotice: ListNotice?  // why a delete did not happen, or where a new chat went
     var path: [Route] = []
+    var tab = AppTab.chats
+    let reminders = Reminders()
     @ObservationIgnored private var loadingCatalogs: [String: UUID] = [:]  // the current read of each runtime
     @ObservationIgnored private var listEpoch = 0  // bumps when this app adds or removes a chat
     private var chats: [String: Chat] = [:]
 
-    init() { server = UserDefaults.standard.string(forKey: "server").flatMap(URL.init) }
+    init() {
+        server = UserDefaults.standard.string(forKey: "server").flatMap(URL.init)
+        reminders.app = self
+    }
 
     var api: AgentAPI? { server.map(AgentAPI.init) }
 
@@ -113,6 +118,7 @@ struct ListNotice: Equatable {
         listLoaded = false
         listError = nil
         path = []
+        reminders.forget()
     }
 
     /// Read the chat list. The backends rarely change, so they are read only when asked for or not known yet.
@@ -489,6 +495,7 @@ struct Exchange: Identifiable {
             return
         }
         if event == .started(turn: 1) { Task { await app?.refresh() } }  // the list now has a preview for it
+        if case .callEnded = event { Task { await app?.reminders.refresh() } }  // it may have changed a reminder
         if case .text = event, flush == nil {
             flush = Task {
                 try? await Task.sleep(for: .milliseconds(80))
