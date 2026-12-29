@@ -192,7 +192,7 @@ private struct ExchangeView: View {
     let exchange: Exchange
     let showsThinking: Bool
     let scroll: ScrollViewProxy
-    @State private var opened: Set<String> = []  // the thinking shown in full
+    @State private var opened: Set<Int> = []  // which of the thinking cards are shown in full, by place
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -219,10 +219,11 @@ private struct ExchangeView: View {
                 case .text(let text): MarkdownView(source: text)
                 case .call(let call, let count): CallBubble(call: call, count: count)
                 case .thinking(let text):
-                    let place = "thinking \(exchange.id) \(index)"
+                    let card = parts[..<index].filter { if case .thinking = $0 { true } else { false } }.count
+                    let place = "thinking \(exchange.id) \(card)"
                     ThinkingCard(text: text, running: exchange.status == "running" && index == parts.count - 1,
-                                 open: opened.contains(text)) {
-                        opened.formSymmetricDifference([text])
+                                 open: opened.contains(card)) {
+                        opened.formSymmetricDifference([card])
                         // Once laid out: a chat at its end would stay there, far from the card's start.
                         Task { scroll.scrollTo(place, anchor: .top) }
                     }
@@ -326,7 +327,7 @@ private struct ThinkingCard: View {
                 Label(running ? "Thinking…" : "Thinking", systemImage: "lightbulb").fontWeight(.medium)
                 Spacer(minLength: 8)
                 // Beside the label, where it changes no height when it appears.
-                if !running, open || cut { Button(open ? "Show less" : "Show all", action: toggle).foregroundStyle(.tint) }
+                if !running, open || cut || !text.dropFirst(Self.excerpt).isEmpty { Button(open ? "Show less" : "Show all", action: toggle).foregroundStyle(.tint) }
             }
             if running { latest } else if open {
                 Text(inlineMarkdown(text))
