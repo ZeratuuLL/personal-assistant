@@ -2,6 +2,7 @@ import SwiftUI
 
 struct RootView: View {
     @Environment(AppModel.self) private var app
+    @Environment(\.scenePhase) private var phase
 
     var body: some View {
         Group {
@@ -12,6 +13,7 @@ struct RootView: View {
             }
         }
         .tint(.accent)
+        .onChange(of: phase, initial: true) { app.voice.inFront = phase == .active }
         // Text from the server may carry any link; only web and mail links leave the app.
         .environment(\.openURL, OpenURLAction { url in
             ["http", "https", "mailto"].contains(url.scheme?.lowercased()) ? .systemAction : .discarded

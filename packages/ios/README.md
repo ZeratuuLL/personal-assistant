@@ -113,12 +113,15 @@ The first time, iOS asks whether the app may use the microphone.
   nothing is sent before Send, and closing the app before Send loses it.
 - The phone keeps one recording, in the app's private storage and outside device backups, and
   deletes it once its text is in the message box or when you tap Delete.
-- If the text does not come, the notice says why and offers Try again and Delete. It stays
-  after the app is closed. Nothing is tried again by itself.
+- If the text does not come, the notice says why and offers Try again and Delete. Nothing is
+  tried again by itself.
+- Once Stop was tapped, the recording survives closing the app. One cut off before Stop may be
+  unreadable.
 - Text goes only into the message box where Stop or Try again was tapped, and only while that box is
-  on screen. If you leave the chat first, the text is dropped, the recording stays, and Try again in
-  any chat puts the text there. That turns the same recording into text again, at the same cost.
-- The screen stays on while recording. Recording cannot start while a reply runs in that chat, and
+  on screen: come back to the same chat before the text arrives and it still goes there. Otherwise the
+  text is dropped, the recording stays, and Try again in any chat puts the text there. That turns the same recording into text again, at the same cost.
+- Text that arrives while the app is not in front waits until it is.
+- The screen stays on from Record until the text or the notice arrives. Recording cannot start while a reply runs in that chat, and
   Send is off while recording.
 
 ## Layout

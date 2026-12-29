@@ -21,6 +21,15 @@ import Observation
     private(set) var state: State
     /// The text of the message box on screen now.
     @ObservationIgnored weak var shown: Draft?
+    /// Whether the app is in front, so that a person sees what is on screen.
+    @ObservationIgnored var inFront = true {
+        didSet {
+            guard inFront else { return }
+            waiting?.resume()
+            waiting = nil
+        }
+    }
+    @ObservationIgnored private var waiting: CheckedContinuation<Void, Never>?
     /// Outside the folders that Files shows, and left out of device backups.
     @ObservationIgnored let file: URL
     @ObservationIgnored private let microphone: Microphone
@@ -34,6 +43,8 @@ import Observation
     }
 
     var isRecording: Bool { if case .recording = state { true } else { false } }
+    /// Recording, or waiting for the text.
+    var isBusy: Bool { isRecording || state == .working }
     /// A new recording would replace the one that is kept.
     var canRecord: Bool {
         switch state {
@@ -64,26 +75,34 @@ import Observation
         }
     }
 
-    func stop() {
-        microphone.stop()
+    /// Stop, or Try again: ask for the text and put it into `draft`, the box where that was tapped, but
+    /// only while a person can see it there: a box nobody sees may never be sent. In another place the
+    /// text is dropped and the recording stays; while the app is not in front, the text waits.
+    /// The recording is deleted only here, once its text is in the box, and by `delete`.
+    @discardableResult
+    func write(into draft: Draft, _ transcribe: @escaping (URL) async throws -> String) -> Task<Void, Never>? {
+        switch state {
+        case .recording: microphone.stop()
+        case .kept: break
+        default: return nil  // a second tap
+        }
         state = .working
-    }
-
-    /// Ask for the text and put it into `draft`, the box where Stop or Try again was tapped, but only
-    /// while that box is on screen: a box nobody sees may never be sent. Otherwise the text is dropped
-    /// and the recording stays. It is deleted only here, once its text is in the box, and by `delete`.
-    func write(into draft: Draft, _ transcribe: (URL) async throws -> String) async {
-        state = .working
-        do {
-            let text = try await transcribe(file)
-            guard shown === draft else {
-                state = .kept(Self.unplaced)
-                return
+        return Task {
+            do {
+                let text = try await transcribe(file)
+                guard !text.allSatisfy(\.isWhitespace) else {
+                    throw APIError(status: 200, code: "no_speech", message: "No speech was heard in it.")
+                }
+                while !inFront { await withCheckedContinuation { waiting = $0 } }
+                guard shown === draft else {
+                    state = .kept(Self.unplaced)
+                    return
+                }
+                draft.add(spoken: text)
+                delete()
+            } catch {
+                state = .kept("Your recording was not turned into text. \((error as? APIError)?.message ?? error.localizedDescription)")
             }
-            draft.add(spoken: text)
-            delete()
-        } catch {
-            state = .kept("Your recording was not turned into text. \((error as? APIError)?.message ?? error.localizedDescription)")
         }
     }
 

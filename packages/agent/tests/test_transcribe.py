@@ -3,6 +3,7 @@ No test here reaches a network: the step gets a made-up transport, the server a 
 import http.client
 import json
 import shutil
+import socket
 import threading
 import unittest
 import uuid
@@ -134,6 +135,15 @@ class RequestTests(unittest.TestCase):
     def test_the_steps_failure_is_the_answer(self):
         self.failure = transcribe.TranscriptionFailed("no_speech", "No speech.", 422)
         self.assertEqual(self.ask(), (422, "no_speech"))
+
+    def test_a_recording_cut_off_on_the_way_never_reaches_the_step(self):
+        with socket.create_connection(self.server.server_address, timeout=10) as connection:
+            connection.sendall(b"POST /v1/transcriptions HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                               b"Content-Type: audio/mp4\r\nContent-Length: 10\r\n\r\nsound")
+            connection.shutdown(socket.SHUT_WR)
+            answer = connection.makefile("rb").read()
+        self.assertIn(b" 400 ", answer.splitlines()[0])
+        self.assertEqual(self.heard, [])
 
     def test_other_requests_never_reach_the_step(self):
         for expected, request in [

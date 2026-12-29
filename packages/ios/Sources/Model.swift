@@ -264,9 +264,10 @@ struct ListNotice: Equatable {
     }
 
     /// On an older server a closed stream stops the turn, and a locked phone suspends the app. So
-    /// there, and only there, the screen stays on while a reply streams. It always does while recording.
+    /// there, and only there, the screen stays on while a reply streams. It always does while
+    /// a recording is made or turned into text.
     func streamsChanged() {
-        UIApplication.shared.isIdleTimerDisabled = voice.isRecording || !follows && chats.values.contains { $0.live?.ended == false }
+        UIApplication.shared.isIdleTimerDisabled = voice.isBusy || !follows && chats.values.contains { $0.live?.ended == false }
     }
 }
 

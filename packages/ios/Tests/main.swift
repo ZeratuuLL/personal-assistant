@@ -220,25 +220,39 @@ microphone.permitted = true
 await voice.record()
 check(voice.isRecording && !voice.canRecord && kept, "recording")
 check(try voice.file.deletingLastPathComponent().resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true, "no backup of it")
-voice.stop()
 voice.shown = chatA
-await voice.write(into: chatA) { check(try Data(contentsOf: $0) == Data("sound".utf8) && voice.state == .working, "the recording is handed over"); return "one" }
+await voice.write(into: chatA) { check(try Data(contentsOf: $0) == Data("sound".utf8) && voice.state == .working, "the recording is handed over"); return "one" }?.value
 check(chatA.text == "one" && voice.state == .idle && !kept, "text into the box on screen, and the recording is gone")
 
 await voice.record()
-voice.stop()
-await voice.write(into: chatA) { _ in voice.shown = chatB; return "two" }
+await voice.write(into: chatA) { _ in voice.shown = chatB; return "two" }?.value
 check(chatA.text == "one" && chatB.text.isEmpty && voice.state == .kept(Voice.unplaced) && kept && !voice.canRecord, "another box on screen: no text anywhere, the recording stays")
-await voice.write(into: chatB) { _ in throw APIError(status: 422, code: "no_speech", message: "No speech was heard in it.") }
-check(voice.state == .kept("Your recording was not turned into text. No speech was heard in it.") && kept && chatB.text.isEmpty, "a failure gives its reason and keeps the recording")
+await voice.write(into: chatB) { _ in throw APIError(status: 502, code: "x", message: "Why.") }?.value
+check(voice.state == .kept("Your recording was not turned into text. Why.") && kept && chatB.text.isEmpty, "a failure gives its reason and keeps the recording")
+for blank in ["", "  \n"] {
+    await voice.write(into: chatB) { _ in blank }?.value
+    check(voice.state == .kept("Your recording was not turned into text. No speech was heard in it.") && kept && chatB.text.isEmpty, "an answer without words is a failure")
+}
 let reopened = Voice(microphone: microphone, folder: folder)
 check(reopened.state == .kept(Voice.unplaced), "it is still there after the app was closed")
-await voice.write(into: chatB) { _ in "two" }
-check(chatB.text == "two" && !kept && Voice(microphone: microphone, folder: folder).state == .idle, "Try again puts it into the box where it was tapped")
+var asked = 0
+let taps = [1, 2].map { _ in voice.write(into: chatB) { _ in asked += 1; return "two" } }
+for tap in taps { await tap?.value }
+check(taps[1] == nil && asked == 1 && chatB.text == "two" && !kept, "two taps on Try again ask once and put the text there once")
+check(Voice(microphone: microphone, folder: folder).state == .idle, "nothing is left after the text arrived")
+
 await voice.record()
-voice.stop()
+voice.inFront = false
+let answered = voice.write(into: chatB) { _ in "three" }
+try await Task.sleep(for: .milliseconds(100))
+check(chatB.text == "two" && voice.state == .working && kept, "text that arrives while the app is not in front waits, with the recording kept")
+voice.inFront = true
+await answered?.value
+check(chatB.text == "two\nthree" && !kept, "it is in the box once the app is in front again")
+await voice.record()
+await voice.write(into: chatB) { _ in throw APIError(status: 502, code: "x", message: "Why.") }?.value
 voice.delete()
-check(voice.state == .idle && !kept && chatB.text == "two", "Delete removes the recording and leaves the box")
+check(voice.state == .idle && !kept && chatB.text == "two\nthree", "Delete removes the recording and leaves the box")
 try? FileManager.default.removeItem(at: folder)
 
 print(failures == 0 ? "All checks passed." : "\(failures) failed.")

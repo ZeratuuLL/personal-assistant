@@ -8,7 +8,7 @@ struct VoiceButton: View {
 
     var body: some View {
         let voice = app.voice
-        Button { voice.isRecording ? stop() : record() } label: {
+        Button { voice.isRecording ? app.writeRecording(into: draft) : record() } label: {
             if voice.state == .working { ProgressView().frame(width: 36, height: 36) } else {
                 Image(systemName: voice.isRecording ? "stop.circle.fill" : "mic.circle.fill").font(.system(size: 34))
             }
@@ -25,12 +25,6 @@ struct VoiceButton: View {
             await app.voice.record()
             app.streamsChanged()
         }
-    }
-
-    private func stop() {
-        app.voice.stop()
-        app.streamsChanged()
-        app.writeRecording(into: draft)
     }
 }
 
@@ -79,8 +73,14 @@ struct VoiceNotice: View {
 }
 
 extension AppModel {
+    /// Stop, or Try again, in the message box of `draft`.
     func writeRecording(into draft: Draft) {
         guard let api else { return }
-        Task { await voice.write(into: draft, api.transcribe) }
+        let writing = voice.write(into: draft, api.transcribe)
+        streamsChanged()
+        Task {
+            await writing?.value
+            streamsChanged()
+        }
     }
 }

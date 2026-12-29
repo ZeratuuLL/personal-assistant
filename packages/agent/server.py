@@ -254,7 +254,10 @@ class Handler(BaseHTTPRequestHandler):
             raise _Reply(400, "invalid_request", "The request carries no recording.")
         if int(length) > MAX_AUDIO_BYTES:
             raise _Reply(413, "audio_too_large", "The recording is too long to turn into text.")
-        return self.rfile.read(int(length))
+        audio = self.rfile.read(int(length))
+        if len(audio) < int(length):
+            raise _Reply(400, "invalid_request", "The recording did not arrive whole.")
+        return audio
 
     def _route(self, method: str) -> None:
         hostnames = self.server.hostnames
