@@ -75,7 +75,8 @@ that device's own position, which the assistant sees only through its Location t
 
 - The browser asks for permission only when the switch is clicked. While a message is written,
   the page looks up the position, at most every 30 seconds and only if the browser says it is
-  already allowed. If the browser would have to ask again, or cannot say, the switch goes off.
+  already allowed. If the browser would have to ask again, or cannot say, the switch goes off. It also
+  goes off, and the held position is dropped, as soon as the browser reports the permission lost.
 - Send never waits. It takes the position in the same step as the text. Without one from the
   last 2 minutes the message says why: off, not allowed, not found yet, or failed.
 - Positions stay in the page's memory for at most 2 minutes. Only the switch is stored.

@@ -51,6 +51,7 @@ function locationField({ on, problem, reading }, now) {
   let problem = '';      // a key of HINTS
   let looking = false;   // a lookup, or the browser's question, is open
   let lookedAt = 0;
+  let watched = null;    // the browser's PermissionStatus, kept so that it goes on reporting changes
 
   // Read from storage each time, so turning it off in one tab holds for all of them.
   function isOn() {
@@ -90,22 +91,37 @@ function locationField({ on, problem, reading }, now) {
     }, { maximumAge: LOCATION_REFRESH_MS, timeout: LOCATION_REFRESH_MS });
   }
 
+  // The browser's permission now; asks nobody. From then on, losing it turns sharing off at once.
+  async function permission() {
+    try {
+      const status = await navigator.permissions.query({ name: 'geolocation' });
+      status.onchange = () => { if (status.state !== 'granted') notPermitted(status.state); };
+      watched = status;
+      return status.state;
+    } catch {
+      return 'prompt';  // a browser that cannot say
+    }
+  }
+
+  function notPermitted(state) {
+    turn(false, state === 'denied' ? 'not_allowed' : 'ask_again');
+  }
+
   async function whileTyping() {
     if (!isOn() || looking || Date.now() - lookedAt < LOCATION_REFRESH_MS) return;
     looking = true;
-    let permission = 'prompt';  // also for a browser that cannot say
-    try {
-      permission = (await navigator.permissions.query({ name: 'geolocation' })).state;
-    } catch { /* no Permissions API */ }
+    const state = await permission();
     looking = false;
     if (!isOn()) return;
-    if (permission === 'granted') lookUp();
-    else turn(false, permission === 'denied' ? 'not_allowed' : 'ask_again');
+    if (state === 'granted') lookUp();
+    else notPermitted(state);
   }
 
   toggle.addEventListener('change', () => {
     turn(toggle.checked);
-    if (isOn()) lookUp();
+    if (!isOn()) return;
+    lookUp();
+    permission();  // the answer to this click is lookUp's; this watches for losing it later
   });
   document.getElementById('composer').addEventListener('input', whileTyping);
   window.addEventListener('storage', render);
