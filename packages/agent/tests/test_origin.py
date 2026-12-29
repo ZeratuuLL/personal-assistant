@@ -55,6 +55,18 @@ class OriginTests(unittest.TestCase):
         self.assertEqual(answer["coordinates"], "0.00001,-120")
 
 
+    def test_the_note_of_a_call_that_found_no_location(self):
+        for reason, text in (("off", "Location is off"), ("not_allowed", "Location is not allowed"),
+                             ("not_ready", "Location was not ready"), ("failed", "Location was not found"),
+                             ("not_sent", "No location was sent"), ("unavailable", "Location is unavailable")):
+            result = {"status": "ok", "data": {"available": False, "reason": reason}}
+            self.assertEqual(origin.note("location", result), {"note": text})
+            self.assertEqual(origin.note("weather", result), {})
+        reading = {"status": "ok", "data": origin.read({"device": IPHONE, "location": READING})}
+        for result in (reading, {"status": "rejected", "error": "invalid_parameter"}, "text", None):
+            self.assertEqual(origin.note("location", result), {})
+
+
 class APIChatTests(unittest.TestCase):
     def test_the_tool_is_offered_before_any_skill_is_loaded_and_takes_nothing(self):
         for provider, schema in (("openai", "parameters"), ("anthropic", "input_schema")):
