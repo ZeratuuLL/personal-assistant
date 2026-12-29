@@ -197,7 +197,7 @@ Rules:
 
 ## map
 
-Google Maps facts for one precisely identified place (hours, rating, reviews, website), and driving or transit routes with distance, travel time and arrive-by planning. Uses billed Google Maps APIs.
+Google Maps facts for one precisely identified place (hours, rating, reviews, website), places near given coordinates, and driving or transit routes with distance, travel time and arrive-by planning. Uses billed Google Maps APIs.
 
 | Parameter | Type or values | Description |
 | --- | --- | --- |
@@ -205,6 +205,8 @@ Google Maps facts for one precisely identified place (hours, rating, reviews, we
 | `place_id` | string | Google place identifier of the place. |
 | `include` | list of `hours` \| `rating` \| `reviews` \| `website` | Which facts to return. |
 | `language_code` | string | Language for the place facts, such as en or fr. |
+| `near_coordinates` | string | The point to search around, as latitude,longitude such as 47.6205,-122.3493. |
+| `search` | string | What to look for around the point, such as coffee or pharmacy. |
 | `origin_address` | string | Where the trip starts, as a full street address. |
 | `origin_query` | string | Where the trip starts, as a named place with its city. |
 | `origin_place_id` | string | Where the trip starts, as a Google place identifier. |
@@ -227,6 +229,7 @@ Google Maps facts for one precisely identified place (hours, rating, reviews, we
 | Operation (`operation`) | Effect | Required | Also accepted |
 | --- | --- | --- | --- |
 | `place` | read | `include` | `query`, `place_id`, `language_code` |
+| `nearby` | read | `near_coordinates`, `search` | `language_code` |
 | `route` | read | — | `origin_address`, `origin_query`, `origin_place_id`, `origin_coordinates`, `destination_address`, `destination_query`, `destination_place_id`, `destination_coordinates`, `modes`, `depart_at`, `arrive_by`, `arrival_deadline`, `earliest_departure`, `time_zone`, `buffer_minutes`, `transit_preference`, `rail_only`, `units` |
 
 Rules:
@@ -385,7 +388,7 @@ Rules:
 
 ## todo
 
-The person's saved tasks and notes: add, find, edit, complete, reopen and delete them. Lookup matches exact people and locations or a text search. It sends no reminders and acts on nothing outside the saved list.
+The person's saved tasks, reminders and notes: add, find, edit, complete, reopen and delete them. Lookup matches exact people and locations or a text search. A task due at an exact time is a reminder: the person's iPhone app alerts once at that time if notifications are allowed there. After saving one, tell the person its exact date, time and zone. About the alert say only this, in the person's language: 'An up-to-date iPhone app with notifications allowed will alert you then, if it is open now or you open it before that time.' Or, for one cancelled, 'Your iPhone drops the alert now if the app is open, otherwise when you next open it.' Change an existing reminder only when the person asks; one whose time has passed has done its job. The tool itself changes only the saved list.
 
 | Parameter | Type or values | Description |
 | --- | --- | --- |
@@ -404,7 +407,7 @@ The person's saved tasks and notes: add, find, edit, complete, reopen and delete
 | `dimension` | `people` \| `locations` | Which saved labels to return. |
 | `text` | string | Short title of the record, on one line. |
 | `notes` | string | Further details, without line breaks. An update replaces the saved details. |
-| `due` | string | When a task is due: YYYY-MM-DD, or an RFC 3339 timestamp with seconds and offset that agrees with timezone. |
+| `due` | string | When a task is due: YYYY-MM-DD, which never alerts, or for a reminder an RFC 3339 timestamp with seconds and offset that agrees with timezone. A reminder for a day without an hour, or for its morning, is at 09:00, afternoon 15:00, evening 19:00. Never save a reminder for a time already past; ask instead. |
 | `due_text` | string | The person's own wording of when, such as next week, kept when it names no exact date. |
 | `origin` | `direct` \| `implicit`, default `"direct"` | direct: the person asked to save it. implicit: you captured a need they stated. |
 | `quote` | string | The person's words that led to the record. |

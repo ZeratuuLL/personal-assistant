@@ -226,12 +226,18 @@ def _stop(client: httpx.Client, conversation_id: str, turn: int | None) -> None:
     print(_usage_line(f"turn {turn}", next(entry["usage"] for entry in saved["turns"] if entry["turn"] == turn)))
 
 
+def _message(text: str) -> dict:
+    """The turn request: the terminal names its device and time zone, and has no location to give."""
+    zone = os.path.realpath("/etc/localtime").partition("/zoneinfo/")[2]
+    return {"text": text, "device": {"kind": "mac", "client": "terminal"}, **({"timezone": zone} if zone else {})}
+
+
 def _turn(client: httpx.Client, conversation_id: str, text: str) -> None:
     """Send one message; stream the reply and show a reason if it fails. Ctrl-C stops the turn."""
     activity, reply, turn = _Activity(), _Reply(), None
     activity.show()
     try:
-        with client.stream("POST", f"/v1/conversations/{conversation_id}/turns", json={"text": text}) as response:
+        with client.stream("POST", f"/v1/conversations/{conversation_id}/turns", json=_message(text)) as response:
             if response.status_code != 200:
                 response.read()
                 activity.clear()

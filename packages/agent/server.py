@@ -7,18 +7,25 @@ Routes (JSON bodies; errors are ``{"error": {"code", "message"}}``):
 - ``GET /v1/runtimes/{name}/models`` -> ``{runtime, status, reason, models}``
 - ``POST /v1/runtimes/{name}/models/refresh`` -> the same, asked of the runtime again
 - ``POST /v1/conversations`` ``{runtime, model, effort}`` -> 201 metadata
-- ``GET /v1/conversations`` -> ``{"conversations": [metadata plus preview and running], "follow": true}``
+- ``GET /v1/conversations`` -> ``{"conversations": [metadata plus preview and running], "follow": true,
+  "picture_limits": {count, bytes}}``
 - ``GET /v1/conversations/{id}`` -> metadata plus ``next_actor``, ``messages`` and ``turns``
-- ``POST /v1/conversations/{id}/turns`` ``{text}`` -> ``text/event-stream``
+- ``GET /v1/conversations/{id}/pictures/{name}`` -> the picture's file
+- ``POST /v1/conversations/{id}/turns`` ``{text, pictures?, timezone?, device?, location?}`` -> ``text/event-stream``
 - ``GET /v1/conversations/{id}/events`` -> ``text/event-stream`` of the running turn
 - ``POST /v1/conversations/{id}/settings`` ``{model, effort, runtime?}`` -> 200 metadata
 - ``POST /v1/conversations/{id}/dismiss`` ``{turn}`` -> 200 ``{turn, dismissed}``
 - ``POST /v1/conversations/{id}/delete`` ``{}`` -> 200 ``{id, deleted}``
 - ``POST /v1/conversations/{id}/cancel`` ``{turn?}`` -> 200 once the final record is written
+- ``GET /v1/reminders`` -> ``{list, version, reminders}``
+- ``POST /v1/reminders`` ``{request_id, text, due, timezone}`` -> 201 ``{"reminder": R}``
+- ``POST /v1/reminders/{id}`` ``{text?, due? with timezone?, status?}`` -> 200 ``{"reminder": R}``
+- ``POST /v1/reminders/{id}/delete`` ``{}`` -> 200 ``{id, deleted}``
 
 Metadata is ``{id, runtime, model, effort, created_at}``; ``model`` and ``effort``
 are the conversation's current settings, and ``preview`` is the start of its first
-user message on one line, ending in "…" at a word boundary when text was left out.
+user message on one line, ending in "…" at a word boundary when text was left out, or
+"Picture" or "N pictures" when that message has no text.
 ``running`` says whether the chat has a turn in progress now, and ``follow`` that this
 server has the ``events`` request.
 A read returns the saved messages in order and ``next_actor``, the saved owner of the
@@ -27,6 +34,10 @@ turn's ``status`` and, when the turn did not complete, the ``error_code`` and
 ``reason``; an assistant message exists only for a completed turn (see
 ``store.messages``). ``turns`` lists, per turn, the model and effort that turn was
 accepted with (legacy records may lack these settings) and whether it was dismissed.
+
+Metadata and each of ``turns`` also have ``model_name``, what a person is shown instead of the ID
+in ``model`` (``_model_name``). A turn has ``model_identity`` too, the exact model, null when its
+records do not say it (``store.turns``).
 
 Each of ``turns`` also has ``calls``, its tool calls in order as ``{tool, outcome, at}``:
 the tool's display name; ``completed``, ``failed``, ``cancelled`` or ``uncertain``, null while
@@ -58,6 +69,10 @@ not list or a model whose efforts are unknown. A refusal saves and launches
 nothing. The ``efforts`` in ``GET /v1/runtimes`` are every documented value and
 decide nothing.
 
+``timezone`` in a turn request is the IANA zone name of the device that sent the message. The
+assistant sees the local time there beside the UTC time of that turn. A missing or unknown name
+is ignored: the turn then has the UTC time only.
+
 Settings select the model and effort for the next turn. The backend and model
 family stay fixed; any runtime field is refused. Unknown family permits only the
 same canonical model. Model and effort are required. Validation
@@ -66,6 +81,10 @@ nothing. A running turn retains its accepted settings. A turn request itself
 never carries settings (``config_immutable``); saved settings remain usable even
 when a later catalog does not list them. Native continuations keep their saved session.
 
+A turn whose backend cannot take it now is refused with 409 and saves nothing. This happens with
+local models: ``local_model_not_installed``, ``local_model_files_missing`` or, while another chat's
+turn holds a different local model, ``local_model_busy``.
+
 Dismiss marks a failed, cancelled or interrupted turn as hidden for the browser
 UI. Nothing is removed: the turn's records and its place in ``messages`` stay.
 
@@ -73,6 +92,19 @@ Delete moves an idle conversation's folder to the storage root's ``trash`` folde
 leaves the list for every client; a running turn refuses it with 409 ``turn_in_progress``.
 No route restores it or empties the trash, and the runtime's own session data stays. A
 request that was waiting on it, like any later one, gets 404 ``not_found``.
+
+A turn's ``device`` and ``location`` say which device sent the message and where it was
+(see ``origin``). They are held in memory for that reply's ``location`` tool only, never
+saved or logged; a field not in the documented form counts as absent.
+
+A turn's ``pictures`` are 1 to ``MAX_PICTURES`` strings, each the base64 of one JPEG file of
+at most ``MAX_PICTURE_BYTES``; ``text`` may be empty only beside them. Only a turn with
+pictures may use ``MAX_TURN_BODY_BYTES``; any other request stays within ``MAX_BODY_BYTES``.
+A refused picture is 400 ``invalid_request`` and saves and launches nothing. The check reads
+the JPEG's structure up to its size (``_jpeg_size``), not the image data. ``picture_limits``
+in the list gives both limits, and its presence says that this server takes pictures. A user
+message with pictures has their names as ``pictures``; ``GET .../pictures/{name}`` returns
+the file as ``image/jpeg``, or 404 ``not_found`` for an unknown name or a deleted conversation.
 
 A turn stream carries ``turn_started``, ``text`` events, then one of
 ``turn_completed``, ``turn_failed`` or ``turn_cancelled``. ``text`` events are the
@@ -92,6 +124,15 @@ readiness sentence, then continues with the live events. Without a turn in progr
 Cancel with a ``turn`` stops only that turn: 409 ``not_running`` when another one, or
 none, is in progress.
 
+A reminder is a task of the to-do list whose due value is an exact time (``packages/todo/reminders``).
+R is ``{id, text, notes, due, timezone, status, revision}``: ``due`` is RFC 3339 with an offset,
+``timezone`` an IANA name or null, ``status`` ``open`` or ``completed``. The list holds every open
+one by time, then the 50 most recently completed, newest first. ``list`` names the to-do list and
+``version`` grows with every change of it, so a client can see that nothing changed. Repeating a
+``request_id`` returns the reminder it made. Refusals: 404 ``not_found``, 400 ``invalid_request``,
+and 503 ``reminders_unavailable`` when the list is busy or cannot be read. The server sends no
+alert; the iPhone app sets them from this list.
+
 The listener binds 127.0.0.1 only. A request is served only when its ``Host`` names
 a loopback name or the one name given with ``serve --allow-host`` (any port), which
 is how a private proxy on this Mac reaches it; forwarded headers are never read.
@@ -100,6 +141,7 @@ refused, no response carries a cross-origin grant, and a POST is accepted only a
 ``application/json``, so a page from another site cannot drive the service or read
 from it. Every response forbids caching, framing and content loaded from elsewhere.
 """
+import base64
 import json
 import re
 import shutil
@@ -113,17 +155,28 @@ from urllib.parse import urlsplit
 from filelock import FileLock, Timeout
 
 from ..app import WEB_DIR
-from . import runtimes, store as storage
-from .model_catalog import Catalogs
+from ..todo import reminders
+from ..todo.models import TodoError
+from ..todo.store import Store as TodoStore
+from . import origin, runtimes, store as storage
+from .model_catalog import Catalogs, stated_name
+from .api import splash
 from .api.usage import summarize
 from .runner import Busy, Events, Turns, recover
+from .runtimes.base import Refused
 
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8377
 ALLOWED_HOSTNAMES = ("127.0.0.1", "localhost")
 MAX_BODY_BYTES = 1 << 20
+MAX_PICTURES = 4
+MAX_PICTURE_BYTES = 1 << 20
+MAX_TURN_BODY_BYTES = 6 << 20  # the pictures as base64, plus the text
 # The repository checkout this server runs from; runtimes work here so they find its skills.
 SKILL_CHECKOUT = Path(__file__).resolve().parents[2]
+# What a refusal of the to-do list means here; any other code says the list cannot be used now.
+TODO_REFUSALS = {"NOT_FOUND": (404, "not_found"), "INVALID_INPUT": (400, "invalid_request"),
+                 "REQUEST_ID_CONFLICT": (400, "invalid_request")}
 CONFIG_FIELDS = ("runtime", "model", "effort")
 KEEPALIVE_SECONDS = 2.0
 # Sent with every response, whatever its status or type.
@@ -148,8 +201,58 @@ def _not_running() -> _Reply:
     return _Reply(409, "not_running", "This conversation has no turn in progress.")
 
 
+def _bad_length() -> _Reply:
+    return _Reply(400, "invalid_request", "The request body length is not acceptable.")
+
+
+def _jpeg_size(data: bytes) -> tuple[int, int] | None:
+    """Width and height from a JPEG's frame header; None without one or without the start and end markers."""
+    if not data.startswith(b"\xff\xd8") or not data.endswith(b"\xff\xd9"):
+        return None
+    at = 2
+    while at + 9 <= len(data) and data[at] == 0xFF:
+        marker = data[at + 1]
+        if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+            height, width = int.from_bytes(data[at + 5:at + 7]), int.from_bytes(data[at + 7:at + 9])
+            return (width, height) if width and height else None
+        at += 2 + int.from_bytes(data[at + 2:at + 4])
+    return None
+
+
+def _pictures(body: dict) -> list[bytes]:
+    """The JPEG files sent with a turn, in order; empty when it has none."""
+    if "pictures" not in body:
+        return []
+    sent = body["pictures"]
+    if not isinstance(sent, list) or not 1 <= len(sent) <= MAX_PICTURES:
+        raise _Reply(400, "invalid_request", f"A turn takes 1 to {MAX_PICTURES} pictures.")
+    pictures = []
+    for encoded in sent:
+        try:
+            data = base64.b64decode(encoded, validate=True)
+        except (TypeError, ValueError):
+            data = b""
+        if len(data) > MAX_PICTURE_BYTES or _jpeg_size(data) is None:
+            raise _Reply(400, "invalid_request",
+                         f"Each picture must be the base64 of a JPEG file of at most {MAX_PICTURE_BYTES} bytes.")
+        pictures.append(data)
+    return pictures
+
+
 def _public(meta: dict) -> dict:
-    return {key: meta[key] for key in ("id", "runtime", "model", "effort", "created_at")}
+    return {**{key: meta[key] for key in ("id", "runtime", "model", "effort", "created_at")},
+            "model_name": _model_name(meta["runtime"], meta["model"], meta.get("model_identity"))}
+
+
+def _model_name(runtime: str | None, model: str | None, identity: str | None) -> str | None:
+    """What clients show for a saved model. It needs no catalog, so it is there while one loads or fails
+    and for a model no longer listed. A plain name such as "opus" gets a version only from ``identity``,
+    what it was recorded to stand for. An ID that states no name stays as it is."""
+    if model is None:
+        return None
+    local = next((entry.label for entry in splash.MODELS if entry.id == model), None)
+    plain = model.capitalize() if re.fullmatch("[a-z]+", model) else model
+    return local or stated_name(identity or model, runtime) or plain
 
 
 def _hostname(url: str) -> str | None:
@@ -214,6 +317,9 @@ class Handler(BaseHTTPRequestHandler):
             self._json(reply.status, {"error": {"code": reply.code, "message": reply.message}})
         except storage.Missing:  # never there, or deleted while this request waited
             self._json(404, {"error": {"code": "not_found", "message": "No such conversation."}})
+        except TodoError as error:
+            status, code = TODO_REFUSALS.get(error.code, (503, "reminders_unavailable"))
+            self._json(status, {"error": {"code": code, "message": error.message}})
 
     def _json(self, status: int, body) -> None:
         data = json.dumps(body).encode("utf-8")
@@ -223,13 +329,13 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def _body(self) -> dict:
+    def _body(self, limit: int = MAX_BODY_BYTES) -> dict:
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             length = -1
-        if not 0 <= length <= MAX_BODY_BYTES:
-            raise _Reply(400, "invalid_request", "The request body length is not acceptable.")
+        if not 0 <= length <= limit:
+            raise _bad_length()
         if length == 0:
             return {}
         try:
@@ -260,7 +366,7 @@ class Handler(BaseHTTPRequestHandler):
         if (method, parts) == ("GET", ["v1", "runtimes"]):
             return self._json(200, {"runtimes": [
                 {"name": runtime.name, "efforts": list(runtime.efforts),
-                 "installed": callable(getattr(runtime, "run", None)) or shutil.which(runtime.executable) is not None}
+                 "installed": not hasattr(runtime, "executable") or shutil.which(runtime.executable) is not None}
                 for runtime in runtimes.available()]})
         if parts[:2] == ["v1", "runtimes"] and parts[3:4] == ["models"] and (
                 (method, parts[4:]) in (("GET", []), ("POST", ["refresh"]))):
@@ -276,9 +382,12 @@ class Handler(BaseHTTPRequestHandler):
                                    "running": turns.events(meta["id"]) is not None})
                 except storage.Missing:  # deleted while listing
                     pass
-            return self._json(200, {"conversations": listed, "follow": True})
+            return self._json(200, {"conversations": listed, "follow": True,
+                                    "picture_limits": {"count": MAX_PICTURES, "bytes": MAX_PICTURE_BYTES}})
         if (method, parts) == ("POST", ["v1", "conversations"]):
             return self._create(self._body())
+        if method == "GET" and parts[:2] == ["v1", "conversations"] and parts[3:4] == ["pictures"] and len(parts) == 5:
+            return self._picture(parts[2], parts[4])
         if parts[:2] == ["v1", "conversations"] and len(parts) in (3, 4):
             meta = store.meta(parts[2])
             if method == "GET" and len(parts) == 3:
@@ -288,11 +397,13 @@ class Handler(BaseHTTPRequestHandler):
                                             default_runtime=meta.get("original_runtime", meta["runtime"]))
                 return self._json(200, {**_public(meta), "next_actor": storage.next_actor(records),
                                         "messages": storage.messages(records),
-                                        "turns": [{**turn, "usage": usage.get(turn["turn"]),
+                                        "turns": [{**turn, "model_name": _model_name(
+                                                       turn.get("runtime"), turn["model"], turn["model_identity"]),
+                                                   "usage": usage.get(turn["turn"]),
                                                    "calls": calls.get(turn["turn"], [])}
                                                   for turn in saved_turns]})
             if method == "POST" and parts[3:] == ["turns"]:
-                return self._turn(meta["id"], self._body())
+                return self._turn(meta["id"], self._body(MAX_TURN_BODY_BYTES))
             if method == "GET" and parts[3:] == ["events"]:
                 events = turns.events(meta["id"])
                 joined = events and events.join()
@@ -319,6 +430,23 @@ class Handler(BaseHTTPRequestHandler):
                 if not turns.cancel(meta["id"], number):
                     raise _not_running()
                 return self._json(200, {"cancelled": True})
+        if parts[:2] == ["v1", "reminders"]:
+            return self._reminders(method, parts[2:])
+        raise _Reply(404, "not_found", "No such route.")
+
+    def _reminders(self, method: str, parts: list[str]) -> None:
+        todos = TodoStore()
+        if (method, parts) == ("GET", []):
+            return self._json(200, reminders.listed(todos.read()))
+        if (method, parts) == ("POST", []):
+            body = self._body()
+            return self._json(201, {"reminder": reminders.add(
+                todos, **{name: body.get(name) for name in ("request_id", "text", "due", "timezone")})})
+        if method == "POST" and len(parts) == 1:
+            return self._json(200, {"reminder": reminders.change(todos, parts[0], self._body())})
+        if method == "POST" and parts[1:] == ["delete"]:
+            self._body()
+            return self._json(200, {"id": reminders.delete(todos, parts[0]), "deleted": True})
         raise _Reply(404, "not_found", "No such route.")
 
     def _create(self, body: dict) -> None:
@@ -333,7 +461,16 @@ class Handler(BaseHTTPRequestHandler):
         content_type = WEB_TYPES.get(path.suffix)
         if not _WEB_NAME.fullmatch(name) or content_type is None or not path.is_file():
             raise _Reply(404, "not_found", "No such page.")
-        data = path.read_bytes()
+        self._file(content_type, path.read_bytes())
+
+    def _picture(self, conversation_id: str, name: str) -> None:
+        try:
+            path = self.server.store.picture_path(conversation_id, name)
+        except storage.Missing:
+            raise _Reply(404, "not_found", "No such picture.") from None
+        self._file("image/jpeg", path.read_bytes())
+
+    def _file(self, content_type: str, data: bytes) -> None:
         self.send_response(200)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
@@ -378,15 +515,21 @@ class Handler(BaseHTTPRequestHandler):
         self._json(200, {"turn": turn, "dismissed": True})
 
     def _turn(self, conversation_id: str, body: dict) -> None:
+        if "pictures" not in body and int(self.headers.get("Content-Length") or 0) > MAX_BODY_BYTES:
+            raise _bad_length()
         if any(field in body for field in CONFIG_FIELDS):
             raise _Reply(400, "config_immutable",
                          "A turn cannot set runtime, model or effort; it runs with the conversation's saved settings.")
-        if not isinstance(body.get("text"), str) or not body["text"]:
-            raise _Reply(400, "invalid_request", "A turn needs non-empty text.")
+        pictures = _pictures(body)
+        if not isinstance(body.get("text"), str) or not (body["text"] or pictures):
+            raise _Reply(400, "invalid_request", "A turn needs text, which may be empty only beside pictures.")
         try:
-            events = self.server.turns.start(conversation_id, body["text"])
+            events = self.server.turns.start(conversation_id, body["text"], pictures, body.get("timezone"),
+                                             origin=origin.read(body))
         except Busy:
             raise _Reply(409, "turn_in_progress", "This conversation already has a turn in progress.") from None
+        except Refused as refused:
+            raise _Reply(409, refused.code, refused.message) from None
         self._stream(events)
 
     def _stream(self, events: Events, opening=(), position: int = 0) -> None:
@@ -435,6 +578,7 @@ def serve(port: int = DEFAULT_PORT, allow_host: str | None = None, *, browser_in
         return 1
     try:
         recover(store)
+        splash.SERVER.recover()
         turns = Turns(store, str(SKILL_CHECKOUT), runtimes.get, browser_installation=browser_installation)
         try:
             httpd = Server(port, store, turns, allow_host)
@@ -450,6 +594,7 @@ def serve(port: int = DEFAULT_PORT, allow_host: str | None = None, *, browser_in
                   file=sys.stderr, flush=True)
         httpd.serve_forever()
         turns.shutdown()
+        splash.SERVER.stop()
         httpd.catalogs.shutdown()
         httpd.server_close()
         return 0

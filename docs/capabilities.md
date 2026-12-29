@@ -43,7 +43,8 @@ and plan departures around your schedule and preferences.
 ## Place information
 
 Retrieve opening hours, aggregate ratings, attributed reviews, and website links
-for precisely identified places without scraping or persistent caching.
+for precisely identified places, and find places near a position, without scraping
+or persistent caching.
 
 - Google Maps
 
@@ -81,10 +82,12 @@ times, send invitations, and arrange video calls when requested.
 - Google Calendar
 - Google Meet
 
-## Tasks and saved notes
+## Tasks, reminders and saved notes
 
 Save tasks and notes, find them by person, place, text or due date, and
-complete, reopen or delete them. No reminders.
+complete, reopen or delete them. A task saved with an exact time is a one-time
+reminder: an up-to-date iPhone app with notifications allowed alerts at that time. No
+repeating reminders.
 
 - Stored on this device
 

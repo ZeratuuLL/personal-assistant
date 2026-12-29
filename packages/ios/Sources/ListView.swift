@@ -36,8 +36,8 @@ struct ChatList: View {
             }
             .navigationDestination(for: Route.self) { route in
                 switch route {
-                case .new: ChatScreen(chat: nil)
-                case .chat(let id): ChatScreen(chat: app.chat(id))
+                case .new: ChatScreen(chat: nil).toolbar(.hidden, for: .tabBar)
+                case .chat(let id): ChatScreen(chat: app.chat(id)).toolbar(.hidden, for: .tabBar)
                 }
             }
             .sheet(isPresented: $showSettings) {
@@ -84,6 +84,7 @@ struct ChatList: View {
 }
 
 private struct ChatRow: View {
+    @Environment(AppModel.self) private var app
     let item: Conversation
     let running: Bool
 
@@ -102,7 +103,7 @@ private struct ChatRow: View {
                 }
             }
             HStack {
-                Text("\(Runtime.label(item.runtime)) · \(item.model) · \(item.effort)").lineLimit(1).truncationMode(.middle)
+                Text("\(Runtime.label(item.runtime)) · \(app.name(item.model, item.modelName, runtime: item.runtime)) · \(item.effort)").lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 8)
                 if let date = item.date { Text(Self.time(date)).layoutPriority(1) }
             }
@@ -157,6 +158,7 @@ struct ServerForm: View {
                 }
             }
             if !first {
+                LocationSection()
                 Section {
                     LabeledContent("App version", value: "\(Self.bundle("CFBundleShortVersionString")) (\(Self.bundle("CFBundleVersion")))")
                 }

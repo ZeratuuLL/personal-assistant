@@ -16,7 +16,8 @@ returns the call instead, so a caller can ``cancel()`` it from another thread an
 The assistant's result carries no call identifier, path, standard error or hint. Every
 call that does not end ``ok``, and an ``ok`` call with an unclassified failure in one of its
 parts, is filed in the private trace under the call identifier (``trace.record``), with
-the names of the request's fields but not their values.
+the names of the request's fields but not their values. For the tools that take a position
+(``_POSITION_TOOLS``) the record also leaves out what the command printed.
 
 Every call also opens and closes a value-free ``request_trace`` timeline under the same
 call identifier, which the child joins through ``PA_TRACE_ID``; old timelines are pruned
@@ -31,6 +32,8 @@ from . import errors, execute, trace, request_trace
 from .validate import Request, validate
 
 _TRACE_OUTPUT_LIMIT = 20_000
+# Their output can hold where the person is, also inside Maps links; the trace keeps only the codes.
+_POSITION_TOOLS = frozenset({"weather", "map"})
 _package_definitions: dict | None = None
 
 
@@ -169,7 +172,10 @@ def _shape(request: Request, outcome: dict, call_id: str) -> dict:
     output = _public_output(request, errors.curated_failures(reported, definition))
     record = {"tool": request.tool, "operation": request.operation, "effect": request.effect,
               "fields": sorted(request.arguments), "outcome": outcome["status"], "exit_code": outcome["exit_code"],
-              "unclassified_failures": unclassified, "stderr": stderr[-_TRACE_OUTPUT_LIMIT:]}
+              "unclassified_failures": unclassified}
+    keeps_output = request.tool not in _POSITION_TOOLS
+    if keeps_output:
+        record["stderr"] = stderr[-_TRACE_OUTPUT_LIMIT:]
     if outcome["status"] == "completed" and outcome["exit_code"] == 0:
         if unclassified:  # a part failed in a way only a maintainer may see
             trace.record(call_id, "A part of a successful result failed with an unclassified code.",
@@ -187,10 +193,11 @@ def _shape(request: Request, outcome: dict, call_id: str) -> dict:
                                       uncertain=is_write and may_have_written,
                                       detail=errors.detect_detail(definition, code, stderr))
         said = [line for line in stderr.split("\n") if line.strip() and (not code or code in line)]
-        original = said[-1] if said else f"exit status {outcome['exit_code']}" + (f", code {code}" if code else "")
-    trace.record(call_id, original, {
-        **record, "code": code, "returned": {key: result[key] for key in ("error", "uncertain") if key in result},
-        "stdout": (printed if isinstance(printed, str) else json.dumps(printed, ensure_ascii=False))[-_TRACE_OUTPUT_LIMIT:]})
+        original = said[-1] if said and keeps_output else f"exit status {outcome['exit_code']}" + (f", code {code}" if code else "")
+    record |= {"code": code, "returned": {key: result[key] for key in ("error", "uncertain") if key in result}}
+    if keeps_output:
+        record["stdout"] = (printed if isinstance(printed, str) else json.dumps(printed, ensure_ascii=False))[-_TRACE_OUTPUT_LIMIT:]
+    trace.record(call_id, original, record)
     return result
 
 

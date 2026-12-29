@@ -7,12 +7,12 @@ Launch (the driver prepends the resolved ``codex``; the prompt arrives on stdin)
 
     exec --json --model M -c model_reasoning_effort="E" --ignore-user-config
          -c mcp_servers.pa.command="CHECKOUT/bin/pa-tools" -c mcp_servers.pa.args=[]
-         -c mcp_servers.pa.env_vars=["PA_EVENT_SINK","PA_EVENT_TOKEN"]
+         -c mcp_servers.pa.env_vars=["PA_EVENT_SINK","PA_EVENT_TOKEN"]   (and "PA_AGENT_HOME" when it is set)
          -c mcp_servers.pa.enabled_tools=[...] -c mcp_servers.pa.tool_timeout_sec=LIMIT
          -c mcp_servers.pa.startup_timeout_sec=60
          -c mcp_servers.pa.tool_input_schema_max_bytes=20000
          -c mcp_servers.pa.default_tools_approval_mode="approve"
-         -c approval_policy="never" -c web_search="disabled" -s read-only
+         -c approval_policy="never" -c web_search="disabled" -c include_environment_context=false -s read-only
          -c features.code_mode.direct_only_tool_namespaces=["mcp__pa","mcp__pa__","pa"]
          -c developer_instructions=TEXT --ignore-rules
          --disable shell_tool --disable unified_exec --disable apps --disable plugins
@@ -21,7 +21,12 @@ Launch (the driver prepends the resolved ``codex``; the prompt arrives on stdin)
          -C CHECKOUT -
 
 A later turn inserts ``resume THREAD`` before the final ``-`` and never starts a
-fresh session. Everything is a per-invocation override: the person's Codex
+fresh session. Each picture of the message adds ``--image=FILE`` before that; the form
+``-i FILE`` would take ``resume`` as another file and start a new thread. Pictures without
+text end with an empty argument instead of ``-``, because Codex refuses an empty stdin.
+Codex splits the value of ``--image`` on commas and goes on without a file it cannot read,
+telling only the model, so ``launch`` raises for such a picture and the turn fails.
+Everything is a per-invocation override: the person's Codex
 configuration is neither changed nor loaded (``--ignore-user-config``), so this
 project's is the only tool server, with an exact tool list. Codex's shell tools,
 code host, apps, plugins and other native tools are switched off; with the code
@@ -49,6 +54,7 @@ Everything else is progress and decides nothing: commands and their exit codes,
 stderr on every run.
 """
 import json
+import os
 
 from .. import assistant_mode
 from .base import (CatalogFailed, CatalogModel, Final, Launch, Native, Text, ToolCall, ToolResult, TurnContext,
@@ -109,7 +115,7 @@ class CodexLocal:
         settings = {
             f"{server}.command": assistant_mode.server_command(context.checkout),
             f"{server}.args": installation.startup_args() if installation else [],
-            f"{server}.env_vars": [assistant_mode.SINK_ENV, assistant_mode.TOKEN_ENV],
+            f"{server}.env_vars": [assistant_mode.SINK_ENV, assistant_mode.TOKEN_ENV, *assistant_mode.tool_storage()],
             f"{server}.enabled_tools": assistant_mode.bindings(),
             f"{server}.tool_timeout_sec": assistant_mode.CALL_LIMIT_SECONDS,
             f"{server}.startup_timeout_sec": SERVER_START_SECONDS,
@@ -117,17 +123,24 @@ class CodexLocal:
             f"{server}.default_tools_approval_mode": "approve",
             "approval_policy": "never",
             "web_search": "disabled",
+            # Codex would name this Mac's time zone as if it were the zone of the person's device.
+            "include_environment_context": False,
             # The project tools are offered to the model directly, not through the (switched-off) code host.
             "features.code_mode.direct_only_tool_namespaces": list(DIRECT_NAMESPACES),
         }
         overrides = [word for key, value in settings.items() for word in ("-c", f"{key}={json.dumps(value)}")]
+        for picture in context.pictures:
+            if "," in picture["path"] or not os.access(picture["path"], os.R_OK):
+                raise ValueError("Codex cannot take this picture file")
+        images = [f"--image={picture['path']}" for picture in context.pictures]
         session = ["resume", native["thread_id"]] if native else []
+        prompt = "" if context.pictures and not context.text else "-"
         argv = ["exec", "--json", "--model", model, "-c", f'model_reasoning_effort="{effort}"',
                 "--ignore-user-config", "--ignore-rules", *overrides, "-s", "read-only",
                 # JSON text is also a TOML string, so the instructions pass through whole.
                 "-c", f"developer_instructions={json.dumps(policy)}",
                 *(word for feature in DISABLED_FEATURES for word in ("--disable", feature)),
-                "-C", str(context.checkout), *session, "-"]
+                "-C", str(context.checkout), *images, *session, prompt]
         return Launch(argv)
 
     def parse(self, line: str) -> list[Text | Native | Final | ToolCall | ToolResult]:

@@ -10,11 +10,14 @@ import datetime
 import json
 import os
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 SERVER_NAME = "pa"
 CALL_LIMIT_SECONDS = 64_800
 SKILL_TEXT = "expand_skill_details"   # the tool server's documentation binding
+LOCATION = "location"                 # the tool server's answer from the message itself
 SINK_ENV, TOKEN_ENV = "PA_EVENT_SINK", "PA_EVENT_TOKEN"
+HOME_SETTING = "PA_AGENT_HOME"        # the server's storage folder; ``packages/todo/store.py`` says which list it means
 TEXT_FILE = Path(__file__).resolve().with_name("assistant-mode.md")
 
 
@@ -29,7 +32,7 @@ def text() -> str:
 
 def bindings() -> list[str]:
     """All public bindings exposed by the native MCP server from startup."""
-    return [SKILL_TEXT, *(tool["name"] for tool in _generate().tools_document()["tools"])]
+    return [SKILL_TEXT, LOCATION, *(tool["name"] for tool in _generate().tools_document()["tools"])]
 
 
 def text_with_skills() -> str:
@@ -40,19 +43,39 @@ def text_with_skills() -> str:
             + "\n".join(lines) + "\n")
 
 
+# A native CLI gets only the newest turn's clock, so an earlier "in 3 minutes" would seem to be counted from now.
+NEWEST_ONLY = ("This is when the newest message was sent. Earlier messages of this chat were sent earlier, "
+               "each at its own time, and times worked out for them were right then.\n")
+
+
 def text_for_turn(context_update: str = "") -> str:
     """Append the driver's captured clock without changing the authored prefix."""
     policy = text_with_skills()
-    return policy + ("\n" + context_update if context_update else "")
+    return policy + ("\n" + context_update + NEWEST_ONLY if context_update else "")
 
 
-def context_update(*, now: datetime.datetime | None = None) -> str:
+def _device_time(now: datetime.datetime, zone) -> str:
+    """The local time where the message was sent; empty for a missing or unknown zone name."""
+    try:
+        local = now.astimezone(ZoneInfo(zone))
+    except (ZoneInfoNotFoundError, ValueError, TypeError, OSError):
+        return ""
+    return f"Time on the device this message came from: {local:%A} {local.isoformat(timespec='seconds')}, time zone {zone}\n"
+
+
+def context_update(*, now: datetime.datetime | None = None, timezone: str | None = None) -> str:
     """Capture one logical-turn clock update to append without replacing the saved prefix."""
     now = datetime.datetime.now(datetime.timezone.utc) if now is None else now
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("logical clock must include a timezone")
     timestamp = now.astimezone(datetime.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
-    return f"Current date and time (UTC): {timestamp}\n"
+    return f"Current date and time (UTC): {timestamp}\n" + _device_time(now, timezone)
+
+
+def tool_storage() -> dict:
+    """The storage setting this server was started with, which its tools need too; empty without one."""
+    chosen = os.environ.get(HOME_SETTING)
+    return {HOME_SETTING: chosen} if chosen else {}
 
 
 def server_command(checkout: Path) -> str:

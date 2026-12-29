@@ -1,6 +1,10 @@
 // Checks of the pieces that need no device: event parsing, a live turn, decoding, addresses, model
-// ranking and Markdown blocks. Run by test.sh as a plain macOS program.
+// ranking, Markdown blocks, a draft, shrinking pictures, reminder alerts and a message's location. Run by
+// test.sh as a plain macOS program.
+import CoreGraphics
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 
 var failures = 0
 func check(_ passed: Bool, _ what: String, line: Int = #line) {
@@ -33,10 +37,17 @@ let transcript = try AgentAPI.decoder.decode(Transcript.self, from: Data("""
 """.utf8))
 check(transcript.messages[0].reason == "login required" && transcript.messages[0].errorCode == "runtime_not_logged_in"
       && transcript.turns[0].dismissed, "a failed, dismissed turn")
+check(transcript.modelName == nil && transcript.turns[0].modelName == nil, "a chat from a server that sends no model names")
+let named = try AgentAPI.decoder.decode(Transcript.self, from: Data("""
+{"model": "opus", "model_name": "Opus 5.6", "effort": "high", "messages": [],
+ "turns": [{"turn": 1, "model": "opus", "model_name": "Opus", "effort": "high", "dismissed": false}]}
+""".utf8))
+check(named.model == "opus" && named.modelName == "Opus 5.6" && named.turns[0].modelName == "Opus", "model names beside their IDs")
 let listed = try AgentAPI.decoder.decode(Conversation.self, from: Data("""
-{"id": "x", "runtime": "r", "model": "m", "effort": "e", "created_at": "2026-01-02T03:04:05.123456+00:00", "preview": "p"}
+{"id": "x", "runtime": "r", "model": "m", "model_name": "M 1", "effort": "e", "created_at": "2026-01-02T03:04:05.123456+00:00", "preview": "p"}
 """.utf8))
 check(listed.date.map { Int($0.timeIntervalSince1970) } == 1767323045, "the server's microsecond timestamps")
+check(listed.modelName == "M 1", "a listed chat's model name")
 
 func list(_ chat: String, _ extra: String) throws -> ConversationList {
     try AgentAPI.decoder.decode(ConversationList.self, from: Data(#"{"conversations": [{"id": "x", "runtime": "r", "model": "m", "effort": "e", "created_at": "2026-01-02T03:04:05.123456+00:00", "preview": null\#(chat)}]\#(extra)}"#.utf8))
@@ -44,6 +55,18 @@ func list(_ chat: String, _ extra: String) throws -> ConversationList {
 let joinable = try list(#", "running": true"#, #", "follow": true"#), older = try list("", "")
 check(joinable.follow == true && joinable.conversations[0].running == true, "a list from a server whose turns can be joined")
 check(older.follow == nil && older.conversations[0].running == nil, "a list from an older server")
+let taking = try list("", #", "picture_limits": {"count": 4, "bytes": 1048576}"#)
+check(taking.pictureLimits == PictureLimits(count: 4, bytes: 1048576) && older.pictureLimits == nil, "whether a server takes pictures")
+check([0, 1, 4].allSatisfy { PictureLimits.refusal($0, taking.pictureLimits) == nil } && PictureLimits.refusal(0, nil) == nil, "messages the server takes")
+check(PictureLimits.refusal(6, taking.pictureLimits)?.contains("at most 4 pictures. Remove 2") == true, "too many pictures say how many to remove")
+check(PictureLimits.refusal(1, nil)?.contains("cannot take pictures") == true, "no picture goes to an older server")
+
+let pictured = try AgentAPI.decoder.decode(Transcript.self, from: Data("""
+{"model": "m", "effort": "e", "turns": [], "messages": [
+ {"turn": 1, "role": "user", "text": "", "status": "completed", "error_code": null, "reason": null, "pictures": ["1-1.jpg", "1-2.jpg"]},
+ {"turn": 2, "role": "user", "text": "hi", "status": "running", "error_code": null, "reason": null}]}
+""".utf8))
+check(pictured.messages.map(\.pictures) == [["1-1.jpg", "1-2.jpg"], nil], "messages with and without pictures")
 
 // A live turn across its streams.
 func apply(_ live: inout LiveTurn, _ stream: UUID, _ events: [TurnEvent]) -> Bool {
@@ -67,6 +90,13 @@ live.end(second)
 check(live.text == "one two three four five" && live.ended, "a joined stream shows the reply once, then goes on")
 let third = live.join()
 check(!live.apply(.started(turn: 3), from: third) && live.turn == 2, "a stream of another turn is reported")
+
+// An unanswered message and the saved ones it may be.
+let unanswered = LiveTurn(userText: "", pictures: 2, model: nil, effort: nil, after: 0)
+check(pictured.messages.map(unanswered.mayBe) == [true, false], "a finished message with the same text and number of pictures may be it")
+check(!LiveTurn(userText: "", pictures: 1, model: nil, effort: nil).mayBe(pictured.messages[0]), "another number of pictures is another message")
+check(!LiveTurn(userText: "", pictures: 2, model: nil, effort: nil, after: 1).mayBe(pictured.messages[0]), "an earlier message is not it")
+check(!LiveTurn(userText: "", pictures: 2, model: nil, effort: nil, turn: 3).mayBe(pictured.messages[0]), "an answered message is known by its number")
 
 var waiting = LiveTurn(userText: "hi", model: nil, effort: nil, turn: 1)
 let calls = waiting.stream
@@ -109,6 +139,10 @@ func model(_ id: String, _ label: String) -> CatalogModel {
 let models = [model("a-opus", "Opus"), model("a-sonnet", "Sonnet"), model("opus", "Old")]
 check(rankModels(models, "opus").map(\.id) == ["a-opus", "opus"], "exact matches in catalog order")
 check(rankModels(models, "snt").map(\.id) == ["a-sonnet"], "letters in order")
+let opus = model("opus", "Opus 5.6")
+check(opus.isCurrent("opus", name: "Opus 5.6") && opus.isCurrent("opus", name: "Opus") && !opus.isCurrent("opus", name: "Opus 5.5")
+      && !opus.isCurrent("claude-opus-5-6", name: "Opus 5.6"), "a chat on an earlier version of a plain name")
+check(plainName("opus") == "Opus" && plainName("gpt-7") == nil, "plain names")
 check(models[0].effort(for: "max") == "high" && models[0].effort(for: "low") == "low", "effort fitting")
 
 let blocks = MarkdownBlock.parse("""
@@ -164,6 +198,18 @@ check([nil, "completed", "failed", "cancelled", "uncertain"].map { call("Maps", 
       == ["Calling tool Maps…", "Tool Maps succeeded", "Tool Maps failed", "Tool Maps stopped", "Tool Maps interrupted, result unknown"], "every line")
 check(rain.line(count: 3) == "Tool Weather succeeded (3 calls)", "the number of calls")
 
+var question = Question()
+func answer(_ sharing: Sharing) { question.answered(sharing) }
+check(question.put(.unasked) && !question.put(.unasked), "asked once, not at every key while the question shows")
+answer(.on)
+check(!question.put(.on), "no question once allowed")
+answer(.unasked)  // the Allow Once ended, with no message box on screen
+check(question.put(.unasked), "the next tap into a box asks again")
+question.returned()  // left without an answer
+check(question.put(.unasked), "an unanswered question is put again after coming back")
+answer(.refused)
+check(!question.put(.refused) && !question.put(.off), "no second question after Don't Allow or Off")
+
 check(transcript.turns[0].calls == nil, "a turn from a server that does not report calls")
 let called = try AgentAPI.decoder.decode(TurnInfo.self, from: Data("""
 {"turn": 1, "model": "m", "effort": "e", "dismissed": false, "usage": null,
@@ -191,6 +237,121 @@ check(draft.take() == "first" && draft.isBlank, "sending takes the text and empt
 draft.text = "typed since"
 draft.giveBack("first")
 check(draft.text == "first\n\ntyped since", "an unsent message comes back in front of what was typed since")
+
+// Reminders: their order, and the alerts they need.
+let noon = Date(server: "2026-12-29T12:00:00-08:00")!
+func reminder(_ id: String, _ minutes: Double, _ status: String = "open", text: String = "Stretch") -> Reminder {
+    Reminder(id: id, text: text, due: noon + minutes * 60, status: status)
+}
+let due = try AgentAPI.decoder.decode(ReminderList.self, from: Data("""
+{"list": "s", "version": 4, "reminders": [
+ {"id": "a", "text": "Stretch", "notes": null, "due": "2026-12-29T12:05:00-08:00", "timezone": "America/Los_Angeles", "status": "open", "revision": 1},
+ {"id": "b", "text": "Stretch", "notes": "", "due": "2026-12-30T04:50:00.000+08:00", "timezone": "Asia/Shanghai", "status": "completed", "revision": 2}]}
+""".utf8)).reminders
+check(due.map(\.due) == [noon + 300, noon + 3000] && due.map(\.isDone) == [false, true], "a list of reminders, each a moment in its own zone")
+let sent = AgentAPI.moment(noon, in: TimeZone(identifier: "Asia/Shanghai")!)
+check(sent["due"] as? String == "2026-12-30T04:00:00+08:00" && sent["timezone"] as? String == "Asia/Shanghai", "a picked time goes with its zone")
+
+let sections = ReminderSections([reminder("late", -60), reminder("later", 90), reminder("soon", 5), reminder("just", -1), reminder("done", 5, "completed")], now: noon)
+check(sections.upcoming.map(\.id) == ["soon", "later"] && sections.passed.map(\.id) == ["just", "late"] && sections.done.map(\.id) == ["done"], "upcoming by time, then the latest passed, then done")
+
+let alerts = [reminder("same", 5), reminder("moved", 5), reminder("done", 5), reminder("gone", 5)].map(\.alert)
+let kept = [reminder("same", 5), reminder("moved", 9), reminder("done", 5, "completed"), reminder("new", 7), reminder("past", -1)]
+let changes = AlertChanges(kept, set: alerts, shown: [], now: noon)
+check(changes.add == [reminder("new", 7).alert, reminder("moved", 9).alert] && changes.remove == ["done", "gone"], "alerts follow the list; an unchanged one stays, and a passed one gets none")
+let after = AlertChanges([reminder("rang", -1), reminder("edited", -1, text: "Walk"), reminder("done", -1, "completed")], set: [],
+                         shown: ["rang", "edited", "done", "gone"].map { reminder($0, -1).alert }, now: noon)
+check(after.add.isEmpty && after.clear == ["edited", "done", "gone"], "Notification Center keeps only what is still open and unchanged")
+let many = (1...70).map { reminder("r\($0)", Double($0)) }
+let full = AlertChanges(many, set: many.suffix(60).map(\.alert), shown: [], now: noon)
+check(full.add.map(\.id) == (1...10).map { "r\($0)" } && full.remove == (61...70).map { "r\($0)" }, "only the soonest 60 are set, and a later one makes room")
+check(ReminderChange(done: true).body.keys.sorted() == ["status"] && ReminderChange(due: noon).body.keys.sorted() == ["due", "timezone"], "an edit sends only what changed")
+
+// Where a message says it was written: the landmark is the Space Needle.
+let writtenAt = Date(timeIntervalSince1970: 1_798_532_102)
+func origin(_ sharing: Sharing, age: TimeInterval?, failed: Bool = false) -> NSDictionary {
+    let position = age.map { _ in Position(latitude: 47.6205, longitude: -122.3493, accuracy: 35, at: writtenAt) }
+    return originFields(kind: "iphone", sharing, position, failed: failed, now: writtenAt + (age ?? 0),
+                        zone: TimeZone(identifier: "America/Los_Angeles")!)["location"] as! NSDictionary
+}
+let fresh: NSDictionary = ["latitude": 47.6205, "longitude": -122.3493, "accuracy_m": 35.0,
+                          "at": "2026-12-29T08:15:02Z", "time_zone": "America/Los_Angeles"]
+check(origin(.on, age: 0) == fresh && origin(.on, age: 120, failed: true) == fresh, "a position up to 2 minutes old goes with a message")
+check(origin(.on, age: 121) == ["unavailable": "not_ready"] && origin(.on, age: nil) == ["unavailable": "not_ready"], "an older one never does")
+check(origin(.on, age: nil, failed: true) == ["unavailable": "failed"], "the phone could not find its position")
+check(origin(.off, age: 0) == ["unavailable": "off"] && origin(.refused, age: 0) == ["unavailable": "not_allowed"]
+      && origin(.unasked, age: 0) == ["unavailable": "not_allowed"], "no position after a choice of Off or without permission")
+let permissions: [Bool?] = [nil, false, true]
+check([nil, true].allSatisfy { choice in permissions.map { Sharing(choice: choice, allowed: $0) } == [.unasked, .refused, .on] },
+      "never chosen is like on: iOS is asked only while it has no answer")
+check(permissions.allSatisfy { Sharing(choice: false, allowed: $0) == .off }, "a saved Off stays off and never asks")
+check(originFields(kind: "ipad", .off, nil)["device"] as? NSDictionary == ["kind": "ipad", "client": "app"], "the device is named")
+
+let one = Data([1]), two = Data([2])
+let album = Draft()
+check(!album.isReady, "an empty box has nothing to send")
+album.pictures = [one]
+check(album.isReady && album.isBlank, "a picture needs no text")
+album.preparing = 1
+check(!album.isReady, "a picture still being prepared is waited for")
+album.preparing = 0
+check(album.take() == "" && album.takePictures() == [one] && !album.isReady, "sending takes the pictures")
+album.text = "typed since"
+album.pictures = [two]
+album.giveBack("", pictures: [one])
+check(album.text == "typed since" && album.pictures == [one, two], "unsent pictures come back in front, without adding to the text")
+album.pictures = [one, two, one]
+album.remove(one, at: 2)
+check(album.pictures == [one, two], "the tapped one of two equal pictures is removed")
+album.remove(one, at: 1)
+album.remove(one, at: 2)
+check(album.pictures == [one, two], "a place that no longer holds the picture is left alone")
+
+/// A JPEG whose upper half, as stored, is red and whose lower half is blue.
+func photo(_ width: Int, _ height: Int, _ properties: [CFString: Any] = [:]) -> Data {
+    let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+    context.setFillColor(CGColor(srgbRed: 0, green: 0, blue: 1, alpha: 1))
+    context.fill(CGRect(x: 0, y: 0, width: width, height: height / 2))
+    context.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
+    context.fill(CGRect(x: 0, y: height / 2, width: width, height: height - height / 2))
+    let data = NSMutableData()
+    let destination = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil)!
+    CGImageDestinationAddImage(destination, context.makeImage()!, properties as CFDictionary)
+    CGImageDestinationFinalize(destination)
+    return data as Data
+}
+func properties(_ jpeg: Data) -> [CFString: Any] {
+    CGImageSourceCopyPropertiesAtIndex(CGImageSourceCreateWithData(jpeg as CFData, nil)!, 0, nil) as! [CFString: Any]
+}
+func size(_ jpeg: Data?) -> [Int]? {
+    jpeg.map(properties).map { [$0[kCGImagePropertyPixelWidth] as! Int, $0[kCGImagePropertyPixelHeight] as! Int] }
+}
+/// Whether the middle of the left edge is red.
+func redLeft(_ jpeg: Data) -> Bool {
+    let image = CGImageSourceCreateImageAtIndex(CGImageSourceCreateWithData(jpeg as CFData, nil)!, 0, nil)!
+    var pixel = [UInt8](repeating: 0, count: 4)
+    let context = CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+    context.draw(image, in: CGRect(x: -10, y: -image.height / 2, width: image.width, height: image.height))
+    return pixel[0] > 200 && pixel[2] < 50
+}
+let mebibyte = 1_048_576
+let large = PictureCoder.jpeg(from: photo(4000, 3000), limit: mebibyte)
+check(size(large) == [2000, 1500] && large!.count <= mebibyte, "a large picture is shrunk")
+check(size(PictureCoder.jpeg(from: photo(400, 300), limit: mebibyte)) == [400, 300], "a small one is not enlarged")
+check(PictureCoder.jpeg(from: Data("no picture".utf8), limit: mebibyte) == nil, "a file that is not a picture")
+let quality = PictureCoder.jpeg(from: photo(4000, 3000), limit: large!.count - 1)
+check(quality.map { $0.count < large!.count } == true && size(quality) == [2000, 1500], "a lower limit costs quality, not size")
+// Tag 8: stored lying down, shown after a quarter turn to the left, which puts the stored top on the left.
+let tagged = photo(4000, 3000, [kCGImagePropertyOrientation: 8, kCGImagePropertyExifDictionary: [kCGImagePropertyExifLensModel: "Lens"],
+    kCGImagePropertyTIFFDictionary: [kCGImagePropertyTIFFModel: "Camera"],
+    kCGImagePropertyGPSDictionary: [kCGImagePropertyGPSLatitude: 1.5, kCGImagePropertyGPSLatitudeRef: "N"]])
+let upright = PictureCoder.jpeg(from: tagged, limit: mebibyte)!
+check(size(upright) == [1500, 2000] && redLeft(upright), "a photo is turned upright")
+check(properties(tagged)[kCGImagePropertyGPSDictionary] != nil && properties(upright)[kCGImagePropertyGPSDictionary] == nil
+      && properties(upright)[kCGImagePropertyOrientation] == nil && upright.range(of: Data("Lens".utf8)) == nil && upright.range(of: Data("Camera".utf8)) == nil
+      && tagged.range(of: Data("Lens".utf8)) != nil && tagged.range(of: Data("Camera".utf8)) != nil, "its location, camera and turn are not in the copy")
 
 print(failures == 0 ? "All checks passed." : "\(failures) failed.")
 exit(failures == 0 ? 0 : 1)

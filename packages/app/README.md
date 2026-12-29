@@ -31,6 +31,13 @@ step. See the [local setup guide](../agent/README.md) for backend login, saved
 sessions and private phone access. Both packages use the existing checkout-based
 execution model.
 
+## Model names
+
+The page shows a model by the [name the server sends](../agent/README.md#model-names) beside its
+ID. IDs stay in requests, saved choices and `data-` attributes, and the model search still finds
+them. With an older server that sends no names, the page shows a plain name such as "Opus", else the label from the model list,
+else the ID.
+
 ## Models no longer offered
 
 A chat saved on such a model keeps working, and its effort can change while the backend
@@ -41,6 +48,11 @@ not allow switching back.
 
 Delete, at the top of an open chat, asks first and then moves the chat's files to the
 server's `trash` folder. It is hidden while a reply runs. The page cannot restore a chat.
+
+## Pictures
+
+A message's pictures, sent from the [iPhone app](../ios/README.md), show above its text: one
+whole, several as squares. The page cannot send pictures.
 
 ## Live task progress
 
@@ -66,6 +78,26 @@ display-only: the person completes sign-in in the provider's browser page, and
 the backend verifies and resumes the existing request. No finished button or
 acknowledgement is required. Login timeouts are returned explicitly, with no
 automatic retry.
+
+## This device's location
+
+`Share this device's location`, under the chat list, is off until turned on in each browser.
+Every message names the kind of device the browser runs on. With the switch on it also carries
+that device's own position, which the assistant sees only through its Location tool.
+
+- The browser asks for permission only when the switch is clicked. While a message is written,
+  the page looks up the position, at most every 30 seconds and only if the browser says it is
+  already allowed. If the browser would have to ask again, or cannot say, the switch goes off. It also
+  goes off, and the held position is dropped, as soon as the browser reports the permission lost.
+- Send never waits. It takes the position in the same step as the text. Without one from the
+  last 2 minutes the message says why: off, not allowed, not found yet, or failed.
+- Positions stay in the page's memory for at most 2 minutes. Only the switch is stored.
+- The page must be opened over HTTPS or on `127.0.0.1`. On a Mac, macOS must also allow the
+  browser under Location Services.
+- An iPad's browser calls itself a Mac and is told apart by its touch screen. An iPhone set to
+  request desktop websites is therefore named as an iPad.
+
+`web/location.js` owns this. The [agent package](../agent/README.md) owns the message fields.
 
 ## Tool calls in a reply
 

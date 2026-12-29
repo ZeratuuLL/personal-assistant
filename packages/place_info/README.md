@@ -10,6 +10,8 @@ Maintenance invariants:
 
 - Every paid data group is selected explicitly and maps to a fixed field allowlist.
 - Ambiguous/coarse searches stop before Place Details.
+- Nearby search is one request with a fixed field mask; it returns no coordinates, neither
+  the caller's nor the places'.
 - Reviews require JSON, preserve provider order, and carry complete author/source
   attribution metadata; terminal/chat review bodies remain withheld.
 - Missing provider data is not synthesized as closed, unrated, or review-free.

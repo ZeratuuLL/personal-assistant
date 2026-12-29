@@ -146,11 +146,10 @@ clients; the app's private per-turn connection is independent.
 Ordinary Claude Code and Codex expose all public task definitions at startup,
 both standalone and app-delegated. Skills teach usage; standalone clients retain
 their normal built-ins. The app denies generic command/code/file execution.
-Only the owned OpenAI/Anthropic API runtimes initially expose direct tools
-(currently `expand_skill_details`). Loading a skill adds its associated normal
+Only the owned OpenAI/Anthropic API and local-model runtimes initially expose direct tools
+(currently `expand_skill_details` and `location`). Loading a skill adds its associated normal
 definitions cumulatively, retaining earlier definitions through later turns and
 restart. Unloaded skills expose no functional schemas or deferred inventories.
-The future local runtime follows the owned policy but is unimplemented.
 
 Visibility never gates execution: complete valid registered calls work before
 loading, subject to operation and parameter validation.
@@ -172,6 +171,15 @@ The host owns model context, authorized tools and lifecycle delivery. Model
 data cannot change trusted definitions or their private utility mappings. Export
 normal schemas under the mode-specific visibility policy.
 
+### Location of the current message
+
+`location` takes no arguments and runs no command: the app supplies its result, which
+belongs to the message being replied to. [`origin.py`](../agent/origin.py) defines it. Its
+description carries all its guidance, because no skill covers it. The result is `ok`
+only with a position. Without one it is an error such as `location_off`, whose message gives
+the reason, where to change it and that a repeat would answer the same. Without an app, as
+in a standalone host, the code is `location_unavailable`.
+
 ### Delivery and evidence
 
 Readiness events carry a human-readable prompt while passwords and verification
@@ -185,7 +193,8 @@ the tool server dies.
 Private state, results, captures and traces belong in protected device storage
 outside every checkout and system temporary directory. Trace records retain the
 useful original error with secrets redacted, indexed by a trusted host call ID
-or an ID assigned by the backend. The assistant receives no trace lookup tool,
+or an ID assigned by the backend. For `weather` and `map` they keep only the codes, because
+what those commands print can hold where the person is. The assistant receives no trace lookup tool,
 path or debugging identifier. See [device storage](../../docs/device-local-state.md)
 for integration-specific state.
 

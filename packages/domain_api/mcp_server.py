@@ -1,6 +1,6 @@
 """Native stdio connector to the private invocation registry.
 
-Standalone discovery lists every maintained task tool and the skill loader.
+Standalone discovery lists every maintained task tool, the skill loader and ``location``.
 App-delegated discovery exposes the same complete inventory.
 Functional calls use the same registry as the API loop. App readiness uses the private sink.
 With no private sink configured (a standalone host registers this server without one), a call's
@@ -33,14 +33,32 @@ HOST_CALL_ID = "claudecode/toolUseId"
 RESULT_LIMIT = {"anthropic/maxResultSizeChars": 500_000}
 # How long a stopping server stays for its commands to end: past the executor's last escalation step.
 STOP_SECONDS = execute.KILL_AFTER_SECONDS + 5
+SINK_SECONDS = 2.0
+
+
+def _loopback(address: str | None) -> tuple[str, int] | None:
+    host, _, port = (address or "").rpartition(":")
+    return (host, int(port)) if host in ("127.0.0.1", "localhost") and port.isdigit() else None
+
+
+def app_location() -> dict | None:
+    """Ask the app that launched this server for the ``location`` tool's result; None without an answer."""
+    address = _loopback(os.environ.get(SINK_ENV))
+    if address is None:
+        return None
+    try:
+        with socket.create_connection(address, timeout=SINK_SECONDS) as connection, connection.makefile("rb") as reader:
+            connection.sendall((json.dumps({"token": os.environ.get(TOKEN_ENV), "ask": "location"}) + "\n").encode("utf-8"))
+            return json.loads(reader.readline())
+    except (OSError, ValueError):
+        return None
 
 
 class Sink:
     """Writes events as lines to the loopback listener named by ``address``; silent without one."""
 
     def __init__(self, address: str | None, token: str | None = None):
-        host, _, port = (address or "").rpartition(":")
-        self._address = (host, int(port)) if host in ("127.0.0.1", "localhost") and port.isdigit() else None
+        self._address = _loopback(address)
         self._token, self._socket, self._lock = token, None, threading.Lock()
 
     def __call__(self, event: dict) -> None:
@@ -49,7 +67,7 @@ class Sink:
                 return
             try:
                 if self._socket is None:
-                    self._socket = socket.create_connection(self._address, timeout=2.0)
+                    self._socket = socket.create_connection(self._address, timeout=SINK_SECONDS)
                     self._socket.sendall((json.dumps({"sink": 1, "token": self._token}) + "\n").encode("utf-8"))
                 self._socket.sendall((events.dumps(event) + "\n").encode("utf-8"))
             except OSError:
@@ -138,7 +156,7 @@ class ToolServer:
 
     def tools(self) -> list[types.Tool]:
         """The complete tool list; only a server the app launched asks the host for whole long results."""
-        definitions = [*generate.tools_document(self.registry.definitions)["tools"], invoke.loader_definition()]
+        definitions = [*generate.tools_document(self.registry.definitions)["tools"], invoke.loader_definition(), invoke.location_definition()]
         return [types.Tool(name=entry["name"], description=entry["description"],
                            inputSchema=entry["input_schema"],
                            annotations=types.ToolAnnotations(readOnlyHint=entry.get("read_only", True)),
@@ -174,7 +192,8 @@ class ToolServer:
         progress = self._host_progress(context)
         sink = progress if progress is not None else self._sink
         try:
-            call = await anyio.to_thread.run_sync(lambda: self.registry.begin(name, arguments, sink, host_id))
+            call = await anyio.to_thread.run_sync(lambda: self.registry.begin(
+                name, arguments, sink, host_id, location=app_location))
             ended = self._active[call] = threading.Event()
 
             def wait() -> dict:

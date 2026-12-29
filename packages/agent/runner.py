@@ -9,17 +9,18 @@ import socket
 import sys
 import threading
 import time
+from collections.abc import Sequence
 from contextlib import closing, contextmanager
 from pathlib import Path
 from subprocess import TimeoutExpired
 
-from . import assistant_mode, procs
+from . import assistant_mode, origin as message_origin, procs
 from .api.usage import summarize
 from .context import NativeHistoryUnavailable, owned_clocks, public_history
 from .model_catalog import family as model_family
 from .runtimes.base import (RUNTIME_ERROR_CODES, AssistantMessage, Cancellation, Continuation, Final,
-                            Launch, ManagedCallbacks, ManagedRequest, Native, Text, ToolCall, ToolResult,
-                            TurnContext, Usage, shown_outcome)
+                            Launch, ManagedCallbacks, ManagedRequest, Native, Picture, Text, ToolCall,
+                            ToolResult, TurnContext, Usage, shown_outcome)
 from .store import HIDDEN_TOOL, Store, open_turn, tool_label, utf16_length
 
 STDERR_KEPT_CHARS = 65536
@@ -50,6 +51,8 @@ REASONS = {
     "api_key_required": "API key required",
     "api_key_rejected": "API key rejected",
     "session_unavailable": "runtime session unavailable",
+    "local_model_start_failed": "Splash could not load the model (too little free memory, or its port is in use); "
+                                "see splash.log",
     "interrupted": "server stopped",
 }
 
@@ -110,9 +113,12 @@ class Events:
 
 
 class _Turn:
-    def __init__(self, conversation_id: str, number: int):
+    def __init__(self, conversation_id: str, number: int, origin: dict | None = None):
         self.conversation_id = conversation_id
         self.number = number
+        # The ``location`` tool's result for this reply's message: held here only, never saved or logged.
+        self.origin = message_origin.read({}) if origin is None else origin
+        self.pictures: tuple[Picture, ...] = ()  # the message's saved pictures, in order
         self.events = Events()
         self.guard = threading.Lock()   # orders stop requests against the spawn
         self.stop: str | None = None    # "cancelled" or "interrupted" once requested
@@ -221,6 +227,9 @@ class EventSink:
                         if isinstance(mark, str) and mark in self._marks:
                             self._marks[mark] = True
                     return
+                if hello.get("ask") == "location":
+                    connection.sendall((json.dumps(turn.origin) + "\n").encode("utf-8"))
+                    return
                 with self._changed:
                     self._open[connection] = token
                 for line in reader:
@@ -290,27 +299,50 @@ class Turns:
                 raise Busy(conversation_id)
             return change()
 
-    def start(self, conversation_id: str, text: str) -> Events:
-        """Record the user message and run the turn; the sender reads the returned events from position 0."""
+    def start(self, conversation_id: str, text: str, pictures: Sequence[bytes] = (), timezone=None, *,
+              origin: dict | None = None) -> Events:
+        """Record the user message, with its pictures saved first, and run the turn.
+
+        The sender reads the returned events from position 0.
+        ``timezone`` is the sending device's zone name, for this turn's clock line only.
+        ``origin`` is ``origin.read`` of the message; it stays in memory with this turn.
+        """
         lock, entry = self._conversation_locks(conversation_id)
         with entry:  # the turn lock is only ever taken here, so ``when_idle`` can rely on its state
             acquired = lock.acquire(blocking=False)
         if not acquired:
             raise Busy(conversation_id)
+        release = None
         try:
+            release = self._reserve(conversation_id)
             saved = self.store.records(conversation_id)
-            turn = _Turn(conversation_id, saved[-1]["turn"] + 1 if saved else 1)
+            turn = _Turn(conversation_id, saved[-1]["turn"] + 1 if saved else 1, origin)
             turn.meta = self.store.meta(conversation_id)
-            user = self.store.append(conversation_id, turn.number, "user", text=text, next_actor="agent",
+            # The files come first, so a record never names a picture that was not saved.
+            attached = ({"pictures": self.store.save_pictures(conversation_id, turn.number, pictures)}
+                        if pictures else {})
+            user = self.store.append(conversation_id, turn.number, "user", text=text, **attached, next_actor="agent",
                                      **{key: turn.meta[key] for key in ("runtime", "model", "effort")})
+            turn.pictures = tuple(self.store.pictures(conversation_id, user))
             turn.events.put(("turn_started", {"seq": user["seq"], "turn": turn.number}))
             with self._guard:
                 self._running[conversation_id] = turn
         except BaseException:
+            if release is not None:
+                release()
             lock.release()
             raise
-        threading.Thread(target=self._run, args=(turn, text, lock), daemon=True).start()
+        threading.Thread(target=self._run, args=(turn, text, lock, timezone, release), daemon=True).start()
         return turn.events
+
+    def _reserve(self, conversation_id: str):
+        """The release of what the runtime holds for this turn; None for a runtime that holds nothing.
+
+        ``Refused`` when it cannot run the message now; nothing is saved then.
+        """
+        meta = self.store.meta(conversation_id)
+        reserve = getattr(self.lookup(meta["runtime"]), "reserve", None)
+        return reserve and reserve(meta["model"])
 
     def events(self, conversation_id: str) -> Events | None:
         """The running turn's events; None when no turn runs."""
@@ -354,12 +386,14 @@ class Turns:
             raise stop_error
         return accepted
 
-    def _run(self, turn: _Turn, text: str, lock: threading.Lock) -> None:
+    def _run(self, turn: _Turn, text: str, lock: threading.Lock, timezone, release=None) -> None:
         try:
-            status, error_code = self._drive(turn, text)
+            status, error_code = self._drive(turn, text, timezone)
         except Exception as error:
             status, error_code = "failed", ("session_unavailable" if isinstance(error, NativeHistoryUnavailable)
                                              else "runtime_failed")
+        if release is not None:
+            release()
         with turn.guard:
             turn.driver_done = True
         if turn.proc is not None:
@@ -408,12 +442,12 @@ class Turns:
             final = [(f"turn_{status}", fields)]
         turn.events.end(*final)
 
-    def _drive(self, turn: _Turn, text: str) -> tuple[str, str | None]:
+    def _drive(self, turn: _Turn, text: str, timezone) -> tuple[str, str | None]:
         meta = turn.meta
         name = meta["runtime"]
         runtime = self.lookup(name)
         records = self.store.records(turn.conversation_id)
-        clock = assistant_mode.context_update()
+        clock = assistant_mode.context_update(timezone=timezone)
         if callable(getattr(runtime, "run", None)):
             return self._managed(turn, runtime, records, clock)
         executable = shutil.which(runtime.executable) if runtime else None
@@ -435,7 +469,8 @@ class Turns:
                 raise NativeHistoryUnavailable()
         turn.token = self.sink.open(turn)
         context = TurnContext(turn.conversation_id, turn.number, Path(self.cwd), self.store.root / "turns",
-                              self.sink.address, turn.token, context_update=clock, browser_installation=self.browser_installation)
+                              self.sink.address, turn.token, context_update=clock, browser_installation=self.browser_installation,
+                              text=text, pictures=turn.pictures)
         launch_with = (runtime.launch(model, meta["effort"], dict(turn.native), context)
                        if hasattr(runtime, "launch") else Launch(runtime.argv(model, meta["effort"], turn.native)))
         turn.files = launch_with.files
@@ -456,7 +491,7 @@ class Turns:
                 launch["child"] = child
             self.store.append(turn.conversation_id, turn.number, "launch", **launch, argv=argv, clock=clock)
             turn.launch_acknowledged = True
-        return self._read_cli(turn, proc, runtime, text)
+        return self._read_cli(turn, proc, runtime, text if launch_with.stdin is None else launch_with.stdin)
 
     def _read_cli(self, turn, proc, runtime, text):
         # Keep the process-group leader unreaped until owned pipes have drained.
@@ -529,16 +564,18 @@ class Turns:
         updates = owned_clocks(records, continuation)
         turn.managed = True
         with turn.guard:
-            if turn.stop:
-                return turn.stop, None
+            # Also for a turn already stopped: its message stays in the history, which needs its clock.
             self.store.append(turn.conversation_id, turn.number, "launch", clock=clock,
                               **{key: meta[key] for key in ("runtime", "model", "effort")})
+            if turn.stop:
+                return turn.stop, None
             turn.launch_acknowledged = True
         updates.append({"turn": turn.number, "text": clock})
+        history = public_history(records, lambda row: self.store.pictures(turn.conversation_id, row))
         request = ManagedRequest(turn.conversation_id, turn.number, meta["runtime"], meta["model"], meta["effort"],
-                                 public_history(records), continuation, context_updates=updates, browser_installation=self.browser_installation)
+                                 history, continuation, context_updates=updates, browser_installation=self.browser_installation)
         callbacks = ManagedCallbacks(lambda item: self._event(turn, item), turn.tool_event,
-                                     lambda child: self._on_child(turn, child))
+                                     lambda child: self._on_child(turn, child), lambda: turn.origin)
         final = runtime.run(request, callbacks, turn.cancel)
         if not isinstance(final, Final):
             raise ValueError("managed driver did not return Final")
