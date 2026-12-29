@@ -77,6 +77,10 @@ nothing. A running turn retains its accepted settings. A turn request itself
 never carries settings (``config_immutable``); saved settings remain usable even
 when a later catalog does not list them. Native continuations keep their saved session.
 
+A turn whose backend cannot take it now is refused with 409 and saves nothing. This happens with
+local models: ``local_model_not_installed``, ``local_model_files_missing`` or, while another chat's
+turn holds a different local model, ``local_model_busy``.
+
 Dismiss marks a failed, cancelled or interrupted turn as hidden for the browser
 UI. Nothing is removed: the turn's records and its place in ``messages`` stay.
 
@@ -152,8 +156,10 @@ from ..todo.models import TodoError
 from ..todo.store import Store as TodoStore
 from . import origin, runtimes, store as storage
 from .model_catalog import Catalogs
+from .api import splash
 from .api.usage import summarize
 from .runner import Busy, Events, Turns, recover
+from .runtimes.base import Refused
 
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8377
@@ -344,7 +350,7 @@ class Handler(BaseHTTPRequestHandler):
         if (method, parts) == ("GET", ["v1", "runtimes"]):
             return self._json(200, {"runtimes": [
                 {"name": runtime.name, "efforts": list(runtime.efforts),
-                 "installed": callable(getattr(runtime, "run", None)) or shutil.which(runtime.executable) is not None}
+                 "installed": not hasattr(runtime, "executable") or shutil.which(runtime.executable) is not None}
                 for runtime in runtimes.available()]})
         if parts[:2] == ["v1", "runtimes"] and parts[3:4] == ["models"] and (
                 (method, parts[4:]) in (("GET", []), ("POST", ["refresh"]))):
@@ -504,6 +510,8 @@ class Handler(BaseHTTPRequestHandler):
                                              origin=origin.read(body))
         except Busy:
             raise _Reply(409, "turn_in_progress", "This conversation already has a turn in progress.") from None
+        except Refused as refused:
+            raise _Reply(409, refused.code, refused.message) from None
         self._stream(events)
 
     def _stream(self, events: Events, opening=(), position: int = 0) -> None:
@@ -552,6 +560,7 @@ def serve(port: int = DEFAULT_PORT, allow_host: str | None = None, *, browser_in
         return 1
     try:
         recover(store)
+        splash.SERVER.recover()
         turns = Turns(store, str(SKILL_CHECKOUT), runtimes.get, browser_installation=browser_installation)
         try:
             httpd = Server(port, store, turns, allow_host)
@@ -567,6 +576,7 @@ def serve(port: int = DEFAULT_PORT, allow_host: str | None = None, *, browser_in
                   file=sys.stderr, flush=True)
         httpd.serve_forever()
         turns.shutdown()
+        splash.SERVER.stop()
         httpd.catalogs.shutdown()
         httpd.server_close()
         return 0

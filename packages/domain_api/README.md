@@ -146,11 +146,10 @@ clients; the app's private per-turn connection is independent.
 Ordinary Claude Code and Codex expose all public task definitions at startup,
 both standalone and app-delegated. Skills teach usage; standalone clients retain
 their normal built-ins. The app denies generic command/code/file execution.
-Only the owned OpenAI/Anthropic API runtimes initially expose direct tools
+Only the owned OpenAI/Anthropic API and local-model runtimes initially expose direct tools
 (currently `expand_skill_details` and `location`). Loading a skill adds its associated normal
 definitions cumulatively, retaining earlier definitions through later turns and
 restart. Unloaded skills expose no functional schemas or deferred inventories.
-The future local runtime follows the owned policy but is unimplemented.
 
 Visibility never gates execution: complete valid registered calls work before
 loading, subject to operation and parameter validation.

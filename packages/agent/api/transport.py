@@ -81,6 +81,10 @@ class Transport:
     def __init__(self, *, http_transport=None):
         self.http_transport = http_transport
 
+    def endpoint(self, provider):
+        """The address of the next request, asked for right before it is sent."""
+        return ENDPOINTS[provider]
+
     def stream(self, provider, payload, key, cancel, on_event):
         async def exchange():
             check_cancel(cancel)
@@ -97,7 +101,7 @@ class Transport:
                                              timeout=httpx.Timeout(120, connect=30),
                                              transport=self.http_transport) as client:
                     check_cancel(cancel)
-                    async with client.stream("POST", ENDPOINTS[provider], json=payload, headers=headers) as response:
+                    async with client.stream("POST", self.endpoint(provider), json=payload, headers=headers) as response:
                         if response.status_code in (401, 403):
                             raise ApiKeyRejected()
                         if response.status_code != 200:

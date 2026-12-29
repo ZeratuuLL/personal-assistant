@@ -103,6 +103,9 @@ The address stays on the device. iOS refuses plain `http://` addresses here.
   taken in the app is not saved to Photos.
 - An older agent server cannot take pictures, so there the picture button does not show.
 - The backend is fixed per chat. Model and effort changes apply to the next message.
+- "Local models" run [on the Mac](../agent/README.md#local-models), one at a time. The first
+  message loads the model, which takes several seconds. If another chat is replying with a
+  different local model, the message comes back to the text box with that reason.
 - A chat saved on a model that is no longer offered keeps working, and its effort can
   change while the backend still lists it. Switching to another model asks first,
   because there is no way back.
