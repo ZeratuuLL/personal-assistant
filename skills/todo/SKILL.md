@@ -137,9 +137,10 @@ When the user asks to be reminded, choose the time like this:
   completing or deleting the task ends the alert.
 
 In the reply, name the exact date, time and zone you saved, and say when you chose
-the hour yourself. You cannot see the phone: never say that the alert is set there or
-will certainly come. Say that the iPhone app sets it when it next has contact with
-the Mac.
+the hour yourself. About the alert, say only this, in the user's language: "Your
+iPhone app sets the alert now if it is open, otherwise when you next open it." You
+cannot see the phone, so never say that the alert is certainly set, or that
+anything is missing or not done yet.
 
 ## Edit, complete, reopen and delete
 

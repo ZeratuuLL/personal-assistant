@@ -6,6 +6,7 @@ from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 
+from packages.agent import assistant_mode
 from packages.agent.api import usage, wire
 from packages.agent.api.models import MODELS
 from packages.agent.api.transport import ProviderError
@@ -155,6 +156,12 @@ class ModelChangeTests(unittest.TestCase):
         self.assertEqual(resumed, sent + [{"role": "assistant", "content": self.output},
                                           {"role": "user", "content": "And later?"},
                                           {"role": "system", "content": "clock 2"}])
+
+    def test_the_pinned_instructions_are_the_current_ones(self):
+        """If this fails, move the pinned digest into the earlier ones and pin the new one (``wire``)."""
+        for provider, (_, pinned) in wire.BOOTSTRAP_UPGRADES.items():
+            current = wire.bootstrap(provider, assistant_mode.text_with_skills())
+            self.assertEqual(wire.digest(current), pinned, provider)
 
     def test_another_key_still_cannot_continue_it(self):
         with self.assertRaises(ProviderError) as refused:
