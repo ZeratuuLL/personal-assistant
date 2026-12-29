@@ -159,8 +159,10 @@ The first time, iOS asks whether the app may use the microphone.
   text is dropped, the recording stays, and Try again in any chat puts the text there. That turns
   the same recording into text again, at the same cost.
 - Text that arrives while the app is not in front waits until it is.
-- The screen stays on from Record until the text or the notice arrives. Recording cannot start
-  while a reply runs in that chat, and Send is off while recording.
+- From Record until the text or the notice arrives, Send is off in every chat and the screen stays
+  on. Recording cannot start while a reply runs in that chat.
+- Pictures can be added or removed at any time, also while recording. They stay in the message box when
+  the text arrives or does not, and Send sends both together.
 
 ## Reminders
 

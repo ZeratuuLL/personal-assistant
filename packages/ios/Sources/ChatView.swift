@@ -132,7 +132,8 @@ private struct Composer: View {
                 .accessibilityLabel(stopping ? "Stopping" : "Stop")
             } else {
                 Button(action: send) { Image(systemName: "arrow.up.circle.fill").font(.system(size: 34)) }
-                    .disabled(!canSend || app.voice.isRecording)
+                    // Pictures could go without the words that are still on their way.
+                    .disabled(!canSend || app.voice.isBusy)
                     .keyboardShortcut(.return, modifiers: .command)
                     .accessibilityLabel("Send")
             }
