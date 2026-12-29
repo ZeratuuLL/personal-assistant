@@ -23,6 +23,11 @@ import Observation
         return pictures
     }
 
+    /// Take out the picture shown at that place, unless the place no longer holds it.
+    func remove(_ picture: Data, at index: Int) {
+        if pictures.indices.contains(index), pictures[index] == picture { pictures.remove(at: index) }
+    }
+
     /// What was not sent goes back in front of anything typed or added since.
     func giveBack(_ unsent: String, pictures unsentPictures: [Data] = []) {
         text = [unsent, text].filter { !$0.isEmpty }.joined(separator: "\n\n")

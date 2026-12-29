@@ -129,7 +129,7 @@ struct DraftPictures: View {
                         PictureView(api: nil, source: source, square: 64).id(source)
                             .accessibilityLabel("Picture \(index + 1)")
                             .overlay(alignment: .topTrailing) {
-                                Button { draft.pictures.firstIndex(of: picture).map { _ = draft.pictures.remove(at: $0) } } label: {
+                                Button { draft.remove(picture, at: index) } label: {
                                     Image(systemName: "xmark.circle.fill").font(.system(size: 20))
                                         .symbolRenderingMode(.palette).foregroundStyle(.white, .black.opacity(0.6))
                                         .padding(3).frame(width: 40, height: 40, alignment: .topTrailing)

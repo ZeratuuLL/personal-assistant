@@ -227,6 +227,12 @@ album.text = "typed since"
 album.pictures = [two]
 album.giveBack("", pictures: [one])
 check(album.text == "typed since" && album.pictures == [one, two], "unsent pictures come back in front, without adding to the text")
+album.pictures = [one, two, one]
+album.remove(one, at: 2)
+check(album.pictures == [one, two], "the tapped one of two equal pictures is removed")
+album.remove(one, at: 1)
+album.remove(one, at: 2)
+check(album.pictures == [one, two], "a place that no longer holds the picture is left alone")
 
 /// A JPEG whose upper half, as stored, is red and whose lower half is blue.
 func photo(_ width: Int, _ height: Int, _ properties: [CFString: Any] = [:]) -> Data {
