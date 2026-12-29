@@ -21,6 +21,7 @@ struct ChatScreen: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if chat?.gone != true { bottomBar }
         }
+        .locates(whileWriting: (chat?.draft ?? new.draft).text)
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

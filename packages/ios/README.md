@@ -19,7 +19,7 @@ no entitlements, so a free Apple account can sign it. The tool that installs it
 adds the signature.
 
 `packages/ios/test.sh` checks event parsing, a live turn's state, decoding, addresses,
-model search and Markdown on the Mac. It does not run the app.
+model search, Markdown and the location fields of a message on the Mac. It does not run the app.
 
 ## Publish a release for Sidelight
 
@@ -97,6 +97,25 @@ The address stays on the device. iOS refuses plain `http://` addresses here.
   change while the backend still lists it. Switching to another model asks first,
   because there is no way back.
 
+### Location
+
+**Share my location** in Settings is off at first. With it on, each message carries the
+phone's position, which the assistant sees only when it calls its
+[location tool](../agent/README.md).
+
+- iOS asks once, when the switch is turned on, and only for use while the app is open.
+  After Don't Allow, Settings says so and links to iOS Settings. Allow Once ends some
+  time after you leave the app, and the switch is then off again.
+- The app looks for the position while you write, and stops when you send, clear the
+  text, leave the app or pause for a minute. The newest position is taken together with
+  the text. Send never waits, and a position older than 2 minutes is not sent.
+- A message without a position says why: sharing is off, not allowed, not found yet, or
+  the phone could not find it.
+- A position is held in memory only and dropped after sending, or 2 minutes after the app
+  stops looking. Only the switch is saved on the phone.
+
+### Tool calls
+
 A tool call shows where it happened in the reply: "Calling tool Weather…" while it runs,
 then a small bubble with its outcome, which stays in the chat. Neighbouring calls of one
 tool with the same outcome share a bubble with their number. A call that was cut off says
@@ -107,6 +126,7 @@ that its result is unknown. An older agent server does not report calls, so none
 - `Sources/API.swift`: requests, event stream parsing and error wording
 - `Sources/Draft.swift`: the unsent text in a message box
 - `Sources/LiveTurn.swift`: a turn shown live, across the streams that carry it
+- `Sources/Location.swift`: the phone's position for a message, and its switch in Settings
 - `Sources/Markdown.swift`: a reply as blocks, from Foundation's Markdown parser
 - `Sources/Model.swift`: app and chat state, sending, joining and reading back
 - the other sources: screens

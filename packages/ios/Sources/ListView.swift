@@ -157,6 +157,7 @@ struct ServerForm: View {
                 }
             }
             if !first {
+                LocationSection()
                 Section {
                     LabeledContent("App version", value: "\(Self.bundle("CFBundleShortVersionString")) (\(Self.bundle("CFBundleVersion")))")
                 }
