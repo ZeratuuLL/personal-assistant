@@ -25,13 +25,14 @@ struct ChatScreen: View {
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if let chat, !chat.gone, chat.exchanges.contains(where: { !$0.thoughts.isEmpty }) {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(showsThinking ? "Hide thinking" : "Show thinking",
-                           systemImage: showsThinking ? "lightbulb" : "lightbulb.slash") { showsThinking.toggle() }
-                }
-            }
             if let chat, !chat.gone {
+                let thinks = chat.exchanges.contains { !$0.thoughts.isEmpty }
+                let hidden = thinks && !showsThinking
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(!thinks ? "No thinking in this chat" : hidden ? "Show thinking" : "Hide thinking",
+                           systemImage: hidden ? "lightbulb.slash" : "lightbulb") { showsThinking.toggle() }
+                        .disabled(!thinks)
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Model and effort", systemImage: "slider.horizontal.3") { showSettings = true }
                         .popover(isPresented: $showSettings) {
