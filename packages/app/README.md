@@ -42,6 +42,11 @@ not allow switching back.
 Delete, at the top of an open chat, asks first and then moves the chat's files to the
 server's `trash` folder. It is hidden while a reply runs. The page cannot restore a chat.
 
+## Pictures
+
+A message's pictures, sent from the [iPhone app](../ios/README.md), show above its text: one
+whole, several as squares. The page cannot send pictures.
+
 ## Live task progress
 
 The server runs a reply whether or not a page is connected. Closing the tab, reloading or
