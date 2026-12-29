@@ -17,6 +17,10 @@ struct ReminderList: Decodable, Equatable {
     let reminders: [Reminder]
 }
 
+struct ReminderAnswer: Decodable {
+    let reminder: Reminder
+}
+
 /// The list as the screen shows it: what comes next, what is open but past its time, what is done.
 struct ReminderSections: Equatable {
     let upcoming: [Reminder]
@@ -91,21 +95,22 @@ extension AgentAPI {
         try await call("v1/reminders", timeout: 15, as: ReminderList.self).reminders
     }
 
-    /// Repeating this with the same `request` gives the same reminder, never a second one.
-    func addReminder(request: String, text: String, due: Date) async throws {
-        struct Body: Decodable {}
-        let body: [String: Any] = ["request_id": request, "text": text].merging(Self.moment(due)) { $1 }
-        _ = try await call("v1/reminders", body: body, timeout: 15, as: Body.self)
+    /// Repeating this with the same body gives the same reminder, never a second one.
+    func addReminder(_ body: [String: Any]) async throws -> Reminder {
+        try await call("v1/reminders", body: body, timeout: 15, as: ReminderAnswer.self).reminder
     }
 
-    func changeReminder(_ id: String, _ change: ReminderChange) async throws {
-        struct Body: Decodable {}
-        _ = try await call("v1/reminders/\(id)", body: change.body, timeout: 15, as: Body.self)
+    func changeReminder(_ id: String, _ change: ReminderChange) async throws -> Reminder {
+        try await call("v1/reminders/\(id)", body: change.body, timeout: 15, as: ReminderAnswer.self).reminder
     }
 
     func deleteReminder(_ id: String) async throws {
         struct Body: Decodable {}
         _ = try await call("v1/reminders/\(id)/delete", body: [:], timeout: 15, as: Body.self)
+    }
+
+    static func newReminder(text: String, due: Date) -> [String: Any] {
+        ["request_id": UUID().uuidString, "text": text].merging(moment(due)) { $1 }
     }
 
     /// A time picked on this iPhone, with the zone it was picked in.

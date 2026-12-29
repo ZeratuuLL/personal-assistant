@@ -24,6 +24,7 @@ import UserNotifications
     var notice: String?  // why a change made in the list did not happen
     @ObservationIgnored private var reading: Task<Void, Never>?
     @ObservationIgnored private var again = false
+    @ObservationIgnored private var confirmed: [(inout [Reminder]) -> Void] = []  // changes the server made, not in the list yet
 
     override init() {
         saved = UserDefaults.standard.data(forKey: "reminders").flatMap { try? JSONDecoder().decode(Saved.self, from: $0) } ?? Saved()
@@ -54,8 +55,12 @@ import UserNotifications
 
     private func save() { UserDefaults.standard.set(try? JSONEncoder().encode(saved), forKey: "reminders") }
 
-    /// Another server has another list. The alerts follow at its first read.
+    /// Another server has another list, so this one's alerts go too.
     func forget() {
+        let ids = saved.items.map(\.id)
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ids)
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ids)
+        confirmed = []
         saved = Saved()
         problem = nil
         save()
@@ -89,6 +94,13 @@ import UserNotifications
 
     private func read() async {
         guard let api = app?.api else { return }
+        if !confirmed.isEmpty {
+            // The alerts follow at once, in case the connection is gone before the list is read.
+            for change in confirmed { change(&saved.items) }
+            confirmed = []
+            now = Date()
+            await setAlerts()
+        }
         do {
             let items = try await api.reminders()
             guard api.server == app?.server else { return }
@@ -117,6 +129,7 @@ import UserNotifications
         let changes = AlertChanges(items, set: set, shown: shown, now: .now)
         center.removePendingNotificationRequests(withIdentifiers: changes.remove)
         center.removeDeliveredNotifications(withIdentifiers: changes.clear)
+        set.removeAll { changes.remove.contains($0.id) }
 
         var permission = await center.notificationSettings().authorizationStatus
         if permission == .notDetermined, !changes.add.isEmpty {
@@ -125,12 +138,14 @@ import UserNotifications
         }
         refused = permission == .denied
         if permission == .authorized {
-            for alert in changes.add where (try? await center.add(alert.request)) != nil { set.append(alert) }
+            for alert in changes.add {
+                guard saved.items == items else { return }  // another server was chosen meanwhile
+                if (try? await center.add(alert.request)) != nil { set.append(alert) }
+            }
         } else {
             set = []
         }
 
-        // The server may have been changed while the person was asked.
         guard saved.items == items else { return }
         var kept: [String: Date] = [:]
         for item in items where !item.isDone {
@@ -163,21 +178,28 @@ import UserNotifications
     func change(_ id: String, _ change: ReminderChange) async -> String? {
         changing.insert(id)
         defer { changing.remove(id) }
-        return await settle(id, made: { $0.map(change.isMade) ?? false }) { try await $0.changeReminder(id, change) }
+        return await settle(id, made: { $0.map(change.isMade) ?? false }) { api in
+            let changed = try await api.changeReminder(id, change)
+            return { items in items = items.map { $0.id == id ? changed : $0 } }
+        }
     }
 
     /// The row goes at once and comes back, with the reason, when the server refuses.
     func delete(_ id: String) async {
         deleting.insert(id)
-        notice = await settle(id, made: { $0 == nil }) { try await $0.deleteReminder(id) }
+        notice = await settle(id, made: { $0 == nil }) { api in
+            try await api.deleteReminder(id)
+            return { items in items.removeAll { $0.id == id } }
+        }
         withAnimation { _ = deleting.remove(id) }
     }
 
     /// Send a change once, then read the list: it says what became of a change that got no answer.
-    private func settle(_ id: String, made: (Reminder?) -> Bool, _ send: (AgentAPI) async throws -> Void) async -> String? {
+    private func settle(_ id: String, made: (Reminder?) -> Bool,
+                        _ send: (AgentAPI) async throws -> (inout [Reminder]) -> Void) async -> String? {
         guard let api = app?.api else { return nil }
         var failure: APIError?
-        do { try await send(api) } catch { failure = error as? APIError }
+        do { confirm(try await send(api), by: api) } catch { failure = error as? APIError }
         await refresh()
         guard let failure, problem != nil || !made(saved.items.first { $0.id == id }) else { return nil }
         if failure.refused || failure.neverSent { return failure.message }
@@ -185,11 +207,17 @@ import UserNotifications
             : "The agent server did not confirm this change, so it may or may not be saved. The list will show which once it reloads."
     }
 
-    /// Add a reminder. Throws when the server did not confirm it; `request` says how to repeat it.
-    func add(request: String, text: String, due: Date) async throws {
+    /// Add a reminder. Throws when the server did not confirm it; the same `body` may be sent again.
+    func add(_ body: [String: Any]) async throws {
         guard let api = app?.api else { return }
-        try await api.addReminder(request: request, text: text, due: due)
+        let added = try await api.addReminder(body)
+        confirm({ items in items.removeAll { $0.id == added.id }; items.append(added) }, by: api)
         await refresh()
+    }
+
+    /// Hand a change the server answered to the next read, which starts with it.
+    private func confirm(_ change: @escaping (inout [Reminder]) -> Void, by api: AgentAPI) {
+        if api.server == app?.server { confirmed.append(change) }
     }
 }
 
