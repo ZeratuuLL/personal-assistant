@@ -16,7 +16,15 @@ from typing import Protocol
 # Codes a description may report through ``Final`` or ``exit_error``.
 RUNTIME_ERROR_CODES = ("runtime_not_logged_in", "model_or_effort_rejected", "effort_unsupported",
                        "session_unavailable", "runtime_failed", "context_limit_exceeded",
-                       "api_key_required", "api_key_rejected")
+                       "api_key_required", "api_key_rejected", "local_model_start_failed")
+
+
+class Refused(Exception):
+    """A message that cannot run now, refused before anything of it is saved. ``message`` is for the person."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code, self.message = code, message
 
 
 @dataclass(frozen=True)
@@ -315,6 +323,9 @@ class ManagedRuntime(Protocol):
 
     ``run`` returns one Final after owned work stops. Cancellation aborts HTTP
     and domain work and prevents new requests. History is inert and work never retries.
+
+    A driver may also have ``reserve(model) -> release``: called before a message is saved, it
+    holds what the turn needs or raises ``Refused``; ``release()`` is called once the turn's work ended.
     """
     name: str
     efforts: tuple[str, ...]

@@ -50,6 +50,8 @@ REASONS = {
     "api_key_required": "API key required",
     "api_key_rejected": "API key rejected",
     "session_unavailable": "runtime session unavailable",
+    "local_model_start_failed": "Splash could not load the model (too little free memory, or its port is in use); "
+                                "see splash.log",
     "interrupted": "server stopped",
 }
 
@@ -291,13 +293,18 @@ class Turns:
             return change()
 
     def start(self, conversation_id: str, text: str) -> Events:
-        """Record the user message and run the turn; the sender reads the returned events from position 0."""
+        """Record the user message and run the turn; the sender reads the returned events from position 0.
+
+        ``Refused`` when its runtime cannot run the message now; nothing is saved then.
+        """
         lock, entry = self._conversation_locks(conversation_id)
         with entry:  # the turn lock is only ever taken here, so ``when_idle`` can rely on its state
             acquired = lock.acquire(blocking=False)
         if not acquired:
             raise Busy(conversation_id)
+        release = None
         try:
+            release = self._reserve(conversation_id)
             saved = self.store.records(conversation_id)
             turn = _Turn(conversation_id, saved[-1]["turn"] + 1 if saved else 1)
             turn.meta = self.store.meta(conversation_id)
@@ -307,10 +314,18 @@ class Turns:
             with self._guard:
                 self._running[conversation_id] = turn
         except BaseException:
+            if release is not None:
+                release()
             lock.release()
             raise
-        threading.Thread(target=self._run, args=(turn, text, lock), daemon=True).start()
+        threading.Thread(target=self._run, args=(turn, text, lock, release), daemon=True).start()
         return turn.events
+
+    def _reserve(self, conversation_id: str):
+        """The release of what the runtime holds for this turn; None for a runtime that holds nothing."""
+        meta = self.store.meta(conversation_id)
+        reserve = getattr(self.lookup(meta["runtime"]), "reserve", None)
+        return reserve and reserve(meta["model"])
 
     def events(self, conversation_id: str) -> Events | None:
         """The running turn's events; None when no turn runs."""
@@ -354,12 +369,14 @@ class Turns:
             raise stop_error
         return accepted
 
-    def _run(self, turn: _Turn, text: str, lock: threading.Lock) -> None:
+    def _run(self, turn: _Turn, text: str, lock: threading.Lock, release=None) -> None:
         try:
             status, error_code = self._drive(turn, text)
         except Exception as error:
             status, error_code = "failed", ("session_unavailable" if isinstance(error, NativeHistoryUnavailable)
                                              else "runtime_failed")
+        if release is not None:
+            release()
         with turn.guard:
             turn.driver_done = True
         if turn.proc is not None:

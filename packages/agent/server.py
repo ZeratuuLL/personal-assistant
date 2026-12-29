@@ -115,8 +115,10 @@ from filelock import FileLock, Timeout
 from ..app import WEB_DIR
 from . import runtimes, store as storage
 from .model_catalog import Catalogs
+from .api import splash
 from .api.usage import summarize
 from .runner import Busy, Events, Turns, recover
+from .runtimes.base import Refused
 
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8377
@@ -387,6 +389,8 @@ class Handler(BaseHTTPRequestHandler):
             events = self.server.turns.start(conversation_id, body["text"])
         except Busy:
             raise _Reply(409, "turn_in_progress", "This conversation already has a turn in progress.") from None
+        except Refused as refused:
+            raise _Reply(409, refused.code, refused.message) from None
         self._stream(events)
 
     def _stream(self, events: Events, opening=(), position: int = 0) -> None:
@@ -435,6 +439,7 @@ def serve(port: int = DEFAULT_PORT, allow_host: str | None = None, *, browser_in
         return 1
     try:
         recover(store)
+        splash.SERVER.recover()
         turns = Turns(store, str(SKILL_CHECKOUT), runtimes.get, browser_installation=browser_installation)
         try:
             httpd = Server(port, store, turns, allow_host)
@@ -450,6 +455,7 @@ def serve(port: int = DEFAULT_PORT, allow_host: str | None = None, *, browser_in
                   file=sys.stderr, flush=True)
         httpd.serve_forever()
         turns.shutdown()
+        splash.SERVER.stop()
         httpd.catalogs.shutdown()
         httpd.server_close()
         return 0
