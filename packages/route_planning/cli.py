@@ -16,6 +16,16 @@ class Parser(argparse.ArgumentParser):
         # be an accidentally pasted secret. Help describes the accepted contract.
         raise RouteError("invalid_input", "Invalid command arguments. Run bin/route-plan --help or bin/route-plan plan --help.")
 
+    def parse_args(self, args=None, namespace=None):
+        # argparse reads a separate value such as -33.8,151.2 as an option, so join it to its flag.
+        words = []
+        for word in sys.argv[1:] if args is None else args:
+            if words and words[-1] in ("--origin-coordinates", "--destination-coordinates"):
+                words[-1] += "=" + word
+            else:
+                words.append(word)
+        return super().parse_args(words, namespace)
+
 
 def parser():
     p = Parser(description="Google Maps API route distance, traffic ETA and arrive-by planning.")

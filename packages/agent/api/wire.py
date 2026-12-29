@@ -16,11 +16,15 @@ BOOTSTRAP_UPGRADES = {
     "openai": ((
         "d59b3ba501c0bfde82dd7bf29fc43727a626124ffdd80a001c6daf470772966b",  # 0a13e8b8
         "8b7f1c9ba006eea1cf8f0f4f282345f9523543273a763347729bd960b398bf88",  # 4b1c5356: returned URLs
-    ), "a6a1cc4c540f863f652b7ec2a55a5841d9775aa5582e3e244b1e5b429ab9b4ed"),  # todo skill
+        "a6a1cc4c540f863f652b7ec2a55a5841d9775aa5582e3e244b1e5b429ab9b4ed",  # todo skill
+        "3b4768c77b5085541642ae7529f68c048b84e5a56a7f2c4c93da234e63bcc475",  # 7bbd99dc
+    ), "b91bdcb7bce60bc45b66dee7c5be155c138e734a2b65bedd17704a8abd2a3866"),  # place-info: nearby search
     "anthropic": ((
         "207e8b230cb9a85126781b02d65363e3676a800eabe6d97ac55febcb4eadf246",
         "1017953769e6d83feeb422f8c5c08dfdef067eb02223db46e7561d06451bdde3",
-    ), "16c4415233eb73317c1b8201db97fbd331808df853da6593d0e76067b425aef8"),
+        "16c4415233eb73317c1b8201db97fbd331808df853da6593d0e76067b425aef8",
+        "e88988e0dd8284bdcfef84ad666e59858798f1ec223fd6ec3ecf2063d79f6bef",
+    ), "b1dc00f43a0f555ed103dabba1de7d04292a3211bec648c33808d12e7138c974"),
 }
 
 

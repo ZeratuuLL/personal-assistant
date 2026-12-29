@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
 import unittest
+from packages.route_planning.cli import parser, request_data
 from packages.route_planning.models import RouteError, parse_request, parse_time, straight_line
 
 NOW = datetime(2026, 9, 13, 5, tzinfo=timezone.utc)
@@ -7,6 +8,13 @@ BASE = {"origin": {"lat_lng": {"latitude": 47.62, "longitude": -122.35}}, "desti
 
 
 class InputTests(unittest.TestCase):
+    def test_southern_coordinates_are_read_as_values(self):
+        args = parser().parse_args(["plan", "--origin-coordinates", "-33.8568,151.2153",
+                                    "--destination-coordinates", "-33.9399,151.1753", "--mode", "drive", "--json"])
+        self.assertEqual({"origin": {"lat_lng": {"latitude": -33.8568, "longitude": 151.2153}},
+                          "destination": {"lat_lng": {"latitude": -33.9399, "longitude": 151.1753}},
+                          "modes": ["drive"]}, request_data(args))
+
     def test_dst_gap_fold_and_explicit_offsets(self):
         for local in ("2026-03-08T02:30", "2026-11-01T01:30"):
             with self.assertRaises(RouteError) as cm:
