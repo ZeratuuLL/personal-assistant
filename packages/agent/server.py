@@ -260,7 +260,7 @@ class Handler(BaseHTTPRequestHandler):
         if (method, parts) == ("GET", ["v1", "runtimes"]):
             return self._json(200, {"runtimes": [
                 {"name": runtime.name, "efforts": list(runtime.efforts),
-                 "installed": callable(getattr(runtime, "run", None)) or shutil.which(runtime.executable) is not None}
+                 "installed": not hasattr(runtime, "executable") or shutil.which(runtime.executable) is not None}
                 for runtime in runtimes.available()]})
         if parts[:2] == ["v1", "runtimes"] and parts[3:4] == ["models"] and (
                 (method, parts[4:]) in (("GET", []), ("POST", ["refresh"]))):

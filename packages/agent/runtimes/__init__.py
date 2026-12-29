@@ -9,7 +9,7 @@ import importlib
 from .base import ManagedRuntime, Runtime
 
 _MODULES = {"codex-local": "codex_local", "claude-code-local": "claude_code_local"}
-_API = {"openai-api": "OpenAIRuntime", "anthropic-api": "AnthropicRuntime"}
+_API = {"openai-api": "OpenAIRuntime", "anthropic-api": "AnthropicRuntime", "local-api": "SplashRuntime"}
 _replaced: dict[str, Runtime | ManagedRuntime] | None = None
 
 

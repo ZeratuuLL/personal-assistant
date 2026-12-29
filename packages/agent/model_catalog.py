@@ -156,9 +156,12 @@ def _clean(models) -> list[dict]:
 
 def _offered(model: dict) -> bool:
     """Whether a cleaned model is new enough for a new selection. An alias counts as what it resolves
-    to, and an ID that states no version does not count: it cannot be shown to meet the minimum."""
+    to, and an ID that states no version does not count: it cannot be shown to meet the minimum.
+    A family its runtime declares and that has no minimum, such as the local models, always counts."""
     parsed = _parsed(model["resolved_id"] or model["id"])
-    return parsed is not None and parsed[1] >= MINIMUM_VERSIONS[parsed[0]]
+    if parsed is None:
+        return model["family"] is not None and model["family"] not in MINIMUM_VERSIONS
+    return parsed[1] >= MINIMUM_VERSIONS[parsed[0]]
 
 
 def _read_lines(stream, lines: queue.Queue) -> None:
