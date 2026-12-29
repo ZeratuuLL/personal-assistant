@@ -1484,7 +1484,8 @@ if (typeof document !== 'undefined') (() => {
     const isNew = route === 'home' || route === 'new';
     ui.setup.hidden = !isNew;
     ui.settings.hidden = isNew || !state.conv;
-    ui.remove.hidden = isNew || !state.conv || isRunning(state.conv);
+    ui.remove.hidden = isNew || !state.conv;
+    ui.remove.classList.toggle('away', isRunning(state.conv));
     ui.thinking.textContent = state.hideThinking ? 'Show thinking' : 'Hide thinking';
     if (isNew || !state.conv) ui.thinking.hidden = true;  // else renderThread decides
     ui.newChat.setAttribute('aria-pressed', String(route === 'new'));
@@ -1742,7 +1743,13 @@ if (typeof document !== 'undefined') (() => {
     const more = el('button', { type: 'button', class: 'thinking-more', onclick: () => show(!state.openCards.has(key)) });
     const card = el('div', { class: 'thinking', testid: 'thinking', 'data-stream': mark },
       el('div', { class: 'thinking-head' }, el('span', { text: mark ? 'Thinking…' : 'Thinking' }), mark ? null : more),
-      el('div', { class: 'thinking-text' }, body));
+      el('div', { class: 'thinking-text' }, body),
+      mark ? null : el('button', { type: 'button', class: 'thinking-more thinking-less', text: 'Show less', onclick: () => {
+        show(false);
+        more.focus({ preventScroll: true });
+        // The card's start may be far above the view; bring it back.
+        ui.thread.scrollTop += Math.min(0, card.getBoundingClientRect().top - ui.thread.getBoundingClientRect().top);
+      } }));
     const show = (open) => {
       if (open) state.openCards.add(key);
       else state.openCards.delete(key);
