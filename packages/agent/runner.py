@@ -293,10 +293,7 @@ class Turns:
             return change()
 
     def start(self, conversation_id: str, text: str) -> Events:
-        """Record the user message and run the turn; the sender reads the returned events from position 0.
-
-        ``Refused`` when its runtime cannot run the message now; nothing is saved then.
-        """
+        """Record the user message and run the turn; the sender reads the returned events from position 0."""
         lock, entry = self._conversation_locks(conversation_id)
         with entry:  # the turn lock is only ever taken here, so ``when_idle`` can rely on its state
             acquired = lock.acquire(blocking=False)
@@ -322,7 +319,10 @@ class Turns:
         return turn.events
 
     def _reserve(self, conversation_id: str):
-        """The release of what the runtime holds for this turn; None for a runtime that holds nothing."""
+        """The release of what the runtime holds for this turn; None for a runtime that holds nothing.
+
+        ``Refused`` when it cannot run the message now; nothing is saved then.
+        """
         meta = self.store.meta(conversation_id)
         reserve = getattr(self.lookup(meta["runtime"]), "reserve", None)
         return reserve and reserve(meta["model"])
