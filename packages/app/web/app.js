@@ -67,20 +67,21 @@ function safeHref(destination) {
   return ['http:', 'https:', 'mailto:'].includes(url.protocol) ? destination : null;
 }
 
-// Pure: what is said of one tool call, or of `count` neighbouring equal ones.
-function callLine({ tool, outcome }, count = 1) {
-  const line = outcome === null ? `Calling tool ${tool}…`
+// Pure: what is said of one tool call, or of `count` neighbouring equal ones. The server's
+// `note`, such as "Location is off", stands in for the line of a call that ran but found nothing.
+function callLine({ tool, outcome, note }, count = 1) {
+  const line = note || (outcome === null ? `Calling tool ${tool}…`
     : outcome === 'completed' ? `Tool ${tool} succeeded`
       : outcome === 'failed' ? `Tool ${tool} failed`
         : outcome === 'cancelled' ? `Tool ${tool} stopped`
-          : `Tool ${tool} interrupted, result unknown`;
+          : `Tool ${tool} interrupted, result unknown`);
   return count > 1 ? `${line} (${count} calls)` : line;
 }
 
-// Pure: a reply's text with its calls ({tool, outcome, at}) where they happened, as an ordered
-// list of {text} and {call, count}. `at` is how much of the text came before the call.
-// Neighbouring calls of one tool with the same outcome share an entry. A saved turn that ended
-// without a reply has calls but no text; a running one has its text so far. The iPhone app
+// Pure: a reply's text with its calls ({tool, outcome, at, note?}) where they happened, as an
+// ordered list of {text} and {call, count}. `at` is how much of the text came before the call.
+// Neighbouring calls of one tool with the same outcome and note share an entry. A saved turn
+// that ended without a reply has calls but no text; a running one has its text so far. The iPhone app
 // follows the same rule.
 function replyParts(text, calls) {
   const whole = text || '';
@@ -95,7 +96,7 @@ function replyParts(text, calls) {
     upTo(Math.min(call.at, whole.length));
     const last = parts[parts.length - 1];
     if (last && last.call && call.outcome !== null && last.call.tool === call.tool
-      && last.call.outcome === call.outcome && last.call.at === call.at) last.count += 1;
+      && last.call.outcome === call.outcome && last.call.note === call.note && last.call.at === call.at) last.count += 1;
     else parts.push({ call, count: 1 });
   }
   upTo(whole.length);
@@ -111,6 +112,7 @@ function applyCall(live, name, data) {
   const call = name === 'call_ended' && (live.calls || []).find((item) => item.id === data.call_id);
   if (!call) return false;
   call.outcome = data.outcome;
+  call.note = data.note;
   return true;
 }
 
@@ -1638,7 +1640,7 @@ if (typeof document !== 'undefined') (() => {
       streaming ? live.calls : info && info.calls);
     if (streaming && (!parts.length || parts.at(-1).call)) parts.push({ text: '' });
     return parts.map(({ text, call, count }, index) => (call
-      ? el('p', { class: 'tool-call', testid: 'tool-call', 'data-outcome': call.outcome || 'open', text: callLine(call, count) })
+      ? el('p', { class: 'tool-call', testid: 'tool-call', 'data-outcome': call.note ? 'note' : call.outcome || 'open', text: callLine(call, count) })
       : message('assistant', text, {
         'data-stream': streaming && index === parts.length - 1 ? '' : null,
         'data-empty': text.trim() ? null : '',
