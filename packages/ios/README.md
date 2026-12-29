@@ -139,6 +139,17 @@ then a small bubble with its outcome, which stays in the chat. Neighbouring call
 tool with the same outcome share a bubble with their number. A call that was cut off says
 that its result is unknown. An older agent server does not report calls, so none show.
 
+### Thinking
+
+What a model shares of its thinking appears where it happened in the reply, in
+small grey cards labelled "Thinking". Some models share a summary or only headings, others nothing.
+
+- A card shows the latest six lines while the model thinks and the first six afterwards.
+  **Show all** opens a longer one.
+- The light bulb above a chat that has thinking hides or shows it, also while a reply runs. The
+  phone remembers the choice for all chats.
+- Thinking is not part of the answer: Copy reply leaves it out, and it cannot be selected.
+
 ## Reminders
 
 The Reminders tab lists the open to-dos with an exact time and the recently completed ones.

@@ -231,6 +231,81 @@ check(bubbles == [ToolCall(id: "a", tool: "Weather", outcome: "failed", at: 4), 
 check(replyParts("ab🙂cd", bubbles) == [.text("ab🙂"), .call(bubbles[0], count: 1), .text("cd"), .call(bubbles[1], count: 1)],
       "a live call is placed even when later text came first")
 
+// Thinking: one API turn whose first response is text, a call, thinking and another call.
+let sharedStart = events("""
+event: turn_started\ndata: {"seq": 1, "turn": 1}\n
+event: text\ndata: {"turn": 1, "text": "🙂"}\n
+event: thinking\ndata: {"turn": 1, "index": 0, "at": 2, "after": 1, "text": "AB"}\n\n
+""")
+let sharedRest = events("""
+event: thinking\ndata: {"turn": 1, "index": 0, "at": 2, "after": 1, "text": "D"}\n
+event: call_started\ndata: {"turn": 1, "call_id": "a", "tool": "Weather", "at": 2}\n
+event: call_ended\ndata: {"turn": 1, "call_id": "a", "outcome": "completed"}\n
+event: call_started\ndata: {"turn": 1, "call_id": "b", "tool": "Weather", "at": 2}\n
+event: call_ended\ndata: {"turn": 1, "call_id": "b", "outcome": "completed"}\n
+event: thinking\ndata: {"turn": 1, "index": 1, "at": 2, "after": 2, "text": "EF"}\n
+event: text\ndata: {"turn": 1, "text": "Done."}\n\n
+""")
+func block(_ index: Int?, _ text: String, _ at: Int, _ after: Int) -> Thinking { Thinking(index: index, text: text, at: at, after: after) }
+check(sharedStart.last == .thinking(block(0, "AB", 2, 1)) && sharedRest.count == 7, "thinking events")
+/// The parts with each call as its tool and number.
+func outline(_ parts: [ReplyPart]) -> [String] {
+    parts.map { part in
+        switch part {
+        case .text(let text): "text \(text)"
+        case .call(let call, let count): "\(call.tool) \(count)"
+        case .thinking(let text): "thinking \(text)"
+        }
+    }
+}
+let sharedParts = ["text 🙂", "Weather 1", "thinking ABCD", "Weather 1", "thinking EF", "text Done."]
+
+var thinker = LiveTurn(userText: "hi", model: nil, effort: nil, turn: 1)
+func thinkerParts() -> [String] { outline(replyParts(thinker.text, thinker.bubbles, thinker.thinking)) }
+_ = apply(&thinker, thinker.stream, sharedStart)
+check(thinker.thinking.isEmpty, "thinking waits to be shown, as text does")
+thinker.show()
+check(thinkerParts() == ["text 🙂", "thinking AB"], "live thinking whose call is not known yet follows the text")
+let summary: [TurnEvent] = [.started(turn: 1), .text("🙂"), .thinking(block(0, "ABC", 2, 1))]
+_ = apply(&thinker, thinker.join(), summary)  // lost at once
+let rejoining = thinker.join()
+_ = apply(&thinker, rejoining, [summary[0], summary[1]])
+thinker.show()
+check(thinkerParts() == ["text 🙂", "thinking AB"], "a card stays until the joined stream repeats it")
+_ = apply(&thinker, rejoining, [summary[2]] + sharedRest)
+thinker.show()
+check(thinkerParts() == sharedParts, "after two joins each piece is there once, in its place")
+let again = thinker.join()
+_ = apply(&thinker, again, [.started(turn: 1), .text("🙂Done."), .thinking(block(0, "ABCD", 2, 1))])
+thinker.show()
+check(thinker.thinking.map(\.text) == ["ABCD", "EF"], "a later block stays too while an earlier one is repeated")
+
+var silent = LiveTurn(userText: "hi", model: nil, effort: nil, turn: 1)
+_ = apply(&silent, silent.stream, [.started(turn: 1), .thinking(block(0, "A", 0, 0))])
+silent.show()
+check(silent.thinking.map(\.text) == ["A"] && silent.text.isEmpty, "a stream with only thinking shows it")
+_ = apply(&silent, silent.join(), [.started(turn: 1), .thinking(block(0, "AB", 0, 0)), .thinking(block(0, "C", 0, 0))])
+silent.show()
+check(silent.thinking.map(\.text) == ["ABC"], "and again after joining")
+
+let thoughtful = try AgentAPI.decoder.decode(TurnInfo.self, from: Data("""
+{"turn": 1, "model": "m", "effort": "e", "dismissed": false, "usage": null,
+ "calls": [{"tool": "Weather", "outcome": "completed", "at": 2}, {"tool": "Weather", "outcome": "completed", "at": 2}],
+ "thinking": [{"text": "ABCD", "at": 2, "after": 1}, {"text": "EF", "at": 2, "after": 2}]}
+""".utf8))
+check(thoughtful.thinking == [block(nil, "ABCD", 2, 1), block(nil, "EF", 2, 2)] && called.thinking == nil, "a turn's saved thinking, absent on an older server")
+check(outline(replyParts("🙂Done.", thoughtful.calls!, thoughtful.thinking!)) == sharedParts, "saved thinking is in the same places")
+check(outline(replyParts("🙂Done.", thoughtful.calls!)) == ["text 🙂", "Weather 2", "text Done."], "hidden thinking leaves the calls grouped as before")
+let oneCall = [call("Weather", "completed", 2)]
+check(outline(replyParts("🙂Done.", oneCall, [block(nil, "ABCD", 2, 0), block(nil, "EF", 2, 1)]))
+      == ["text 🙂", "thinking ABCD", "Weather 1", "thinking EF", "text Done."], "thinking on both sides of one call")
+check(outline(replyParts("ab", [], [block(nil, " A\n", 0, 0), block(nil, "\n\n", 1, 0), block(nil, "B", 0, 0)])) == ["thinking A\n\nB", "text ab"], "neighbours share a card, and a blank one is skipped")
+check(outline(replyParts(nil, oneCall, [block(nil, "A", 9, 1)])) == ["Weather 1", "thinking A"], "a turn without a reply keeps its thinking")
+
+let quiet = inlineMarkdown("**Plan**\n  - see [this](https://example.com) and `x`\n```\na\nb\n```")
+check(String(quiet.characters) == "Plan\n  - see this and x\n```\na\nb\n```", "thinking keeps its lines: \(String(quiet.characters).debugDescription)")
+check(quiet.runs.allSatisfy { $0.link == nil } && quiet.runs.first?.inlinePresentationIntent == .stronglyEmphasized, "with emphasis, and nothing tappable")
+
 let draft = Draft()
 draft.text = "first"
 check(draft.take() == "first" && draft.isBlank, "sending takes the text and empties the box")

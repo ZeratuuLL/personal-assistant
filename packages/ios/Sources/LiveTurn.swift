@@ -21,11 +21,13 @@ struct LiveTurn: Equatable {
     private(set) var text = ""
     private(set) var calls: [Call] = []
     private(set) var bubbles: [ToolCall] = []  // every call so far, in its place in the text
+    private(set) var thinking: [Thinking] = []  // every block shown so far
     private(set) var started = false   // this stream has said which turn it carries
     private(set) var finished = false  // the final event arrived
     private(set) var ended = false     // no stream; the saved record decides what is shown next
     private var arrived = ""           // text of this stream not shown yet
     private var replaces = false       // this stream repeats the reply from its start
+    private var thoughts: [Thinking] = []  // the blocks of this stream, shown or not
 
     init(userText: String, pictures: Int = 0, model: String?, effort: String?, after: Int = 0, turn: Int? = nil) {
         self.userText = userText
@@ -64,9 +66,14 @@ struct LiveTurn: Equatable {
             started = true
             calls = []
             bubbles = []
+            thoughts = []
             arrived = ""
             replaces = true
         case .text(let piece): arrived += piece
+        case .thinking(let piece):
+            if let at = thoughts.firstIndex(where: { $0.index == piece.index }) { thoughts[at].text += piece.text } else {
+                thoughts.append(piece)
+            }
         case .toolStarted(let call): if !calls.contains(where: { $0.id == call }) { calls.append(Call(id: call)) }
         case .readiness(let call, let message):
             if let at = calls.firstIndex(where: { $0.id == call }) { calls[at].message = message } else {
@@ -81,8 +88,14 @@ struct LiveTurn: Equatable {
         return true
     }
 
-    /// Show the text that has arrived. It comes in batches, because a whole reply is parsed again as it grows.
+    /// Show the text and thinking that have arrived. They come in batches, because a whole reply is parsed
+    /// again as it grows. After joining again, each block shown stays until that stream has repeated it.
     mutating func show() {
+        for block in thoughts {
+            if let at = thinking.firstIndex(where: { $0.index == block.index }) { thinking[at] = block } else {
+                thinking.append(block)
+            }
+        }
         guard !arrived.isEmpty else { return }
         text = replaces ? arrived : text + arrived
         arrived = ""
