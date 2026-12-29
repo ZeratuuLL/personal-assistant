@@ -5,7 +5,8 @@ collection. Assistants use the registered `todo`
 [task tool](../domain_api/README.md); the [todo skill](../../skills/todo/SKILL.md)
 owns capture, lookup and authorization decisions, and
 [`definitions/todo.json`](../domain_api/definitions/todo.json) owns the fields,
-bounds and combinations. The component contacts no provider and sends no reminders.
+bounds and combinations. The component contacts no provider and sends no alerts itself:
+the iPhone app sets them from the [reminders](#reminders).
 
 ## Records
 
@@ -33,9 +34,24 @@ locations is returned unchanged; notes also compare their details.
 deciding whether a date-only task is overdue does: the saved zone is used first,
 then the one in the query, and with neither the lookup fails instead of guessing.
 
+## Reminders
+
+A reminder is not a separate record: it is an open task whose due value is an exact
+time. [`reminders.py`](reminders.py) lists, adds and changes them with the ordinary
+operations, for the agent server's `/v1/reminders` routes, which the iPhone app uses
+([server](../agent/server.py) module text). Tasks with only a date, or none, are left out.
+
+- The list holds every open reminder and the 50 most recently completed.
+- One added in the app always becomes its own record, even when an open task has the
+  same words. Changing its time there also clears `due_text`.
+- They happen once, at a fixed moment. There is no repetition, and a phone that changes
+  time zone does not move them.
+
 ## Storage and recovery
 
-The store is `todo/` in the [device directory](../../docs/device-local-state.md):
+The store is `todo/` in the [device directory](../../docs/device-local-state.md). For an
+agent server started with its own `PA_AGENT_HOME`, and for its tools, it is `todo/` in
+that folder instead, which may be inside a checkout because it holds test data. The files are
 `todos.json`, the previous snapshot `todos.json.bak`, and `todo.lock`. Every
 operation takes the lock without waiting; a second one gets `BUSY`. A change
 validates and writes the whole next snapshot atomically. If the write fails midway,
@@ -70,8 +86,8 @@ can produce; it does not guard against every hand edit. These gaps are accepted:
 ## Maintenance
 
 `bin/todo OPERATION [--json]` is the private backend. It reads one JSON object of
-the operation's fields from standard input. `HOME` decides which store it opens, so
-point `HOME` at an isolated folder when trying changes.
+the operation's fields from standard input. Set `PA_AGENT_HOME` to an isolated folder
+when trying changes, so that it does not open your real list.
 
 ```bash
 uv run --frozen python -m unittest discover -s packages/todo/tests

@@ -283,6 +283,18 @@ storage folder: the chat leaves the list but stays on disk, and nothing removes 
 from the trash automatically. Session data the native CLI or its vendor keeps for
 that chat is not touched.
 
+### Reminders API
+
+`/v1/reminders` lists, adds and changes the to-do list's tasks that have an exact time, for
+the iPhone app. The [server](server.py) module text has the requests and fields, and the
+[to-do guide](../todo/README.md#reminders) says what counts as a reminder. The server
+sends no alert: the app sets it on the phone when it reads the list.
+
+A turn request can carry `timezone`, the IANA zone name of the device it came from. The
+browser page and the terminal chat send theirs, and the assistant then sees the local time
+there beside the UTC time. Without it, the assistant asks for the zone before it saves a
+clock time. Codex is told not to add this Mac's own time zone, which would stand in for it.
+
 ### Runtime task integration (developers)
 
 The [domain API](../domain_api/README.md) owns validation, dispatch and
@@ -361,6 +373,7 @@ The server saves each conversation under its storage folder, shown in the
       turns.jsonl  visible messages/status/settings; tool calls and answers; API usage
   trash/           deleted chats, one folder each, kept until you remove them
   turns/           private per-turn launch configuration
+  todo/            the to-do list, only for a server started with PA_AGENT_HOME
 ```
 
 Only completed turns save a reply. Failed/cancelled turns retain the message and
@@ -391,7 +404,8 @@ Shell B needs no change: run
 
 A test-only folder still uses your normal Codex and Claude Code logins, and the
 runtimes may add new sessions to their own stores. Only this app's saved
-transcripts are separate.
+transcripts and the to-do list with its reminders are separate. The assistant's other
+tools still act on your real accounts.
 
 ## Restart the server and reopen a chat
 

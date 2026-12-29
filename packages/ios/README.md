@@ -63,9 +63,9 @@ Give it a server of its own, from the same checkout, with its own port and stora
 PA_AGENT_HOME=/path/to/test-storage bin/agent serve --port <test port> --allow-host my-mac.example.ts.net
 ```
 
-Without a separate `PA_AGENT_HOME` the test server would use your real chats. Separate
-storage separates only the chats: a request in the test app still acts on your real data
-through the assistant's tools, such as to-dos or calendar events. The phone
+Without a separate `PA_AGENT_HOME` the test server would use your real chats, to-do list
+and reminders. Separate storage separates only those: a request in the test app still acts
+on your real accounts through the assistant's other tools, such as calendar events. The phone
 needs an `https://` address for that port, set up like the [released one](#connect).
 
 ## Connect
