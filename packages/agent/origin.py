@@ -15,6 +15,8 @@ is left out of an otherwise good reading.
 import datetime
 from zoneinfo import ZoneInfo
 
+from .assistant_mode import LOCATION
+
 KINDS = {"iphone": "iPhone", "ipad": "iPad", "mac": "Mac", "windows": "Windows computer",
          "linux": "Linux computer", "android": "Android device", "other": "other device"}
 CLIENTS = {"app": "{}", "browser": "{} (browser)", "terminal": "Terminal on the {}"}
@@ -22,12 +24,16 @@ UNKNOWN_DEVICE = "unknown device"
 MAX_ACCURACY_M = 100_000
 # Why there is no reading: the client's own reasons, and ``not_sent`` for a message without a usable one.
 REASONS = {
-    "off": "Location sharing is off on the {} that sent this message.",
+    "off": "Location sharing is off on the {} that sent this message. Its switch is in this assistant itself, not in "
+           "the device's settings: in the iPhone app under the app's own Settings, on the web page under the chat list.",
     "not_allowed": "The {} that sent this message is not allowed to use its location.",
     "not_ready": "The {} that sent this message had not found its location yet.",
     "failed": "The {} that sent this message could not find its location.",
     "not_sent": "No location came with this message.",
 }
+# What a chat shows for a call that found no location; ``unavailable`` is the tool server's own reason.
+NOTES = {"off": "Location is off", "not_allowed": "Location is not allowed", "not_ready": "Location was not ready",
+         "failed": "Location was not found", "not_sent": "No location was sent", "unavailable": "Location is unavailable"}
 
 
 def _device(value) -> str:
@@ -85,3 +91,13 @@ def read(body: dict, now: datetime.datetime | None = None) -> dict:
     reason = given if given in tuple(REASONS) else "not_sent"
     return {"available": False, "device": device, "reason": reason,
             "message": f"{REASONS[reason].format(device)} Ask for a place."}
+
+
+def note(tool: str, result) -> dict:
+    """``{"note": text}`` for a ``location`` call that found no location, by its reason; otherwise empty."""
+    try:
+        if tool == LOCATION and result["data"]["available"] is False:
+            return {"note": NOTES[result["data"]["reason"]]}
+    except (KeyError, TypeError):
+        pass
+    return {}

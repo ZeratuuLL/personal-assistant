@@ -187,6 +187,30 @@ check([nil, "completed", "failed", "cancelled", "uncertain"].map { call("Maps", 
       == ["Calling tool Maps…", "Tool Maps succeeded", "Tool Maps failed", "Tool Maps stopped", "Tool Maps interrupted, result unknown"], "every line")
 check(rain.line(count: 3) == "Tool Weather succeeded (3 calls)", "the number of calls")
 
+var question = Question()
+func answer(_ sharing: Sharing) { question.answered(sharing) }
+check(question.put(.unasked) && !question.put(.unasked), "asked once, not at every key while the question shows")
+answer(.on)
+check(!question.put(.on), "no question once allowed")
+answer(.unasked)  // the Allow Once ended, with no message box on screen
+check(question.put(.unasked), "the next tap into a box asks again")
+question.returned()  // left without an answer
+check(question.put(.unasked), "an unanswered question is put again after coming back")
+answer(.refused)
+check(!question.put(.refused) && !question.put(.off), "no second question after Don't Allow or Off")
+
+let noted = try AgentAPI.decoder.decode([ToolCall].self, from: Data("""
+[{"tool": "Location", "outcome": "completed", "note": "Location is off", "at": 0},
+ {"tool": "Location", "outcome": "completed", "note": "Location is off", "at": 0},
+ {"tool": "Location", "outcome": "completed", "note": "Location is not allowed", "at": 0},
+ {"tool": "Location", "outcome": "completed", "at": 0}]
+""".utf8))
+check(replyParts("", noted).map { if case .call(let call, let count) = $0 { call.line(count: count) } else { "" } }
+      == ["Location is off (2 calls)", "Location is not allowed", "Tool Location succeeded"], "a note replaces the outcome, and only equal notes share a bubble")
+var liveNoted = [ToolCall(id: "a", tool: "Location", at: 0)]
+events("event: call_ended\ndata: {\"call_id\": \"a\", \"outcome\": \"completed\", \"note\": \"Location is off\"}\n\n").forEach { liveNoted.apply($0) }
+check(liveNoted[0].line() == "Location is off", "a live call's note")
+
 check(transcript.turns[0].calls == nil, "a turn from a server that does not report calls")
 let called = try AgentAPI.decoder.decode(TurnInfo.self, from: Data("""
 {"turn": 1, "model": "m", "effort": "e", "dismissed": false, "usage": null,
@@ -256,7 +280,12 @@ let fresh: NSDictionary = ["latitude": 47.6205, "longitude": -122.3493, "accurac
 check(origin(.on, age: 0) == fresh && origin(.on, age: 120, failed: true) == fresh, "a position up to 2 minutes old goes with a message")
 check(origin(.on, age: 121) == ["unavailable": "not_ready"] && origin(.on, age: nil) == ["unavailable": "not_ready"], "an older one never does")
 check(origin(.on, age: nil, failed: true) == ["unavailable": "failed"], "the phone could not find its position")
-check(origin(.off, age: 0) == ["unavailable": "off"] && origin(.refused, age: 0) == ["unavailable": "not_allowed"], "no position without the switch and permission")
+check(origin(.off, age: 0) == ["unavailable": "off"] && origin(.refused, age: 0) == ["unavailable": "not_allowed"]
+      && origin(.unasked, age: 0) == ["unavailable": "not_allowed"], "no position after a choice of Off or without permission")
+let permissions: [Bool?] = [nil, false, true]
+check([nil, true].allSatisfy { choice in permissions.map { Sharing(choice: choice, allowed: $0) } == [.unasked, .refused, .on] },
+      "never chosen is like on: iOS is asked only while it has no answer")
+check(permissions.allSatisfy { Sharing(choice: false, allowed: $0) == .off }, "a saved Off stays off and never asks")
 check(originFields(kind: "ipad", .off, nil)["device"] as? NSDictionary == ["kind": "ipad", "client": "app"], "the device is named")
 
 let one = Data([1]), two = Data([2])

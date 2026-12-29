@@ -32,7 +32,9 @@ class OriginTests(unittest.TestCase):
             answer = origin.read({"device": IPHONE, "location": {"unavailable": reason}})
             self.assertEqual((answer["available"], answer["device"], answer["reason"]), (False, "iPhone", reason))
         self.assertEqual(origin.read({"device": IPHONE, "location": {"unavailable": "off"}})["message"],
-                         "Location sharing is off on the iPhone that sent this message. Ask for a place.")
+                         "Location sharing is off on the iPhone that sent this message. Its switch is in this assistant "
+                         "itself, not in the device's settings: in the iPhone app under the app's own Settings, on the "
+                         "web page under the chat list. Ask for a place.")
 
     def test_an_old_style_or_malformed_message_has_no_location(self):
         bad = [{**READING, "latitude": 90.1}, {**READING, "longitude": "-122"}, {**READING, "accuracy_m": -1},
@@ -53,6 +55,18 @@ class OriginTests(unittest.TestCase):
     def test_coordinates_are_plain_decimals(self):
         answer = origin.read({"location": {**READING, "latitude": 0.00001, "longitude": -120}})
         self.assertEqual(answer["coordinates"], "0.00001,-120")
+
+
+    def test_the_note_of_a_call_that_found_no_location(self):
+        for reason, text in (("off", "Location is off"), ("not_allowed", "Location is not allowed"),
+                             ("not_ready", "Location was not ready"), ("failed", "Location was not found"),
+                             ("not_sent", "No location was sent"), ("unavailable", "Location is unavailable")):
+            result = {"status": "ok", "data": {"available": False, "reason": reason}}
+            self.assertEqual(origin.note("location", result), {"note": text})
+            self.assertEqual(origin.note("weather", result), {})
+        reading = {"status": "ok", "data": origin.read({"device": IPHONE, "location": READING})}
+        for result in (reading, {"status": "rejected", "error": "invalid_parameter"}, "text", None):
+            self.assertEqual(origin.note("location", result), {})
 
 
 class APIChatTests(unittest.TestCase):

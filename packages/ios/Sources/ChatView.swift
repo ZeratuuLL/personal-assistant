@@ -21,7 +21,6 @@ struct ChatScreen: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if chat?.gone != true { bottomBar }
         }
-        .locates(whileWriting: (chat?.draft ?? new.draft).text)
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -115,6 +114,7 @@ private struct Composer: View {
         HStack(alignment: .bottom, spacing: 8) {
             if let limits { PictureButton(draft: draft, limits: limits) }
             TextField(running ? "Wait for the reply to finish…" : "Message", text: $draft.text, axis: .vertical)
+                .findsLocation(for: draft.text)
                 .lineLimit(1...7)
                 .padding(.horizontal, 14).padding(.vertical, 9)
                 .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 20))
@@ -274,7 +274,7 @@ private struct CallBubble: View {
         HStack(spacing: 6) {
             switch call.outcome {
             case nil: ProgressView().controlSize(.mini)
-            case "completed": Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+            case "completed" where call.note == nil: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
             case "failed": Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
             default: Image(systemName: "stop.circle.fill").foregroundStyle(.orange)
             }

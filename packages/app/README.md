@@ -96,9 +96,10 @@ that device's own position, which the assistant sees only through its Location t
 
 A small line marks where each of the app's tools was called: `Calling tool Weather…` while it
 runs, then `Tool Weather succeeded`, `failed`, `stopped`, or `interrupted, result unknown`
-when the outcome was never confirmed. Neighbouring calls of one tool with the same outcome
-share a line with their count. The lines are saved with the chat, also for a reply that was
-cut off. They show no arguments or results.
+when the outcome was never confirmed. A Location call that found no location instead shows the
+server's `note`, such as `Location is off`, without the green mark. Neighbouring calls of one
+tool with the same outcome and note share a line with their count. The lines are saved with
+the chat, also for a reply that was cut off. They show no arguments or results.
 
 The [agent integration guide](../agent/README.md#runtime-task-integration-developers)
 owns event routes, private storage, tool registration and runtime settings.
