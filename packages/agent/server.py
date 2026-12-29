@@ -15,6 +15,10 @@ Routes (JSON bodies; errors are ``{"error": {"code", "message"}}``):
 - ``POST /v1/conversations/{id}/dismiss`` ``{turn}`` -> 200 ``{turn, dismissed}``
 - ``POST /v1/conversations/{id}/delete`` ``{}`` -> 200 ``{id, deleted}``
 - ``POST /v1/conversations/{id}/cancel`` ``{turn?}`` -> 200 once the final record is written
+- ``GET /v1/reminders`` -> ``{list, version, reminders}``
+- ``POST /v1/reminders`` ``{request_id, text, due, timezone}`` -> 201 ``{"reminder": R}``
+- ``POST /v1/reminders/{id}`` ``{text?, due? with timezone?, status?}`` -> 200 ``{"reminder": R}``
+- ``POST /v1/reminders/{id}/delete`` ``{}`` -> 200 ``{id, deleted}``
 
 Metadata is ``{id, runtime, model, effort, created_at}``; ``model`` and ``effort``
 are the conversation's current settings, and ``preview`` is the start of its first
@@ -92,6 +96,15 @@ readiness sentence, then continues with the live events. Without a turn in progr
 Cancel with a ``turn`` stops only that turn: 409 ``not_running`` when another one, or
 none, is in progress.
 
+A reminder is a task of the to-do list whose due value is an exact time (``packages/todo/reminders``).
+R is ``{id, text, notes, due, timezone, status, revision}``: ``due`` is RFC 3339 with an offset,
+``timezone`` an IANA name or null, ``status`` ``open`` or ``completed``. The list holds every open
+one by time, then the 50 most recently completed, newest first. ``list`` names the to-do list and
+``version`` grows with every change of it, so a client can see that nothing changed. Repeating a
+``request_id`` returns the reminder it made. Refusals: 404 ``not_found``, 400 ``invalid_request``,
+and 503 ``reminders_unavailable`` when the list is busy or cannot be read. The server sends no
+alert; the iPhone app sets them from this list.
+
 The listener binds 127.0.0.1 only. A request is served only when its ``Host`` names
 a loopback name or the one name given with ``serve --allow-host`` (any port), which
 is how a private proxy on this Mac reaches it; forwarded headers are never read.
@@ -113,6 +126,9 @@ from urllib.parse import urlsplit
 from filelock import FileLock, Timeout
 
 from ..app import WEB_DIR
+from ..todo import reminders
+from ..todo.models import TodoError
+from ..todo.store import Store as TodoStore
 from . import runtimes, store as storage
 from .model_catalog import Catalogs
 from .api.usage import summarize
@@ -124,6 +140,9 @@ ALLOWED_HOSTNAMES = ("127.0.0.1", "localhost")
 MAX_BODY_BYTES = 1 << 20
 # The repository checkout this server runs from; runtimes work here so they find its skills.
 SKILL_CHECKOUT = Path(__file__).resolve().parents[2]
+# What a refusal of the to-do list means here; any other code says the list cannot be used now.
+TODO_REFUSALS = {"NOT_FOUND": (404, "not_found"), "INVALID_INPUT": (400, "invalid_request"),
+                 "REQUEST_ID_CONFLICT": (400, "invalid_request")}
 CONFIG_FIELDS = ("runtime", "model", "effort")
 KEEPALIVE_SECONDS = 2.0
 # Sent with every response, whatever its status or type.
@@ -214,6 +233,9 @@ class Handler(BaseHTTPRequestHandler):
             self._json(reply.status, {"error": {"code": reply.code, "message": reply.message}})
         except storage.Missing:  # never there, or deleted while this request waited
             self._json(404, {"error": {"code": "not_found", "message": "No such conversation."}})
+        except TodoError as error:
+            status, code = TODO_REFUSALS.get(error.code, (503, "reminders_unavailable"))
+            self._json(status, {"error": {"code": code, "message": error.message}})
 
     def _json(self, status: int, body) -> None:
         data = json.dumps(body).encode("utf-8")
@@ -319,6 +341,23 @@ class Handler(BaseHTTPRequestHandler):
                 if not turns.cancel(meta["id"], number):
                     raise _not_running()
                 return self._json(200, {"cancelled": True})
+        if parts[:2] == ["v1", "reminders"]:
+            return self._reminders(method, parts[2:])
+        raise _Reply(404, "not_found", "No such route.")
+
+    def _reminders(self, method: str, parts: list[str]) -> None:
+        todos = TodoStore()
+        if (method, parts) == ("GET", []):
+            return self._json(200, reminders.listed(todos.read()))
+        if (method, parts) == ("POST", []):
+            body = self._body()
+            return self._json(201, {"reminder": reminders.add(
+                todos, **{name: body.get(name) for name in ("request_id", "text", "due", "timezone")})})
+        if method == "POST" and len(parts) == 1:
+            return self._json(200, {"reminder": reminders.change(todos, parts[0], self._body())})
+        if method == "POST" and parts[1:] == ["delete"]:
+            self._body()
+            return self._json(200, {"id": reminders.delete(todos, parts[0]), "deleted": True})
         raise _Reply(404, "not_found", "No such route.")
 
     def _create(self, body: dict) -> None:
