@@ -101,7 +101,7 @@ The address stays on the device. iOS refuses plain `http://` addresses here.
 
 **Share my location** in Settings is off at first. With it on, each message carries the
 phone's position, which the assistant sees only when it calls its
-[location tool](../agent/README.md).
+[location tool](../agent/README.md#device-and-location-of-a-message).
 
 - iOS asks once, when the switch is turned on, and only for use while the app is open.
   After Don't Allow, Settings says so and links to iOS Settings. Allow Once ends some
