@@ -147,7 +147,7 @@ Ordinary Claude Code and Codex expose all public task definitions at startup,
 both standalone and app-delegated. Skills teach usage; standalone clients retain
 their normal built-ins. The app denies generic command/code/file execution.
 Only the owned OpenAI/Anthropic API runtimes initially expose direct tools
-(currently `expand_skill_details`). Loading a skill adds its associated normal
+(currently `expand_skill_details` and `location`). Loading a skill adds its associated normal
 definitions cumulatively, retaining earlier definitions through later turns and
 restart. Unloaded skills expose no functional schemas or deferred inventories.
 The future local runtime follows the owned policy but is unimplemented.
@@ -171,6 +171,14 @@ characters whole; other hosts keep their own limits. Owned API loops retain comp
 The host owns model context, authorized tools and lifecycle delivery. Model
 data cannot change trusted definitions or their private utility mappings. Export
 normal schemas under the mode-specific visibility policy.
+
+### Location of the current message
+
+`location` takes no arguments and runs no command: the app supplies its answer, which
+belongs to the message being replied to. [`origin.py`](../agent/origin.py) defines it. Its
+description carries all its guidance, because no skill covers it. A missing location is an
+ordinary `ok` answer with `available: false` and a reason. Without an app, as in a
+standalone host, the reason is `unavailable`.
 
 ### Delivery and evidence
 
