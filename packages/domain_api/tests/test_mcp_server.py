@@ -26,9 +26,9 @@ class ToolListTests(unittest.TestCase):
         def call(arguments):
             return invoke.Registry().begin("location", arguments, location=lambda: None).wait()
 
-        self.assertEqual(call({}), {"status": "ok", "data": {
-            "available": False, "device": "unknown device", "reason": "unavailable",
-            "message": "No location is available here. Ask for a place."}})
+        answer = call({})
+        self.assertEqual((answer["status"], answer["error"]), ("error", "location_unavailable"))
+        self.assertTrue(mcp_server._result(answer).isError)
         self.assertEqual(call({"device": "x"})["error"], "invalid_parameter")
 
 

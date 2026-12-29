@@ -274,7 +274,7 @@ private struct CallBubble: View {
         HStack(spacing: 6) {
             switch call.outcome {
             case nil: ProgressView().controlSize(.mini)
-            case "completed" where call.note == nil: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+            case "completed": Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
             case "failed": Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
             default: Image(systemName: "stop.circle.fill").foregroundStyle(.orange)
             }

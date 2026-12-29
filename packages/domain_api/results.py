@@ -15,6 +15,13 @@ def invalid_parameter(name: str | None = None) -> dict:
     return {"status": "rejected", "error": "invalid_parameter", "parameter": name, "message": message}
 
 
+def no_location(reason: str, message: str) -> dict:
+    """The ``location`` tool's error. The answer belongs to one message, so it says that a repeat is useless."""
+    return {"status": "error", "error": f"location_{reason}",
+            "message": f"{message} Tell the person why and ask for a place. Do not call this tool again before the "
+                       "next message: the answer would be the same."}
+
+
 def is_rejection(result) -> bool:
     return isinstance(result, dict) and result.get("status") == "rejected"
 

@@ -210,18 +210,6 @@ check(question.put(.unasked), "an unanswered question is put again after coming 
 answer(.refused)
 check(!question.put(.refused) && !question.put(.off), "no second question after Don't Allow or Off")
 
-let noted = try AgentAPI.decoder.decode([ToolCall].self, from: Data("""
-[{"tool": "Location", "outcome": "completed", "note": "Location is off", "at": 0},
- {"tool": "Location", "outcome": "completed", "note": "Location is off", "at": 0},
- {"tool": "Location", "outcome": "completed", "note": "Location is not allowed", "at": 0},
- {"tool": "Location", "outcome": "completed", "at": 0}]
-""".utf8))
-check(replyParts("", noted).map { if case .call(let call, let count) = $0 { call.line(count: count) } else { "" } }
-      == ["Location is off (2 calls)", "Location is not allowed", "Tool Location succeeded"], "a note replaces the outcome, and only equal notes share a bubble")
-var liveNoted = [ToolCall(id: "a", tool: "Location", at: 0)]
-events("event: call_ended\ndata: {\"call_id\": \"a\", \"outcome\": \"completed\", \"note\": \"Location is off\"}\n\n").forEach { liveNoted.apply($0) }
-check(liveNoted[0].line() == "Location is off", "a live call's note")
-
 check(transcript.turns[0].calls == nil, "a turn from a server that does not report calls")
 let called = try AgentAPI.decoder.decode(TurnInfo.self, from: Data("""
 {"turn": 1, "model": "m", "effort": "e", "dismissed": false, "usage": null,

@@ -116,7 +116,7 @@ class _Turn:
     def __init__(self, conversation_id: str, number: int, origin: dict | None = None):
         self.conversation_id = conversation_id
         self.number = number
-        # The ``location`` tool's answer for this reply's message: held here only, never saved or logged.
+        # The ``location`` tool's result for this reply's message: held here only, never saved or logged.
         self.origin = message_origin.read({}) if origin is None else origin
         self.pictures: tuple[Picture, ...] = ()  # the message's saved pictures, in order
         self.events = Events()
@@ -628,8 +628,7 @@ class Turns:
                 if not (turn.stop and turn.ordinary):
                     turn.events.put(("call_ended", {"turn": turn.number, "call_id": item.call_id,
                                                     "outcome": item.outcome if turn.ordinary
-                                                    else shown_outcome(item.result),
-                                                    **message_origin.note(turn.called[item.call_id], item.result)}))
+                                                    else shown_outcome(item.result)}))
             elif isinstance(item, Usage):
                 self.store.append(turn.conversation_id, turn.number, "usage", data=item.data)
             elif isinstance(item, Continuation):

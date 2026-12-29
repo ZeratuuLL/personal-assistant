@@ -173,11 +173,12 @@ normal schemas under the mode-specific visibility policy.
 
 ### Location of the current message
 
-`location` takes no arguments and runs no command: the app supplies its answer, which
+`location` takes no arguments and runs no command: the app supplies its result, which
 belongs to the message being replied to. [`origin.py`](../agent/origin.py) defines it. Its
-description carries all its guidance, because no skill covers it. A missing location is an
-ordinary `ok` answer with `available: false` and a reason. Without an app, as in a
-standalone host, the reason is `unavailable`.
+description carries all its guidance, because no skill covers it. The result is `ok`
+only with a position. Without one it is an error such as `location_off`, whose message gives
+the reason, where to change it and that a repeat would answer the same. Without an app, as
+in a standalone host, the code is `location_unavailable`.
 
 ### Delivery and evidence
 

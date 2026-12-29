@@ -1,9 +1,10 @@
 """Where a message came from: the device that sent it, and that device's own location reading.
 
 ``read(body)`` takes the optional ``device`` and ``location`` of a message's request body and gives the
-one answer the ``location`` tool returns during its reply. The turn driver keeps it in memory with that
-reply only; it is never saved, logged or shown to the model unless the assistant calls the tool, and
-nothing else (address, headers, an earlier message, another client) ever fills it in.
+one result the ``location`` tool returns during its reply: ``ok`` only with a reading, else an error. The
+turn driver keeps it in memory with that reply only; it is never saved, logged or shown to the model unless
+the assistant calls the tool, and nothing else (address, headers, an earlier message, another client) ever
+fills it in.
 
     "device":   {"kind": one of KINDS, "client": "app" | "browser" | "terminal"}
     "location": {"latitude": N, "longitude": N, "accuracy_m": N, "at": RFC 3339 time, "time_zone": IANA name}
@@ -15,7 +16,7 @@ is left out of an otherwise good reading.
 import datetime
 from zoneinfo import ZoneInfo
 
-from .assistant_mode import LOCATION
+from ..domain_api import results
 
 KINDS = {"iphone": "iPhone", "ipad": "iPad", "mac": "Mac", "windows": "Windows computer",
          "linux": "Linux computer", "android": "Android device", "other": "other device"}
@@ -34,9 +35,6 @@ REASONS = {
     "failed": "The {} that sent this message could not find its location.",
     "not_sent": "No location came with this message.",
 }
-# What a chat shows for a call that found no location; ``unavailable`` is the tool server's own reason.
-NOTES = {"off": "Location is off", "not_allowed": "Location is not allowed", "not_ready": "Location was not ready",
-         "failed": "Location was not found", "not_sent": "No location was sent", "unavailable": "Location is unavailable"}
 
 
 def _device(value) -> str:
@@ -85,22 +83,11 @@ def _reading(value, received: datetime.datetime) -> dict | None:
 
 
 def read(body: dict, now: datetime.datetime | None = None) -> dict:
-    """The ``location`` tool's answer for the message in ``body``, received ``now``."""
+    """The ``location`` tool's result for the message in ``body``, received ``now``."""
     device, location = _device(body.get("device")), body.get("location")
     reading = _reading(location, now or datetime.datetime.now(datetime.timezone.utc))
     if reading is not None:
-        return {"available": True, "device": device, **reading}
+        return {"status": "ok", "data": {"device": device, **reading}}
     given = location.get("unavailable") if isinstance(location, dict) else None
     reason = given if given in tuple(REASONS) else "not_sent"
-    return {"available": False, "device": device, "reason": reason,
-            "message": f"{REASONS[reason].format(device)} Ask for a place."}
-
-
-def note(tool: str, result) -> dict:
-    """``{"note": text}`` for a ``location`` call that found no location, by its reason; otherwise empty."""
-    try:
-        if tool == LOCATION and result["data"]["available"] is False:
-            return {"note": NOTES[result["data"]["reason"]]}
-    except (KeyError, TypeError):
-        pass
-    return {}
+    return results.no_location(reason, REASONS[reason].format(device))

@@ -1,5 +1,6 @@
 """A running turn's events: what a joining client gets first, that it then misses and repeats nothing,
 which tool calls and answers of a CLI turn are saved, and what its tool server is told of the message's location."""
+import json
 import os
 import shutil
 import unittest
@@ -12,7 +13,7 @@ from packages.agent import origin
 from packages.agent.api import wire
 from packages.agent.context import owned_clocks, public_history
 from packages.agent.runner import Events, Turns, _Turn
-from packages.agent.runtimes.base import Text, ToolCall, ToolResult
+from packages.agent.runtimes.base import Text, ToolCall, ToolResult, printed_result
 from packages.agent.store import Store
 from packages.domain_api import mcp_server
 
@@ -139,21 +140,20 @@ class SavedCallsTests(unittest.TestCase):
 
 
     def test_a_location_call_is_shown_and_saved_with_its_answer(self):
-        body = {"status": "ok", "data": self.turn.origin}
-        records, streamed = self.feed(ToolCall("l", "location", {}), ToolResult("l", body))
-        self.assertEqual((records[0]["name"], records[1]["result"]), ("location", body))
-        self.assertEqual([(name, data.get("tool"), data.get("outcome"), data.get("note")) for name, data in streamed],
-                         [("call_started", "Location", None, None),
-                          ("call_ended", None, "completed", "No location was sent")])
+        body = json.dumps(self.turn.origin)
+        records, streamed = self.feed(ToolCall("l", "location", {}), ToolResult("l", *printed_result(body)))
+        self.assertEqual((records[0]["name"], records[1]["result"]), ("location", self.turn.origin))
+        self.assertEqual([(name, data.get("tool"), data.get("outcome")) for name, data in streamed],
+                         [("call_started", "Location", None), ("call_ended", None, "failed")])
 
     def test_the_tool_server_gets_the_location_of_its_own_running_reply_only(self):
         def asked(token):
             with mock.patch.dict(os.environ, {mcp_server.SINK_ENV: self.turns.sink.address, mcp_server.TOKEN_ENV: token}):
                 return mcp_server.app_location()
 
-        other = _Turn(self.turn.conversation_id, 2, origin.read({"device": {"kind": "mac", "client": "browser"}}))
+        other = _Turn(self.turn.conversation_id, 2, origin.read({"location": {"unavailable": "off"}}))
         mine, theirs = self.turns.sink.open(self.turn), self.turns.sink.open(other)
-        self.assertEqual((asked(mine)["device"], asked(theirs)["device"]), ("unknown device", "Mac (browser)"))
+        self.assertEqual((asked(mine)["error"], asked(theirs)["error"]), ("location_not_sent", "location_off"))
         self.assertIsNone(asked("wrong"))
         self.turns.sink.drain(theirs, lambda: False)
         self.assertIsNone(asked(theirs))

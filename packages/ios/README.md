@@ -128,7 +128,7 @@ Each message carries the phone's position, when available, to your own Mac, unle
   position is taken together with the text. Send never waits, and a position older than
   2 minutes is not sent.
 - A message without a position says why: sharing is off, not allowed, not found yet, or
-  the phone could not find it. The Location bubble then says so, such as "Location is off".
+  the phone could not find it. The Location call then fails, and the reply gives the reason.
 - A position is held in memory only and dropped after sending, or 2 minutes after the app
   stops looking. Only your choice is saved on the phone.
 
@@ -136,8 +136,7 @@ Each message carries the phone's position, when available, to your own Mac, unle
 
 A tool call shows where it happened in the reply: "Calling tool Weather…" while it runs,
 then a small bubble with its outcome, which stays in the chat. Neighbouring calls of one
-tool with the same outcome share a bubble with their number. The server can send a short
-note to show instead of the outcome. A call that was cut off says
+tool with the same outcome share a bubble with their number. A call that was cut off says
 that its result is unknown. An older agent server does not report calls, so none show.
 
 ## Reminders

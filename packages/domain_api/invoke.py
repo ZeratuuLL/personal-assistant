@@ -10,9 +10,8 @@ from . import dispatch, errors, generate, results, trace
 
 EXPAND_SKILL_DETAILS = "expand_skill_details"
 LOCATION = "location"
-# The answer when no app holds the message: a standalone host, or an app that did not answer.
-NO_APP_LOCATION = {"available": False, "device": "unknown device", "reason": "unavailable",
-                   "message": "No location is available here. Ask for a place."}
+# The result when no app holds the message: a standalone host, or an app that did not answer.
+NO_APP_LOCATION = results.no_location("unavailable", "No location is available here.")
 
 
 def loader_definition() -> dict:
@@ -71,10 +70,10 @@ def expand_skill_details(arguments) -> str | dict:
 
 
 def location_result(arguments, read=None) -> dict:
-    """``read()`` gives the app's answer for the current message, or None when it gave none."""
+    """``read()`` gives the app's result for the current message, or None when it gave none."""
     if arguments:
         return results.invalid_parameter(None)
-    return {"status": "ok", "data": (read() if read is not None else None) or NO_APP_LOCATION}
+    return (read() if read is not None else None) or NO_APP_LOCATION
 
 
 class Registry:
@@ -92,7 +91,7 @@ class Registry:
         ``on_child({pid, pgid, call_id})`` must durably record ownership before
         returning. A raised exception prevents utility work. The runner may obtain
         OS start identity while the child is blocked at its launch barrier.
-        ``location()`` gives the app's answer for the message being replied to.
+        ``location()`` gives the ``location`` tool's result for the message being replied to.
         """
         if name == EXPAND_SKILL_DETAILS:
             return dispatch.Dispatched(trace.call_id_for(call_id), settled=expand_skill_details(arguments))

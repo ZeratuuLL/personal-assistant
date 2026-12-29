@@ -51,7 +51,6 @@ from pathlib import Path
 
 from .assistant_mode import HOME_SETTING, SKILL_TEXT as HIDDEN_TOOL  # reading instructions is not shown as a tool call
 from .model_catalog import family as stated_family
-from .origin import note
 from .runtimes.base import Picture, shown_outcome
 
 DEFAULT_HOME = Path.home() / "Library" / "Application Support" / "Personal Assistant" / "agent"
@@ -411,7 +410,7 @@ def tool_label(name: str) -> str:
 
 
 def calls(records: list[dict]) -> dict[int, list[dict]]:
-    """Per turn, its tool calls in order as ``{tool, outcome, at}``, with a ``note`` when ``origin.note`` has one.
+    """Per turn, its tool calls in order as ``{tool, outcome, at}``.
 
     ``outcome`` is None while a call's turn runs and ``uncertain`` when the turn ended without one.
     ``at`` is how many UTF-16 code units of the turn's reply came before the call.
@@ -420,21 +419,17 @@ def calls(records: list[dict]) -> dict[int, list[dict]]:
     api = {record["turn"] for record in records if str(record.get("runtime")).endswith("-api")}
     said: dict[int, int] = {}
     found: dict[int, dict[str, dict]] = {}
-    names: dict[tuple[int, str], str] = {}
     for record in records:
         turn, kind = record["turn"], record["type"]
         if kind == ("assistant" if turn in api else "assistant_fragment"):
             said[turn] = said.get(turn, 0) + utf16_length(record["text"])
         elif kind == "tool_call" and record["name"] != HIDDEN_TOOL:
-            names[turn, record["call_id"]] = record["name"]
             found.setdefault(turn, {})[record["call_id"]] = {
                 "tool": tool_label(record["name"]), "outcome": "uncertain" if turn in ended else None,
                 "at": said.get(turn, 0)}
         elif kind == "tool_result" and record["call_id"] in found.get(turn, {}):
-            call = found[turn][record["call_id"]]
-            call["outcome"] = (shown_outcome(record["result"]) if turn in api
-                               else record.get("outcome") or "uncertain")
-            call.update(note(names[turn, record["call_id"]], record["result"]))
+            found[turn][record["call_id"]]["outcome"] = (shown_outcome(record["result"]) if turn in api
+                                                           else record.get("outcome") or "uncertain")
     return {turn: list(by_id.values()) for turn, by_id in found.items()}
 
 

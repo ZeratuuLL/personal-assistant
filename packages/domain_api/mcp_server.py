@@ -42,7 +42,7 @@ def _loopback(address: str | None) -> tuple[str, int] | None:
 
 
 def app_location() -> dict | None:
-    """Ask the app that launched this server for the current message's location; None without an answer."""
+    """Ask the app that launched this server for the ``location`` tool's result; None without an answer."""
     address = _loopback(os.environ.get(SINK_ENV))
     if address is None:
         return None
