@@ -31,6 +31,13 @@ step. See the [local setup guide](../agent/README.md) for backend login, saved
 sessions and private phone access. Both packages use the existing checkout-based
 execution model.
 
+## Model names
+
+The page shows a model by the [name the server sends](../agent/README.md#model-names) beside its
+ID. IDs stay in requests, saved choices and `data-` attributes, and the model search still finds
+them. With an older server that sends no names, the page shows the label from the model list, or
+the ID when there is none.
+
 ## Models no longer offered
 
 A chat saved on such a model keeps working, and its effort can change while the backend

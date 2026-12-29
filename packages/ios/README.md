@@ -93,6 +93,8 @@ The address stays on the device. iOS refuses plain `http://` addresses here.
   the Mac. The app cannot restore it yet. If the server refuses, for example while
   the chat is replying, or does not confirm, the chat comes back with the reason.
 - The backend is fixed per chat. Model and effort changes apply to the next message.
+- Models are shown by [name](../agent/README.md#model-names), never by ID. An older agent server
+  sends no names; then the app shows the label from the model list, or the ID when there is none.
 - "Local models" run [on the Mac](../agent/README.md#local-models), one at a time. The first
   message loads the model, which takes several seconds. If another chat is replying with a
   different local model, the message comes back to the text box with that reason.

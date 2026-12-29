@@ -8,8 +8,9 @@ left behind. ``Catalogs.get(name)`` answers, for one runtime description::
 
 - ``ok``: ``models`` is every listed model that meets ``MINIMUM_VERSIONS``, possibly none, and
   ``older`` the other listed ones, which only a chat already on one may keep. Each is
-  ``{id, label, resolved_id, family, efforts, default_effort}``. ``efforts`` is null when
-  the runtime did not say which efforts the model takes. ``family`` is what the canonical
+  ``{id, label, resolved_id, family, efforts, default_effort}``. ``label`` is the name a
+  canonical ID states (``stated_name``), else the runtime's own label, else the ID. ``efforts``
+  is null when the runtime did not say which efforts the model takes. ``family`` is what the canonical
   ID states, else null.
 - ``unavailable``: the catalog could not be read, and ``reason`` is one of
   ``REASONS``. Both lists are empty.
@@ -70,6 +71,9 @@ MINIMUM_VERSIONS = {"claude": (5, 0), "gpt": (6, 2)}
 # Family and version as a canonical ID states them: claude-opus-5-6, claude-haiku-4-5-20251001,
 # gpt-6.3-astra. A missing second number is 0.
 _CANONICAL = re.compile(r"(claude|gpt)-(?:[a-z]+-)?(\d{1,2})(?:[.-](\d{1,2}))?(?!\w)")
+# The IDs that ``stated_name`` can read: those above with nothing but a date or plain words after the version.
+_CLAUDE_NAME = re.compile(r"claude-([a-z]+)-(\d{1,2})(?:-(\d{1,2}))?(?:-\d{8})?")
+_GPT_NAME = re.compile(r"gpt-\d{1,2}(?:\.\d{1,2})?(?:-[a-z]+)*")
 
 _OVERFLOW = object()
 
@@ -118,7 +122,19 @@ def family(model_id: str) -> str | None:
     return parsed[0] if parsed else None
 
 
-def _clean(models) -> list[dict]:
+def stated_name(model_id: str, runtime: str | None = None) -> str | None:
+    """The name a canonical ID states: "Haiku 4.5" for claude-haiku-4-5-20251001, "GPT-6.3-Astra" for
+    gpt-6.3-astra. The Anthropic API backend has "Claude" before it. None for any other ID."""
+    if found := _CLAUDE_NAME.fullmatch(model_id):
+        line, major, minor = found.groups()
+        return ("Claude " if runtime == "anthropic-api" else "") + f"{line.capitalize()} {major}" + (
+            f".{minor}" if minor else "")
+    if _GPT_NAME.fullmatch(model_id):
+        return "GPT-" + "-".join(word.capitalize() for word in model_id.split("-")[1:])
+    return None
+
+
+def _clean(models, runtime: str | None = None) -> list[dict]:
     """The catalog as passed on; ``ValueError`` or ``TypeError`` for a malformed one.
 
     An id or effort that is not a clean value refuses the whole catalog, because a
@@ -144,7 +160,7 @@ def _clean(models) -> list[dict]:
         default = model.default_effort
         cleaned.setdefault(model_id, {
             "id": model_id,
-            "label": _shown(model.label, MAX_LABEL_CHARS) or model_id,
+            "label": stated_name(resolved or model_id, runtime) or _shown(model.label, MAX_LABEL_CHARS) or model_id,
             "resolved_id": resolved,
             "family": declared or known,
             "efforts": efforts,
@@ -287,7 +303,7 @@ class Catalogs:
         fixed = getattr(runtime, "catalog", None)
         if fixed is not None:
             try:
-                return _answer(runtime.name, "ok", models=_clean(fixed))
+                return _answer(runtime.name, "ok", models=_clean(fixed, runtime.name))
             except (ValueError, TypeError):
                 return _unavailable(runtime.name, "catalog_failed")
         factory = getattr(runtime, "catalog_probe", None)
@@ -388,7 +404,7 @@ class Catalogs:
                 return _unavailable(name, "catalog_timeout")
             models = probe.result()
             if models is not None:
-                return _answer(name, "ok", models=_clean(models))
+                return _answer(name, "ok", models=_clean(models, name))
             left = ends_at - time.monotonic()
             if left <= 0:  # checked every round, so a process that keeps printing cannot outlast it
                 return _unavailable(name, "catalog_timeout")

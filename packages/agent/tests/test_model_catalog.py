@@ -11,8 +11,8 @@ from packages.agent.api.models import MODELS
 from packages.agent.api.transport import ProviderError
 from packages.agent.model_catalog import Catalogs, _answer, _clean, _offered, family
 from packages.agent.runtimes.base import CatalogModel
-from packages.agent.server import _Reply, _selection
-from packages.agent.store import Store
+from packages.agent.server import _Reply, _model_name, _selection
+from packages.agent.store import Store, turns
 
 
 WORK = Path(__file__).resolve().parents[3] / ".dev" / "test-model-catalog"
@@ -53,6 +53,45 @@ class FamilyTests(unittest.TestCase):
         old = store.create("claude-code-local", "opus", "medium")["id"]
         with self.assertRaisesRegex(ValueError, "model_family_unknown"):
             store.set_settings(old, "sonnet", "high", model_family="claude", model_identity="claude-sonnet-5-5")
+
+
+class NameTests(unittest.TestCase):
+    def test_a_saved_model_is_shown_by_name_without_a_catalog(self):
+        for runtime, model, identity, expected in (
+                ("claude-code-local", "opus", "claude-opus-5-5", "Opus 5.5"),
+                ("claude-code-local", "opus", None, "Opus"),
+                ("claude-code-local", "claude-haiku-4-5-20251001", None, "Haiku 4.5"),
+                ("claude-code-local", "claude-sonnet-5", "claude-sonnet-5", "Sonnet 5"),
+                ("claude-code-local", "claude-sonnet-4-20250514", None, "Sonnet 4"),
+                ("anthropic-api", "claude-opus-5-6", "claude-opus-5-6", "Claude Opus 5.6"),
+                ("openai-api", "gpt-6.3-astra", "gpt-6.3-astra", "GPT-6.3-Astra"),
+                ("codex-local", "gpt-5.6-luna", None, "GPT-5.6-Luna"),
+                ("codex-local", "gpt-7", None, "GPT-7"),
+                ("local-api", "qwen4-35b-a3b-q8", "qwen4-35b-a3b-q8", "Qwen4 35B-A3B Q8"),
+                ("codex-local", "o3", None, "o3"), (None, None, None, None)):
+            with self.subTest(runtime=runtime, model=model):
+                self.assertEqual(_model_name(runtime, model, identity), expected)
+
+    def test_a_catalog_names_a_model_as_a_saved_chat_does(self):
+        for runtime, model, label, resolved, expected in (
+                ("claude-code-local", "opus", "Opus", "claude-opus-5-5", "Opus 5.5"),
+                ("codex-local", "gpt-6.1-terra", "GPT-6.1 Terra", None, "GPT-6.1-Terra"),
+                ("anthropic-api", "claude-haiku-5-5", None, "claude-haiku-5-5", "Claude Haiku 5.5"),
+                ("codex-local", "o3", "O3 mini", None, "O3 mini"), ("codex-local", "o3", None, None, "o3")):
+            with self.subTest(runtime=runtime, model=model, label=label):
+                self.assertEqual(_clean([CatalogModel(model, label=label, resolved_id=resolved)], runtime)[0]["label"], expected)
+
+    def test_a_turn_keeps_the_model_its_plain_name_stood_for(self):
+        root = WORK / uuid.uuid4().hex
+        self.addCleanup(shutil.rmtree, root)
+        store = Store(root)
+        chat = store.create("claude-code-local", "opus", "low", model_family="claude", model_identity="claude-opus-5-5")["id"]
+        store.append(chat, 1, "user", text="hi", runtime="claude-code-local", model="opus", effort="low")
+        store.set_settings(chat, "opus", "high", model_family="claude", model_identity="claude-opus-5-6")
+        store.append(chat, 2, "user", text="hi", runtime="claude-code-local", model="opus", effort="high")
+        unrecorded = {"turn": 3, "type": "user", "text": "hi", "model": "opus", "effort": "high"}
+        self.assertEqual([_model_name("claude-code-local", turn["model"], turn["model_identity"])
+                          for turn in turns([*store.records(chat), unrecorded])], ["Opus 5.5", "Opus 5.6", "Opus"])
 
 
 class OfferTests(unittest.TestCase):

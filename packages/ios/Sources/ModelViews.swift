@@ -12,7 +12,7 @@ struct NewChatChoice {
             seeded = true
             let last = Preferences.load()
             if let model = catalog.model(last.models[runtime] ?? ""), model.selectable {
-                choice = Choice(model: model.id, effort: model.effort(for: last.efforts[runtime] ?? ""))
+                choice = Choice(model: model.id, name: model.title, effort: model.effort(for: last.efforts[runtime] ?? ""))
             }
         }
         guard !choice.model.isEmpty else { return }
@@ -82,10 +82,11 @@ struct ModelAndEffort: View {
         let catalog = app.catalogs[runtime] ?? CatalogState()
         let older = catalog.olderModel(choice.model)
         let model = catalog.model(choice.model) ?? older
+        let name = catalog.name(choice.model, choice.name)
         Button { picking = true } label: {
             LabeledContent("Model") {
                 HStack {
-                    Text(model?.title ?? (choice.model.isEmpty ? "Choose" : choice.model))
+                    Text(choice.model.isEmpty ? "Choose" : name)
                     Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
                 }
             }
@@ -93,14 +94,14 @@ struct ModelAndEffort: View {
         .foregroundStyle(.primary)
         .disabled(catalog.listed?.isEmpty != false)
         .sheet(isPresented: $picking) {
-            ModelPicker(models: catalog.listed ?? [], current: choice.model, leaving: catalog.oneWay(choice.model)) { picked in
+            ModelPicker(models: catalog.listed ?? [], current: choice.model, leaving: catalog.oneWay(choice.model, name: choice.name)) { picked in
                 var next = choice
                 next.apply(picked)
                 change(next)
             }
         }
         if let model, let efforts = model.efforts, !efforts.isEmpty {
-            Picker("Effort", selection: Binding(get: { choice.effort }, set: { change(Choice(model: choice.model, effort: $0)) })) {
+            Picker("Effort", selection: Binding(get: { choice.effort }, set: { change(Choice(model: choice.model, name: choice.name, effort: $0)) })) {
                 if !efforts.contains(choice.effort) { Text("\(choice.effort) (not supported)").tag(choice.effort) }
                 ForEach(efforts, id: \.self) { Text($0).tag($0) }
             }
@@ -118,10 +119,10 @@ struct ModelAndEffort: View {
                 }
             }
         } else if let older {
-            Text("\(older.title) is no longer offered. You can keep using it here\(older.selectable ? " and change its effort" : ""). If you switch to another model, you cannot switch back.")
+            Text("\(name) is no longer offered. You can keep using it here\(older.selectable ? " and change its effort" : ""). If you switch to another model, you cannot switch back.")
                 .font(.footnote).foregroundStyle(.secondary)
         } else if model == nil, !choice.model.isEmpty {
-            Text("“\(choice.model)” is not in the current model list. You can keep sending with it. Its effort cannot be changed. If you switch to another model, you cannot switch back.")
+            Text("\(name) is not in the current model list. You can keep sending with it. Its effort cannot be changed. If you switch to another model, you cannot switch back.")
                 .font(.footnote).foregroundStyle(.secondary)
         }
     }
@@ -146,7 +147,9 @@ private struct ModelPicker: View {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(model.title).foregroundStyle(.primary)
-                            if let detail = detail(model) { Text(detail).font(.footnote).foregroundStyle(.secondary) }
+                            if !model.selectable {
+                                Text("(effort options unknown, cannot be chosen)").font(.footnote).foregroundStyle(.secondary)
+                            }
                         }
                         Spacer()
                         if model.id == current { Image(systemName: "checkmark").foregroundStyle(.tint) }
@@ -178,14 +181,6 @@ private struct ModelPicker: View {
         pick(model)
         dismiss()
     }
-
-    private func detail(_ model: CatalogModel) -> String? {
-        var parts: [String] = []
-        if model.id != model.title { parts.append(model.id) }
-        if let resolved = model.resolvedId, resolved != model.id, resolved != model.title { parts.append("→ \(resolved)") }
-        if !model.selectable { parts.append("(effort options unknown, cannot be chosen)") }
-        return parts.isEmpty ? nil : parts.joined(separator: " ")
-    }
 }
 
 /// Model and effort of an existing chat. A choice is saved at once, for the next turn.
@@ -199,7 +194,7 @@ struct ChatSettings: View {
             Form {
                 Section {
                     LabeledContent("Backend", value: Runtime.label(chat.runtime))
-                    ModelAndEffort(runtime: chat.runtime, choice: Choice(model: chat.info.model, effort: chat.info.effort)) { choice in
+                    ModelAndEffort(runtime: chat.runtime, choice: Choice(model: chat.info.model, name: chat.info.modelName, effort: chat.info.effort)) { choice in
                         Task { await chat.saveSettings(choice) }
                     }
                     .disabled(chat.isRunning || chat.savingSettings)

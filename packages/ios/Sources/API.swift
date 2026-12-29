@@ -47,6 +47,7 @@ struct Conversation: Decodable, Identifiable, Equatable {
     let id: String
     let runtime: String
     var model: String
+    var modelName: String?  // what a person is shown instead of the ID; absent on older servers
     var effort: String
     let createdAt: String
     var preview: String?
@@ -78,6 +79,7 @@ struct Message: Decodable, Equatable {
 struct TurnInfo: Decodable, Equatable {
     let turn: Int
     let model: String?
+    let modelName: String?  // absent on older servers
     let effort: String?
     let dismissed: Bool
     let calls: [ToolCall]?  // absent on older servers
@@ -85,6 +87,7 @@ struct TurnInfo: Decodable, Equatable {
 
 struct Transcript: Decodable, Equatable {
     var model: String
+    var modelName: String?  // absent on older servers
     var effort: String
     let messages: [Message]
     let turns: [TurnInfo]

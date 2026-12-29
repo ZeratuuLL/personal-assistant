@@ -279,6 +279,9 @@ class Store:
         """Append one durable record with the next sequence number."""
         if type_ == "end" and fields.get("status") != "completed" and "reply" in fields:
             raise ValueError("unsuccessful turns cannot save a reply")
+        if type_ == "user" and (identity := self.meta(conversation_id).get("model_identity")):
+            # What a name such as "opus" stands for now. The chat's own metadata changes later.
+            fields["model_identity"] = identity
         with self._log(conversation_id) as (log, saved):
             return self._append_log(log, saved, turn, type_, **fields)
 
@@ -333,17 +336,19 @@ def messages(records: list[dict]) -> list[dict]:
 
 
 def turns(records: list[dict], dismissed=(), *, default_runtime: str | None = None) -> list[dict]:
-    """One ``{turn, model, effort, dismissed}`` per turn, in order.
+    """One ``{turn, model, effort, model_identity, dismissed}`` per turn, in order.
 
     Settings come from the accepted user record and are refined by launch.
     Legacy records without runtime can use original_runtime from metadata as
     default_runtime; never substitute the newly selected backend after a switch.
+    ``model_identity`` is the exact model, null for a turn saved before it was recorded.
     """
     result: dict[int, dict] = {}
     for record in records:
         if record["type"] == "user":
             result[record["turn"]] = {"turn": record["turn"], "model": record.get("model"),
-                                      "effort": record.get("effort"), "dismissed": record["turn"] in dismissed}
+                                      "effort": record.get("effort"), "model_identity": record.get("model_identity"),
+                                      "dismissed": record["turn"] in dismissed}
             runtime = record.get("runtime", default_runtime)
             if runtime is not None:
                 result[record["turn"]]["runtime"] = runtime
