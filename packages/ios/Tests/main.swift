@@ -275,10 +275,24 @@ check(thinkerParts() == ["text 🙂", "thinking AB"], "a card stays until the jo
 _ = apply(&thinker, rejoining, [summary[2]] + sharedRest)
 thinker.show()
 check(thinkerParts() == sharedParts, "after two joins each piece is there once, in its place")
-let again = thinker.join()
-_ = apply(&thinker, again, [.started(turn: 1), .text("🙂Done."), .thinking(block(0, "ABCD", 2, 1))])
-thinker.show()
-check(thinker.thinking.map(\.text) == ["ABCD", "EF"], "a later block stays too while an earlier one is repeated")
+// Joined again after all of it was shown: at every step of the repetition, and when it breaks off there,
+// the parts are the ones already shown.
+let repeated: [TurnEvent] = [.started(turn: 1), .text("🙂Done."), .thinking(block(0, "ABCD", 2, 1))] + sharedRest[1...4] + [.thinking(block(1, "EF", 2, 2))]
+for count in 1...repeated.count {
+    var broken = thinker
+    let stream = broken.join()
+    for event in repeated.prefix(count) {
+        _ = broken.apply(event, from: stream)
+        broken.show()
+        check(outline(replyParts(broken.text, broken.bubbles, broken.thinking)) == sharedParts, "the parts stay as they are while they are repeated (\(count))")
+    }
+    broken.end(stream)
+    check(outline(replyParts(broken.text, broken.bubbles, broken.thinking)) == sharedParts, "and when that breaks off after event \(count)")
+    let next = broken.join()
+    _ = apply(&broken, next, repeated + [.text(" Bye."), .finished])
+    broken.end(next)
+    check(outline(replyParts(broken.text, broken.bubbles, broken.thinking)) == sharedParts.dropLast() + ["text Done. Bye."], "the next stream goes on")
+}
 
 var silent = LiveTurn(userText: "hi", model: nil, effort: nil, turn: 1)
 _ = apply(&silent, silent.stream, [.started(turn: 1), .thinking(block(0, "A", 0, 0))])

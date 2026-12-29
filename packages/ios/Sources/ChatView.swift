@@ -152,7 +152,7 @@ private struct TranscriptView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    ForEach(chat.exchanges) { ExchangeView(chat: chat, exchange: $0, showsThinking: showsThinking) }
+                    ForEach(chat.exchanges) { ExchangeView(chat: chat, exchange: $0, showsThinking: showsThinking, scroll: proxy) }
                     if let error = chat.loadError {
                         Label(error, systemImage: "wifi.exclamationmark").font(.footnote).foregroundStyle(.orange)
                         Button("Reload") { Task { await chat.catchUp() } }.buttonStyle(.bordered)
@@ -191,7 +191,8 @@ private struct ExchangeView: View {
     let chat: Chat
     let exchange: Exchange
     let showsThinking: Bool
-    @State private var opened: Set<String> = []  // the thinking shown in full
+    let scroll: ScrollViewProxy
+    @State private var opened: Set<Int> = []  // which of the thinking cards are shown in full, by place
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -218,8 +219,15 @@ private struct ExchangeView: View {
                 case .text(let text): MarkdownView(source: text)
                 case .call(let call, let count): CallBubble(call: call, count: count)
                 case .thinking(let text):
+                    let card = parts[..<index].filter { if case .thinking = $0 { true } else { false } }.count
+                    let place = "thinking \(exchange.id) \(card)"
                     ThinkingCard(text: text, running: exchange.status == "running" && index == parts.count - 1,
-                                 open: opened.contains(text)) { opened.formSymmetricDifference([text]) }
+                                 open: opened.contains(card)) {
+                        opened.formSymmetricDifference([card])
+                        // Once laid out: a chat at its end would stay there, far from the card's start.
+                        Task { scroll.scrollTo(place, anchor: .top) }
+                    }
+                    .id(place)
                 }
             }
             if let reply = exchange.reply, !reply.isEmpty {
@@ -319,9 +327,12 @@ private struct ThinkingCard: View {
                 Label(running ? "Thinking…" : "Thinking", systemImage: "lightbulb").fontWeight(.medium)
                 Spacer(minLength: 8)
                 // Beside the label, where it changes no height when it appears.
-                if !running, open || cut { Button(open ? "Show less" : "Show all", action: toggle) }
+                if !running, open || cut || !text.dropFirst(Self.excerpt).isEmpty { Button(open ? "Show less" : "Show all", action: toggle).foregroundStyle(.tint) }
             }
-            if running { latest } else if open { Text(inlineMarkdown(text)) } else { beginning }
+            if running { latest } else if open {
+                Text(inlineMarkdown(text))
+                Button("Show less", action: toggle).foregroundStyle(.tint).frame(maxWidth: .infinity, alignment: .trailing)
+            } else { beginning }
         }
         .font(.footnote).foregroundStyle(.secondary)
         .padding(.horizontal, 12).padding(.vertical, 10)

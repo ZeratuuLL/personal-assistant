@@ -11,6 +11,19 @@ struct LiveTurn: Equatable {
         var message: String?
     }
 
+    /// The reply so far: its text, and every call and block of thinking with its place in it.
+    private struct Content: Equatable {
+        var text = ""
+        var calls: [ToolCall] = []
+        var thinking: [Thinking] = []
+
+        /// Whether nothing of the other one is missing here.
+        func covers(_ other: Content) -> Bool {
+            text.utf16.count >= other.text.utf16.count && thinking.count >= other.thinking.count && calls.count >= other.calls.count
+                && calls.filter { $0.outcome != nil }.count >= other.calls.filter { $0.outcome != nil }.count
+        }
+    }
+
     let userText: String
     let pictures: Int  // how many the message has
     let model: String?
@@ -18,16 +31,12 @@ struct LiveTurn: Equatable {
     let after: Int  // the last saved turn when this was sent
     private(set) var turn: Int?  // nil until the server acknowledged the message
     private(set) var stream = UUID()
-    private(set) var text = ""
     private(set) var calls: [Call] = []
-    private(set) var bubbles: [ToolCall] = []  // every call so far, in its place in the text
-    private(set) var thinking: [Thinking] = []  // every block shown so far
     private(set) var started = false   // this stream has said which turn it carries
     private(set) var finished = false  // the final event arrived
     private(set) var ended = false     // no stream; the saved record decides what is shown next
-    private var arrived = ""           // text of this stream not shown yet
-    private var replaces = false       // this stream repeats the reply from its start
-    private var thoughts: [Thinking] = []  // the blocks of this stream, shown or not
+    private var shown = Content()
+    private var arrived = Content()    // all that this stream has delivered, which starts from the reply's start
 
     init(userText: String, pictures: Int = 0, model: String?, effort: String?, after: Int = 0, turn: Int? = nil) {
         self.userText = userText
@@ -38,6 +47,10 @@ struct LiveTurn: Equatable {
         self.turn = turn
     }
 
+    var text: String { shown.text }
+    var bubbles: [ToolCall] { shown.calls }
+    var thinking: [Thinking] { shown.thinking }
+
     /// Everything open calls are asking for now, in the order the calls started.
     var prompts: [Call] { calls.filter { $0.message != nil } }
 
@@ -47,11 +60,10 @@ struct LiveTurn: Equatable {
             && message.text == userText && (message.pictures ?? []).count == pictures
     }
 
-    /// Retire the stream and expect another one. The text shown stays until that one has text.
+    /// Retire the stream and expect another one. What is shown stays until that one has caught up with it.
     mutating func join() -> UUID {
         stream = UUID()
-        arrived = ""
-        replaces = false
+        arrived = Content()
         (started, finished, ended) = (false, false, false)
         return stream
     }
@@ -65,14 +77,11 @@ struct LiveTurn: Equatable {
             turn = number
             started = true
             calls = []
-            bubbles = []
-            thoughts = []
-            arrived = ""
-            replaces = true
-        case .text(let piece): arrived += piece
+            arrived = Content()
+        case .text(let piece): arrived.text += piece
         case .thinking(let piece):
-            if let at = thoughts.firstIndex(where: { $0.index == piece.index }) { thoughts[at].text += piece.text } else {
-                thoughts.append(piece)
+            if let at = arrived.thinking.firstIndex(where: { $0.index == piece.index }) { arrived.thinking[at].text += piece.text } else {
+                arrived.thinking.append(piece)
             }
         case .toolStarted(let call): if !calls.contains(where: { $0.id == call }) { calls.append(Call(id: call)) }
         case .readiness(let call, let message):
@@ -81,25 +90,19 @@ struct LiveTurn: Equatable {
             }
         case .toolEnded(let call): calls.removeAll { $0.id == call }
         case .callStarted, .callEnded:
-            show()  // what came before the call is shown before it
-            bubbles.apply(event)
+            arrived.calls.apply(event)
+            show()
         case .finished: finished = true
         }
         return true
     }
 
-    /// Show the text and thinking that have arrived. They come in batches, because a whole reply is parsed
-    /// again as it grows. After joining again, each block shown stays until that stream has repeated it.
+    /// Show what has arrived. Text and thinking come in batches, because a whole reply is parsed again as it
+    /// grows. A joined stream first repeats the reply. Until all that is shown is there again, that stays as
+    /// it is: its parts are placed by each other, so they are replaced together. If the reply ends or the
+    /// stream breaks before that, nothing waits for it: the saved record or the next stream goes on.
     mutating func show() {
-        for block in thoughts {
-            if let at = thinking.firstIndex(where: { $0.index == block.index }) { thinking[at] = block } else {
-                thinking.append(block)
-            }
-        }
-        guard !arrived.isEmpty else { return }
-        text = replaces ? arrived : text + arrived
-        arrived = ""
-        replaces = false
+        if arrived.covers(shown) { shown = arrived }
     }
 
     /// The stream is over, with or without the turn's final event.
