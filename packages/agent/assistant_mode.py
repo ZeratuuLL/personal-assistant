@@ -42,10 +42,15 @@ def text_with_skills() -> str:
             + "\n".join(lines) + "\n")
 
 
+# A native CLI gets only the newest turn's clock, so an earlier "in 3 minutes" would seem to be counted from now.
+NEWEST_ONLY = ("This is when the newest message was sent. Earlier messages of this chat were sent earlier, "
+               "each at its own time, and times worked out for them were right then.\n")
+
+
 def text_for_turn(context_update: str = "") -> str:
     """Append the driver's captured clock without changing the authored prefix."""
     policy = text_with_skills()
-    return policy + ("\n" + context_update if context_update else "")
+    return policy + ("\n" + context_update + NEWEST_ONLY if context_update else "")
 
 
 def _device_time(now: datetime.datetime, zone) -> str:

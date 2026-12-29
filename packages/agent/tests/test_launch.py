@@ -37,6 +37,7 @@ class LaunchTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=SCRATCH) as private:
             context = TurnContext("c", 1, REPO, Path(private) / "turns", "sink", "token", context_update=clock)
             policy = assistant_mode.text_for_turn(clock)
+            self.assertTrue(policy.endswith(clock + assistant_mode.NEWEST_ONLY))
             for native in ({}, {"session_id": "saved"}):
                 argv = ClaudeCodeLocal().launch("model", "high", native, context).argv
                 self.assertEqual(argv[argv.index("--system-prompt") + 1], policy)

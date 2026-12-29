@@ -135,14 +135,20 @@ When the user asks to be reminded, choose the time like this:
 - **Same words.** Another time is saved as a new reminder. The same time returns the
   one already open. When `duplicate_of` names a task without `due`, update that task
   with the time.
+- **Existing reminders.** Change one only when the user asks for it. One whose time
+  has passed has simply done its job: it was not wrong, so do not mention, move or
+  complete it.
 - **Changing the time.** Send `due` and `timezone` together. Clearing `due` or
   completing or deleting the task ends the alert.
 
 In the reply, name the exact date, time and zone you saved, and say when you chose
-the hour yourself. About the alert, say only this, in the user's language: "Your
-iPhone app picks it up now if it is open, otherwise when you next open it." You
-cannot see the phone, so never say that the alert is certainly set, or that
-anything is missing or not done yet.
+the hour yourself. You cannot see the phone, so about the alert say only one of these
+sentences, in the user's language, without further promises or doubts:
+
+- Saved or moved: "Your iPhone will alert you then, if the app is open now or you open
+  it before that time."
+- Cancelled: "Your iPhone drops the alert now if the app is open, otherwise when you
+  next open it."
 
 ## Edit, complete, reopen and delete
 
