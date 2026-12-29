@@ -69,7 +69,7 @@ struct ReminderScreen: View {
                 ContentUnavailableView {
                     Label("No reminders yet", systemImage: "bell")
                 } description: {
-                    Text("Add one here, or ask in a chat: “Remind me at 5 pm to water the plants.”")
+                    Text("Add one here, or ask in a chat: “Remind me at 5\u{a0}pm to water the plants.”")
                 } actions: {
                     Button("New reminder") { form = .new }.buttonStyle(.borderedProminent)
                 }
@@ -128,10 +128,18 @@ private struct ReminderRow: View {
 
     @ViewBuilder private var alert: some View {
         switch app.reminders.alertState(item) {
-        case .set: Label("Alert set", systemImage: "bell.fill")
-        case .unset: Label("No alert set", systemImage: "bell.slash")
-        case .alerted: Label("Alerted", systemImage: "bell")
-        case .missed: Label("Missed", systemImage: "exclamationmark.circle.fill").foregroundStyle(.orange)
+        case .set: state("Alert set", "bell.fill")
+        case .unset: state("No alert set", "bell.slash")
+        case .alerted: state("Alerted", "bell")
+        case .missed: state("Missed", "exclamationmark.circle.fill").foregroundStyle(.orange)
+        }
+    }
+
+    /// Not a Label, which in a list row takes the wide icon column and moves the row's separator.
+    private func state(_ text: String, _ icon: String) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: icon)
+            Text(text)
         }
     }
 
@@ -159,10 +167,10 @@ struct ReminderForm: View {
     @Environment(\.dismiss) private var dismiss
     @State private var text: String
     @State private var due: Date
-    @State private var request = UUID().uuidString  // one for each new reminder, however often it is sent
-    @State private var unanswered = false  // the server may have this new reminder already
+    @State private var unanswered: [String: Any]?  // a new reminder the server may have already; only this is sent again
     @State private var saving = false
     @State private var problem: String?
+    @FocusState private var writing: Bool
 
     init(subject: Subject) {
         self.subject = subject
@@ -178,12 +186,12 @@ struct ReminderForm: View {
     var body: some View {
         Form {
             Section {
-                TextField("Reminder", text: $text, axis: .vertical).lineLimit(1...5)
+                TextField("Reminder", text: $text, axis: .vertical).lineLimit(1...5).focused($writing)
                 DatePicker("Time", selection: $due)
             } footer: {
                 if timeChanged, due <= .now { Text("Choose a time in the future.") }
             }
-            .disabled(saving || unanswered)
+            .disabled(saving || unanswered != nil)
             if let problem {
                 Label(problem, systemImage: "xmark.octagon.fill").foregroundStyle(.red)
             }
@@ -194,17 +202,18 @@ struct ReminderForm: View {
             ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(saving) }
             ToolbarItem(placement: .confirmationAction) {
                 if saving { ProgressView() } else {
-                    Button(unanswered ? "Try again" : "Save") { Task { await save() } }.disabled(!canSave)
+                    Button(unanswered != nil ? "Try again" : "Save") { Task { await save() } }.disabled(!canSave)
                 }
             }
         }
         .interactiveDismissDisabled(saving)
+        .onAppear { writing = original == nil }
     }
 
     private var original: Reminder? { if case .existing(let item) = subject { item } else { nil } }
     private var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var timeChanged: Bool { due != original?.due }
-    private var canSave: Bool { !trimmed.isEmpty && (unanswered || !timeChanged || due > .now) }
+    private var canSave: Bool { !trimmed.isEmpty && (unanswered != nil || !timeChanged || due > .now) }
 
     private func save() async {
         saving = true
@@ -214,11 +223,12 @@ struct ReminderForm: View {
             let change = ReminderChange(text: trimmed == original.text ? nil : trimmed, due: timeChanged ? due : nil)
             if !change.body.isEmpty { problem = await app.reminders.change(original.id, change) }
         } else {
+            let body = unanswered ?? AgentAPI.newReminder(text: trimmed, due: due)
             do {
-                try await app.reminders.add(request: request, text: trimmed, due: due)
+                try await app.reminders.add(body)
             } catch let error as APIError {
-                if error.refused { unanswered = false } else if !error.neverSent { unanswered = true }
-                problem = unanswered ? "The agent server did not confirm this reminder. Try again: it is saved only once." : error.message
+                if error.refused { unanswered = nil } else if !error.neverSent { unanswered = body }
+                problem = unanswered != nil ? "The agent server did not confirm this reminder. Try again: it is saved only once." : error.message
             } catch {}
         }
         if problem == nil { dismiss() }
