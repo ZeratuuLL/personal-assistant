@@ -1,6 +1,6 @@
 """App-owned API keys, separate from native runtime and task credentials.
 
-Only the HTTP transport should call ``ApiKey.reveal``. Never put that value in
+Only the HTTP transport and ``transcribe`` should call ``ApiKey.reveal``. Never put that value in
 events, saved context, logs, subprocess arguments or subprocess environments.
 """
 from __future__ import annotations
