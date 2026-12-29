@@ -72,7 +72,7 @@ func originFields(kind: String, _ sharing: Sharing, _ position: Position?, faile
     @ObservationIgnored private var failed = false
     @ObservationIgnored private var idle: Task<Void, Never>?
     @ObservationIgnored private var boxInUse = false  // someone is in a message box
-    @ObservationIgnored private var written = false   // it has text, which may be spoken without a tap in it
+    @ObservationIgnored private var spoken = false    // text came into one that nobody was in
     @ObservationIgnored fileprivate private(set) var question = Question()
 
     override private init() {
@@ -100,13 +100,13 @@ func originFields(kind: String, _ sharing: Sharing, _ position: Position?, faile
 
     /// Someone tapped into a message box, or left it.
     func box(inUse: Bool, text: String) {
-        (boxInUse, written) = (inUse, !text.isEmpty)
+        (boxInUse, spoken) = (inUse, false)
         if inUse { begin() } else if text.isEmpty { stop() }
     }
 
     /// The text in the box changed.
     func writing(_ text: String) {
-        written = !text.isEmpty
+        spoken = !boxInUse && !text.isEmpty
         if text.isEmpty { stop() } else { begin() }
     }
 
@@ -114,7 +114,7 @@ func originFields(kind: String, _ sharing: Sharing, _ position: Position?, faile
 
     @objc private func returned() {
         question.returned()
-        if boxInUse || written { begin() }  // an Allow Once may have ended meanwhile
+        if boxInUse || spoken { begin() }  // an Allow Once may have ended meanwhile
     }
 
     /// Look for the position until they send, clear the text or pause for a minute. While iOS has no
@@ -165,7 +165,7 @@ func originFields(kind: String, _ sharing: Sharing, _ position: Position?, faile
         MainActor.assumeIsolated {
             status = self.manager.authorizationStatus
             question.answered(sharing)
-            if boxInUse || written { begin() }
+            if boxInUse || spoken { begin() }
         }
     }
 
