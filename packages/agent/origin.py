@@ -43,8 +43,16 @@ def _number(value, low: float, high: float):
     return value
 
 
-def _utc(moment: datetime.datetime) -> str:
-    return moment.astimezone(datetime.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+def _zone(value) -> ZoneInfo | None:
+    try:
+        return ZoneInfo(value)
+    except (KeyError, TypeError, ValueError, OSError):
+        return None
+
+
+def _time(moment: datetime.datetime, zone: ZoneInfo | None) -> str:
+    """In the device's own zone when it is known: a model given only UTC took it for the local time."""
+    return moment.astimezone(zone or datetime.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
 def _coordinate(value: float) -> str:
@@ -52,31 +60,27 @@ def _coordinate(value: float) -> str:
     return f"{value:.7f}".rstrip("0").rstrip(".")
 
 
-def _reading(value) -> dict | None:
+def _reading(value, received: datetime.datetime) -> dict | None:
     try:
         latitude, longitude = _number(value["latitude"], -90, 90), _number(value["longitude"], -180, 180)
-        measured = datetime.datetime.fromisoformat(value["at"])
+        measured, zone = datetime.datetime.fromisoformat(value["at"]), _zone(value.get("time_zone"))
         if measured.tzinfo is None:
             return None
-        reading = {"latitude": latitude, "longitude": longitude,
-                   "coordinates": f"{_coordinate(latitude)},{_coordinate(longitude)}",
-                   "accuracy_m": _number(value["accuracy_m"], 0, MAX_ACCURACY_M), "measured_at": _utc(measured)}
+        return {"latitude": latitude, "longitude": longitude,
+                "coordinates": f"{_coordinate(latitude)},{_coordinate(longitude)}",
+                "accuracy_m": _number(value["accuracy_m"], 0, MAX_ACCURACY_M),
+                **({"time_zone": zone.key} if zone else {}),
+                "measured_at": _time(measured, zone), "message_received_at": _time(received, zone)}
     except (KeyError, TypeError, ValueError, OverflowError):
         return None
-    try:
-        reading["time_zone"] = ZoneInfo(value["time_zone"]).key
-    except (KeyError, TypeError, ValueError, OSError):
-        pass
-    return reading
 
 
 def read(body: dict, now: datetime.datetime | None = None) -> dict:
     """The ``location`` tool's answer for the message in ``body``, received ``now``."""
     device, location = _device(body.get("device")), body.get("location")
-    reading = _reading(location)
+    reading = _reading(location, now or datetime.datetime.now(datetime.timezone.utc))
     if reading is not None:
-        received = _utc(now or datetime.datetime.now(datetime.timezone.utc))
-        return {"available": True, "device": device, **reading, "message_received_at": received}
+        return {"available": True, "device": device, **reading}
     given = location.get("unavailable") if isinstance(location, dict) else None
     reason = given if given in tuple(REASONS) else "not_sent"
     return {"available": False, "device": device, "reason": reason,

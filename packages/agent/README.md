@@ -303,7 +303,8 @@ terminal chat names its device and has no location.
 
 The assistant sees none of this unless it calls the `location` tool. The tool answers for
 the message being replied to, never from another device, an earlier message or the
-network address, and says why when there is no location. An unused reading stays in the
+network address, and says why when there is no location. It gives its times in the device's
+own time zone, with the offset, or in UTC when no known zone came with the reading. An unused reading stays in the
 server's memory until that reply ends and is not saved or logged. Once the tool is
 called, its answer is saved in the chat like any tool answer and goes to the model's
 provider. The Codex and Claude Code tool server asks for it over the turn's private

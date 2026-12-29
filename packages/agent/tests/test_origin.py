@@ -11,7 +11,7 @@ from packages.domain_api.invoke import Registry
 NOW = datetime.datetime(2026, 12, 29, 8, 15, 4, tzinfo=datetime.timezone.utc)
 # A public landmark, the Space Needle.
 READING = {"latitude": 47.6205, "longitude": -122.3493, "accuracy_m": 35,
-           "at": "2026-12-29T00:15:02-08:00", "time_zone": "America/Los_Angeles"}
+           "at": "2026-12-29T08:15:02Z", "time_zone": "America/Los_Angeles"}
 IPHONE = {"kind": "iphone", "client": "app"}
 
 
@@ -20,7 +20,7 @@ class OriginTests(unittest.TestCase):
         self.assertEqual(origin.read({"text": "hi", "device": IPHONE, "location": READING}, NOW), {
             "available": True, "device": "iPhone", "latitude": 47.6205, "longitude": -122.3493,
             "coordinates": "47.6205,-122.3493", "accuracy_m": 35, "time_zone": "America/Los_Angeles",
-            "measured_at": "2026-12-29T08:15:02Z", "message_received_at": "2026-12-29T08:15:04Z"})
+            "measured_at": "2026-12-29T00:15:02-08:00", "message_received_at": "2026-12-29T00:15:04-08:00"})
 
     def test_device_names(self):
         for kind, client, name in (("iphone", "browser", "iPhone (browser)"), ("mac", "browser", "Mac (browser)"),
@@ -43,11 +43,12 @@ class OriginTests(unittest.TestCase):
                     "available": False, "device": "unknown device", "reason": "not_sent",
                     "message": "No location came with this message. Ask for a place."})
 
-    def test_an_unknown_time_zone_is_left_out(self):
+    def test_an_unknown_time_zone_is_left_out_and_the_times_are_utc(self):
         for zone in ("Mars/Olympus", "../etc/passwd", "", 5, None):
             answer = origin.read({"device": IPHONE, "location": {**READING, "time_zone": zone}})
             self.assertTrue(answer["available"])
             self.assertNotIn("time_zone", answer)
+            self.assertEqual(answer["measured_at"], "2026-12-29T08:15:02Z")
 
     def test_coordinates_are_plain_decimals(self):
         answer = origin.read({"location": {**READING, "latitude": 0.00001, "longitude": -120}})

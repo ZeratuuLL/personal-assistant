@@ -193,7 +193,8 @@ the tool server dies.
 Private state, results, captures and traces belong in protected device storage
 outside every checkout and system temporary directory. Trace records retain the
 useful original error with secrets redacted, indexed by a trusted host call ID
-or an ID assigned by the backend. The assistant receives no trace lookup tool,
+or an ID assigned by the backend. For `weather` and `map` they keep only the codes, because
+what those commands print can hold where the person is. The assistant receives no trace lookup tool,
 path or debugging identifier. See [device storage](../../docs/device-local-state.md)
 for integration-specific state.
 
