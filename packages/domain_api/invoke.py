@@ -28,11 +28,13 @@ def location_definition() -> dict:
     return {"name": LOCATION,
             "description": (
                 "Return where the device that sent the current message is: latitude, longitude, accuracy in metres, "
-                "time zone, the device and when it measured the position. Call it when the request depends on where "
-                "the person is, such as \"here\", \"near me\" or the local weather, and no place was named. It "
-                "answers for the current message only: an earlier answer is not current, and another message may "
-                "come from another device. A computer's position is the computer's own. When no location is "
-                "available it says why; then ask for a place instead of guessing."),
+                "time zone, which device it is and when it measured the position. Call it whenever the request "
+                "depends on where the person is and names no place, such as \"here\", \"near me\" or the local "
+                "weather. It answers for the current message only, and the next message may come from another "
+                "device: call it again for each message and never reuse an earlier answer or guess a place. A "
+                "computer's position is the computer's own. Without a location it says why; tell the person and "
+                "ask for a place. It gives only the position: to find places near the coordinates, load the "
+                "`place-info` skill."),
             "input_schema": {"type": "object", "additionalProperties": False, "properties": {}}}
 
 
