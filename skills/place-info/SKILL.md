@@ -1,6 +1,6 @@
 ---
 name: place-info
-description: Retrieve Google Maps opening hours, aggregate ratings, attributed reviews, and website links for a precisely identified place.
+description: Retrieve Google Maps opening hours, aggregate ratings, attributed reviews, and website links for a precisely identified place, and find places such as cafes or pharmacies near the user or near a given point.
 ---
 
 # Place information
