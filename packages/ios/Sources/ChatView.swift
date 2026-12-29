@@ -376,6 +376,27 @@ private struct ThinkingCard: View {
     }
 }
 
+/// A table cell as wide as its text, up to a limit where the text wraps, and as tall as the wrapped
+/// text. It ignores the proposed size: a sideways scroll view proposes no width, and
+/// `frame(maxWidth:)` then reports the height of the unwrapped line, so rows overlap.
+private struct TableCell: Layout {
+    var maxWidth: CGFloat = 220
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let text = subviews.first else { return .zero }
+        return text.sizeThatFits(wrapped(text))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let text = subviews.first else { return }
+        text.place(at: bounds.origin, proposal: wrapped(text))
+    }
+
+    private func wrapped(_ text: LayoutSubview) -> ProposedViewSize {
+        ProposedViewSize(width: min(text.sizeThatFits(.unspecified).width, maxWidth), height: nil)
+    }
+}
+
 struct MarkdownView: View {
     let source: String
 
@@ -418,9 +439,7 @@ struct MarkdownView: View {
                     ForEach(rows.indices, id: \.self) { row in
                         GridRow {
                             ForEach(rows[row].indices, id: \.self) { column in
-                                Text(rows[row][column]).fontWeight(row == 0 ? .semibold : .regular)
-                                    .frame(maxWidth: 220, alignment: .leading)
-                                    .fixedSize(horizontal: false, vertical: true)
+                                TableCell { Text(rows[row][column]).fontWeight(row == 0 ? .semibold : .regular) }
                             }
                         }
                         if row < rows.count - 1 { Divider().gridCellUnsizedAxes(.horizontal) }
