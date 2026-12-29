@@ -145,8 +145,8 @@ In the reply, name the exact date, time and zone you saved, and say when you cho
 the hour yourself. You cannot see the phone, so about the alert say only one of these
 sentences, in the user's language, without further promises or doubts:
 
-- Saved or moved: "Your iPhone will alert you then, if the app is open now or you open
-  it before that time."
+- Saved or moved: "An up-to-date iPhone app with notifications allowed will alert you
+  then, if it is open now or you open it before that time."
 - Cancelled: "Your iPhone drops the alert now if the app is open, otherwise when you
   next open it."
 
