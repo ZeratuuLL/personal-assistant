@@ -1,9 +1,9 @@
 """Responses SSE: complete output objects retain opaque reasoning unchanged."""
 import copy
 
-from ..runtimes.base import Text
+from ..runtimes.base import Text, Thinking
 from .transport import ProviderError, provider_error
-from .wire import openai_events
+from .wire import openai_events, shown_calls
 
 
 class OpenAIStream:
@@ -34,6 +34,10 @@ class OpenAIStream:
                 raise ProviderError()
             self.deltas[index] = self.deltas.get(index, "") + delta
             self.emit(Text(delta))
+        elif kind == "response.reasoning_summary_part.added":
+            self._think("\n\n")
+        elif kind == "response.reasoning_summary_text.delta":
+            self._think(event.get("delta"))
         elif kind == "response.output_item.done":
             if event["output_index"] != len(self.items):
                 raise ProviderError()
@@ -53,6 +57,11 @@ class OpenAIStream:
                 raise ProviderError()
             self.events = openai_events(self.items)
             self.complete = True
+
+    def _think(self, piece):
+        """For display only: a piece in another shape is left out and fails nothing."""
+        if isinstance(piece, str) and piece:
+            self.emit(Thinking(piece, shown_calls("openai", self.items)))
 
     def finish(self):
         if not self.complete:

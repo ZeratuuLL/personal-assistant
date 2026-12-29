@@ -57,7 +57,7 @@ import json
 import os
 
 from .. import assistant_mode
-from .base import (CatalogFailed, CatalogModel, Final, Launch, Native, Text, ToolCall, ToolResult, TurnContext,
+from .base import (CatalogFailed, CatalogModel, Final, Launch, Native, Text, Thinking, ToolCall, ToolResult, TurnContext,
                    printed_result, usable)
 
 # Codex's own tools that run commands, and the sources of other tools and skills.
@@ -125,6 +125,8 @@ class CodexLocal:
             "web_search": "disabled",
             # Codex would name this Mac's time zone as if it were the zone of the person's device.
             "include_environment_context": False,
+            # Short headings of the model's thinking. Codex keeps the value a thread was started with.
+            "model_reasoning_summary": "auto",
             # The project tools are offered to the model directly, not through the (switched-off) code host.
             "features.code_mode.direct_only_tool_namespaces": list(DIRECT_NAMESPACES),
         }
@@ -143,7 +145,7 @@ class CodexLocal:
                 "-C", str(context.checkout), *images, *session, prompt]
         return Launch(argv)
 
-    def parse(self, line: str) -> list[Text | Native | Final | ToolCall | ToolResult]:
+    def parse(self, line: str) -> list[Text | Thinking | Native | Final | ToolCall | ToolResult]:
         event = json.loads(line)
         kind = event.get("type")
         if kind == "thread.started":
@@ -151,6 +153,8 @@ class CodexLocal:
         item = event.get("item") if isinstance(event.get("item"), dict) else {}
         if kind == "item.completed" and item.get("type") == "agent_message":
             return [Text(item["text"] + MESSAGE_END)]
+        if kind == "item.completed" and item.get("type") == "reasoning":
+            return [Thinking("\n\n"), Thinking(item["text"])] if isinstance(item.get("text"), str) else []
         if kind in ("item.started", "item.completed"):
             if (item.get("type") != "mcp_tool_call" or item.get("server") != assistant_mode.SERVER_NAME
                     or not usable(item.get("id")) or not usable(item.get("tool"))

@@ -466,6 +466,21 @@ The saved answer is null as well when the CLI cut it: on Claude Code a successfu
 Claude Code for whole answers up to that limit, so a long answer also takes that much of the
 model's context; Codex shortens long answers for its model by itself.
 
+#### Thinking in a chat
+
+What a provider shows of the model's thinking is streamed as `thinking` events, saved in
+`turns.jsonl` as `thinking` records and given in a chat read as `turns[].thinking`, each block
+with its place among the text and the calls. It is for the person only: it is never part of the
+reply, of the history sent to a model, or of the server's log, and it never fails a reply.
+How much there is differs:
+
+| Backend | What it shows |
+| --- | --- |
+| Claude Code, Claude API | A summary, as it is written. The app asks for it; short thinking may have none. |
+| Codex | Short headings, whole, and often none. Codex keeps the setting a chat was started with, so older chats may show none. |
+| OpenAI API | A summary. OpenAI refuses it to organizations that are not verified; the request is then sent once more without it, and that reply's cost is shown as incomplete. |
+| Local models | All of it. Replies from before thinking was recorded show it too, read from the saved provider state. |
+
 ## Where the transcript is saved
 
 The server saves each conversation under its storage folder, shown in the
@@ -477,7 +492,7 @@ The server saves each conversation under its storage folder, shown in the
   conversations/
     chat-id/       one folder per chat, named by its id
       meta.json    fixed runtime/family, current model/effort, native SID, dismissed turns
-      turns.jsonl  visible messages/status/settings; tool calls and answers; API usage
+      turns.jsonl  visible messages/status/settings; thinking; tool calls and answers; API usage
       pictures/    pictures sent with messages, named by turn and order
   trash/           deleted chats, one folder each, kept until you remove them
   turns/           private per-turn launch configuration

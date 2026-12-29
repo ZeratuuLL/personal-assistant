@@ -1,9 +1,9 @@
 """Messages SSE: preserve complete thinking/signatures and native content order."""
 import copy
 
-from ..runtimes.base import Text, ToolCall
+from ..runtimes.base import Text, Thinking, ToolCall
 from .transport import ProviderError, decode_json, provider_error
-from .wire import anthropic_events
+from .wire import anthropic_events, shown_calls
 
 
 class AnthropicStream:
@@ -40,6 +40,8 @@ class AnthropicStream:
             self.arguments = ""
             if self.active["type"] == "text" and self.active["text"]:
                 self.emit(Text(self.active["text"]))
+            elif self.active["type"] == "thinking":
+                self._think("\n\n")
         elif kind == "content_block_delta":
             if self.active is None or event["index"] != len(self.blocks):
                 raise ProviderError()
@@ -52,6 +54,7 @@ class AnthropicStream:
                 self.arguments += delta["partial_json"]
             elif kind == "thinking_delta" and self.active["type"] == "thinking":
                 self.active["thinking"] += delta["thinking"]
+                self._think(delta["thinking"])
             elif kind == "signature_delta" and self.active["type"] == "thinking":
                 self.active["signature"] = self.active.get("signature", "") + delta["signature"]
             elif kind == "citations_delta" and self.active["type"] == "text":
@@ -85,6 +88,10 @@ class AnthropicStream:
             self.complete = True
         elif kind != "ping":
             raise ProviderError()
+
+    def _think(self, piece):
+        if piece:
+            self.emit(Thinking(piece, shown_calls("anthropic", self.blocks)))
 
     def finish(self):
         if not self.complete:

@@ -48,6 +48,12 @@ These ``call_id`` values may differ from those of the ``tool_progress``, ``tool_
 and ``tool_result`` events, so the two sets are never matched. Loading a skill's
 instructions is not listed; a ``call_ended`` without a ``call_started`` is one, to be ignored.
 
+Each of ``turns`` also has ``thinking``, the blocks of the model's thinking that its provider showed,
+in order as ``{text, at, after}``: ``at`` as in ``calls``, and ``after`` is how many of ``calls`` came
+before the block. The stream carries them piece by piece as ``thinking`` ``{turn, index, at, after, text}``,
+where ``index`` names the block; a client that joins gets each block so far in one event. For replies of
+local models from before thinking was recorded, it is read from the saved provider state.
+
 A runtime's models are its catalog (see ``model_catalog``), read from the runtime
 only when asked for, never as part of ``GET /v1/runtimes``. ``status`` is ``ok``,
 ``unavailable`` (``reason`` then says why: ``runtime_not_installed``,
@@ -160,7 +166,7 @@ from ..todo.models import TodoError
 from ..todo.store import Store as TodoStore
 from . import origin, runtimes, store as storage
 from .model_catalog import Catalogs, stated_name
-from .api import splash
+from .api import splash, wire
 from .api.usage import summarize
 from .runner import Busy, Events, Turns, recover
 from .runtimes.base import Refused
@@ -242,6 +248,17 @@ def _pictures(body: dict) -> list[bytes]:
 def _public(meta: dict) -> dict:
     return {**{key: meta[key] for key in ("id", "runtime", "model", "effort", "created_at")},
             "model_name": _model_name(meta["runtime"], meta["model"], meta.get("model_identity"))}
+
+
+def _thinking(meta: dict, records: list[dict], turns: list[dict]) -> dict[int, list[dict]]:
+    """Each turn's blocks of thinking; a local model's turn from before they were recorded has them rebuilt."""
+    found = storage.thinking(records)
+    earlier = {turn["turn"] for turn in turns
+               if turn.get("runtime") == splash.SplashRuntime.name and turn["turn"] not in found}
+    if earlier:
+        rebuilt = wire.earlier_thinking(records, meta.get("continuations", {}).get("openai"))
+        found.update({number: blocks for number, blocks in rebuilt.items() if number in earlier})
+    return found
 
 
 def _model_name(runtime: str | None, model: str | None, identity: str | None) -> str | None:
@@ -395,12 +412,14 @@ class Handler(BaseHTTPRequestHandler):
                 usage, calls = summarize(records), storage.calls(records)
                 saved_turns = storage.turns(records, meta.get("dismissed", ()),
                                             default_runtime=meta.get("original_runtime", meta["runtime"]))
+                thinking = _thinking(meta, records, saved_turns)
                 return self._json(200, {**_public(meta), "next_actor": storage.next_actor(records),
                                         "messages": storage.messages(records),
                                         "turns": [{**turn, "model_name": _model_name(
                                                        turn.get("runtime"), turn["model"], turn["model_identity"]),
                                                    "usage": usage.get(turn["turn"]),
-                                                   "calls": calls.get(turn["turn"], [])}
+                                                   "calls": calls.get(turn["turn"], []),
+                                                   "thinking": thinking.get(turn["turn"], [])}
                                                   for turn in saved_turns]})
             if method == "POST" and parts[3:] == ["turns"]:
                 return self._turn(meta["id"], self._body(MAX_TURN_BODY_BYTES))
