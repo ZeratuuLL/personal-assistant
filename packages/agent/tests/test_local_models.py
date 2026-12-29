@@ -27,7 +27,8 @@ class LocalModelTests(unittest.TestCase):
         self.root = WORK / uuid.uuid4().hex
         self.addCleanup(shutil.rmtree, self.root)
         self.models = self.root / "models"
-        for name in {name for model in splash.MODELS for name in (model.weights, model.pictures)}:
+        for name in (GLIMMER.weights, GLIMMER.pictures, Q4.weights + "/Q4.gguf", Q8.weights + "/Q8-00001-of-00002.gguf",
+                     Q4.pictures):
             (self.models / name).parent.mkdir(parents=True, exist_ok=True)
             (self.models / name).touch()
         self.command = self.root / "bin" / "splash"
@@ -68,6 +69,19 @@ class LocalModelTests(unittest.TestCase):
             "--mmproj", str(self.models / "qwen4-35b-a3b-mmproj-f16/mmproj-F16.gguf"),
             "--offline", "--port", "18391", "--no-webui", "--kv-format", "bf16", "--cached-states", "exact",
             "--activations", "bf16", "--max-context", "128K", "--idle-release", "10m"])
+
+    def test_a_weights_folder_without_a_model_file_is_refused(self):
+        (self.models / Q8.weights / "Q8-00001-of-00002.gguf").rename(self.models / Q8.weights / "Q8.partial")
+        self.assertEqual(self.refusal(lambda: splash.serve_arguments(Q8)), "local_model_files_missing")
+        self.assertTrue(splash.serve_arguments(GLIMMER))
+
+    def test_an_unreadable_process_record_counts_as_none(self):
+        with mock.patch.dict(os.environ, PA_AGENT_HOME=str(self.root / "home")):
+            server = splash.SplashServer()
+            server.recover()
+            server.folder.mkdir(parents=True)
+            (server.folder / "process.json").touch()
+            server.recover()
 
     def test_a_message_that_cannot_run_is_refused_and_leaves_nothing_behind(self):
         store = Store(self.root / "home")

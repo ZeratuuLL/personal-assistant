@@ -35,7 +35,7 @@ POLL_SECONDS = 0.1
 class LocalModel(Model):
     label: str
     splash_id: str   # what Splash calls the model, in requests and in ``/status``
-    weights: str     # these two relative to ``models_dir``
+    weights: str     # a GGUF file or a folder of them; this and the next relative to ``models_dir``
     pictures: str    # the vision projector
 
     def catalog(self):
@@ -76,7 +76,8 @@ def serve_arguments(wanted: LocalModel) -> list[str]:
         folder = Path(json.loads(MODELS_FILE.read_text(encoding="utf-8"))["models_dir"])
     except (OSError, ValueError, KeyError, TypeError):
         folder = None
-    if folder is None or not all((folder / name).exists() for name in (wanted.weights, wanted.pictures)):
+    if folder is None or not all((folder / name).is_file() or any((folder / name).glob("*.gguf"))
+                                 for name in (wanted.weights, wanted.pictures)):
         raise Refused("local_model_files_missing",
                       "Local model files were not found. Check local-models.json on the Mac.")
     return [executable, "serve", "--model", wanted.splash_id, "--model-dir", str(folder / wanted.weights),
@@ -145,12 +146,14 @@ class SplashServer:
 
     def _start(self, wanted: LocalModel) -> None:
         temporary = self.folder / "tmp"
+        # Splash also takes settings from SPLASH_* variables; only the arguments decide here.
+        inherited = {key: value for key, value in procs.clean_env(os.environ).items() if not key.startswith("SPLASH_")}
         for folder in (self.folder, temporary):
             folder.mkdir(mode=0o700, exist_ok=True)
         with (self.folder / "splash.log").open("wb") as log:
             self._process = subprocess.Popen(
                 serve_arguments(wanted), cwd=self.folder, process_group=0, stdin=subprocess.DEVNULL,
-                stdout=log, stderr=subprocess.STDOUT, env={**procs.clean_env(os.environ), "TMPDIR": str(temporary)})
+                stdout=log, stderr=subprocess.STDOUT, env={**inherited, "TMPDIR": str(temporary)})
         self._loaded = wanted
         (self.folder / "process.json").write_text(json.dumps(procs.identity(self._process.pid)))
 
@@ -160,9 +163,11 @@ class SplashServer:
 
     def recover(self) -> None:
         """End the Splash an earlier server of this storage folder left behind, if it still runs."""
-        record = self.folder / "process.json"
-        if record.exists():
-            procs.terminate_owned(json.loads(record.read_text()))
+        try:
+            child = json.loads((self.folder / "process.json").read_text())
+        except (OSError, ValueError):   # none, or cut short by a crash
+            return
+        procs.terminate_owned(child)
 
     def stop(self) -> None:
         """End the process, once no turn needs it, as the agent server stops."""
