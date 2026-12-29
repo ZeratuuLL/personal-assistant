@@ -1,5 +1,5 @@
 // Checks of the pieces that need no device: event parsing, a live turn, decoding, addresses, model
-// ranking and Markdown blocks. Run by test.sh as a plain macOS program.
+// ranking, Markdown blocks and reminder alerts. Run by test.sh as a plain macOS program.
 import Foundation
 
 var failures = 0
@@ -191,6 +191,35 @@ check(draft.take() == "first" && draft.isBlank, "sending takes the text and empt
 draft.text = "typed since"
 draft.giveBack("first")
 check(draft.text == "first\n\ntyped since", "an unsent message comes back in front of what was typed since")
+
+// Reminders: their order, and the alerts they need.
+let noon = Date(server: "2026-12-29T12:00:00-08:00")!
+func reminder(_ id: String, _ minutes: Double, _ status: String = "open", text: String = "Stretch") -> Reminder {
+    Reminder(id: id, text: text, due: noon + minutes * 60, status: status)
+}
+let due = try AgentAPI.decoder.decode(ReminderList.self, from: Data("""
+{"list": "s", "version": 4, "reminders": [
+ {"id": "a", "text": "Stretch", "notes": null, "due": "2026-12-29T12:05:00-08:00", "timezone": "America/Los_Angeles", "status": "open", "revision": 1},
+ {"id": "b", "text": "Stretch", "notes": "", "due": "2026-12-30T04:50:00.000+08:00", "timezone": "Asia/Shanghai", "status": "completed", "revision": 2}]}
+""".utf8)).reminders
+check(due.map(\.due) == [noon + 300, noon + 3000] && due.map(\.isDone) == [false, true], "a list of reminders, each a moment in its own zone")
+let sent = AgentAPI.moment(noon, in: TimeZone(identifier: "Asia/Shanghai")!)
+check(sent["due"] as? String == "2026-12-30T04:00:00+08:00" && sent["timezone"] as? String == "Asia/Shanghai", "a picked time goes with its zone")
+
+let sections = ReminderSections([reminder("late", -60), reminder("later", 90), reminder("soon", 5), reminder("just", -1), reminder("done", 5, "completed")], now: noon)
+check(sections.upcoming.map(\.id) == ["soon", "later"] && sections.passed.map(\.id) == ["just", "late"] && sections.done.map(\.id) == ["done"], "upcoming by time, then the latest passed, then done")
+
+let alerts = [reminder("same", 5), reminder("moved", 5), reminder("done", 5), reminder("gone", 5)].map(\.alert)
+let kept = [reminder("same", 5), reminder("moved", 9), reminder("done", 5, "completed"), reminder("new", 7), reminder("past", -1)]
+let changes = AlertChanges(kept, set: alerts, shown: [], now: noon)
+check(changes.add == [reminder("new", 7).alert, reminder("moved", 9).alert] && changes.remove == ["done", "gone"], "alerts follow the list; an unchanged one stays, and a passed one gets none")
+let after = AlertChanges([reminder("rang", -1), reminder("edited", -1, text: "Walk"), reminder("done", -1, "completed")], set: [],
+                         shown: ["rang", "edited", "done", "gone"].map { reminder($0, -1).alert }, now: noon)
+check(after.add.isEmpty && after.clear == ["edited", "done", "gone"], "Notification Center keeps only what is still open and unchanged")
+let many = (1...70).map { reminder("r\($0)", Double($0)) }
+let full = AlertChanges(many, set: many.suffix(60).map(\.alert), shown: [], now: noon)
+check(full.add.map(\.id) == (1...10).map { "r\($0)" } && full.remove == (61...70).map { "r\($0)" }, "only the soonest 60 are set, and a later one makes room")
+check(ReminderChange(done: true).body.keys.sorted() == ["status"] && ReminderChange(due: noon).body.keys.sorted() == ["due", "timezone"], "an edit sends only what changed")
 
 print(failures == 0 ? "All checks passed." : "\(failures) failed.")
 exit(failures == 0 ? 0 : 1)
