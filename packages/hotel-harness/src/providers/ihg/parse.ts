@@ -177,6 +177,11 @@ export interface IhgPageReads {
      * timeout prefix. A pair that also timed out keeps its timeout reason. */
     skipped?: Map<number, string>;
 }
+/** The Points step of a hidden read whose tab had stopped drawing by its end (Cancel on Chrome's debugging
+ * bar): an undrawn value looks like none, so these pairs' points are not read. Their cash rates stand. */
+export function undrawnPoints(reads: Required<Pick<IhgPageReads, 'points' | 'late' | 'skipped'>>, indexes: readonly number[]): void {
+    for (const i of indexes) { reads.points.delete(i); reads.late.add(i); reads.skipped.set(i, 'points not read: the tab stopped drawing while they were read'); }
+}
 const cashRate = (rate: Rate) => !!rate.payment?.startsWith('cash');
 /** Each pair's read from its hotel page's outcome, written to `out` at its index. A pair whose cash step
  * timed out keeps a completed Points outcome (C2 2026-12-19: a no-Reward-Nights answer read in 1.4 s was

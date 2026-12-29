@@ -73,11 +73,31 @@ No manual reload or pairing step is required; an opener failure or mismatched
 hello stops the update without a manual fallback. Joint upgrade rejects
 `--worker` and `--worker-sha256`.
 
-An interrupted update retains its transaction and blocks ordinary joint calls.
-Preserve that state and resolve the reported failure before rerunning the same
-command with the same target artifact. Do not reset the installation or select a
-different target to bypass an unfinished transaction. A completed same-target
-retry verifies the loaded build without rewriting, pairing or reloading.
+### Go back, or recover an unfinished update
+
+Run both directions from the newer checkout: `upgrade` with the older build's
+`BUILD` and `RELEASE_DIR` goes back to it. Before going to a build older than 1.0.5,
+empty `hiddenSources` in `packages/domain_api/tab-placement.ts` in every checkout
+that searches; IHG and Marriott reads fail on the older extension while it is filled,
+and 1.0.5 also works with it empty.
+
+Hotel searches are refused while an update is unfinished, and flight searches from its
+first file write. The error names the stage it stopped at and the next command:
+
+- To finish, run the same command again. If it stops at the same stage, run the command
+  for the last build that was complete, then for the wanted build. An update started
+  from the wrong checkout has published settings that repeating cannot replace.
+- To go back, run the command for the last build that was complete. No other build is
+  accepted before the update is finished.
+- If going back answers `state-invalid` because only the last step is missing, repeat
+  the upgrade first, then go back.
+- If Chrome turned the extension off, neither direction can finish. Open
+  `chrome://extensions`, turn on **Developer mode** at the top right and the switch on
+  **Personal Assistant Joint**, then run the same command again.
+
+Do not reset the installation or edit its records to get past an unfinished update.
+Repeating a finished update only verifies the loaded build: it writes nothing and
+does not pair or reload.
 
 This updates only the joint extension and its hotel staging files. It does not
 copy or replace either incumbent installation, deploy the shared signed helper,
@@ -98,7 +118,14 @@ scope.
 
 ## Execution
 
-The CLI validates the request and selected profile. Chain sources run all
+The CLI validates the request, then settles each source's account the same way for
+every command (`settled` in `src/layers/dispatch.ts`): the named profile, else the
+one saved profile, else a visitor. Several saved profiles refuse that source and
+list them. A chain profile counts as saved only when its Hotels connection exists
+(`Sessions.connectedProfiles`). `--profile @visitor` asks for a visitor's read.
+Signed-in results and visitor results are saved in separate files, so neither
+answers for the other. `open` and `rooms` may take hotel and room names from
+either; prices are always read again in the current state. Chain sources run all
 provider-specific logic locally: selectors, page rules, parsers, session proof and
 sign-in decisions. The extension is only a channel to ordinary Chrome. On an
 installation that advertises `browser-primitives.v1`, each provider works through
@@ -110,7 +137,8 @@ installation never uses both. A fresh session proof
 surrounds retrieval: any session signed in to the profile's Chrome state is usable, and no provider member
 is named, remembered or compared. Every live chain-source call uses the same
 policy: the current session first, then at
-most one saved-password attempt on fresh positive signed-out evidence, then one bounded owned-tab human
+most one saved-password attempt on fresh positive signed-out evidence (none after a
+[refused login](#after-a-refused-saved-login)), then one bounded owned-tab human
 fallback when needed. There is no separate sign-in or session-check command: agents never check
 sign-in, and the human fallback reaches them only as the command's request that the user sign in in the
 tab it opened.
@@ -131,7 +159,8 @@ The shared Personal Assistant extension runs in the user's existing Chrome profi
 On a browser-primitives installation the harness chooses each source's tab
 placement (`packages/domain_api/tab-placement.ts`). IHG, Hilton and Marriott
 open an inactive tab in an existing normal window. When no normal window
-exists, an inactive-tab request also opens in the lane's own window. Opening a
+exists, an inactive-tab request also opens in the lane's own window, except a
+[hidden read](#hidden-reading). Opening a
 tab never focuses a window or selects a user tab. Human sign-in presents the owned
 tab once per tab with `tab.present`, which selects that tab and focuses its
 window. The wait then follows the tab without taking selection back. An operation keeps a tab
@@ -140,8 +169,38 @@ owns and reports whether cleanup was confirmed, including on failure or
 cancellation. The incumbent installation keeps its own window, selection and IHG
 anchor behaviour. The extension cleans up only tabs owned by the current
 operation. It does not launch a dedicated
-browser profile or silently fall back to public prices. Session proof, login
+browser profile. A read that ends up signed out says so. Session proof, login
 completion and successful price retrieval are separate claims.
+
+### Hidden reading
+
+IHG and Marriott read their pages in tabs that draw while they stay behind the
+user's tab ([how the extension does it](../browser-extension/README.md#hidden-hotel-reading)).
+`hiddenSources` in `packages/domain_api/tab-placement.ts` lists these sources.
+Hilton is not on the list: its ordinary reads already use inactive tabs.
+
+- The first account check and any sign-in use ordinary tabs, and a sign-in that
+  needs the person is still shown. The read then opens fresh hidden tabs, takes no
+  front turn and never shows a tab. IHG's final account check runs in its hidden tab.
+- A site can redirect a hidden tab to a sign-in page at its own address, with the
+  debugger still attached. Saved sign-in runs before the read, in an ordinary tab, and
+  the extension refuses its own saved-password entry in a hidden tab. Chrome's own
+  password manager is outside that and can still fill the page.
+- A hidden read needs an open normal Chrome window. It does not open its own.
+- If the person presses Cancel on Chrome's debugging bar, the hidden tabs attached
+  at that moment stop drawing. The search goes on, and tabs opened later draw again.
+  IHG points and Marriott room and hotel pages whose visibility check then finds the
+  tab hidden are reported as not read. IHG's room list has no such check: no Cancel
+  has been seen to cut it short.
+- Each hidden operation writes a `hidden-tabs` step to its request trace. The tabs
+  stayed hidden only when `complete` and `cleanup-confirmed` are 1, `requested`,
+  `created` and `removed` are equal and above 0, and `front`, `presented`,
+  `detached`, `replaced` and `child-front` are 0. `requested: 0` means no hidden tab
+  creation succeeded, for example in a sign-in step; a failed one can still have
+  opened a tab. A missing step proves nothing.
+- To return a source to visible reading, remove it from `hiddenSources`. Do this
+  for every source before [going back](#go-back-or-recover-an-unfinished-update) to an
+  extension older than 1.0.5.
 
 The [shared accessor](../credential-accessor/README.md) owns Keychain access and
 passes credentials to the worker over a private pipe. Keep its signed identity
@@ -291,6 +350,22 @@ They are not in the agent `--help` text or the skill. Each takes
 
 `npm run setup:credentials` installs the shared Keychain support and signed worker
 first. None of these signs in; the next command does that by itself.
+
+### After a refused saved login
+
+When the site says the saved login is wrong or the account is locked, the command
+writes `.saved-login-hold.json` in the provider's profile directory. No later command sends that password: the
+person is asked instead, and without them the read continues signed out. Every live
+result says so in `pricing_note`, also after the person signed in, and names the
+command that lifts the hold:
+
+```text
+npm run hotel -- auth enroll --source <hotel> --profile <name>
+```
+
+Nothing else lifts it, not even a sign-in by the person. An unclear answer, a site
+error or a site block such as "Access Denied" writes no hold. The file is shared with
+[flights](../../docs/flight-accounts.md#after-a-refused-or-unanswered-saved-login).
 
 ## Maintained boundaries
 

@@ -42,9 +42,11 @@ Alaska, Delta and United open inactive owned tabs in an existing normal,
 non-incognito Chrome window: the focused one, else the first Chrome lists. A
 window another source lane owns is never chosen. When no such window exists, the
 tab opens in the lane's own unfocused window (`src/chrome/browsing-window.ts`,
-`src/chrome/tab-scope.ts`). Opening a tab never focuses a window. Only when a
-person must act, for sign-in or verification, does `tab.present` select the owned
-tab and focus its window (`src/primitives/executor.ts`). An installation without
+`src/chrome/tab-scope.ts`). Opening a tab never focuses a window. Only `tab.present`
+selects the owned tab and focuses its window (`src/primitives/executor.ts`). The
+harness calls it when a person must act and, briefly, for some automatic steps, as
+listed under [front-tab turns](../../docs/device-local-state.md#front-tab-turns).
+An installation without
 flight lanes runs the incumbent build, which selects that tab without focusing its
 window (`src/chrome/temporary-tab.ts` at the pinned incumbent revision). Private Keychain recovery
 and verified profile bindings remain required. Airline account and search
@@ -64,9 +66,19 @@ The extension passes information, actions and events only. It connects one lane
 per airline (`flight-lanes.json`, [lane protocol](../flight-transport/src/lane-wire.ts))
 and runs the generic [browser primitives](src/primitives/) under each lane's
 verified policy: tabs it creates, bounded reads, guarded actions, network
-observation and credential fill. Selectors, page rules and parsers live in the
-harness, so a provider page change needs no extension change. If a page changes
-while a submission or fare selection is in progress, the outcome can be uncertain.
+observation and credential fill. The harness also chooses an attribute to set on an
+element, the events a credential fill fires, and when the fields it prepared are cleared.
+The extension refuses HTML's script and address attributes and any attribute on a credential
+field; its list does not cover SVG presentation attributes that can hold a `url(...)`. Setting
+`data-pa-private` on an element withholds the inputs on or under it from reads and refuses typing
+into them, like a password field; submit, button, reset, image, checkbox and radio inputs stay
+readable. It does not cover shadow trees, frames, text areas, selects, editable elements or page
+text that repeats a value, a new document has no mark, and a CSS selector can still test an
+input's HTML `value` attribute, as with a password field. The extension reports
+how the browser would send a prepared form and holds the page to it until the click; the
+harness decides whether that method will do. Selectors, page
+rules and parsers live in the harness, so a provider page change needs no extension
+change. If a page changes while a submission or fare selection is in progress, the outcome can be uncertain.
 Do not repeat the action to resolve that uncertainty.
 
 An installation without flight lanes is a legacy installation. The harness keeps
@@ -103,16 +115,17 @@ native helper.
 Update a completed installation with `npm run hotel-connector -- upgrade`. Its
 folder, connection token, port and extension ID remain stable. The command reloads
 the same extension and verifies the authenticated target build before completing;
-if Chrome did not load the update, reload the matching extension in
-`chrome://extensions`. Ordinary repeated commands need no Reload. The next
+if it stops, see
+[recover an unfinished update](../hotel-harness/README.md#go-back-or-recover-an-unfinished-update).
+Ordinary repeated commands need no Reload. The next
 connection verifies its capability handshake. Do not delete connection state to
 repair an error or create a different profile silently.
 
 The package includes its own update page:
-`chrome-extension://EXTENSION_ID/reload.html?version=TARGET_VERSION`, using that
-installation's public extension ID and the version in its updated disk manifest.
-The page reloads only when the requested disk version matches and Chrome tears down
-only its own tab. Each explicit activation restarts the worker because an update
+`chrome-extension://EXTENSION_ID/reload.html?build=BUILD_DIGEST`, using that
+installation's public extension ID and the digest of the updated build, as the
+upgrade command does. The page reloads only when the files on disk carry that
+digest, and Chrome tears down only its own tab. Each explicit activation restarts the worker because an update
 can replace code without changing the semantic version.
 
 ## Another device and private storage
@@ -140,7 +153,8 @@ migrate its cached results.
 
 The extension requests alarms, scripting, storage and offscreen access.
 Host permissions cover the supported airline and hotel sites and loopback.
-It does not request cookie, debugger or native-messaging permissions. Tab
+It does not request cookie or native-messaging permissions. The `debugger`
+permission has one use: [hidden hotel reading](#hidden-hotel-reading). Tab
 placement and presentation follow the rules at the top of this guide. A human
 sign-in or verification step presents its owned tab once, selecting it and
 focusing its window. Later human waits leave selection to the user
@@ -180,6 +194,31 @@ the policy cases check source-policy acceptance with the packaged policies. The
 extension in Chrome, sign-in and page flows have no end-to-end automated test;
 real end-to-end runs cover them, using the user's installation and a fresh
 consumer agent.
+
+### Hidden hotel reading
+
+Chrome does not draw a tab that is behind another one, and some hotel pages load
+their results only while drawn. For those reads the extension opens an inactive
+tab, attaches Chrome's debugger and turns on focus emulation, so the page draws in
+the background. It sends no other debugger command
+(`src/primitives/executor.ts`). The debugger is attached only to tabs the
+extension opened, and it detaches when a tab leaves the source's own pages. A
+redirect to a sign-in page at the source's own address does not detach it.
+The harness chooses the sources; see the
+[hotel guide](../hotel-harness/README.md#hidden-reading).
+
+- Chrome shows a "started debugging this browser" bar in every window during a
+  hidden read and for about five seconds after. Cancel ends the emulation of the
+  tabs attached at that moment, so those pages stop drawing. It does not stop the
+  search, and tabs opened later are emulated again.
+- A hidden tab opens only in an existing normal window. With none open, the
+  request is refused and no window is created.
+- Under emulation the page reports itself visible and focused, so page state
+  cannot show that a tab stayed hidden. `src/primitives/hidden-life.ts` records
+  Chrome's own tab events instead, and `grant.close` returns their summary.
+- An extension older than 1.0.5 refuses these tabs. Before going back to one,
+  empty `hiddenSources` in `packages/domain_api/tab-placement.ts`, then follow
+  [Go back](../hotel-harness/README.md#go-back-or-recover-an-unfinished-update).
 
 ### Account checks and troubleshooting
 

@@ -21,7 +21,7 @@ test('Delta selected-outbound return totals keep differing experiences and expla
  const result=normalizeDeltaDomCapture({phase:'return',selectedOutbound:selected,options:[back]},{...query,outboundFlight:'DL810,DL5216',outboundFare:'Main Basic'});
  assert.deepEqual(result.outbound[0]!.fares.map(f=>f.cash),[457,567]);assert.equal(result.outbound[0]!.returnDurationMinutes,367);assert.match(result.warnings!.join(' '),/not a guarantee/);assert.match(result.warnings!.join(' '),/may change the outbound experience/);assert.ok(result.outbound[0]!.fares.every(f=>f.priceKind==='itinerary'));
 });
-test('a malformed Delta capture ends as UNEXPECTED_RESPONSE',()=>{
- assert.throws(()=>normalizeDeltaDomCapture({...capture(),options:[{...row(),fares:[]}]},query),{code:'UNEXPECTED_RESPONSE'});
- assert.throws(()=>normalizeDeltaDomCapture({...capture(),options:[{...row(),price:1} as DeltaDomOption]},query),{code:'UNEXPECTED_RESPONSE'});
+test('a malformed Delta capture is refused as unreadable results',()=>{
+ assert.throws(()=>normalizeDeltaDomCapture({...capture(),options:[{...row(),fares:[]}]},query),{code:'SITE_CHANGED',detail:'RESULTS_UNREADABLE'});
+ assert.throws(()=>normalizeDeltaDomCapture({...capture(),options:[{...row(),price:1} as DeltaDomOption]},query),{code:'SITE_CHANGED',detail:'RESULTS_UNREADABLE'});
 });

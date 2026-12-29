@@ -2,7 +2,7 @@ import {acceptsPresentationObservation, acceptsRefusalDiagnostic, bounds, cleanu
 import {readInstallationId, type InstallationStorage} from '../../installation.js';
 import {ConnectorSessions, type Peer} from './session.js';
 import type {AdmissionEvent} from './scheduler.js';
-import {PrimitivePeer, isPrimitiveFrame, observerFinalizeCapability, primitiveCapability, type PrimitiveService} from './primitive.js';
+import {PrimitivePeer, isPrimitiveFrame, observerFinalizeCapability, primitiveCapability, primitiveV12Capability, type PrimitiveService} from './primitive.js';
 import {ConnectorError, admissionEventsCapability, clientProofSchema, heartbeatSchema, handshakeMs, parseFrame, prove, randomHex, slotCount, slotLane,
     slotPort, slotSource, socketPath, transcript, validDiscovery, verify, type Challenge, type DialCounts, type Discovery} from './wire.js';
 
@@ -46,7 +46,7 @@ export class ConnectorTransport {
         private readonly primitives?: PrimitiveService) {
         // Every session capability is advertised; the transport's own (admission frames, and the
         // `primitive` method when a service is supplied) may be, and are offered only when they are.
-        const offered = [...sessions.capabilities, admissionEventsCapability, ...primitives ? [primitiveCapability, observerFinalizeCapability] : []];
+        const offered = [...sessions.capabilities, admissionEventsCapability, ...primitives ? [primitiveCapability, observerFinalizeCapability, primitiveV12Capability] : []];
         if (config.enabled !== true || !validDiscovery(config.discovery) || !/^[a-f0-9]{64}$/.test(config.token) ||
             config.discovery.connector.capabilities.some(c => !offered.includes(c)) ||
             sessions.capabilities.some(c => !config.discovery.connector.capabilities.includes(c)) ||

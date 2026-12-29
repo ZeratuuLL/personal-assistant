@@ -37,7 +37,7 @@ export function validateSearchRequest(query:FlightSearch,options:SearchOptions={
 }
 // Dependencies are library seams for controlled integration tests, never CLI flags.
 export function createSearchService(store=profiles, resolveAdapter:(source:SourceName)=>SourceAdapter|ExpediaSource=adapterFor) {
-  return async (query:FlightSearch,options:SearchOptions={},admission:{signInFailure?:SignInCause}={}):Promise<import('./types.js').SearchResult> => {
+  return async (query:FlightSearch,options:SearchOptions={},admission:{signInFailure?:SignInCause;visitorRequested?:boolean}={}):Promise<import('./types.js').SearchResult> => {
     const adapter=validateSearchRequest(query,options,resolveAdapter);
     const source=requireSource(query.provider);
     if (adapter.id==='expedia') {
@@ -47,11 +47,11 @@ export function createSearchService(store=profiles, resolveAdapter:(source:Sourc
       if(query.profile)store.require(source,query.profile);
       return labelled(await adapter.searchDirect(query,options),memberPricingUnavailable);
     }
-    // No profile, or a sign-in its admission already ended (cli.ts): no profile directory at all; the
-    // search reads the site as a visitor would.
+    // No profile (cli.ts already applied the saved default), or a sign-in its admission already ended:
+    // no profile directory at all; the search reads the site as a visitor would.
     const dir=query.profile&&!admission.signInFailure?store.require(source,query.profile):undefined;
     // Every airline searches through its fixed route; there is no other path.
-    return routedSearch(adapter.id,dir,query,options,adapter.routeAdapters(),admission.signInFailure?{signInFailure:admission.signInFailure}:{});
+    return routedSearch(adapter.id,dir,query,options,adapter.routeAdapters(),admission);
   };
 }
 export const searchFlights = createSearchService();

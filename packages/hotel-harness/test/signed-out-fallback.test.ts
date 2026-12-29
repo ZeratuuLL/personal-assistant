@@ -1,5 +1,5 @@
-// The signed-out fallback (orch78 signed-out spec): with no profile a chain source is searched at once,
-// signed out, over the installation's existing browser connection only (no proof, sign-in, credential,
+// The signed-out fallback (orch78 signed-out spec): with no saved profile, or on request, a chain source
+// is searched at once, signed out, over the installation's existing browser connection only (no proof, sign-in, credential,
 // attempt record or notice); every list, hotel and rates part says so; the cache keeps each state apart.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -9,9 +9,11 @@ import {randomHex} from '../../browser-extension/src/hotel/connector/transport/w
 import {SignInClosedByPerson, signInEndCause} from '../src/connector/recovery.js';
 import {HotelError} from '../src/errors.js';
 import {LayerCache} from '../src/layers/cache.js';
-import {layerArgs} from '../src/layers/request.js';
+import {settled} from '../src/layers/dispatch.js';
+import {commandLine, layerArgs} from '../src/layers/request.js';
 import {pricingFields} from '../src/pricing-session.js';
 import {comparisonTargets} from '../src/request.js';
+import {Sessions} from '../src/session.js';
 import {layerQuery} from './fixtures/layers.js';
 
 const base = 'These prices were read without a confirmed sign-in, so treat them as prices for a visitor who is not signed in.';
@@ -27,16 +29,43 @@ test('no --profile, or an empty one in a source\'s place, names no account for t
     assert.deepEqual(comparisonTargets(['hilton', 'ihg'], []), [{source: 'hilton'}, {source: 'ihg'}]);
     assert.deepEqual(comparisonTargets(['hilton', 'ihg'], ['', 'personal']), [{source: 'hilton'}, {source: 'ihg', profile: 'personal'}]);
     assert.deepEqual(comparisonTargets(['hilton', 'ihg'], ['personal']), [{source: 'hilton', profile: 'personal'}, {source: 'ihg', profile: 'personal'}]);
+    assert.deepEqual(comparisonTargets(['hilton', 'ihg'], ['@visitor', '']), [{source: 'hilton', visitor: true}, {source: 'ihg'}]);
+    assert.throws(() => comparisonTargets(['hilton'], ['@home']), {code: 'INVALID_INPUT'});
     assert.throws(() => comparisonTargets(['hilton', 'ihg'], ['a', 'b', 'c']), {code: 'INVALID_COMPARISON'});
     assert.throws(() => comparisonTargets(['nowhere'], []), {code: 'INVALID_INPUT'});
     assert.deepEqual(layerArgs('search', {source: ['hilton'], destination: 'Synthetic City', 'check-in': '2099-11-23', 'check-out': '2099-11-26', adults: '2', payments: 'cash'}).targets, [{source: 'hilton'}]);
+});
+
+test('each source without a profile gets its one connected profile, a visitor with none, a refusal with several', t => {
+    const root = scratch(t, 'saved-profiles'), sessions = new Sessions(root);
+    const save = (source: string, profile: string, canonicalAlias?: string) => {
+        fs.mkdirSync(path.join(root, source, profile), {recursive: true});
+        fs.writeFileSync(path.join(root, source, profile, '.harness-profile.json'), JSON.stringify({version: 1, source, profile, canonicalAlias}));
+    };
+    const connect = (profile: string) => fs.mkdirSync(sessions.bridgeRoot(profile), {recursive: true});
+    save('ihg', 'home', 'my.home'); connect('home');
+    // Observed on this Mac: a marker-only folder with no Hotels connection. It is not a second account.
+    save('ihg', 'leftover');
+    assert.deepEqual(settled({source: 'ihg'}, sessions), {source: 'ihg', profile: 'my.home'});
+    assert.deepEqual(settled({source: 'hilton'}, sessions), {source: 'hilton'});
+    // Named accounts and an asked-for visitor stand as given.
+    assert.deepEqual(settled({source: 'ihg', profile: 'leftover'}, sessions), {source: 'ihg', profile: 'leftover'});
+    assert.deepEqual(settled({source: 'ihg', visitor: true}, sessions), {source: 'ihg', visitor: true});
+    assert.throws(() => settled({source: 'expedia', visitor: true}, sessions), {code: 'EXPEDIA_UNSUPPORTED'});
+    connect('leftover');
+    assert.throws(() => settled({source: 'ihg'}, sessions), {code: 'PROFILE_CHOICE_REQUIRED', choices: ['leftover', 'my.home']});
+});
+
+test('the printed next command keeps each source\'s account, the visitor included', () => {
+    const line = commandLine('open', [{source: 'ihg', profile: 'home'}, {source: 'hilton', visitor: true}, {source: 'marriott'}]);
+    assert.equal(line, "npm run hotel -- open --source ihg --profile home --source hilton --profile @visitor --source marriott --profile ''");
 });
 
 // The sentences themselves are flight pricing.ts's (flight signed-out.test.ts); hotels add the part fields.
 test('the part fields: the label always, the note only when the prices are not a verified sign-in\'s', () => {
     assert.deepEqual(pricingFields({state: 'signed_in', reason: 'profile_verified'}), {pricing_session: memberLabel});
     assert.deepEqual(pricingFields({state: 'signed_out', reason: 'no_profile'}),
-        {pricing_session: {state: 'signed_out', reason: 'no_profile'}, pricing_note: `${base} No account profile was given.`});
+        {pricing_session: {state: 'signed_out', reason: 'no_profile'}, pricing_note: `${base} No account for this site is set up on this Mac.`});
 });
 
 test('the cache never answers across states, and an earlier-format file is not read', t => {

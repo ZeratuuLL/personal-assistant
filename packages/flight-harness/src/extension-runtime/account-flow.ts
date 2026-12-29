@@ -10,6 +10,9 @@ import type {Id} from '../../../flight-transport/src/wire.js';
 import type {UnavailableReason} from '../account/sign-in.js';
 import {signInNotice,signInNoticeDeadline} from './sign-in-notice.js';
 import {humanLoginWindowMs} from '../errors.js';
+import {profiles} from '../profile.js';
+import {settleSavedLogin} from '../account/saved-login.js';
+import {passwordMayEnter,type ShownAccount} from '../account/sign-in.js';
 class AccountProofConflictError extends Error {readonly reason='binding-conflict';constructor(){super('binding-conflict');}}
 // real-par8 (the user's rule): the person closing the sign-in tab shown to them ends that sign-in at
 // once as its own outcome, `closed-by-person`: no replacement tab, no further attempt, no waiting out
@@ -42,12 +45,18 @@ export interface AccountDriver {
  /** Before the one password entry. `handoff`: the driver could not prepare the submission (r37:
   * no front turn in time to show the tab), so the person is asked and nothing is entered. */
  beforePassword():Promise<void|'handoff'>;
- rememberedAccount?(proof:AccountProof):Promise<'bound-match'|'no-match'|'not-recognized'>;
- rememberedPassword?(proof:AccountProof,password:string):Promise<PageState>;
+ /** United: whose account the password step shows. */
+ shownAccount?():Promise<ShownAccount>;
  /** `alreadySignedIn`: the first poll after the show already matched, so no poll saw the account
   * signed out or another account (waitForHumanVerification): nobody had to act. */
  verifyWithHuman?(expected?:AccountProof|null,onReady?:()=>void):Promise<{state:'authenticated';identity:Id;alreadySignedIn?:boolean}>;
  wait():Promise<void>;
+ /** The saved password may not be submitted (account/saved-login.ts): the site refused it earlier, or
+  * its last answer is unknown. The person is asked instead, before any form action. */
+ savedLoginHeld?():boolean;
+ /** Keeps readable evidence of the page last seen, with why the flow asked for the person or ended
+  * (account/evidence.ts). Bounded, and never throws. */
+ evidence?(step:'handoff'|'sign-in-end',reason:string,details?:readonly string[]):Promise<void>;
 }
 export async function runAccountFlow(request:Exclude<AccountRequest,{action:'diagnose'}>,driver:AccountDriver,signal:AbortSignal,timeout=45000,observeDeltaSession=false,options:AccountOptions={}):Promise<AccountOutcome> {
  return runAccountFlowTracked(request,driver,signal,timeout,observeDeltaSession,recoveryProgress(),options);
@@ -79,13 +88,22 @@ export async function runAccountFlowTracked(request:Exclude<AccountRequest,{acti
  const started=performance.now(),step=`account-${request.action}`,source=request.source;
  flightTrace('sign-in',step,'start',{source});
  let outcome:AccountOutcome|undefined;
- try{return outcome=await accountFlow(request,driver,signal,timeout,observeDeltaSession,progress,options);}
+ try{
+  outcome=await accountFlow(request,driver,signal,timeout,observeDeltaSession,progress,options);
+  // An ordinary check settles an unclear saved submission too: the slow login had worked.
+  if(outcome.status==='authenticated'&&(request.expected||progress.passwordSubmission===true))settleSavedLogin(profiles.directory(source,request.profile));
+  return outcome;
+ }
  finally{
   const status=outcome?.status,failed=outcome&&outcome.status!=='authenticated'?outcome:undefined;
   flightTrace('sign-in',step,'end',{source,outcome:status==='authenticated'?'completed':status==='cancelled'?'cancelled':status==='flow-timeout'||status==='ready-timeout'?'timeout':'failed',
    ...(status==='authenticated'?{}:{error:status??'unclassified'}),...(failed?{cause:`${failed.stage}.${failed.lastPageState}`}:{}),dur:elapsed(started),
    counts:{'password-attempted':progress.passwordAttempted?1:0,'password-unknown':progress.passwordSubmission==='unknown'?1:0,'human-completed':progress.human==='completed'&&!progress.alreadySignedIn?1:0,'human-incomplete':progress.human==='incomplete'?1:0,
     ...(progress.alreadySignedIn?{'human-already-signed-in':1}:{})}});
+  // A check is not a sign-in: its refusal leads to one, which leaves its own evidence.
+  if(request.action!=='check'&&status!=='authenticated')await driver.evidence?.('sign-in-end',status??'unclassified',[
+   `ended at stage ${failed?.stage??'unknown'}`,`password submitted: ${progress.passwordSubmission===true?'yes':progress.passwordSubmission==='unknown'?'not confirmed':'no'}`,
+   `person: ${progress.human==='none'?'not asked':progress.human==='completed'?'finished':'did not finish'}`]);
  }
 }
 /** Delta recovery's evidence gate. At most `maxRequests` dashboard requests in all, counted as the
@@ -177,6 +195,7 @@ async function accountFlow(request:Exclude<AccountRequest,{action:'diagnose'}>,d
   const restored=await restoredSession('before-handoff');
   if(restored!=='none'&&restored!=='other')return restored;
   flightTrace('sign-in','handoff','point',{source:request.source,outcome:'completed',cause:reason});
+  await driver.evidence?.('handoff',reason);
   handedOff=true;stage='identity';
   // No automatic credential action is permitted after the human takes over.
   if(request.action==='recover'){request.credential.username='';request.credential.password='';}
@@ -375,7 +394,7 @@ async function accountFlow(request:Exclude<AccountRequest,{action:'diagnose'}>,d
    }
    if(!cleared)return await timedOut('sign-out-not-cleared');
   }
-  let identifierSubmitted=false,opened=false,openAttempted=false,accountSelectionAttempted=false,rememberedAttempted=false,identityReadAt=0;
+  let identifierSubmitted=false,opened=false,openAttempted=false,identityReadAt=0;
   let firstUnknownAt:number|undefined;
   let passwordPageSince:number|undefined;
   // r35 (option (a) and the 30 s notice): a sign-in context is positively established once this
@@ -406,6 +425,9 @@ async function accountFlow(request:Exclude<AccountRequest,{action:'diagnose'}>,d
      !passwordAttempted&&savedAttemptPages.includes(state)&&noticeBy-now<signInNotice.reserveMs?'notice-reserve':undefined;
     if(due&&canHandoff())return networkFailed()?fail('network-error'):await handoff(due);
    }
+   if(!passwordAttempted&&['identifier','password','credentials'].includes(state)&&driver.savedLoginHeld?.()){
+    stage='password';return canHandoff()?await handoff('saved-login-held'):fail('credential-rejected');
+   }
    if(passwordAttempted){
     // C2 (Delta): after the one automatic submission the background tab stayed on a password
     // form and the person began signing in there without any notice. The submission is never
@@ -419,32 +441,12 @@ async function accountFlow(request:Exclude<AccountRequest,{action:'diagnose'}>,d
      if(request.action==='recover'&&Date.now()-passwordPageSince>=postSubmissionPasswordMs&&canHandoff())return networkFailed()?fail('network-error'):await handoff(state==='password'||state==='credentials'?'password-page-after-submission':'login-page-after-submission');
     }else passwordPageSince=undefined;
    } else if(state==='password'||state==='credentials'){
-    // A displayed full account target can authorize one bound password attempt;
-    // it never counts as an identifier submission or authenticated identity.
-    if(request.source==='united'&&state==='password'&&!identifierSubmitted){
-     if(!rememberedAttempted&&request.expected&&driver.rememberedAccount&&driver.rememberedPassword){
-      rememberedAttempted=true;
-      // r35: value-free record of the remembered-account outcome (bound-match, no-match, not-recognized).
-      const remembered=await driver.rememberedAccount(request.expected);
-      flightTrace('sign-in','remembered-account','point',{source:request.source,outcome:remembered==='bound-match'?'completed':'refused',cause:remembered});
-      if(remembered==='bound-match'){
-       stage='password';
-       if(await driver.beforePassword()==='handoff')return canHandoff()?await handoff('no-front-turn'):fail('flow-timeout');
-       progress.passwordSubmission='unknown';
-       const submitted=await driver.rememberedPassword(request.expected,request.credential.password);
-       if(submitted!=='submitted')return await finish(stateFailure(submitted)??'contract-unobserved');
-       progress.passwordSubmission=true;progress.passwordAttempted=passwordAttempted=true;await driver.wait();continue;
-      }
-     }
-     if(!accountSelectionAttempted){
-      accountSelectionAttempted=true;stage='identifier';
-      const selected=await driver.page('select-account');
-      if(selected!=='submitted'){
-       if(selected==='password'&&request.expected&&canHandoff())return await handoff('account-selection-password');
-       return await finish(stateFailure(selected)??'contract-unobserved');
-      }
-     }
-     await driver.wait();continue;
+    // United's password step, remembered account or not: it gets the saved password unless it shows another
+    // account's full number. The account is proven after the sign-in, above (`classify`).
+    if(request.source==='united'&&state==='password'){
+     const seen=await driver.shownAccount?.()??'unreadable',enters=passwordMayEnter(seen);
+     flightTrace('sign-in','united-shown-account','point',{source:request.source,outcome:enters?'completed':'refused',cause:seen});
+     if(!enters)return canHandoff()?await handoff(`password-step-${seen}`):fail('contract-unobserved');
     }
     // Alaska types a password only beside the identifier it submitted in this flow,
     // or in the same form as that identifier ('credentials'). Its proof is a server
@@ -472,17 +474,19 @@ async function accountFlow(request:Exclude<AccountRequest,{action:'diagnose'}>,d
     // of network transmission or provider password acceptance.
     progress.passwordSubmission='unknown';
     const submitted=await driver.page('password',request.credential);
+    // An unusable field or form was refused before anything was sent.
+    if(submitted==='credential-field-unusable')progress.passwordSubmission=false;
     if(submitted!=='submitted')return await finish(stateFailure(submitted)??'contract-unobserved');
     progress.passwordSubmission=true;progress.passwordAttempted=passwordAttempted=true;
    } else if(state==='identifier'&&!identifierSubmitted){
     stage='identifier';identifierSubmitted=true;
     const submitted=await driver.page('identifier',{username:request.credential.username,password:''});
     if(submitted!=='submitted')return await finish(stateFailure(submitted)??'contract-unobserved');
-   } else if(state==='unknown'&&!unknownOpenClosed&&!openAttempted&&!accountSelectionAttempted&&Date.now()-(firstUnknownAt??=Date.now())<firstLookSettleMs){
+   } else if(state==='unknown'&&!unknownOpenClosed&&!openAttempted&&Date.now()-(firstUnknownAt??=Date.now())<firstLookSettleMs){
     // real-fl4 United: the first look came 14 ms after binding, before the page had rendered, and
     // the login navigation reloaded it. An unrecognized first page gets a short settle window
     // before login is opened; the notice deadline is unchanged.
-   } else if((state==='login-entry'||state==='unknown'&&!unknownOpenClosed)&&!openAttempted&&!accountSelectionAttempted){
+   } else if((state==='login-entry'||state==='unknown'&&!unknownOpenClosed)&&!openAttempted){
     // Opened once; only an open the driver reports as performed is a sign-in context.
     openAttempted=true;const openedState=await driver.page('open-login',undefined,gateLoginEntry?{controlOnly:true}:undefined);
     opened=openedState==='submitted';
@@ -583,7 +587,6 @@ export async function performAccount(request:AccountRequest,port:FlightPort,sign
   const identityRequests:number[]=[],sent=()=>{identityRequests.push(Date.now());};
   // Delta and United only: Alaska took its own driver above.
   const wireSource=request.source as 'delta'|'united';
-  let rememberedDocument:Id|undefined;
   const driver:AccountDriver={
    ...identityDriver(owned),
    observeIdentity:request.source==='delta'?()=>airlineIdentity(owned,'delta','observe'):undefined,
@@ -614,24 +617,6 @@ export async function performAccount(request:AccountRequest,port:FlightPort,sign
     // A credential travels only with the fill actions; the wire checks the pair.
     const args=(credential?[wireSource,action,credential]:[wireSource,action]) as PortPageArgs<'account-page'>;
     return owned.run('account-page',...args) as Promise<PageState>;
-   },
-   rememberedAccount:async proof=>{
-    rememberedDocument=undefined;
-    const document=owned.currentDocument();
-    // The browser compares the page's remembered account with the saved proof
-    // and returns only the comparison.
-    const comparison=await owned.run('account-page',wireSource,'remembered-proof',null,{salt:proof.salt,identityDigest:proof.identityDigest});
-    if(comparison===null)return 'not-recognized';
-    if(comparison!=='match')return 'no-match';
-    if(!document||owned.currentDocument()!==document)throw new AccountTabError('injection-failed');
-    rememberedDocument=document;return 'bound-match';
-   },
-   rememberedPassword:async(proof,password)=>{
-    const permit=rememberedDocument;rememberedDocument=undefined;
-    await owned.ready(10000);
-    if(!permit||owned.currentDocument()!==permit)throw new AccountTabError('injection-failed');
-    owned.markSubmitted();
-    return owned.run('account-page',wireSource,'remembered-password',null,{salt:proof.salt,identityDigest:proof.identityDigest,password}) as Promise<PageState>;
    },
    formShape:()=>lastFormShape,
    diagnostic:async()=>{
@@ -703,7 +688,9 @@ export async function waitForHumanVerification(driver:{ready():Promise<boolean>;
     if(state==='verification-required'||state==='credential-rejected'||state==='site-error')notSignedIn=true;
     if(state!=='verification-required'){
      // A human can correct form errors or switch away from a different account.
-     if(state!=='credential-rejected'&&state!=='site-error'){
+     // The refusal of the saved password can stay on the page while the person signs in, so the
+     // account is read on that page too.
+     if(state!=='site-error'){
       const identity=await driver.identity();count(polls,`identity-${identity.state}`);seen.push(`identity-${identity.state}`);if(identity.state!=='authenticated')notSignedIn=true;
       if(identity.state==='authenticated'){
        if(!expected){ended='authenticated';return identity;}

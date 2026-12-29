@@ -10,6 +10,8 @@ import {alaskaAbsentFlightStep, alaskaContinueControl, alaskaFareSelectBudgetMs,
     alaskaOptionTargets, alaskaPassengerBudgetMs, alaskaPassengerTargets} from '../../page-policy/alaska-search.js';
 import type {AlaskaSearchStage, AlaskaSearchFailureDiagnostic} from '../../extension-runtime/alaska-search-diagnostic.js';
 import {flightTrace} from '../../flight-trace.js';
+import {profiles} from '../../profile.js';
+import {settleSavedLogin} from '../../account/saved-login.js';
 import {AlaskaTab, primitiveFailure} from './page.js';
 import {AlaskaSearchPage} from './search-page.js';
 import {alaskaAccountCheck, alaskaAccountState, alaskaTraceUnrecognized, alaskaVisitorSample} from './account-page.js';
@@ -82,6 +84,8 @@ export async function performAlaskaPrimitiveSearch(request: AlaskaSearchRequest,
             if (reading?.state === 'unknown') await alaskaTraceUnrecognized(owned, reading).catch(() => {});
             return {status: 'account-required', account: {status, stage: 'identity', lastPageState}};
         }
+        // As every other check that proves the account (extension-runtime/account-flow.ts).
+        if (request.expected !== null) settleSavedLogin(profiles.directory('alaska', request.profile));
         const {query} = request;
         type Outcome = AlaskaStepOutcome | AlaskaDateObservation | {state: 'done' | 'pending'} | {state: 'unrecognized'; guard?: AlaskaAirportGuard};
         const outcome = (result: Outcome): AlaskaStepOutcome => typeof result === 'string' ? result : result.state;

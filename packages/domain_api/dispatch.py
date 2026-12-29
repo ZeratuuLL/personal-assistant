@@ -212,8 +212,10 @@ def _public_output(request: Request, output):
             empty = (f"No profiles configured for {source}. "
                      f"Use profile add --source {source} --profile NAME.")
             if output.strip() == empty:
-                return (f"No saved accounts are configured for {source}. "
-                        "The person needs to set up an account before this airline can be used.")
+                empty = f"No saved accounts are configured for {source}. "
+                if source == "expedia":
+                    return empty + "Expedia needs its one-time email check on this Mac before it can search."
+                return empty + "Searches show a visitor's prices; signed-in prices need the person to set up an account."
     if (request.tool in {"gmail", "calendar"} and request.operation == "list_profiles"
             and isinstance(output, dict) and isinstance(output.get("profiles"), list)):
         def profile_status(profile):

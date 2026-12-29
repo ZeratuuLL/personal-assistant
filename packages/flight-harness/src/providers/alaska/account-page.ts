@@ -30,19 +30,25 @@ async function visible(tab: AlaskaTab, selector: string, extra: string[] = []) {
 }
 const attr = (row: {attributes?: {name: string; value: string | null}[]}, name: string) => row.attributes?.find(a => a.name === name)?.value ?? null;
 
-export type AlaskaPageReading = {state: PageState; formShape: FormShape | null; blocked?: true; submit?: string; username?: string; password?: string; counts?: Record<string, number>};
+/** `shown`: the visible texts recognition read, for the sign-in evidence (account/evidence.ts). */
+export type AlaskaPageReading = {shown?: {alerts: string[]; headings: string[]; buttons: string[]}; state: PageState; formShape: FormShape | null; blocked?: true; submit?: string; username?: string; password?: string; counts?: Record<string, number>};
+
+export const alaskaHeadings = async (tab: AlaskaTab): Promise<string[]> => (await visible(tab, 'h1')).map(r => clean(r.text));
 
 /** The page state, as the extension's recogniser reported it for `inspect`. Off the
  * two Alaska origins nothing is read. */
 export async function alaskaAccountState(tab: AlaskaTab): Promise<AlaskaPageReading> {
     if (!tab.origin || !origins.includes(tab.origin)) return {state: 'unknown', formShape: null};
-    const alerts = (await visible(tab, '[role="alert"],[aria-live="assertive"],[aria-live="polite"],.error,.ulp-input-error-message')).map(r => clean(r.text)).join(' ').slice(0, 8000);
+    const alertTexts = (await visible(tab, '[role="alert"],[aria-live="assertive"],[aria-live="polite"],.error,.ulp-input-error-message')).map(r => clean(r.text)), alerts = alertTexts.join(' ').slice(0, 8000);
     const page = clean((await tab.read([css('body')], ['text'], {limit: 1, maxText: 8192}))[0]?.text);
     const challenge = await visible(tab, 'input[autocomplete="one-time-code"],input[name="otp"],input[name="code"],#capInput,iframe[title*="captcha" i],iframe[title*="challenge" i]');
     const verification = challenge.length > 0 || /verify (?:your identity|you(?:'|’)re human)|confirm you(?:'|’)re human|enter (?:the )?(?:verification|security) code/i.test(alerts + ' ' + page);
     // The standard site block page (account/site-block.ts): its own failure, never the person's.
     // Positive verification evidence wins over the heading: that page stays with the person (r35 review).
-    if (!verification && accessDeniedHeading(await visible(tab, 'h1'))) return {state: 'unknown', formShape: null, blocked: true};
+    // There the heading is evidence only: read when a record is written (account.ts `signInTexts`).
+    const headings = verification ? [] : await visible(tab, 'h1');
+    const shown = {alerts: alertTexts, headings: headings.map(r => clean(r.text)), buttons: [] as string[]};
+    if (!verification && accessDeniedHeading(headings)) return {state: 'unknown', formShape: null, blocked: true, shown};
     const users = await visible(tab, usernameSelector), passwords = await visible(tab, passwordSelector), anyPasswords = await visible(tab, 'input[type="password"]');
     // Submit controls inside an accessibility-hidden container never count.
     const hidden = new Set((await tab.read([css('[aria-hidden="true"] button,[aria-hidden="true"] input[type="submit"]')], ['node'], {limit: 200})).map(r => r.node));
@@ -50,6 +56,8 @@ export async function alaskaAccountState(tab: AlaskaTab): Promise<AlaskaPageRead
         .filter(r => (attr(r, 'type') ?? 'submit') === 'submit' && !hidden.has(r.node) && submitName.test(clean((r.tag ?? '').toLowerCase() === 'input' ? attr(r, 'value') : r.text)));
     const invalid = (await visible(tab, 'input[aria-invalid="true"]')).length;
     const controls = await visible(tab, 'button,a,[role="button"]');
+    shown.buttons = submits.length ? submits.map(r => clean((r.tag ?? '').toLowerCase() === 'input' ? attr(r, 'value') : r.text) + (r.props?.disabled === true ? ' (disabled)' : ''))
+        : controls.filter(r => (r.tag ?? '').toLowerCase() === 'button').map(r => clean(r.text));
     const logout = controls.filter(r => /^(?:sign out|log out)$/i.test(clean(r.text))), signIn = controls.filter(r => /^sign in$/i.test(clean(r.text)));
     // Value-free recogniser counts, for the trace of a page left unrecognized.
     const counts = {users: users.length, passwords: passwords.length, 'any-passwords': anyPasswords.length, submits: submits.length, invalid,
@@ -80,7 +88,7 @@ export async function alaskaAccountState(tab: AlaskaTab): Promise<AlaskaPageRead
             ...user ? {username: user.node!} : {}, ...password ? {password: password.node!} : {}};
     })();
     const providerError = state.state === 'credential-rejected' ? 'credential-rejected' : state.state === 'site-error' ? 'site-error' : state.state === 'verification-required' ? 'verification' : 'none';
-    return {...state, formShape: shape(providerError), counts};
+    return {...state, formShape: shape(providerError), counts, shown};
 }
 
 /** The one account-state sample of a signed-out search (visitor-sample.ts): the recogniser's

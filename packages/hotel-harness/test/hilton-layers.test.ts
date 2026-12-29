@@ -38,9 +38,28 @@ test('a verified reward selection: prepared from this invocation\'s payment resp
     assert.equal(hiltonPrepare(first, reward, 'cash_points', stay)!.pamIncrementIndex, 1);
 });
 
-test('a results card: name, distance and the price block as shown; no price for a sold-out or coming-soon card', async () => {
+const comingSoon = "Coming Soon We're opening in April 2027, but aren't accepting reservations yet.";
+test('a results card: name, distance and the price block as shown; sold out, coming soon and not read without a price', async () => {
     const {hiltonCard} = await import('../src/providers/hilton/parse.js');
     const card = (price: string) => hiltonCard([{testid: 'hotel-card-SYNTH01', text: 'card'}, {testid: 'listViewPropertyName', text: 'Synthetic Hotel'}, {href: 'https://www.hilton.com/en/hotels/synth01-synthetic/', text: 'Synthetic Hotel , Opens new tab'}, {testid: 'distanceMarker', text: '1.19 miles'}, {testid: 'priceInfo', text: price}]);
     assert.deepEqual(card('From $153 Includes fees Honors Discount Advance Purchase View Rates'), {name: 'Synthetic Hotel', distance: '1.19 miles', price: {amount: 'From $153', unit: 'no unit shown on the card', taxes: 'Includes fees Honors Discount Advance Purchase', label: 'as listed'}, ref: {code: 'SYNTH01', url: 'https://www.hilton.com/en/hotels/synth01-synthetic/', name: 'Synthetic Hotel'}});
-    assert.equal(card('Sold Out Check Available Dates Select Dates')!.price, 'no price shown');
+    assert.equal(card('Sold Out Check Available Dates Select Dates')!.price, 'sold out');
+    assert.equal(card(comingSoon)!.price, 'coming soon');
+    assert.equal(card("Coming Soon We're accepting reservations for February 17, 2027 and beyond. Select Dates")!.price, 'coming soon');
+    assert.equal(card('')!.price, 'not read');
+});
+
+// Live 2026-12-28 (Seattle): the wait ran to the page's end on one card that had no button text.
+test('the results are ready once every card shows its price block, also one that says a hotel is not open yet', async () => {
+    const {searchCardsReady} = await import('../src/providers/hilton/parse.js');
+    const row = (testid: string, text: string) => ({text, attributes: [{name: 'data-testid', value: testid}]});
+    const card = (price?: string) => [row('hotel-card-SYNTH01', `Synthetic Hotel , Opens new tab 1.39 miles ${price ?? ''}`), row('distanceMarker', '1.39 miles'), ...price ? [row('priceInfo', price)] : []];
+    const priced = card('$125 Honors Discount Non-refundable View Rates'), loading = card();
+    assert.equal(searchCardsReady([...priced, ...card(comingSoon), ...card('Sold Out Check Available Dates Select Dates')]), true);
+    // A card whose price is still loading has no price block: waited for, then left as it stands at the page's end.
+    assert.equal(searchCardsReady([...priced, ...loading]), false);
+    assert.equal(searchCardsReady([...priced, ...loading], true), true);
+    // Also when no card has its price block (a last page with one hotel); no cards at all stay a timeout.
+    assert.equal(searchCardsReady(loading, true), true);
+    assert.equal(searchCardsReady([], true), false);
 });

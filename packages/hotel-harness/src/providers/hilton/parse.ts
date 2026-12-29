@@ -32,20 +32,31 @@ export const searchShowing = (row: PageRow | undefined, previous: string): strin
     if (!row || text(row) === previous || !/^Showing \d+ - \d+ of \d+ hotels?$/.test(text(row))) return undefined;
     return text(row);
 };
-/** Every card shows its price block or its no-price notice. */
-export const searchCardsReady = (rows: PageRow[]): boolean => {
-    const cards = rows.filter(row => attribute(row, 'data-testid')?.startsWith('hotel-card-'));
-    return cards.length > 0 && cards.every(card => /View Rates|Select Dates/.test(text(card)));
+/** The cards in document order, each with the rows inside it. */
+const cardGroups = (rows: PageRow[]): PageRow[][] => {
+    const groups: PageRow[][] = [];
+    for (const row of rows) if (attribute(row, 'data-testid')?.startsWith('hotel-card-')) groups.push([row]); else groups.at(-1)?.push(row);
+    return groups;
+};
+/** Every card shows its price block, whatever it says. Live 2026-12-28: a card whose price is still
+ * loading has no price block; a hotel not open yet has one with no button text (Seattle's "Coming
+ * Soon We're opening in April 2027, but aren't accepting reservations yet."). At the page's end
+ * (`ending`) the cards are kept as they stand, so that a price that never loads loses no list. */
+export const searchCardsReady = (rows: PageRow[], ending = false): boolean => {
+    const groups = cardGroups(rows);
+    return groups.length > 0 && (ending || groups.every(group => group.some(row => attribute(row, 'data-testid') === 'priceInfo' && text(row))));
 };
 /** One results card, as the live page shows it (2026-10-21): name, hotel link, distance marker and
  * the price block ("$151 Includes fees Yotel Launch Discount View Rates", "From $153 …"), or no
- * price ("Sold Out …", "Coming Soon …"). The card shows no address and no price unit. */
+ * price ("Sold Out …", "Coming Soon …"). A card without a price block (its price had not loaded by
+ * the page's end), or whose block says anything else, is "not read". The card shows no address and
+ * no price unit. */
 export function hiltonCard(rows: {testid?: string; href?: string; text: string}[]): SearchHotel | undefined {
     const code = rows[0]?.testid?.replace(/^hotel-card-/, ''), name = rows.find(row => row.testid === 'listViewPropertyName')?.text, url = rows.find(row => row.href?.startsWith('https://www.hilton.com/en/hotels/'))?.href;
     if (!hiltonCode(code) || !name || !url) return undefined;
     const distance = rows.find(row => row.testid === 'distanceMarker')?.text, price = rows.find(row => row.testid === 'priceInfo')?.text.replace(/\s*View Rates$/, '');
     const shown = price && /^(?:From )?\S*\d/.exec(price) ? /^((?:From )?\S*\d[\d,.]*)\s*(.*)$/.exec(price)! : undefined;
-    return {name, ...distance ? {distance} : {}, price: shown ? {amount: shown[1]!, unit: 'no unit shown on the card', ...shown[2] ? {taxes: shown[2]} : {}, label: 'as listed'} : 'no price shown', ref: {code, url, name} satisfies HiltonHotelRef};
+    return {name, ...distance ? {distance} : {}, price: shown ? {amount: shown[1]!, unit: 'no unit shown on the card', ...shown[2] ? {taxes: shown[2]} : {}, label: 'as listed'} : /^Sold Out\b/.test(price ?? '') ? 'sold out' : /^Coming Soon\b/.test(price ?? '') ? 'coming soon' : 'not read', ref: {code, url, name} satisfies HiltonHotelRef};
 }
 /** How one stay control (dates, or rooms and guests) shows the query's stay: `absent` when the control
  * or its label is not there (yet), `other` when it shows anything else. */
@@ -63,9 +74,7 @@ export function parseSearchPage(rows: PageRow[], controls: PageRow[], query: Lay
     const stay = searchStay(controls, query);
     if (stay.dates !== 'match' || stay.rooms !== 'match') throw new HotelError('SITE_CHANGED', 'hilton-search-stay-unverified');
     const heading = text(controls.find(row => row.tag === 'h1' || /search results$/.test(text(row))) ?? {});
-    const groups: PageRow[][] = [];
-    for (const row of rows) if (attribute(row, 'data-testid')?.startsWith('hotel-card-')) groups.push([row]); else groups.at(-1)?.push(row);
-    const hotels = groups.map(group => {
+    const hotels = cardGroups(rows).map(group => {
         const card = hiltonCard(group.map(row => ({testid: attribute(row, 'data-testid'), href: attribute(row, 'href'), text: text(row)})));
         if (!card) throw new HotelError('SITE_CHANGED', 'hilton-search-card');
         return card;

@@ -1,13 +1,13 @@
 {
   "tool": "flight",
-  "description": "Search flights on Alaska, Delta, United or Expedia, signed in with a saved account or as a visitor who is not signed in, reuse a saved copy of an earlier search, list sources and saved accounts, and check a saved connection without signing in. It never books or changes an account.",
+  "description": "Search flights on Alaska, Delta, United or Expedia with the person's saved account, reuse a saved copy of an earlier search, list sources and saved accounts, and check a saved connection without signing in. Leave a search's profile out to use the source's one saved account; with none saved an airline is searched as a visitor who is not signed in, and with several the tool asks which. Use the profile \"@visitor\" only when the person wants visitor prices, or after a sign-in for the same trip failed. It never books or changes an account.",
   "selector": "operation",
   "launcher": ["npm", "run", "flight", "--"],
   "command": ["$words", "$fields"],
   "max_invocation_seconds": 1500,
   "fields": {
     "source": {"type": "string", "description": "The airline, or Expedia, to search. There is no default; ask when the request does not name one.", "enum": ["alaska", "delta", "united", "expedia"]},
-    "profile": {"type": "string", "description": "The saved account alias for that source, as list_profiles shows it. A search may leave it out to search as a visitor who is not signed in; connection_status needs it.", "pattern": "^(?![\\s\\S]{33})[a-z0-9][a-z0-9_-]*(\\.[a-z0-9_-]+)*(?![\\s\\S])"},
+    "profile": {"type": "string", "description": "The saved account alias for that source, as list_profiles shows it. Leave it out of a search to use the one saved account; name it to choose between several. \"@visitor\" searches an airline as a visitor who is not signed in. connection_status needs an alias.", "pattern": "^(?![\\s\\S]{33})(@visitor|[a-z0-9][a-z0-9_-]*(\\.[a-z0-9_-]+)*)(?![\\s\\S])"},
     "origin": {"type": "string", "description": "Departure airport, as its three-letter code.", "pattern": "^[A-Z]{3}$"},
     "destination": {"type": "string", "description": "Arrival airport, as its three-letter code. It differs from the origin.", "pattern": "^[A-Z]{3}$"},
     "depart": {"type": "string", "description": "Departure date. Not in the past.", "format": "date"},
@@ -65,7 +65,7 @@
   },
   "operations": {
     "search": {
-      "description": "Find flights for one journey. A round trip first returns outbound options with starting prices; name one outbound flight and its fare to get priced return choices. Expedia instead returns complete round-trip offers. The answer says whether it was fetched now or is a saved copy, and when it was saved. Sign-in, if needed, is handled inside the call. The result is text. Its first line is `Pricing: <state> <reason> [cause] [site_shows_signed_in]`: the state is signed_in, signed_out or not_member_priced; the reason is profile_verified, no_profile, sign_in_failed (followed by its cause) or service_access for Expedia; site_shows_signed_in appears when the site showed an account that was not proven. The next line is the pricing note, a sentence to pass on to the user, except when the state is signed_in with reason profile_verified. Then come the options.",
+      "description": "Find flights for one journey. A round trip first returns outbound options with starting prices; name one outbound flight and its fare to get priced return choices. Expedia instead returns complete round-trip offers. The answer says whether it was fetched now or is a saved copy, and when it was saved. Sign-in, if needed, is handled inside the call. The result is text. Its first line is `Pricing: <state> <reason> [cause] [site_shows_signed_in]`: the state is signed_in, signed_out or not_member_priced; the reason is profile_verified, no_profile (none is saved), visitor_requested, sign_in_failed (followed by its cause) or service_access for Expedia; site_shows_signed_in appears when the site showed an account that was not proven. The next line, when there is one, is the pricing note, to pass on to the user. Signed-in results have a note only when the airline refused the login saved on this Mac; it names the command with which the person saves it again. Then come the options, under a line that ends with the profile used, or none.",
       "effect": "read",
       "fields": ["source", "profile", "origin", "destination", "depart", "return", "adults", "children", "payment", "cabin", "cabin_at_least", "cabin_at_most", "max_stops",
                  "outbound_departure", "outbound_arrival", "return_departure", "return_arrival", "max_price", "currency", "max_points", "max_duration",
@@ -81,12 +81,12 @@
         {"before": ["min_layover", "max_layover"], "allow_equal": true}
       ],
       "examples": [
-        {"operation": "search", "source": "united", "profile": "home", "origin": "SEA", "destination": "SFO",
+        {"operation": "search", "source": "united", "origin": "SEA", "destination": "SFO",
          "depart": "2027-03-10", "return": "2027-03-13", "cabin_at_most": "main", "sort": "price", "limit": 10, "fresh": true},
-        {"operation": "search", "source": "united", "profile": "home", "origin": "SEA", "destination": "SFO",
+        {"operation": "search", "source": "united", "origin": "SEA", "destination": "SFO",
          "depart": "2027-03-10", "return": "2027-03-13", "cabin_at_most": "main", "sort": "price", "limit": 10,
          "outbound_flight": "UA1189", "outbound_fare": "Economy Standard", "fresh": true},
-        {"operation": "search", "source": "expedia", "profile": "home", "origin": "SEA", "destination": "SFO",
+        {"operation": "search", "source": "expedia", "origin": "SEA", "destination": "SFO",
          "depart": "2027-03-10", "return": "2027-03-13", "cabin": "main", "fresh": true}
       ]
     },
@@ -110,6 +110,7 @@
     "INVALID_INPUT": "The flight request could not be used as given. Check the airports, dates, passengers and the chosen outbound flight and fare.",
     "SOURCE_REQUIRED": "Name the airline to use.",
     "UNSUPPORTED_SOURCE": "That source is not supported.",
+    "PROFILE_CHOICE_REQUIRED": "Several accounts are saved for this source and none was named. No search was performed. Name one that list_profiles shows, asking the person when it is not clear which.",
     "PROFILE_NOT_FOUND": "That saved account is not registered for this source.",
     "PROFILE_SOURCE_MISMATCH": "That saved account belongs to a different source.",
     "PROFILE_MIGRATION_REQUIRED": {"line": "That saved account needs an update before it can be used.", "public_code": "profile_update_required"},
@@ -121,7 +122,7 @@
     "RESULTS_NOT_LOADED": "The airline's results did not load for this search. No results were returned, and no sign-in is being requested; searching again is reasonable.",
     "SEARCH_TIMEOUT": "The search did not finish before its time limit. No results were returned, and no sign-in is being requested.",
     "FARE_DATA_UNAVAILABLE": "The airline did not finish loading fares. No results were returned, and no sign-in is being requested.",
-    "SITE_CHANGED": {"line": "The airline's page was not recognised. No fares were inferred.", "details": {"UNSUPPORTED_FARES": "The airline showed fare types this search does not support yet. No fares were inferred.", "UNSUPPORTED_DETAILS": "The airline showed flight details in a layout this search does not support yet. No fares were inferred."}},
+    "SITE_CHANGED": {"line": "The airline's page was not recognised. No fares were inferred.", "details": {"UNSUPPORTED_FARES": "The airline showed fare types this search does not support yet. No fares were inferred.", "UNSUPPORTED_DETAILS": "The airline showed flight details in a layout this search does not support yet. No fares were inferred.", "RESULTS_UNREADABLE": "The airline's flight results could not be read, so no prices are given. No fares were inferred."}},
     "SOURCE_CONTRACT_UNOBSERVED": "The airline's account or sign-in page was not recognised. Saved credentials are kept.",
     "NON_JSON_RESPONSE": "The airline returned an unexpected page instead of flight data. This does not show an expired sign-in.",
     "ACCESS_CHALLENGE": "The airline asked for access verification instead of returning data. Automatic attempts have stopped; this does not show an expired sign-in.",
@@ -140,7 +141,7 @@
     "IDENTITY_MISMATCH": "A different account than this saved account is signed in. No account data was returned.",
     "VERIFICATION_REQUIRED": "Sign-in needs the airline's verification. Automatic attempts have stopped; saved credentials are kept.",
     "RECOVERY_FAILED": "Sign-in could not be restored automatically. It was not repeated.",
-    "CREDENTIAL_REJECTED": "The airline rejected the saved credentials. No second attempt was made.",
+    "CREDENTIAL_REJECTED": "The airline refused the login saved on this Mac, and it is not sent again. The person needs to check it by signing in on the airline's site, then save it again by running `npm run flight -- auth enroll --source <airline> --profile <name>` in the Personal Assistant folder.",
     "LOGIN_TIMEOUT": "Human login is still needed. The person did not sign in within the sign-in time (two minutes once the tab was shown). Make sure the person is available to sign in before calling this tool again.",
     "LOGIN_CANCELLED": "The request was cancelled. The saved account is kept; sign-in may be incomplete.",
     "BROWSER_CONNECTION_REQUIRED": {"line": "The flight connection is unavailable. This does not show a sign-in failure.", "public_code": "flight_connection_required"},
@@ -150,7 +151,7 @@
     "KEYCHAIN_LOCKED": {"line": "Saved credentials are locked or need approval. No password was submitted.", "public_code": "credential_locked"},
     "KEYCHAIN_ACCESS_DENIED": {"line": "Access to the saved credentials was denied or could not be verified. They are kept.", "public_code": "credential_access_denied"},
     "KEYCHAIN_RECOVERY_UNAVAILABLE": {"line": "Automatic sign-in with saved credentials is not available for this airline.", "public_code": "credential_recovery_unavailable"},
-    "EXPEDIA_UNSUPPORTED": "Expedia supports cash searches for adults only, one way or as complete round trips, with no cabin or the main or first cabin. Children, points, saver, cabin_at_least, cabin_at_most, a chosen outbound flight and operating-airline restrictions are not available. No search was performed.",
+    "EXPEDIA_UNSUPPORTED": "Expedia supports cash searches for adults only, one way or as complete round trips, with no cabin or the main or first cabin. \"@visitor\", children, points, saver, cabin_at_least, cabin_at_most, a chosen outbound flight and operating-airline restrictions are not available. No search was performed.",
     "EXPEDIA_STORE_FAILED": {"line": "The saved Expedia access could not be read or updated reliably. No results are claimed.", "public_code": "expedia_saved_access_failed"},
     "EXPEDIA_VERIFICATION_FAILED": "Expedia verification did not succeed. No new access was saved and no results are claimed.",
     "EXPEDIA_VERIFICATION_PENDING": "Another request for this Expedia account is still verifying its access; try again in a few minutes.",

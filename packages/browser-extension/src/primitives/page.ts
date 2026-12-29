@@ -8,7 +8,7 @@
  * redaction set die with the document. Every effect and its guards run synchronously in one
  * invocation. Values of password inputs, credential targets and filled nodes are never returned
  * and never compared. */
-import type {Action, BatchStep, CredentialFacts, PathStep, ReadField, ReadRow, PropName} from './wire.js';
+import type {Action, BatchStep, CredentialFacts, FieldEvent, PathStep, ReadField, ReadRow, PropName, FormMethod} from './wire.js';
 
 export type PageRequest =
     | {op: 'bind'; origin: string}
@@ -17,11 +17,12 @@ export type PageRequest =
     | {op: 'batch'; origin: string; scope: string; params: {steps: BatchStep[]}}
     | {op: 'tag'; origin: string; scope: string; node: string; tag: string; compare: boolean}
     | {op: 'cred.prepare'; origin: string; scope: string; params: {targets: {username?: string; password?: string; submit?: string}; mode: 'native-set' | 'keys'; submit: 'click' | 'none'; world: 'ISOLATED' | 'MAIN'; check?: {target: 'username' | 'password'; ownKeyPrefix: string; path: string[]}}}
-    | {op: 'cred.fill'; origin: string; scope: string; targets: {username?: string; password?: string; submit?: string}; facts: string; secret: {username?: string; password?: string} | null; phase: 'fill' | 'fill-submit' | 'submit' | 'tag' | 'verify' | 'clear'; tag?: string};
+    | {op: 'cred.fill'; origin: string; scope: string; fill: string; targets: {username?: string; password?: string; submit?: string}; facts: string; submitMethod: FormMethod | null; secret: {username?: string; password?: string} | null; phase: 'fill' | 'fill-submit' | 'submit' | 'tag' | 'verify' | 'clear'; unsent?: true; wrote?: true; tag?: string; events?: FieldEvent[]}
+    | {op: 'cred.clear'; origin: string; scope: string; nodes: string[]};
 export type PageReply = {ok: true; result: unknown} | {ok: false; code: string; effects?: number};
 
 export function primitivePage(request: PageRequest): PageReply | Promise<PageReply> {
-    type Store = {scopes: Map<string, {nodes: Map<string, Element>; ids: WeakMap<Element, string>; marks: Map<string, {node: Element; value: string | null}>}>; redacted: WeakSet<Element>};
+    type Store = {scopes: Map<string, {nodes: Map<string, Element>; ids: WeakMap<Element, string>; marks: Map<string, {node: Element; value: string | null}>; prepared: WeakSet<Element>; written: WeakMap<Element, string>}>; redacted: WeakSet<Element>};
     const g = globalThis as typeof globalThis & {__paPrimitivesV1?: Store};
     const store = g.__paPrimitivesV1 ??= {scopes: new Map(), redacted: new WeakSet()};
     const fail = (code: string, effects = 0): PageReply => ({ok: false, code, ...effects ? {effects} : {}});
@@ -40,7 +41,7 @@ export function primitivePage(request: PageRequest): PageReply | Promise<PageRep
             visibilityState: visibility === 'visible' || visibility === 'hidden' || visibility === 'prerender' ? visibility : 'unknown'}};
     }
     let scope = store.scopes.get(request.scope);
-    if (!scope) { scope = {nodes: new Map(), ids: new WeakMap(), marks: new Map()}; store.scopes.set(request.scope, scope); }
+    if (!scope) { scope = {nodes: new Map(), ids: new WeakMap(), marks: new Map(), prepared: new WeakSet(), written: new WeakMap()}; store.scopes.set(request.scope, scope); }
     const own = scope;
     const randomId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
     const handleOf = (el: Element): string | null => {
@@ -51,7 +52,18 @@ export function primitivePage(request: PageRequest): PageReply | Promise<PageRep
     };
     const nodeOf = (id: string): Element | null => { const el = own.nodes.get(id); return el && el.isConnected && el.ownerDocument === document ? el : null; };
     const isInput = (el: Element): el is HTMLInputElement => el instanceof HTMLInputElement;
-    const redacted = (el: Element) => store.redacted.has(el) || isInput(el) && el.type === 'password';
+    /** Prepared or filled fields and password inputs are withheld. A `data-pa-private`
+     * mark also withholds inputs on or under the marked element except submit, button,
+     * reset, image, checkbox and radio inputs. The attribute action remembers existing
+     * fields immediately. Later additions are remembered when checked under the mark.
+     * Remembered fields stay withheld for this document, even after removal or replacement.
+     * The mark does not cross shadow or frame boundaries or cover textarea, select,
+     * contenteditable or page text repeating a value. CSS selectors can still test the
+     * HTML value attribute, as with password inputs. */
+    const redacted = (el: Element) => {
+        if (isInput(el) && !/^(?:submit|button|reset|image|checkbox|radio)$/.test(el.type) && el.closest('[data-pa-private]')) store.redacted.add(el);
+        return store.redacted.has(el) || isInput(el) && el.type === 'password';
+    };
     const collapse = (text: string) => text.replace(/\s+/g, ' ').trim();
     const nativeValue = (el: Element): string | null => {
         for (const proto of [HTMLInputElement.prototype, HTMLTextAreaElement.prototype, HTMLSelectElement.prototype]) {
@@ -158,7 +170,7 @@ export function primitivePage(request: PageRequest): PageReply | Promise<PageRep
     /** One action on one node; throws only before its effect. */
     const act = (el: Element, action: Action): {performed: boolean; urlChanged: boolean} | string => {
         const before = location.href;
-        if (action.kind === 'type' && redacted(el)) return 'unauthorized-action';
+        if ((action.kind === 'type' || action.kind === 'attribute') && redacted(el)) return 'unauthorized-action';
         if (action.kind === 'click') { if (!(el instanceof HTMLElement)) return 'invalid-input'; el.click(); }
         else if (action.kind === 'press') {
             if (!(el instanceof HTMLElement)) return 'invalid-input';
@@ -196,6 +208,11 @@ export function primitivePage(request: PageRequest): PageReply | Promise<PageRep
             el.dispatchEvent(new KeyboardEvent('keyup', {key: action.key, bubbles: true, composed: true}));
         } else if (action.kind === 'scroll') { el.scrollIntoView({block: action.block}); }
         else if (action.kind === 'focus') { if (!(el instanceof HTMLElement)) return 'invalid-input'; el.focus(); }
+        else if (action.kind === 'attribute') {
+            el.setAttribute(action.name, action.value);
+            // The fields already there stay withheld even if the page takes them out before the next read.
+            if (el.hasAttribute('data-pa-private')) for (const field of [el, ...el.querySelectorAll('input')]) redacted(field);
+        }
         else fire(el, action.event);
         return {performed: true, urlChanged: location.href !== before};
     };
@@ -345,6 +362,13 @@ export function primitivePage(request: PageRequest): PageReply | Promise<PageRep
             check,
         };
     };
+    /** The browser's own rule for a click on the submit target; an unknown value is GET. */
+    const submitMethodOf = (submitter: Element | undefined): FormMethod | null => {
+        const form = (submitter as HTMLInputElement | undefined)?.form;
+        if (!form) return null;
+        const method = (submitter!.getAttribute('formmethod') ?? form.getAttribute('method') ?? '').toLowerCase();
+        return method === 'post' || method === 'dialog' ? method : 'get';
+    };
     const canonical = (value: unknown): string => Array.isArray(value) ? '[' + value.map(canonical).join(',') + ']'
         : value && typeof value === 'object' ? '{' + Object.keys(value).sort().map(k => JSON.stringify(k) + ':' + canonical((value as Record<string, unknown>)[k])).join(',') + '}' : JSON.stringify(value);
     if (request.op === 'cred.prepare') {
@@ -352,17 +376,30 @@ export function primitivePage(request: PageRequest): PageReply | Promise<PageRep
         if (!t) return fail('stale-handle');
         if (t.password && (!isInput(t.password) || t.password.type !== 'password')) return fail('unauthorized-action');
         if (t.username && (!isInput(t.username) || t.username.type === 'password')) return fail('unauthorized-action');
-        for (const el of t.fields) store.redacted.add(el);
+        for (const el of t.fields) { store.redacted.add(el); own.prepared.add(el); }
         const facts = factsOf(t, p.mode, p.submit, p.world, p.check ?? null);
-        return {ok: true, result: {facts, canonical: canonical(facts)}};
+        return {ok: true, result: {facts, canonical: canonical(facts), submitMethod: submitMethodOf(t.submit)}};
+    }
+    if (request.op === 'cred.clear') {
+        const fields = request.nodes.map(nodeOf);
+        if (fields.some(el => !el)) return fail('stale-handle');
+        if (fields.some(el => !own.prepared.has(el!))) return fail('unauthorized-action');
+        for (const el of fields) setValue(el!, '');
+        return {ok: true, result: {cleared: true}};
     }
     if (request.op === 'cred.fill') {
         const t = targetsOf(request.targets);
         const parsed = JSON.parse(request.facts) as CredentialFacts;
-        const same = () => !!t && t.fields.every(el => el.isConnected && !(el as HTMLInputElement).disabled && !(el as HTMLInputElement).readOnly) && (!t.submit || t.submit.isConnected) &&
+        const same = () => !!t && t.fields.every(el => el.isConnected && !(el as HTMLInputElement).disabled && !(el as HTMLInputElement).readOnly) && (!t.submit || t.submit.isConnected) && submitMethodOf(t.submit) === request.submitMethod &&
             canonical(factsOf(t, parsed.mode, parsed.submit, parsed.world, parsed.check)) === request.facts;
         const clear = () => { if (t) for (const el of t.fields) setValue(el, ''); };
-        if (request.phase === 'clear') { clear(); return {ok: true, result: 'cleared'}; }
+        if (request.phase === 'clear') {
+            // Only what this fill wrote. `unsent`: each field on its own, so that a replaced button or a
+            // detached field does not keep the value.
+            const fields = request.unsent ? [request.targets.password, request.targets.username].map(id => id === undefined ? undefined : own.nodes.get(id)) : t?.fields ?? [];
+            for (const el of fields) if (el && (request.wrote || own.written.get(el) === request.fill)) setValue(el, '');
+            return {ok: true, result: 'cleared'};
+        }
         if (!t || !same()) return {ok: true, result: 'changed'};
         for (const el of t.fields) store.redacted.add(el);
         if (request.phase === 'tag') {
@@ -381,14 +418,16 @@ export function primitivePage(request: PageRequest): PageReply | Promise<PageRep
         }
         const typeInto = (el: Element, value: string) => {
             if (el instanceof HTMLElement) el.focus();
-            if (parsed.mode === 'native-set') { setValue(el, value); fire(el, 'input'); fire(el, 'change'); return; }
+            own.written.set(el, request.fill);
+            const events = request.events ?? ['input', 'change'];
+            if (parsed.mode === 'native-set') { setValue(el, value); for (const name of events) fire(el, name); return; }
             let typed = ''; setValue(el, '');
             for (const char of value) {
                 el.dispatchEvent(new KeyboardEvent('keydown', {key: char, bubbles: true, composed: true}));
-                typed += char; setValue(el, typed); fire(el, 'input');
+                typed += char; setValue(el, typed); if (events.includes('input')) fire(el, 'input');
                 el.dispatchEvent(new KeyboardEvent('keyup', {key: char, bubbles: true, composed: true}));
             }
-            fire(el, 'change');
+            for (const name of events) if (name !== 'input') fire(el, name);
         };
         if (request.phase === 'fill' || request.phase === 'fill-submit') {
             const secret = request.secret;

@@ -51,8 +51,7 @@ also be a list of PARTs for one field that supplies several options.
 **Rules**, one object each: ``{"exactly_one_of": [..]}``, ``{"at_least_one_of": [..]}``,
 ``{"conflicts": [..]}``, ``{"requires": [A, B..]}`` (A needs the others), ``{"required_if": A,
 "when": C}``, ``{"forbidden_if": A, "when": C}``, ``{"allowed_values": A, "values": [..],
-"when": C}``, ``{"before": [A, B], "allow_equal": false}``, ``{"unique_by": [A, KEY]}``,
-``{"each_requires": [A, KEY]}`` (every item of the array A carries KEY).
+"when": C}``, ``{"before": [A, B], "allow_equal": false}``, ``{"unique_by": [A, KEY]}``.
 CONDITION: ``{"field": A, "present"|"equals"|"in"|"contains": V}`` or ``{"not": CONDITION}``.
 
 **Errors.** ``errors`` maps a code to the assistant's line, or to ``{"line", "uncertain",
@@ -77,8 +76,7 @@ PACKAGE_DIR = Path(__file__).resolve().parent
 DEFAULT_DIRECTORY = PACKAGE_DIR / "definitions"
 ABSENT = object()  # a field the request does not carry
 LIST_RULES = ("exactly_one_of", "at_least_one_of", "conflicts")
-RULE_KINDS = (*LIST_RULES, "requires", "required_if", "forbidden_if", "allowed_values", "before", "unique_by",
-              "each_requires")
+RULE_KINDS = (*LIST_RULES, "requires", "required_if", "forbidden_if", "allowed_values", "before", "unique_by")
 
 _NAME = {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"}
 _NESTED_NAME = {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]*$"}
@@ -160,7 +158,7 @@ SCHEMA["$defs"].update({
          "properties": {"kind": {"const": "before"}, "first": _NAME, "second": _NAME,
                         "allow_equal": {"type": "boolean"}}},
         {"type": "object", "additionalProperties": False, "required": ["kind", "field", "key"],
-         "properties": {"kind": {"enum": ["unique_by", "each_requires"]}, "field": _NAME, "key": _NAME}},
+         "properties": {"kind": {"const": "unique_by"}, "field": _NAME, "key": _NAME}},
     ]},
     "part": {"oneOf": [
         {"type": "string", "minLength": 1},
@@ -427,9 +425,9 @@ def _rule(raw: dict, fail) -> dict:
             fail("a rule must name exactly one supported kind")
         kind = kinds[0]
         value, rest = raw[kind], {key: item for key, item in raw.items() if key != kind}
-        if kind in (*LIST_RULES, "requires", "before", "unique_by", "each_requires"):
+        if kind in (*LIST_RULES, "requires", "before", "unique_by"):
             schema = {**_NAMES, "minItems": 2}
-            if kind in ("before", "unique_by", "each_requires"):
+            if kind in ("before", "unique_by"):
                 schema = {**schema, "maxItems": 2, "uniqueItems": False}
             _check_schema(value, schema, fail)
         if kind in LIST_RULES:
@@ -438,7 +436,7 @@ def _rule(raw: dict, fail) -> dict:
             fields = {"field": value[0], "fields": value[1:]}
         elif kind == "before":
             fields = {"first": value[0], "second": value[1]}
-        elif kind in ("unique_by", "each_requires"):
+        elif kind == "unique_by":
             fields = {"field": value[0], "key": value[1]}
         else:
             fields = {"field": value}

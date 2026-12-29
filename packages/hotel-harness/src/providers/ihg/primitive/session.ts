@@ -3,6 +3,7 @@ import {delay, inPage, type PageGuard, type PageKind} from '../../../connector/p
 import {HotelError} from '../../../errors.js';
 import type {IhgRow} from '../parse.js';
 import {readIhgPageFacts} from './account.js';
+import {tabPlacement} from '../../../../../domain_api/tab-placement.js';
 
 /** IHG over browser-primitives v1 (requirement 0): the extension only reads, acts and reports; every
  * selector, page step and interpretation for IHG lives in this directory. Provider code receives a
@@ -14,8 +15,10 @@ export interface IhgGrant {
 }
 /** One proved IHG run as the runner lends it: the grant, the command's cancellation and end, and the
  * proved account tab the work navigates. */
-/** `visitor`: the command runs signed out (the signed-out fallback); its pages are a visitor's. */
-export interface IhgSession {grant: IhgGrant; signal: AbortSignal; deadline: number; tab: string; visitor?: boolean}
+/** `visitor`: the command runs signed out (the signed-out fallback); its pages are a visitor's.
+ * `hidden`: the tab draws while hidden (`LocalHotelOperation.hidden`), so it is never shown and no step takes a front turn.
+ * `tab` is empty until the first page of a hidden read opens it, which `opened` reports. */
+export interface IhgSession {grant: IhgGrant; signal: AbortSignal; deadline: number; tab: string; visitor?: boolean; hidden?: boolean; opened?: (tab: string) => void}
 const remaining = (session: Pick<IhgSession, 'signal' | 'deadline'>) => { if (session.signal.aborted) throw new HotelError('UNEXPECTED_RESPONSE'); return session.deadline - Date.now(); };
 /** A primitive failure's code, read structurally (`PrimitiveError`). */
 export const primitiveCode = (error: unknown): string | undefined => typeof (error as {code?: unknown} | null)?.code === 'string' && (error as {effect?: unknown}).effect !== undefined ? (error as {code: string}).code : undefined;
@@ -87,16 +90,20 @@ async function visitorStop(session: IhgSession, kind: PageKind, error: unknown):
     return error;
 }
 
-/** The proved tab, navigated by every page of the command and spaced apart. Each landing is bound
+/** The session's tab, navigated by every page of the command and spaced apart. Each landing is bound
  * once it reads interactive or better on a policy document. */
 export class IhgTab {
     private last = 0;
-    constructor(readonly id: string) {}
+    constructor(public id: string) {}
     async open(page: IhgPage, url: string): Promise<string> {
         const wait = this.last + transitionGapMs - Date.now();
         if (this.last && wait > 0) await page.guard.pause(wait, ihgPrimitiveSeams.sleep, page.signal);
         this.last = Date.now();
-        await page.call('tab.navigate', {tab: this.id, url});
+        if (this.id) await page.call('tab.navigate', {tab: this.id, url});
+        else {
+            this.id = page.session.tab = (await page.call('tab.create', {url, placement: tabPlacement('ihg')})).tab;
+            page.session.opened?.(this.id);
+        }
         return this.ready(page);
     }
     /** The tab's current top document, once it is a loaded policy page (interactive or complete). */

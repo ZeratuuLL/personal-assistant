@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {cardsFrom, hotelPageLink, linkCounts, otherSite, parseCard} from '../src/providers/marriott/results-dom.js';
 import {listedSlide, marriottDatedLink, marriottSearchPage, accountPoints, settledPoints, modeNotes, overviewLink, overviewOf, roomCoverage, roomDetails, slideRate, stayPoints} from '../src/providers/marriott/layers.js';
+import {nightlyOf} from '../src/providers/marriott/connector-rooms.js';
 import {cancellationSentence, cardText} from '../src/providers/marriott/connector-room-modes.js';
 import type {MarriottPublicPricePage} from '../src/providers/marriott/protocol.js';
 
@@ -133,6 +134,17 @@ test('Marriott level 3 rates: cash totals with taxes shown; in points mode only 
         cancellation: 'Free cancellation before or on Nov 21, 2026', payment: 'points', ref: {mode: 'points', slide: 1, title: 'Redemption', audience: 'Member Rate', description: null}});
 });
 
+// Live 2026-12-28 (Seattle, one night): no average and no total; two nights of the same rate show both.
+test('Marriott level 3 one-night cash rates: the nightly price the slide shows, never a total', () => {
+    const policy = 'Free cancellation before 05:59 PM hotel time on Sun, 17 Jan, 2027';
+    const slide = (price: string) => { const text = `Flexible Rate MOST POPULAR ${policy} Taxes and all fees included Member Rate ${price} Select`; return {clone: false, text, title: 'Flexible Rate', popular: true, description: null, fee: null, audience: 'Member Rate', price: nightlyOf(text), modal: null, policy}; };
+    assert.deepEqual(slideRate(slide('264USD / Night'), 'cash', true)?.amount, {amount: '264', unit: 'USD / Night', taxes: 'taxes and fees included ("Show with taxes and fees" on)', label: 'as listed'});
+    assert.deepEqual(slideRate(slide('264USD / Night'), 'cash', false)?.amount, {amount: '264', unit: 'USD / Night', taxes: 'taxes and fees not shown', label: 'as listed'});
+    assert.deepEqual(slideRate(slide('235USD Avg / Night 471 Total Per Room'), 'cash', true)?.amount, {amount: '471', unit: 'Total Per Room (235USD Avg / Night)', taxes: 'taxes and fees included ("Show with taxes and fees" on)', label: 'complete total verified'});
+    // An average without its total stays unread.
+    assert.equal(slideRate(slide('235USD Avg / Night'), 'cash', true), null);
+});
+
 test('Marriott verify finds a rate by its listed slide: two packages with one title stay apart, a changed slide is no longer listed', () => {
     const slide = (description: string, total: number) => ({clone: false, text: `Package Member Rate ${description} ${total} Total Per Room Select`, title: 'Package', popular: false, description, fee: null, audience: 'Member Rate', price: '100USD Avg / Night', modal: null, policy: null});
     const slides = [slide('Includes parking', 300), slide('Includes breakfast', 330)];
@@ -188,4 +200,6 @@ test('Marriott level 3 mode notes: a mode not read says why; a mode read without
     assert.deepEqual(modeNotes([...both], ['points', 'cash'], new Map([['points', 'the room page did not switch to points (points-mode-unverified)']] as const), new Set(), []),
         ['cash not read: an earlier mode switch on the room page failed', 'points not read: the room page did not switch to points (points-mode-unverified)']);
     assert.deepEqual(modeNotes(['cash'], ['cash'], new Map(), new Set(['cash'] as const), cash), []);
+    // Live 2026-12-28: 7 cash slides without a readable price were printed as "no cash rates listed".
+    assert.deepEqual(modeNotes(['cash'], ['cash'], new Map(), new Set(['cash'] as const), [], new Set(), 7), ['7 cash rates not read: the room card shows them, but their prices could not be read']);
 });

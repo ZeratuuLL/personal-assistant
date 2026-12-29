@@ -1,7 +1,9 @@
 import { withConnectorStep } from '../connector/diagnostics.js';
 import { pageSeams } from '../connector/page-budget.js';
-import { InvocationAuth } from '../connector/recovery.js';
-import { noProfile as noProfileSession,pricingFields,serviceAccess,signedIn,signInFailed,type PricingSession } from '../pricing-session.js';
+import { InvocationAuth,signInEndCause } from '../connector/recovery.js';
+import { defaultProfile } from '../../../flight-harness/src/default-profile.js';
+import { savedLoginHold } from '../../../flight-harness/src/account/saved-login.js';
+import { noProfile as noProfileSession,pricingFields,savedLoginRefused,serviceAccess,signedIn,signInFailed,visitorRequested,type PricingSession } from '../pricing-session.js';
 import { codeFailure,elapsedSince,hotelTrace,traceFailure,withTraceScope } from '../connector/trace.js';
 import { HotelError } from '../errors.js';
 import { renderedHotelMessage } from '../rendered-message.js';
@@ -16,7 +18,7 @@ import { hotelCapabilities,hotelSourceCatalog,isChainSource,type HotelSource } f
 import { LayerCache,LayerCaches,layerCacheFile } from './cache.js';
 import { extractHotelInfo } from './hotel-info.js';
 import { hotelLabels,LayerError,normalName,rateLabels,resolve,roomLabels } from './names.js';
-import type { HotelPage,HotelPageRead,LayerContext,LayerReader,ListedRoom,PointsBalance,Rate,RoomPage,SearchPage } from './reader.js';
+import type { HotelPage,HotelPageRead,LayerContext,LayerReader,ListedRoom,PointsBalance,Rate,RoomPage,RoomType,SearchPage } from './reader.js';
 import { commandLine,providerPayments,type LayerArgs,type LayerQuery,type LayerRequest,type LayerTarget } from './request.js';
 
 /** `pricing_session`/`pricing_note` (the signed-out fallback's contract names): on every list, hotel and
@@ -31,15 +33,27 @@ function pointsNoted(call:Call,result:Part['result'],session:PricingSession):Par
  if(call.request?.command!=='rooms'||session.state==='signed_in'||!call.request.payments.some(kind=>kind==='points'||kind==='cash_points'))return result;
  return (result as RoomPage[]).map(page=>page.status==='read'&&!page.rates.some(namesPoints)?{...page,points_note:page.points_note??noPointsShown}:page);
 }
-const labelled=(command:LayerArgs['command'],session:PricingSession)=>command==='points'?{}:pricingFields(session);
+const labelled=(command:LayerArgs['command'],session:PricingSession)=>command==='points'&&!session.renew_saved_login?{}:pricingFields(session);
 /** Expedia with no profile: the shared rule for hotels and flights (`soleProfile`, packages/expedia):
  * the one set-up Expedia profile; none or several is EXPEDIA_EMAIL_CHECK_REQUIRED. */
 function expediaProfile():string {
  try{return soleProfile();}
  catch(error){if(failureKind(error)==='email-check-required')throw new HotelError('EXPEDIA_EMAIL_CHECK_REQUIRED','expedia-email-check-required');throw error;}
 }
-/** A request that has to name its profile: the existing code, with the sentence saying why. */
-function unnamed(message:string):HotelError {const error=new HotelError('INVALID_COMPARISON');error.message=message;return error;}
+/** The target as read: a source named without a profile gets its one saved profile; a chain with none
+ * saved stays without (a visitor's read), and several refuse that source alone, listing them. */
+export function settled(target:LayerTarget,sessions:Sessions):LayerTarget {
+ const {source}=target;
+ if(!isChainSource(source)){
+  if(target.visitor)throw new LayerError('EXPEDIA_UNSUPPORTED','Expedia has no visitor search; leave its profile out. Its prices are never member prices.');
+  return target.profile===undefined?{source,profile:expediaProfile()}:target;
+ }
+ if(target.profile!==undefined||target.visitor)return target;
+ const profile=defaultProfile(sessions.connectedProfiles(source),names=>{
+  const error=new HotelError('PROFILE_CHOICE_REQUIRED');error.choices=[...names];return error;
+ });
+ return profile===undefined?target:{source,profile};
+}
 /** `timedOut`: the stays of a search whose page went over the page step; the other stays continue.
  * `late` is the first such timeout as a failure (code and page step), which the JSON result reports. */
 /** A provider's failure. `code` and `step` are fixed labels and `message` is the utility's own sentence
@@ -61,11 +75,12 @@ export const unread=(page:HotelPage|RoomPage)=>page.status==='not read'||'comple
  ||'information' in page&&('failure' in page.information||'notRead' in page.information&&!roomLabels(page.rooms).some(room=>!room.ambiguous));
 /** Only complete results are saved: every selection read (and, at level 2, its information extracted).
  * A level 2 or 3 list saves its complete items under a request for just those, so a repeat names only
- * the others and the next level finds the saved ones. */
-function savable(request:LayerRequest,result:Part['result']):{request:LayerRequest;result:Part['result']}|undefined {
+ * the others and the next level finds the saved ones. A room whose verify was not done (`listedSignedIn`)
+ * answers no later request. */
+export function savable(request:LayerRequest,result:Part['result']):{request:LayerRequest;result:Part['result']}|undefined {
  if(request.command==='search')return (result as SearchPage).hotels.every(hotel=>hotel.price!=='not read')?{request,result}:undefined;
  const pages=result as (HotelPage|RoomPage)[];
- const keep=pages.flatMap((page,i)=>unread(page)?[]:[i]);
+ const keep=pages.flatMap((page,i)=>unread(page)||'verified' in page&&page.verified.includes(listedSignedIn)?[]:[i]);
  if(!keep.length)return undefined;
  return {request:request.command==='open'?{...request,hotels:keep.map(i=>request.hotels![i]!)}:{...request,rooms:keep.map(i=>request.rooms![i]!)},result:keep.map(i=>pages[i]!) as Part['result']};
 }
@@ -78,14 +93,31 @@ async function extracted(page:HotelPageRead,hotel:string,extract:typeof extractH
  const info=await extract(page.information);
  return {...page,information:info.status==='ok'?{text:info.text}:{failure:info.status==='failed'?info.reason:'the hotel page has no text to read'},hotel};
 }
+interface RoomPair {hotel:HotelPage&{status:'read'};room:{label:string;item:RoomType};verify:{label:string;item:Rate}[];listed?:ListedRoom;since?:string}
+/** The verify line of a rate listed signed in, when this read ended signed out. */
+export const listedSignedIn='Not verified. This rate was listed signed in, and this read ended signed out. The rates above are a visitor\'s.';
+/** One rooms read. The listing a verify builds on stands only in the session it was read in. A profile's
+ * run whose sign-in ends without a session reads again signed out inside the same provider call: `rooms`
+ * is chosen when that work reads it, and then asks for the visitor's own rates. */
+export async function readRooms(reader:LayerReader,input:Omit<Parameters<LayerReader['rooms']>[0],'rooms'>,pairs:RoomPair[],context:LayerContext):Promise<RoomPage[]> {
+ const asked=pairs.map(pair=>({hotel:pair.hotel,room:pair.room.item,verify:pair.verify.map(rate=>rate.item),...pair.listed?{listed:pair.listed}:{}}));
+ const visitors=pairs.map(pair=>({hotel:pair.hotel,room:pair.room.item,verify:[] as Rate[]}));
+ const sessionLost=()=>input.profile!==undefined&&!!context.invocation?.signedOut;
+ const pages=await reader.rooms({...input,get rooms(){return sessionLost()?visitors:asked;}},context),lost=sessionLost();
+ return pages.map((page,i)=>{
+  const pair=pairs[i]!,named={hotel:pair.hotel.hotel,room:pair.room.label,verify:pair.verify.map(rate=>rate.label)};
+  if(page.status!=='read')return {...page,...named};
+  return {...page,...named,...lost?{verified:pair.verify.map(()=>listedSignedIn)}:pair.since?{listedAt:pair.since}:{}};
+ });
+}
 /** Every name of the command resolves against saved results before any provider loads a page. A provider
  * that cannot serve the command as asked refuses it first, as that provider's own failure. */
 function plan(args:LayerArgs,target:LayerTarget,publicTarget:LayerTarget,reader:LayerReader,cache:LayerCaches,extract:typeof extractHotelInfo):Call[] {
  const {source,profile}=target,label=hotelSourceCatalog[source].label;
  const refused=hotelProvider(source).refuses?.(args.command,args.queries);
  if(refused)throw refused;
- // The points balance is an account's: it needs a profile.
- if(args.command==='points'){if(profile===undefined)throw unnamed('The points balance is an account\'s: name its profile.');return [{read:context=>reader.points({profile},context)}];}
+ // The points balance is an account's: a visitor has none.
+ if(args.command==='points'){if(profile===undefined)throw new HotelError('ACCOUNT_REQUIRED');return [{read:context=>reader.points({profile},context)}];}
  const base=(query:LayerQuery)=>{
   const payments=providerPayments(source,query);
   if(!payments.length)throw new HotelError('PAYMENT_UNSUPPORTED');
@@ -121,10 +153,7 @@ function plan(args:LayerArgs,target:LayerTarget,publicTarget:LayerTarget,reader:
  });
  const since=pairs.flatMap(pair=>pair.since??[]).sort()[0];
  return [{query,since,request:{command:'rooms',...input,rooms:pairs.map(pair=>({hotel:pair.hotel.hotel,room:pair.room.label,verify:pair.verify.map(rate=>rate.label)}))},
-  read:async context=>(await reader.rooms({...input,rooms:pairs.map(pair=>({hotel:pair.hotel,room:pair.room.item,verify:pair.verify.map(rate=>rate.item),...pair.listed?{listed:pair.listed}:{}}))},context)).map((page,i)=>{
-   const pair=pairs[i]!;
-   return {...page,hotel:pair.hotel.hotel,room:pair.room.label,verify:pair.verify.map(rate=>rate.label),...pair.since&&page.status==='read'?{listedAt:pair.since}:{}};
-  })}];
+  read:context=>readRooms(reader,input,pairs,context)}];
 }
 /** Anything that is not one of the utility's own errors becomes BROWSER_ERROR with its fixed sentence: no
  * exception text, stack or path reaches a section. */
@@ -158,22 +187,24 @@ export async function runLayer(args:LayerArgs,options:LayerOptions={}):Promise<S
   const started=performance.now();
   try{
    const selected=selectedSessions(requested.source);
-   if(requested.profile===undefined&&isChainSource(requested.source)){
-    // No profile: signed out from the start. No selection, credential, binding or Keychain read; only
+   // One rule for every command: an `open` or `rooms` that names no profile reads with the same account as its search did.
+   const named=publicTarget=settled(requested,selected);
+   if(named.profile===undefined){
+    // A visitor's read: signed out from the start. No selection, credential, binding or Keychain read; only
     // the signed-out cache answers it.
     const cache=new LayerCaches(new LayerCache(layerCacheFile(selected,requested.source,undefined),now,'signed_out'));
-    const calls=plan(args,requested,requested,readers(requested.source),cache,options.extract??extractHotelInfo);
-    hotelTrace({stage:'admission',step:'plan',phase:'end',outcome:'completed',cause:'no-profile',dur:elapsedSince(started),counts:{calls:calls.length}});
-    return {target:requested,sessions:selected,cache,calls};
+    const calls=plan(args,named,named,readers(requested.source),cache,options.extract??extractHotelInfo);
+    hotelTrace({stage:'admission',step:'plan',phase:'end',outcome:'completed',cause:named.visitor?'visitor-requested':'no-profile',dur:elapsedSince(started),counts:{calls:calls.length}});
+    return {target:named,sessions:selected,cache,calls};
    }
-   const selection=selected.select(requested.source,requested.profile??expediaProfile());
+   const selection=selected.select(requested.source,named.profile);
    if(isChainSource(requested.source)&&selected.target.kind==='joint')await selected.preflightInstallation(selection.profile);
    const target={source:requested.source,profile:selection.profile};
-   publicTarget=requested.profile===undefined?requested:{source:requested.source,profile:selection.canonicalAlias};
+   publicTarget={source:requested.source,profile:selection.canonicalAlias};
    const pinned=selected.pinned(selection),cache=new LayerCaches(new LayerCache(layerCacheFile(pinned,target.source,target.profile),now),
     isChainSource(target.source)?new LayerCache(layerCacheFile(pinned,target.source,undefined),now,'signed_out'):undefined);
    const calls=plan(args,target,publicTarget,readers(target.source),cache,options.extract??extractHotelInfo);
-   hotelTrace({stage:'admission',step:'plan',phase:'end',outcome:'completed',dur:elapsedSince(started),counts:{calls:calls.length}});
+   hotelTrace({stage:'admission',step:'plan',phase:'end',outcome:'completed',...requested.profile===undefined?{cause:'default-profile'}:{},dur:elapsedSince(started),counts:{calls:calls.length}});
    return {target:publicTarget,selection,pinned,sessions:pinned,cache,calls};
   }catch(error){
    const failed=failure(error),traced=codeFailure(failed.code,failed.step);
@@ -185,13 +216,20 @@ export async function runLayer(args:LayerArgs,options:LayerOptions={}):Promise<S
  })));
  return Promise.all(planned.map(({target,selection,pinned,sessions:carrier,cache,calls,failed})=>withTraceScope(target.source,operation,async():Promise<Section>=>{
   const section:Section={...target,parts:[],failure:failed,notRun:[]};
-  const noProfile=target.profile===undefined&&isChainSource(target.source);
+  const noProfile=target.profile===undefined&&isChainSource(target.source),visitorSession=target.visitor?visitorRequested:noProfileSession;
   // The user's rule: a sign-in that does not complete, or a session lost mid-read, searches on signed
   // out and says so; only the points balance is the account's and fails instead.
   const context={...options.context,...isChainSource(target.source)&&carrier?{connector:{...options.context?.connector,sessions:carrier}}:{},invocation:new InvocationAuth({noProfile,fallback:args.command!=='points'})},saves=hotelCapabilities[target.source].cache;
   // A saved answer is the state its file keeps; a live read, the state its own run proved.
-  const cachedLabel=target.source==='expedia'?serviceAccess:noProfile?noProfileSession:signedIn;
-  const liveLabel=():PricingSession=>target.source==='expedia'?serviceAccess:context.invocation.session??signInFailed('unknown');
+  const cachedLabel=target.source==='expedia'?serviceAccess:noProfile?visitorSession:signedIn;
+  // The site refused the profile's saved login: every live result says so, also when the person signed in.
+  const refusedLogin=()=>!!selection&&isChainSource(target.source)&&!!savedLoginHold(pinned!.directory(target.source,selection.profile));
+  const liveLabel=():PricingSession=>{
+   if(target.source==='expedia')return serviceAccess;
+   if(noProfile)return {...context.invocation.session,...visitorSession};
+   const session=context.invocation.session??signInFailed('unknown');
+   return refusedLogin()?savedLoginRefused(session,target.source,target.profile!):session;
+  };
   for(const [index,call] of calls.entries()){
    const observedAt=new Date(now()).toISOString(),started=performance.now();
    let reading=false;
@@ -218,7 +256,7 @@ export async function runLayer(args:LayerArgs,options:LayerOptions={}):Promise<S
     section.parts.push({query:call.query,observedAt,cached:false,result:pointsNoted(call,result,label),...labelled(args.command,label)});
     hotelTrace({stage:'result',step:'call',phase:'end',outcome:readOutcome(result),dur:elapsedSince(started)});
    }catch(error){
-    const failed=failure(error),traced=codeFailure(failed.code,failed.step);
+    const failed=failure(signInEndCause(error)&&refusedLogin()?new HotelError('CREDENTIAL_REJECTED'):error),traced=codeFailure(failed.code,failed.step);
     if(reading)traceFailure({stage:'search',step:'provider-read',phase:'end',dur:elapsedSince(started)},traced);
     // The terminal code and its closed step, as the section reports them.
     traceFailure({stage:'result',step:'call',phase:'end',dur:elapsedSince(started)},traced);

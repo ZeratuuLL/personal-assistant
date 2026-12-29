@@ -3,6 +3,7 @@ import { isAccountSource, type AccountSource } from "./provider-routes.js";
 import { filterFlags, parseFilters, type SearchOptions } from "./filters.js";
 import { FlightError } from "./errors.js";
 import { validateProfileName } from "./profile.js";
+import { visitorValue } from "./default-profile.js";
 import { validateSearch } from "./validation.js";
 import type { FlightSearch } from "./types.js";
 export type Command =
@@ -10,7 +11,8 @@ export type Command =
   | { kind: "profiles"; source: SourceName }
   | { kind: "profile-add" | "profile-delete" | "auth-enroll" | "auth-check"; source: SourceName; profile: string; confirmed: boolean }
   | { kind: "auth-associate" | "auth-migrate"; source: AccountSource; profile: string; confirmed: boolean; interactive?: boolean }
-  | { kind: "search"; query: FlightSearch; options?: SearchOptions };
+  /** `query.profile` is empty when none was named; `visitor`: a visitor's prices were asked for. */
+  | { kind: "search"; query: FlightSearch; options?: SearchOptions; visitor?: true };
 /** Commands that act on an airline's browser session or password. Expedia has none of them. */
 const accountSourceCommands = ["auth-migrate", "auth-associate"];
 /** Words that take a second word: `profile add` is the command `profile-add` in `commandOptions`. */
@@ -48,8 +50,9 @@ export function parseArgs(argv: string[]): Command {
   const source = requireSource(options.get("source") ?? options.get("provider"));
   if (kind === "profiles") return { kind, source };
   if (accountSourceCommands.includes(kind!) && !isAccountSource(source)) bad();
-  // A search may omit its profile: it then reads the site as a visitor would (signed-out spec).
-  const profile = kind === "search" && !options.has("profile") ? "" : validateProfileName(required("profile"));
+  // A search may name no profile (cli.ts then uses the one saved profile) or ask to read as a visitor.
+  const visitor = kind === "search" && options.get("profile") === visitorValue;
+  const profile = visitor || kind === "search" && !options.has("profile") ? "" : validateProfileName(required("profile"));
   if (kind === "search") {
     const count = (key: string, fallback: string): number => {
       const value = options.get(key) ?? fallback;
@@ -63,7 +66,7 @@ export function parseArgs(argv: string[]): Command {
       outboundFlight: options.get('outbound-flight')?.toUpperCase().replace(/\s+/g,''),
       outboundFare: options.get('outbound-fare') as FlightSearch['outboundFare'],
     } : {};
-    return { kind, ...local, query: validateSearch({ provider: source, profile, ...selection,
+    return { kind, ...local, ...(visitor ? {visitor} : {}), query: validateSearch({ provider: source, profile, ...selection,
       origin: required("origin").toUpperCase(), destination: required("destination").toUpperCase(),
       depart: required("depart"), returnDate: options.get("return"), adults: count("adults", "1"), children: count("children", "0"), points: options.has("points"),
     }) };
@@ -81,15 +84,17 @@ export const usage = `Flight search harness (run sources for current capabilitie
   flight auth migrate --source alaska --profile NAME      (move a legacy record into the shared credential service)
   flight auth check --source alaska --profile NAME
   flight auth associate --source SOURCE --profile NAME      (credential-free account proof for this Mac's browser extension)
-  flight search --source alaska [--profile NAME] --origin SEA --destination LAX --depart YYYY-MM-DD
+  flight search --source alaska [--profile NAME|@visitor] --origin SEA --destination LAX --depart YYYY-MM-DD
                 [--return YYYY-MM-DD] [--adults 1] [--children 0] [--points]
   flight profile add --source expedia --profile NAME        (device owner: register an Expedia alias)
   flight auth enroll --source expedia --profile NAME        (device owner: contact email in a private dialog; Expedia is not contacted)
   flight auth check --source expedia --profile NAME         (read-only: verifies saved Expedia access; never requests a code)
 
 No default source. All profile, auth, and search commands require --source.
-Alaska, Delta and United run in this Mac's browser extension. A search with a profile that is not set up
-on this Mac runs signed out and says so in its result.
+Alaska, Delta and United run in this Mac's browser extension. A search without --profile uses the one
+profile saved for that source; with none saved it runs signed out, and with several it stops and asks for one.
+--profile @visitor searches signed out. A search with a profile that is not set up on this Mac also runs
+signed out. Each result says which it was.
 Expedia is a direct API: it has no browser association or migrate.
 --provider remains an explicit alias for --source; do not pass both.
 Maximum 6 passengers; at least one adult. No booking or account changes.

@@ -27,20 +27,13 @@ export type SealedIdentity = {state: 'authenticated'; identity: Id} | {state: 's
 type AccountSite = 'delta' | 'united';
 type FillAction = 'identifier' | 'password';
 type PlainAction = Exclude<PageAction, FillAction> | 'inspect-shape';
-// The page function digests its remembered account with `salt`; the extension
-// compares that digest with `identityDigest` and returns only the comparison.
-type RememberedProof = {salt: string; identityDigest: string};
-export type RememberedComparison = 'match' | 'mismatch' | null;
-type RememberedPassword = {salt: string; identityDigest: string; password: string};
-
-const digest = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 
 const accountSite = oneOf<AccountSite>(['delta', 'united']);
 const pageState = oneOf<PageState>(pageStates);
 const plainActions = ['inspect', 'inspect-shape', 'open-login', 'sign-out', 'select-account'] as const satisfies readonly PlainAction[];
 const plainAction = oneOf<PlainAction>(plainActions);
 const fillAction = oneOf<FillAction>(['identifier', 'password']);
-const accountActionActs = (action: string): boolean => action !== 'inspect' && action !== 'inspect-shape' && action !== 'remembered-proof';
+const accountActionActs = (action: string): boolean => action !== 'inspect' && action !== 'inspect-shape';
 
 // One authority for each of these bounds: the account request, result and
 // diagnostic guards that already protect the same values.
@@ -55,36 +48,23 @@ const sealedIdentity = (value: unknown): value is SealedIdentity => unauthentica
 const menuDiagnostic = (value: unknown): value is AccountMenuDiagnostic => value !== null &&
   validAccountObservation({origin: 'allowed', identity: null, menu: value, sessionRequest: null, sessionRequestFailure: 'none'});
 const accountPageValue = (value: unknown, action: string): boolean =>
-  action === 'inspect-shape' ? pageInspection(value) : action === 'remembered-password' ? value === 'submitted' || value === 'unknown' : pageState(value);
+  action === 'inspect-shape' ? pageInspection(value) : pageState(value);
 const pageInspection = (value: unknown): value is PageInspection =>
   exactKeys(value, ['state', 'formShape']) && pageState(value.state) && (value.formShape === null || validFormShape(value.formShape));
 
 // Account and identity entries; `delta-login-entry-unavailable` belongs to account recovery.
 const accountOperations = {
   // Delta and United sign-in pages: classify the page, or perform one fixed form step.
-  'account-page': define<
-    [AccountSite, PlainAction] | [AccountSite, FillAction, LoginCredential] |
-    [AccountSite, 'remembered-proof', null, RememberedProof] | [AccountSite, 'remembered-password', null, RememberedPassword],
-    PageState | PageInspection | RememberedComparison
-  >({
+  'account-page': define<[AccountSite, PlainAction] | [AccountSite, FillAction, LoginCredential], PageState | PageInspection>({
     world: 'ISOLATED', sources: ['delta', 'united'], maxResultBytes: smallResultBytes,
-    args(value): value is [AccountSite, PlainAction] | [AccountSite, FillAction, LoginCredential] |
-        [AccountSite, 'remembered-proof', null, RememberedProof] | [AccountSite, 'remembered-password', null, RememberedPassword] {
+    args(value): value is [AccountSite, PlainAction] | [AccountSite, FillAction, LoginCredential] {
       if (!accountSite(value[0])) return false;
       if (value.length === 2) return plainAction(value[1]);
-      if (value.length === 3) return fillAction(value[1]) && credential(value[2]);
-      if (value.length !== 4 || value[2] !== null) return false;
-      const remembered = value[3];
-      if (value[1] === 'remembered-proof') return exactKeys(remembered, ['salt', 'identityDigest']) && digest(remembered.salt) && digest(remembered.identityDigest);
-      return value[1] === 'remembered-password' && exactKeys(remembered, ['salt', 'identityDigest', 'password']) && digest(remembered.salt) &&
-        digest(remembered.identityDigest) && typeof remembered.password === 'string' && remembered.password.length > 0 && remembered.password.length <= 4096;
+      return value.length === 3 && fillAction(value[1]) && credential(value[2]);
     },
-    result: (value, args): value is PageState | PageInspection | RememberedComparison =>
-      args[1] === 'remembered-proof' ? value === null || value === 'match' || value === 'mismatch' : accountPageValue(value, args[1]),
-    // The remembered-account digest stays in the extension, which compares it.
-    page: (value, args) => args[1] === 'remembered-proof' ? value === null || digest(value) : accountPageValue(value, args[1]),
+    result: (value, args): value is PageState | PageInspection => accountPageValue(value, args[1]),
     acts: args => accountActionActs(args[1]),
-    secret: args => args.length > 2 && args[1] !== 'remembered-proof',
+    secret: args => args.length > 2,
   }),
   'alaska-account-page': define<[PlainAction] | [PlainAction, null] | [FillAction, LoginCredential], PageState | PageInspection>({
     world: 'ISOLATED', sources: ['alaska'], maxResultBytes: smallResultBytes,

@@ -1,2 +1,2 @@
 export const jointExtensionName = 'Personal Assistant Joint';
-export const jointExtensionRelease = '1.0.4';
+export const jointExtensionRelease = '1.0.5';

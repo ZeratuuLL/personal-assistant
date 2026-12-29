@@ -1,10 +1,12 @@
-// The signed-out fallback (signed-out spec, orch78 2026-12-23): no profile searches straight away as
-// a visitor; a sign-in that ends on the person's side is one more run, signed out, with its cause;
+// The signed-out fallback (signed-out spec, orch78 2026-12-23): with no saved profile, or on request,
+// a search runs straight away as a visitor; a sign-in that ends on the person's side is one more run, signed out, with its cause;
 // only a proven profile is labelled signed in. Small components, known input to expected output.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {signInFailureCause,withoutCashForPoints} from '../src/route-search.js';
-import {pricingHeader,pricingNote,signedIn,noProfile,memberPricingUnavailable,signInFailed,type SignInCause} from '../src/pricing.js';
+import {parseArgs} from '../src/args.js';
+import {defaultProfile} from '../src/default-profile.js';
+import {pricingHeader,pricingNote,signedIn,noProfile,visitorRequested,memberPricingUnavailable,signInFailed,type SignInCause} from '../src/pricing.js';
 import {renderResults} from '../src/render.js';
 import {pricesNotShownSignedOut} from '../src/providers/signed-out.js';
 import type {FlightSearch,SearchResult,FlightOption} from '../src/types.js';
@@ -16,7 +18,8 @@ const capture=(query:FlightSearch):SearchResult=>({query,searchedAt:new Date().t
 test('the label and its sentence for every value',()=>{
  const base='These prices were read without a confirmed sign-in, so treat them as prices for a visitor who is not signed in.';
  assert.equal(pricingHeader(signedIn),'Pricing: signed_in profile_verified');assert.equal(pricingNote(signedIn),undefined);
- assert.equal(pricingHeader(noProfile),'Pricing: signed_out no_profile');assert.equal(pricingNote(noProfile),base+' No account profile was given.');
+ assert.equal(pricingHeader(noProfile),'Pricing: signed_out no_profile');assert.equal(pricingNote(noProfile),base+' No account for this site is set up on this Mac.');
+ assert.equal(pricingHeader(visitorRequested),'Pricing: signed_out visitor_requested');assert.equal(pricingNote(visitorRequested),base+' Visitor prices were requested.');
  assert.equal(pricingHeader(memberPricingUnavailable),'Pricing: not_member_priced service_access');
  assert.equal(pricingNote(memberPricingUnavailable),'Expedia verified access to its search service; these prices are not presented as member prices.');
  const causes:Record<SignInCause,string>={not_set_up:' because this account is not set up on this Mac',tab_closed:' because the sign-in tab was closed',timed_out:' in time',
@@ -30,9 +33,28 @@ test('the label and its sentence for every value',()=>{
  assert.equal(pricingNote(shown),base+' Sign-in did not complete because a different account is signed in. The site appeared to be signed in to an account, so the prices may be that account\'s.');
  // The rendered result starts with the header, then the sentence; a verified profile has no sentence.
  const lines=renderResults({...capture({...q,profile:''}),pricing_session:noProfile,pricing_note:pricingNote(noProfile)}).split('\n');
- assert.deepEqual(lines.slice(0,2),['Pricing: signed_out no_profile',base+' No account profile was given.']);
+ assert.deepEqual(lines.slice(0,2),['Pricing: signed_out no_profile',base+' No account for this site is set up on this Mac.']);
  assert.match(lines[3]!,/Profile: none$/);
  assert.equal(renderResults({...capture(q),pricing_session:signedIn}).split('\n')[1]!.startsWith('Delta'),true);
+});
+
+test('no profile named: the one saved profile, a visitor with none, a refusal with several',()=>{
+ const several=(names:readonly string[])=>new Error(names.join(','));
+ assert.equal(defaultProfile([],several),undefined);
+ assert.equal(defaultProfile(['home'],several),'home');
+ assert.throws(()=>defaultProfile(['home','work'],several),{message:'home,work'});
+});
+
+test('a search tells an unnamed profile, a named one and an asked-for visitor apart; only a search takes the visitor',()=>{
+ const search=(...profile:string[])=>{
+  const command=parseArgs(['search','--source','delta',...profile,'--origin','SEA','--destination','SFO','--depart','2099-02-02']);
+  return command.kind==='search'?{profile:command.query.profile,visitor:command.visitor}:undefined;
+ };
+ assert.deepEqual(search(),{profile:'',visitor:undefined});
+ assert.deepEqual(search('--profile','home'),{profile:'home',visitor:undefined});
+ assert.deepEqual(search('--profile','@visitor'),{profile:'',visitor:true});
+ assert.throws(()=>search('--profile','@home'),{code:'INVALID_INPUT'});
+ assert.throws(()=>parseArgs(['auth','check','--source','delta','--profile','@visitor']),{code:'INVALID_INPUT'});
 });
 
 test('the coordinator reasons that stay errors have no cause',()=>{

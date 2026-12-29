@@ -1,5 +1,6 @@
+import { visitorValue } from '../../flight-harness/src/default-profile.js';
 import { HotelError } from './errors.js';
-import type { HotelSource } from './sources.js';
+import type { LayerTarget } from './layers/request.js';
 import { isHotelSource,validateHotelProfile as validate } from './sources.js';
 import type { PaymentKind,StaySelection } from './types.js';
 
@@ -40,14 +41,16 @@ export function expandStays(selection:StaySelection):{checkIn:string;checkOut:st
  return stays;
 }
 /** `--source`/`--profile` pairs: up to three distinct sources, one profile for all or one per source.
- * No `--profile` at all, or an empty one in a source's place, names no account for that source: it
- * searches signed out (the signed-out fallback); its target then has no `profile`. */
-export function comparisonTargets(sources:string[],profiles:string[]):{source:HotelSource;profile?:string}[]{
+ * No `--profile` at all, or an empty one in a source's place, names no account for that source: its
+ * target has no `profile`, and dispatch uses the one saved. `@visitor` in its place asks for a visitor. */
+export function comparisonTargets(sources:string[],profiles:string[]):LayerTarget[]{
  if(!sources.length||sources.length>3||(profiles.length>1&&profiles.length!==sources.length)||new Set(sources).size!==sources.length)throw new HotelError('INVALID_COMPARISON');
  return sources.map((source,i)=>{
   const profile=profiles.length===1?profiles[0]!:profiles[i];
-  if(profile===undefined||profile===''){if(!isHotelSource(source))throw new HotelError('INVALID_INPUT');return {source};}
-  validate(source,profile);return {source:source as HotelSource,profile};
+  if(!isHotelSource(source))throw new HotelError('INVALID_INPUT');
+  if(profile===undefined||profile==='')return {source};
+  if(profile===visitorValue)return {source,visitor:true};
+  validate(source,profile);return {source,profile};
  });
 }
 

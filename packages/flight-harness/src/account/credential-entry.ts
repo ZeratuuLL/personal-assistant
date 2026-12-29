@@ -1,6 +1,9 @@
 /** The credential path on the new build (g0-contract.md section 6; plan-6-final, decision 2).
  *
  * 1. The harness names the targets (the source's adapter, `SignInAdapter.targets`).
+ *    Before a password step, submit-guard.ts looks for the page's own submit handler; before every step
+ *    it makes the form a POST form, so that the browser itself cannot send it in a URL, and judges
+ *    what step 2 registered before step 3.
  * 2. `credential.prepare` registers and redacts them; the extension reports mechanical facts
  *    (origin, input types, form action and formaction, world) and their digest.
  * 3. The signed worker authorizes those facts against its per-source origin policy and releases
@@ -15,6 +18,7 @@ import type {CredentialFacts} from '../../../browser-extension/src/primitives/wi
 import {ConnectorError} from '../../../browser-extension/src/hotel/connector/transport/wire.js';
 import {pairingRefusal, type PairingRefusal} from '../../../credential-worker/src/prepared-recovery/transport.js';
 import type {BoundPage, CredentialStep, SignInAdapter} from './sign-in.js';
+import {preparedByPost, submitByPost, submitGuard, type SubmitMethod} from './submit-guard.js';
 import {flightTrace} from '../flight-trace.js';
 
 /** What the harness hands the signed worker for one entry: where (grant, document, the prepared
@@ -58,16 +62,35 @@ export class CredentialEntries {
     private readonly attempt = randomUUID();
     private uncertain = false;
     private readonly dispatched = new Set<CredentialStep>();
+    /** The forms made POST here (submit-guard.ts): a later step judges them as the page made them. */
+    private readonly madePost = new Set<string>();
     constructor(private readonly channel: CredentialChannel, private readonly scope: {source: string; profile: string; operation: string}) {}
     /** Whether an entry may still have been dispatched without confirmation. */
     get ambiguous(): boolean { return this.uncertain; }
-    async enter(page: BoundPage, adapter: Pick<SignInAdapter, 'targets'>, step: CredentialStep, signal: AbortSignal): Promise<EntryOutcome> {
+    async enter(page: BoundPage, adapter: Pick<SignInAdapter, 'targets'>, step: CredentialStep, signal: AbortSignal,
+        /** Until when a password step may wait for the page's own submit handler (submit-guard.ts). */
+        readyBy: number): Promise<EntryOutcome> {
         if (this.uncertain || this.dispatched.has(step) || step !== 'identifier' && (this.dispatched.has('password') || this.dispatched.has('credentials')))
             throw new SubmissionReplayRefused();
         const named = await adapter.targets(page, step);
         if ('refused' in named) return named.refused;
+        const {username, password, submit} = named.targets;
+        if (password && submit) {
+            const {proof, waitedMs} = await submitGuard(page, {password, submit}, readyBy, signal, this.madePost), refused = proof === 'none';
+            flightTrace('sign-in', 'submit-guard', 'point', {source: this.scope.source, outcome: refused ? 'refused' : 'completed', cause: refused ? 'submit-handler-not-ready' : proof, counts: {'wait-ms': waitedMs}});
+            if (refused) return 'unusable';
+        }
+        let method: SubmitMethod | undefined;
+        if (submit) {
+            method = await submitByPost(page, {field: (password ?? username)!, submit}, this.madePost);
+            flightTrace('sign-in', 'submit-method', 'point', {source: this.scope.source, outcome: 'completed', cause: method});
+        }
         // Preparation has no effect: a failure here leaves nothing dispatched.
         const prepared = await page.grant.call('credential.prepare', {document: page.document, ...named});
+        if (method && !preparedByPost(method, prepared)) {
+            flightTrace('sign-in', 'submit-method', 'point', {source: this.scope.source, outcome: 'refused', cause: 'form-not-post'});
+            return 'unusable';
+        }
         const request: CredentialEntryRequest = {...this.scope, attempt: this.attempt, actionId: randomUUID(), step, grant: page.grant.id, document: page.document, prepared};
         // Claimed before the request leaves: a lost reply is an unknown submission.
         this.uncertain = true;

@@ -60,7 +60,7 @@ class ValidationTest(unittest.TestCase):
                          '"message":"Invalid parameter: adults."}')
         self.assertEqual(self.check(search(place_id="p", adults="two")), results.invalid_parameter("adults"))
 
-    def test_all_ten_rule_kinds(self):
+    def test_all_rule_kinds(self):
         duplicate = [{"source": "alpha", "profile": "a"}, {"source": "alpha", "profile": "b"}]
         cases = {
             "exactly_one_of": (search(place_id="p"), "place_id"),
@@ -72,8 +72,6 @@ class ValidationTest(unittest.TestCase):
             "allowed_values": (search(adults=4, payment="points"), "adults"),
             "at_least_one_of": ({"operation": "update_note", "note_id": "n1"}, "title"),
             "conflicts": ({"operation": "create_note", "title": "t", "note_id": "n1"}, "note_id"),
-            "each_requires": ({"operation": "points", "accounts": [{"source": "beta", "profile": "w"}, {"source": "alpha"}]},
-                              "accounts.profile"),
         }
         self.assertEqual(set(cases), set(definition.RULE_KINDS))
         for kind, (request, field) in cases.items():

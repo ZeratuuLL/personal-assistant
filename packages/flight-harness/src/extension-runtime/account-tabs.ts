@@ -133,7 +133,7 @@ export class AccountTab {
  private observingSearch=false;
  observeSearchTiming(enabled:boolean):void{this.observingSearch=enabled;}
  private documentId:Id|undefined;
- // Private authorization token for one remembered-target probe; never a page global.
+ // The bound document, for callers that must see it unchanged; never a page global.
  currentDocument():Id|undefined{return this.signal.aborted||this.closing?undefined:this.documentId;}
  private initializedDocument:Id|undefined;
  private initializationCount=0;

@@ -158,9 +158,17 @@ const inTurn = (turn: FrontTurn) => Math.max(1, turn.until - Date.now() - 1000);
 /** One front turn (r30 shared contract) for one visible stretch, taken between page steps, never inside
  * a running step clock: with it the tab is shown, as before; with none (its wait ran out, or a sign-in
  * holds the front) nothing is shown and the page is read hidden, its coverage notes standing. The
- * caller gives it back in its `finally`. */
-async function frontTurn(b: MarriottBrowser, operation: Shown['operation'] | 'search'): Promise<FrontTurn> {
-    return frontTurns.take({source: 'marriott', operation, stage: 'read'}, {signal: b.op.signal});
+ * caller gives it back in its `finally`. A hidden operation takes none: nothing is shown, and what
+ * its page drew is known only from the reads themselves. */
+export async function frontTurn(b: Pick<MarriottBrowser, 'op'>, operation: Shown['operation'] | 'search'): Promise<FrontTurn> {
+    return b.op.hidden ? noTurn : frontTurns.take({source: 'marriott', operation, stage: 'read'}, {signal: b.op.signal});
+}
+/** Whether a hidden operation's tab no longer draws: Cancel on Chrome's debugging bar ends its focus emulation
+ * while its reads still succeed, so what is missing from them may only be undrawn. Sampled after a read, never
+ * past the page step's end: with no time left there is no call and the read's own outcome stands. */
+export async function stoppedDrawing(b: Pick<MarriottBrowser, 'op' | 'visibility' | 'stepEnd'>, tab: TabHandle): Promise<boolean> {
+    const ms = Math.min(1000, b.stepEnd! - Date.now());
+    return b.op.hidden && ms >= 1 && await b.visibility(tab, ms) === 'hidden';
 }
 /** One new paced tab on `href`, within one page step; the complete document read twice identically.
  * A page that `shown` names takes a front turn before its step clock and is shown first in it; the
@@ -229,7 +237,7 @@ export function overviewOf(amenities: string[], information: string[], gettingHe
     const address = gettingHere.find((line, i) => i > 0 && /\d/.test(line) && line.includes(','));
     return {...address ? {address} : {}, amenities: [...new Set([...amenities, ...information.map(text => text.replace(/^HOTEL INFORMATION\s*/, 'Hotel information: '))])], text: sections.join('\n')};
 }
-async function readOverview(b: MarriottBrowser, tabs: Tabs, link: string): Promise<Overview | string | {hidden: true}> {
+async function readOverview(b: MarriottBrowser, tabs: Tabs, link: string): Promise<Overview | string | {hidden: string}> {
     // Only a www.marriott.com overview page is read, wherever a link redirects.
     const {tab, state, turn} = await openPage(b, tabs, link, state => !!state.href && new URL(state.href).origin === 'https://www.marriott.com' && /\/overview\/?$/.test(new URL(state.href).pathname), {operation: 'open', page: 'hotel-page'});
     try {
@@ -241,8 +249,9 @@ async function readOverview(b: MarriottBrowser, tabs: Tabs, link: string): Promi
             if (amenities.length && information.length || Date.now() + 3000 > b.stepEnd!) {
                 // r30: with no front turn the page is read hidden; one that drew neither block there was not
                 // read (not "none listed"), as the other hidden reads say.
-                if (!amenities.length && !information.length && !turn.got) return {hidden: true};
+                if (!amenities.length && !information.length && !turn.got) return {hidden: pageHidden};
                 const gettingHere = await rows(b, document, '[class*="getting-here__left"] p', 20), sections = await rows(b, document, `main .aem-GridColumn:not(.responsivegrid)${notMember}`);
+                if (await stoppedDrawing(b, tab)) return {hidden: pageUndrawn};
                 return overviewOf(amenities, information, gettingHere, sections);
             }
             await b.pause(1000);
@@ -309,6 +318,7 @@ export const noPageLink = notReadBecause('neither the results card nor the room 
 export const pageTimedOut = () => notReadBecause(`the hotel page ${timedOutReason()}`);
 export const soldOutNotRead = notReadBecause('the hotel has no available rooms for these dates, so its page was not opened');
 export const pageHidden =`${notReadBecause('the hotel page\'s tab was behind another tab while it was read, and it drew no amenities or hotel information')} Ask for the hotel's details again for a fresh read.`;
+export const pageUndrawn = `${notReadBecause('the hotel page\'s tab stopped drawing while it was read')} Ask for the hotel's details again for a fresh read.`;
 /** Level 2 for one hotel: its room page by the dated link (room-type index, and the hotel page link it
  * shows), then the overview page from the card's own link, else the room page's. Room types read for the
  * requested stay are always returned: a hotel page that is elsewhere, unlinked, not found or over the page
@@ -335,7 +345,7 @@ export async function readHotel(b: MarriottBrowser, tabs: Tabs, hotel: SearchHot
     try { overview = await readOverview(b, tabs, page); }
     catch (error) { if (!slow(b, error)) throw error; return roomsOnly('overview-timed-out', pageTimedOut()); }
     if (typeof overview === 'string') return roomsOnly('overview-not-found', notReadBecause(overview));
-    if ('hidden' in overview) return roomsOnly('overview-hidden', pageHidden);
+    if ('hidden' in overview) return roomsOnly('overview-hidden', overview.hidden);
     outcome('read');
     const {address, amenities, text} = overview;
     return {status: 'read', ...address ? {address} : {}, amenities, information: {text, capturedAt}, ...types, ref: {...ref, hotel: page} satisfies MarriottHotelRef};
@@ -358,16 +368,20 @@ export function listedSlide(slides: readonly V2Slide[], ref: MarriottRateRef): V
     return slide && slide.title === ref.title && slide.audience === ref.audience && slide.description === ref.description ? slide : undefined;
 }
 /** One rate slide as shown (live 2026-10-20 RateCardV2: title, audience such as "Member Rate", an
- * optional description, "237USD Avg / Night", "712 Total Per Room", its own cancellation line). */
+ * optional description, "237USD Avg / Night", "712 Total Per Room", its own cancellation line). A
+ * one-night stay (live 2026-12-28) shows only "264USD / Night", no average and no total: that nightly
+ * price is the rate's amount, as listed. */
 export function slideRate(slide: V2Slide, mode: 'cash' | 'points', taxes: boolean, position = 0): Rate | null {
     if (!slide.title) return null;
     const label = slide.description ? `${slide.title} (${slide.description})` : slide.title, qualifier = [slide.audience, mode].filter(Boolean).join('; ');
     const ref: MarriottRateRef = {mode, slide: position, title: slide.title, audience: slide.audience, description: slide.description};
     let amount: ShownAmount;
     if (mode === 'cash') {
-        const total = totalOf(slide.text);
-        if (!total || !slide.price) return null;
-        amount = {amount: total.replace(/ Total Per Room$/, ''), unit: `Total Per Room (${slide.price})`, taxes: taxes ? 'taxes and fees included ("Show with taxes and fees" on)' : 'taxes and fees not shown', label: taxes ? 'complete total verified' : 'as listed'};
+        const total = totalOf(slide.text), nightly = slide.price?.match(/^(.+)USD \/ Night$/)?.[1];
+        const shown = taxes ? 'taxes and fees included ("Show with taxes and fees" on)' : 'taxes and fees not shown';
+        if (total && slide.price) amount = {amount: total.replace(/ Total Per Room$/, ''), unit: `Total Per Room (${slide.price})`, taxes: shown, label: taxes ? 'complete total verified' : 'as listed'};
+        else if (nightly) amount = {amount: nightly, unit: 'USD / Night', taxes: shown, label: 'as listed'};
+        else return null;
     } else {
         // Points mode also lists the cash rates; only a slide priced in points for the stay is a reward rate.
         const points = stayPoints(pointsOffer(slide) ?? '');
@@ -376,9 +390,8 @@ export function slideRate(slide: V2Slide, mode: 'cash' | 'points', taxes: boolea
     }
     return {label, qualifier, amount, ...slide.policy ? {cancellation: slide.policy} : {}, payment: mode === 'cash' ? 'cash' : 'points', ref};
 }
-/** C2 (live 2026-12-19, one-night stays): every cash slide read gave no rate ("no cash rates listed").
- * Value-free counts of the price words a dropped cash slide shows, so the next live run shows which
- * part the slide lacked; the cause is not yet observed, so no other reading is guessed here. */
+/** Value-free counts of the price words a cash slide without a readable price shows, so a trace says
+ * which part it lacked. */
 function cashShape(slide: V2Slide, position: number): void {
     const n = (pattern: RegExp) => slide.text.match(pattern)?.length ?? 0;
     trace({source: 'marriott', operation: 'rooms', stage: 'read', step: 'cash-slide-shape', phase: 'point', cause: 'unpriced', counts: {slide: position, title: slide.title ? 1 : 0, nightly: slide.price ? 1 : 0,
@@ -409,10 +422,11 @@ async function detailLinks(b: MarriottBrowser, document: DocumentHandle): Promis
     }
     return links;
 }
-async function readDetails(b: MarriottBrowser, tabs: Tabs, link: string): Promise<{description?: string; features: string[]}> {
+async function readDetails(b: MarriottBrowser, tabs: Tabs, link: string): Promise<{description?: string; features: string[]} | 'undrawn'> {
     const {tab, state, turn} = await openPage(b, tabs, link, () => true, {operation: 'rooms', page: 'room-details'});
     try {
         const read = await b.call('dom.read', {document: state.document as DocumentHandle, selector: 'p.m-message-info, .tile-room-details-features h2, .tile-room-details-features li', fields: ['text', 'tag'], limit: 200, maxTextPerRow: 400, maxNodes});
+        if (await stoppedDrawing(b, tab)) return 'undrawn';
         return roomDetails(read.rows.map(row => ({tag: row.tag, text: clean(row.text ?? '')})).filter(row => row.text));
     } finally { b.stepEnd = undefined; await turn.release(); await tabs.close(tab); }
 }
@@ -441,14 +455,24 @@ type Pair = Parameters<LayerReader['rooms']>[0]['rooms'][number];
 /** Each requested mode's outcome for one room beyond its rates, so a mode not read never looks like a
  * mode without rates (live 2026-10-21 Element/Aloft Miami: cash+points printed only "N rates (cash)").
  * A mode not read: its switch or stay (`skipped`), never reached, or its card did not open its rates
- * (`opened`); a mode read without a rate of it: "no <mode> rates listed". */
-export function modeNotes(payments: string[], modes: readonly ('cash' | 'points')[], skipped: ReadonlyMap<'cash' | 'points', string>, opened: ReadonlySet<'cash' | 'points'>, found: readonly Rate[], late: ReadonlySet<'cash' | 'points'> = new Set()): string[] {
+ * (`opened`); a mode read without a rate of it: "no <mode> rates listed". Cash rates the room showed
+ * without a readable price (`unpriced`) are not read, never "no cash rates listed". */
+export function modeNotes(payments: string[], modes: readonly ('cash' | 'points')[], skipped: ReadonlyMap<'cash' | 'points', string>, opened: ReadonlySet<'cash' | 'points'>, found: readonly Rate[], late: ReadonlySet<'cash' | 'points'> = new Set(), unpriced = 0): string[] {
     return (['cash', 'points'] as const).filter(mode => payments.includes(mode)).flatMap(mode => {
         if (skipped.has(mode)) return [`${mode} not read: ${skipped.get(mode)}`];
         if (!modes.includes(mode) || [...skipped.keys()].some(other => modes.indexOf(other) < modes.indexOf(mode))) return [`${mode} not read: an earlier mode switch on the room page failed`];
         if (!opened.has(mode)) return [`${mode} not read: ${late.has(mode) ? timedOutReason() : `the room card did not open its rates in ${mode} mode`}`];
+        if (mode === 'cash' && unpriced) return [`${unpriced} cash rates not read: the room card shows them, but their prices could not be read`];
         return found.some(rate => rate.payment === mode) ? [] : [`no ${mode} rates listed`];
     });
+}
+/** A requested room no read mode listed. It is absent only when every mode was read, each from a room list
+ * read in full: a mode not read (`skipped`), a list cut short by time, or one with cards that showed no name
+ * (live 2026-12-22: 8 named, the first two missing), leaves the room not read. */
+export function unlistedRoom(listed: string[], late: boolean, partial: {named: number; cards: number; cut: boolean} | undefined, skipped: ReadonlyMap<'cash' | 'points', string>): RoomPageRead {
+    if (listed.length && !late && !partial && !skipped.size) return {status: 'no longer listed', listed};
+    const reason = late ? timedOutReason() : partial ? (partial.cut ? `the room page's room list was longer than one read (${partial.named} rooms read), and this room was not among them` : `the room page showed ${partial.named} of its ${partial.cards} room cards by name, and this room was not among them`) : [...skipped.values()][0] ?? 'the room page listed no room cards';
+    return {status: 'not read', reason, ...late ? {timedOut: true} : {}};
 }
 /** Level 3 for one hotel's named rooms on its room page: cash (taxes shown) and points as the query
  * asks, each mode one read of the named cards only, then each room's own details page. A verify pair
@@ -463,6 +487,8 @@ async function readHotelRooms(b: MarriottBrowser, tabs: Tabs, pairs: Pair[], que
     const rates = new Map<string, Rate[]>(names.map(name => [normalName(name), []])), verified = new Map<Rate, {text: string; done: boolean}>();
     // Per requested mode, why it was not read (whole page), and per room the modes whose card opened its rates.
     const skipped = new Map<'cash' | 'points', string>(), late = new Set<'cash' | 'points'>(), opened = new Map<string, Set<'cash' | 'points'>>(names.map(name => [normalName(name), new Set()]));
+    // Per room, the cash rates its card showed without a readable price.
+    const unpriced = new Map<string, number>();
     let listed: string[] = [], links = new Map<string, string>(), taxes = false, modes: ('cash' | 'points')[] = [];
     // A mode read whose room list was not read in full: cards it could not name, or a read cut by its row bound.
     let partial: {named: number; cards: number; cut: boolean} | undefined;
@@ -514,12 +540,18 @@ async function readHotelRooms(b: MarriottBrowser, tabs: Tabs, pairs: Pair[], que
                 b.stepEnd = Date.now() + pageSeams.stepMs;
                 await sampleVisibility(b, tab, {operation: 'rooms', round: i, cards: listed.length}, b.stepEnd);
                 const read = await marriottNamedCards(b, document, names, b.stepEnd, mode);
+                // An undrawn price or slide would be missing without a word: the mode is not read.
+                if (await stoppedDrawing(b, tab)) { skipped.set(mode, 'the room page\'s tab stopped drawing while it was read'); break; }
                 if (read.late) late.add(mode);
                 if (!read.full && !partial) partial = {named: read.listed.length, cards: read.listed.length + read.unnamed, cut: !read.unnamed};
                 for (const name of read.listed) if (!listed.includes(name)) listed.push(name);
                 for (const name of read.single) single.add(normalName(name));
                 for (const [name, {slides}] of read.cards) {
-                    rates.get(name)?.push(...slides.flatMap((slide, i) => { const rate = slideRate(slide, mode, taxes, i); if (!rate && mode === 'cash') cashShape(slide, i); return rate ?? []; }));
+                    rates.get(name)?.push(...slides.flatMap((slide, i) => {
+                        const rate = slideRate(slide, mode, taxes, i);
+                        if (!rate && mode === 'cash') { cashShape(slide, i); unpriced.set(name, (unpriced.get(name) ?? 0) + 1); }
+                        return rate ?? [];
+                    }));
                     opened.get(name)?.add(mode);
                 }
                 // Rate Details for the rates to verify that were read in this mode, within the cards' page step;
@@ -563,20 +595,14 @@ async function readHotelRooms(b: MarriottBrowser, tabs: Tabs, pairs: Pair[], que
         if (pair.listed) { pages.push({...pair.listed, verified: details.map(detail => detail.text), ...details.every(detail => detail.done) ? {} : {complete: false}, ...timedOut(details.some(detail => 'late' in detail && detail.late))}); continue; }
         // A requested mode whose cards the time did not let open.
         const lateMode = (['cash', 'points'] as const).some(mode => payments.includes(mode) && late.has(mode) && !opened.get(name)!.has(mode));
-        if (!listed.some(value => normalName(value) === name)) {
-            // Absence only from a room list read in full; a list cut short by time, or with cards that
-            // showed no name (live 2026-12-22: 8 named, the first two missing), is not read.
-            const reason = late.size ? timedOutReason() : partial ? (partial.cut ? `the room page's room list was longer than one read (${partial.named} rooms read), and this room was not among them` : `the room page showed ${partial.named} of its ${partial.cards} room cards by name, and this room was not among them`) : [...skipped.values()][0] ?? 'the room page listed no room cards';
-            pages.push(listed.length && !late.size && !partial ? {status: 'no longer listed', listed} : {status: 'not read', reason, ...timedOut(late.size > 0)});
-            continue;
-        }
-        const notes = modeNotes(payments, modes, skipped, opened.get(name)!, found, late);
-        if (!found.length) { pages.push({status: 'not read', reason: [single.has(name) ? 'the room shows a single rate on its card, which could not be read' : 'the room card showed no rates', ...notes].join('; '), ...timedOut(lateMode)}); continue; }
-        let room: {description?: string; features: string[]} = {features: []}, detailsLate = false;
-        if (links.get(name)) try { room = await readDetails(b, tabs, links.get(name)!); } catch (error) { if (!slow(b, error)) throw error; detailsLate = true; }
+        if (!listed.some(value => normalName(value) === name)) { pages.push(unlistedRoom(listed, late.size > 0, partial, skipped)); continue; }
+        const notes = modeNotes(payments, modes, skipped, opened.get(name)!, found, late, unpriced.get(name));
+        if (!found.length) { pages.push({status: 'not read', reason: [single.has(name) ? 'the room shows a single rate on its card, which could not be read' : unpriced.has(name) ? [] : 'the room card showed no rates', ...notes].flat().join('; '), ...timedOut(lateMode)}); continue; }
+        let room: {description?: string; features: string[]} = {features: []}, detailsLate = false, detailsUndrawn = false;
+        if (links.get(name)) try { const read = await readDetails(b, tabs, links.get(name)!); if (read === 'undrawn') detailsUndrawn = true; else room = read; } catch (error) { if (!slow(b, error)) throw error; detailsLate = true; }
         // A requested mode or the room details not read leaves the pair incomplete: printed, not saved, and in Retry.
-        pages.push({status: 'read', summary: `${[`${found.length} rates (${[...new Set(found.map(rate => rate.payment))].join(' and ')})`, ...found.some(rate => rate.payment === 'cash') ? [taxes ? 'cash totals include taxes and fees' : 'cash totals without verified taxes and fees'] : [], ...notes, ...detailsLate ? [`room details not read: ${timedOutReason()}`] : []].join('; ')}.`, ...room, rates: found,
-            verified: details.map(detail => detail.text), ...notes.some(note => / not read: /.test(note)) || detailsLate ? {complete: false} : {}, ...timedOut(lateMode || detailsLate)});
+        pages.push({status: 'read', summary: `${[`${found.length} rates (${[...new Set(found.map(rate => rate.payment))].join(' and ')})`, ...found.some(rate => rate.payment === 'cash') ? [`cash ${found.some(rate => rate.amount.unit === 'USD / Night') ? 'prices' : 'totals'} ${taxes ? 'include taxes and fees' : 'without verified taxes and fees'}`] : [], ...notes, ...detailsLate || detailsUndrawn ? [`room details not read: ${detailsLate ? timedOutReason() : 'their page\'s tab stopped drawing while it was read'}`] : []].join('; ')}.`, ...room, rates: found,
+            verified: details.map(detail => detail.text), ...notes.some(note => / not read: /.test(note)) || detailsLate || detailsUndrawn ? {complete: false} : {}, ...timedOut(lateMode || detailsLate)});
     }
     return pages;
 }
@@ -642,13 +668,16 @@ export const marriottLayers: LayerReader = {
     points: (input, context) => run(input.profile, context, async (b, tabs) => {
         // Live 2026-12-24: the figure counts up from 0 only while the page is drawn (its tab shown and the
         // display on); hidden, it stays 0 or freezes partway. So it is read only in a front turn, on a
-        // visible tab, once settled (`settledPoints`); anything else is not read.
+        // visible tab, once settled (`settledPoints`); anything else is not read. A hidden operation has no
+        // turn; the other checks stand as they are, and the page step's end alone bounds the read. Its page
+        // reports `visible` only while focus emulation lasts, which says less than a tab really in front.
         const {tab, state, turn} = await openPage(b, tabs, 'https://www.marriott.com/loyalty/myAccount/default.mi', () => true, {operation: 'account', page: 'account-page'});
         try {
-            if (!turn.got) throw new HotelError('HOTEL_PAGE_NOT_RENDERED', 'marriott-points-no-front-turn');
+            const hidden = b.op.hidden, end = hidden ? b.stepEnd! : Math.min(b.stepEnd!, turn.until);
+            if (!hidden && !turn.got) throw new HotelError('HOTEL_PAGE_NOT_RENDERED', 'marriott-points-no-front-turn');
             const reads: {at: number; read: PointsRead | null}[] = [];
             let balance: string | null = null;
-            while (!balance && turn.held() && Date.now() + 2000 < Math.min(b.stepEnd!, turn.until)) {
+            while (!balance && (hidden || turn.held()) && Date.now() + 2000 < end) {
                 if (await b.visibility(tab, 1000) !== 'visible') throw new HotelError('HOTEL_PAGE_NOT_RENDERED', 'marriott-points-hidden');
                 const document = state.document as DocumentHandle;
                 reads.push({at: Date.now(), read: accountPoints(await rows(b, document, '.points_wrapper', 4), await rows(b, document, '.points_wrapper [class*="points-balance-value"]', 4))});

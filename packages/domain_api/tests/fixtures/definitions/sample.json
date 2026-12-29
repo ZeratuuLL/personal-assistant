@@ -84,7 +84,7 @@
     "points": {
       "description": "Read the points balance of saved accounts.", "effect": "read",
       "fields": ["accounts"], "required": ["accounts"],
-      "rules": [{"unique_by": ["accounts", "source"]}, {"each_requires": ["accounts", "profile"]}],
+      "rules": [{"unique_by": ["accounts", "source"]}],
       "command": ["$words", "$fields"],
       "examples": [{"operation": "points", "accounts": [{"source": "beta", "profile": "work"}]}]
     },

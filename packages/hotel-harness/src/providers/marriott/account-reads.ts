@@ -50,13 +50,18 @@ export async function marriottAccountRead(calls: AccountCalls, document: string,
     return {facts, complete: record.complete && !record.truncated};
 }
 
+const userDetailsPath = '/mi/phoenix-account-auth/v2/userDetails';
+/** The HTTP status of the site's latest account-auth answer other than a userDetails read: the sign-in
+ * response itself (evidence only). */
+export const marriottSignInStatus = (records: readonly NetworkRecord[]): number | undefined => records.filter(record => record.path !== userDetailsPath).at(-1)?.status;
+
 /** The account-auth observer's closed facts (capture/marriott-login.ts vocabulary) from status-only
  * records: per path class its count, method, outcome, HTTP class and MIME class. Request bodies are
  * never captured on this build, so `identifier` and `password` read `unknown`; records are complete
  * responses only, so `pending` reads `no`. */
 export function marriottObserverFacts(records: readonly NetworkRecord[], active: boolean): Fact[] {
     type Kind = 'userdetails' | 'other-auth' | 'unknown';
-    const kindOf = (path: string): Kind => path === '/mi/phoenix-account-auth/v2/userDetails' ? 'userdetails' : /^\/mi\/phoenix-account-auth(?:\/[A-Za-z0-9._-]+)+\/?$/.test(path) ? 'other-auth' : 'unknown';
+    const kindOf = (path: string): Kind => path === userDetailsPath ? 'userdetails' : /^\/mi\/phoenix-account-auth(?:\/[A-Za-z0-9._-]+)+\/?$/.test(path) ? 'other-auth' : 'unknown';
     const http = (s: number) => s === 401 || s === 403 || s === 429 ? String(s) : s >= 200 && s < 300 ? '2xx' : s >= 300 && s < 400 ? '3xx' : s >= 400 && s < 500 ? '4xx' : s >= 500 && s < 600 ? '5xx' : 'other';
     const mime = (m: string, chars: number) => !m && !chars ? 'empty' : json(m) ? 'json' : /^text\/html\b/i.test(m) ? 'html' : /^text\//i.test(m) ? 'text' : 'other';
     const facts: Fact[] = [];

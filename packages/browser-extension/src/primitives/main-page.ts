@@ -15,6 +15,8 @@
  * - a mechanical property probe and a credential fill on nodes the ISOLATED world tagged.
  * It knows no source, endpoint, format or page meaning. */
 
+import type {FieldEvent} from './wire.js';
+
 export type Segment = string | number | {table: number};
 export interface DropData {keys: string[]; tables?: Segment[][]}
 export interface RuleData {origin: string; path: string; methods: string[]; export: 'body' | 'status' | 'sealed'; maxBodyBytes: number; drop?: DropData}
@@ -36,7 +38,7 @@ export type MainRequest =
     | {op: 'request'; sink: string; evict?: string; maxBytes: number; url: string; method: string; headers: Record<string, string>; body?: string; credentials: 'include' | 'omit' | 'same-origin';
         redirects: {origin: string; path: string}[]; rule: RuleData; deadline: number; bind: Binding[];
         responseHeaders: {name: string; charset: 'digits' | 'alnum' | 'token' | 'printable'; maxLength: number}[]}
-    | {op: 'fill'; tag: string; secret: {username?: string; password?: string}; mode: 'native-set' | 'keys'; facts: string};
+    | {op: 'fill'; tag: string; secret: {username?: string; password?: string}; mode: 'native-set' | 'keys'; facts: string; events?: FieldEvent[]};
 export type MainReply = {ok: true; result: unknown} | {ok: false; code: string};
 
 export async function primitiveMain(request: MainRequest): Promise<MainReply> {
@@ -215,7 +217,9 @@ export async function primitiveMain(request: MainRequest): Promise<MainReply> {
     }
     if (request.op === 'fill') {
         // K3: exactly one node per tag, re-checked here against the authorized facts before the
-        // secret is written. The ISOLATED world verifies the authorized nodes after this fill.
+        // secret is written. The ISOLATED world verifies the authorized nodes after this fill. The
+        // button's own method is not checked here: a change since the tag is caught by that check, before
+        // any click.
         const found = (role: string) => { const all = Array.from(document.querySelectorAll(`[data-pa-primitive="${request.tag}-${role}"]`)); for (const el of all) el.removeAttribute('data-pa-primitive'); return all; };
         const passwords = found('p'), usernames = found('u');
         if (passwords.length > 1 || usernames.length > 1) return {ok: true, result: 'changed'};
@@ -236,17 +240,18 @@ export async function primitiveMain(request: MainRequest): Promise<MainReply> {
         if (!fits(password as HTMLInputElement | undefined, facts.password) || !fits(username as HTMLInputElement | undefined, facts.username)) return {ok: true, result: 'changed'};
         if (password && username && (password as HTMLInputElement).form !== (username as HTMLInputElement).form) return {ok: true, result: 'changed'};
         const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
-        const fire = (el: Element, name: string) => el.dispatchEvent(new Event(name, {bubbles: true, composed: true}));
+        const events = request.events ?? ['input', 'change'];
+        const fire = (el: Element, name: string) => el.dispatchEvent(name === 'blur' ? new FocusEvent('blur') : name === 'focusout' ? new FocusEvent('focusout', {bubbles: true, composed: true}) : new Event(name, {bubbles: true, composed: true}));
         const typeInto = (el: HTMLInputElement, value: string) => {
             el.focus();
-            if (request.mode === 'native-set') { set.call(el, value); fire(el, 'input'); fire(el, 'change'); return; }
+            if (request.mode === 'native-set') { set.call(el, value); for (const name of events) fire(el, name); return; }
             let typed = ''; set.call(el, '');
             for (const char of value) {
                 el.dispatchEvent(new KeyboardEvent('keydown', {key: char, bubbles: true, composed: true}));
-                typed += char; set.call(el, typed); fire(el, 'input');
+                typed += char; set.call(el, typed); if (events.includes('input')) fire(el, 'input');
                 el.dispatchEvent(new KeyboardEvent('keyup', {key: char, bubbles: true, composed: true}));
             }
-            fire(el, 'change');
+            for (const name of events) if (name !== 'input') fire(el, name);
         };
         if (username instanceof HTMLInputElement) typeInto(username, request.secret.username!);
         if (password instanceof HTMLInputElement) typeInto(password, request.secret.password!);

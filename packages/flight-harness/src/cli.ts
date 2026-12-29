@@ -13,8 +13,9 @@ import * as core from "./core.js";
 import { renderResults } from "./render.js";
 import {flightInstallationArgs,withFlightInstallation} from './installation.js';
 import {preflightFlightInstallation,preflightFlightTransport,flightAdmissionGuard,flightTransportGuard} from './installation-preflight.js';
-import type {SignInCause} from './pricing.js';
+import {failedSignInNote,type SignInCause} from './pricing.js';
 import {profiles} from './profile.js';
+import {defaultProfile} from './default-profile.js';
 import {associateJointAccount,mapJointAssociationError,admitSearchWithAssociation,jointAssociationEligible} from './joint-association.js';
 import {withAccountObservation} from '../../credential-worker/src/extension-host.js';
 import {withSignInNotice} from './extension-runtime/sign-in-notice.js';
@@ -66,7 +67,7 @@ async function execute(argv: string[], searchFlights:typeof core.searchFlights):
   try {
     const selected=flightInstallationArgs(argv),command=parseArgs(selected.args);
     const source=command.kind==='search'?command.query.provider:'source' in command?command.source:undefined;
-    const profile=command.kind==='search'?command.query.profile:'profile' in command?command.profile:undefined;
+    let profile=command.kind==='search'?command.query.profile:'profile' in command?command.profile:undefined;
     const airline=source==='alaska'||source==='delta'||source==='united';
     context = command.kind === 'search' ? {operation:'search',source,profile} : {operation:command.kind,source,profile};
     describeFlightTrace(source,traceOperations[command.kind]??command.kind);
@@ -76,14 +77,24 @@ async function execute(argv: string[], searchFlights:typeof core.searchFlights):
     const usesInstallation=airline&&installationCommands.includes(command.kind);
     if(selected.target&&(!usesInstallation||!profile&&command.kind!=='search'))throw new FlightError('INVALID_INPUT');
     // An unsupported mode reports its own reason before any account admission.
-    if(command.kind==='search')try{core.validateSearchRequest(command.query,command.options);}
+    if(command.kind==='search')try{
+      core.validateSearchRequest(command.query,command.options);
+      // Expedia is read only with its saved access, and its prices are never member prices.
+      if(command.visitor&&!airline)throw new FlightError('EXPEDIA_UNSUPPORTED');
+    }
     catch(error){flightTrace('admission','request','end',{outcome:'refused',cause:'request-validation'});open=undefined;throw error;}
+    // No profile named: the airline's one saved profile, decided here so that no caller has to look it up.
+    const visitorRequested=command.kind==='search'&&command.visitor===true;
+    if(command.kind==='search'&&airline&&!profile&&!visitorRequested){
+      profile=command.query.profile=defaultProfile(profiles.list(source),()=>new FlightError('PROFILE_CHOICE_REQUIRED'))??'';
+      if(profile){context={...context,profile};flightTrace('admission','default-profile','point');}
+    }
     const target=usesInstallation?commandInstallation(selected.target):undefined;
-    // Signed out (signed-out spec): no profile, or a profile whose sign-in ends on the person's side.
+    // Signed out (signed-out spec): no saved profile, a visitor search asked for, or a profile whose sign-in ends on the person's side.
     // The installation's connection is then transport only: no binding, credential or Keychain read.
     let signInFailure:SignInCause|undefined;
     const transport=(cause?:SignInCause)=>{const admitted=preflightFlightTransport(target!);signInFailure=cause;
-      flightTrace('admission','signed-out','point',{cause:cause?cause.replace(/_/g,'-'):'no-profile'});return admitted;};
+      flightTrace('admission','signed-out','point',{cause:cause?cause.replace(/_/g,'-'):visitorRequested?'visitor-requested':'no-profile'});return admitted;};
     const directory=()=>profiles.require(source as AccountSource,profile!);
     const admit=()=>preflightFlightInstallation(target!,directory(),source as AccountSource,profile!);
     const searchAdmission=async(source:AccountSource,profile:string)=>{
@@ -141,7 +152,7 @@ async function execute(argv: string[], searchFlights:typeof core.searchFlights):
       case "auth-check": await core.checkAuthentication(command.source, command.profile); console.log(`${command.source} profile '${command.profile}' is authenticated.`); break;
       case "search": {
         flightTrace('search','search','start');open='search';
-        const found=await searchFlights(command.query,command.options,signInFailure?{signInFailure}:{});
+        const found=await searchFlights(command.query,command.options,{signInFailure,visitorRequested});
         const rendered=renderResults(found);
         traceResults(found);
         flightTrace('search','search','end',{outcome:'completed'});open=undefined;
@@ -158,6 +169,9 @@ async function execute(argv: string[], searchFlights:typeof core.searchFlights):
     traceResult(error, open);
     result = error instanceof FlightError ? error.code : 'UNEXPECTED_RESPONSE';
     const rendered = reportFailure(error, context);
+    // On standard output: what the call still has to say beside its error (the task tool's `partial`).
+    const signIn = error instanceof FlightError ? failedSignInNote(error.pricingSession) : undefined;
+    if (signIn) console.log(signIn);
     console.error(rendered.text);
     return rendered.exitCode;
   } finally {

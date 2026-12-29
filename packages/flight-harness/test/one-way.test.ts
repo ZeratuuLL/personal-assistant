@@ -27,7 +27,7 @@ test('one-way normalization preserves arrival date, exact product and ticket sco
   assert.doesNotMatch(result.warnings.join(' '),/round-trip|compatible return|Select outbound|return experience/i);
  }
  delta.options[0]!.fares[0]!.from=true;united.options[0]!.fares[0]!.from=true;
- assert.throws(()=>normalizeDeltaDomCapture(delta,{...base,provider:'delta'}),{code:'UNEXPECTED_RESPONSE'});
+ assert.throws(()=>normalizeDeltaDomCapture(delta,{...base,provider:'delta'}),{code:'SITE_CHANGED',detail:'RESULTS_UNREADABLE'});
  assert.throws(()=>normalizeUnitedCapture(united,{...base,provider:'united'}),{code:'UNEXPECTED_RESPONSE'});
 });
 test('Delta one-way currency response must match exactly one requested leg and outbound phase',()=>{

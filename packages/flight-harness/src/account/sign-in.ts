@@ -13,6 +13,8 @@
  * loader (the UX-0 audit refuses those imports in provider directories). */
 import type {PrimitiveGrant} from '../../../browser-extension/src/primitives/client.js';
 import type {CommandClass, CredentialTargets} from '../../../browser-extension/src/primitives/wire.js';
+import type {ShownFacts} from './evidence.js';
+import type {AccountProof} from '../../../flight-transport/src/account-protocol.js';
 
 /** A command class a grant may hold (tab, read, act, observe, request, credential). */
 export type PrimitiveClass = CommandClass;
@@ -69,11 +71,16 @@ export interface SignInAdapter<S extends string = string> {
 }
 
 /** A page control the airline flow may use besides credential entry: open the sign-in form from
- * an entry page, sign out of another session, or choose the remembered account. Each is one
- * effect on the bound page; `absent` means the control was not there and nothing was done.
- * `password` (select-account only): the page is a recognized password-only form with no usable
- * account switch; nothing was done, and the person can still sign in there. */
-export type AccountControl = 'open-login' | 'sign-out' | 'select-account';
+ * an entry page, or sign out of another session. Each is one effect on the bound page; `absent`
+ * means the control was not there and nothing was done. */
+export type AccountControl = 'open-login' | 'sign-out';
+/** Whose account a password step shows: no account text at all, the saved account's full number, only a
+ * masked or unreadable one, another account's full number, or an account while none is saved to compare. */
+export type ShownAccount = 'none' | 'saved' | 'unreadable' | 'other-account' | 'account-unbound';
+/** An unreadable number does not stop the one entry: it goes into the person's own Chrome, which has one
+ * saved profile for the site, and the account check after the sign-in decides whose session it is. Without
+ * a saved proof nothing could check it, so an account shown then stops the entry. */
+export const passwordMayEnter = (seen: ShownAccount): boolean => seen !== 'other-account' && seen !== 'account-unbound';
 /** An airline account adapter (Alaska, Delta, United). */
 export interface AirlineAccountAdapter<S extends 'alaska' | 'delta' | 'united' = 'alaska' | 'delta' | 'united'> extends SignInAdapter<S> {
     /** Locally built addresses inside the source's policy documents: the first page an account
@@ -82,10 +89,14 @@ export interface AirlineAccountAdapter<S extends 'alaska' | 'delta' | 'united' =
     /** Classes beyond the flow's own (tab, read, act, credential) that this adapter's reads
      * need, e.g. `observe` and `request` for an identity check made through site responses. */
     readonly classes?: readonly PrimitiveClass[];
-    control?(page: BoundPage, control: AccountControl): Promise<'performed' | 'absent' | 'password'>;
-    /** United: the digest of the remembered account a password-only form shows, or null when the
-     * page shows none. A match authorizes one bound password attempt. */
-    rememberedIdentity?(page: BoundPage, salt: string): Promise<string | null>;
+    control?(page: BoundPage, control: AccountControl): Promise<'performed' | 'absent'>;
+    /** `proof`: the saved account's. United names no password target on a page that shows another account. */
+    targets(page: BoundPage, step: CredentialStep, proof?: AccountProof): Promise<SignInTargets | TargetRefusal>;
+    /** United: whose account a password step shows. Read-only. */
+    shownAccount?(page: BoundPage, proof: AccountProof | undefined): Promise<ShownAccount>;
+    /** The visible texts of the page's sign-in part, added to the ones recognition noted. For the evidence
+     * only (account/evidence.ts): read when a record is about to be written, bounded there. */
+    signInTexts?(page: BoundPage, shown: ShownFacts): Promise<ShownFacts>;
     /** Alaska: one value-free trace point (the URL path and the recognizer counts) when an
      * account flow ends on a page it did not recognize. Read-only. */
     traceUnrecognized?(page: BoundPage): Promise<void>;

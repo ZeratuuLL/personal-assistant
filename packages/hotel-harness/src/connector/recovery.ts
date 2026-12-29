@@ -12,10 +12,11 @@ import {ConnectorError} from './client.js';
 import {LocalHotelOperation} from './operation.js';
 import {ReceiptConsumer} from './receipts.js';
 import {othersSigningIn, signingIn} from './credential-lane.js';
-import {isPageTimeout, PageGuard, withPage, type PageKind} from './page-budget.js';
+import {delay, isPageTimeout, PageGuard, withPage, type PageKind} from './page-budget.js';
 import {recordPath, type HumanReason, type PathRecord, type PathStep, type SavedOutcome, type VetoCause} from './path-records.js';
 import type {SubmissionStage} from './compat/legacy-contract.js';
 import {validatedStep} from '../failure-steps.js';
+import {finalReadMs, recordSignInPage, type SignInPageAt} from './sign-in-page.js';
 import {codeSlug, elapsedSince, failureOf, hotelTrace, traceFailure, withTraceStage} from './trace.js';
 
 /** Provider drivers interpret the connector's atomic observations. Throw fixed errors for
@@ -39,6 +40,9 @@ export interface AccountDriver extends PrimitiveHumanHooks {
     humanTab(operation: LocalHotelOperation): Promise<Params<'human.wait'>['tab']>;
     /** Diagnostics only: the policy is about to request the human sign-in window. */
     humanWaiting?(): void;
+    /** Diagnostics only: the tab this sign-in stands on, for the evidence of a sign-in that did not
+     * succeed (sign-in-page.ts). It reads nothing and creates nothing. */
+    signInPage?(operation: LocalHotelOperation): SignInPageAt | undefined;
     /** `human.wait` confirmed this exact tab's disappearance: forget that cached handle (and nothing
      * else; it proves no cleanup and grants no adoption or deletion). */
     humanClosed?(tab: Params<'human.wait'>['tab']): void;
@@ -53,12 +57,19 @@ export interface AccountDriver extends PrimitiveHumanHooks {
      * complete reads of the remembered, signed-out member). After a saved submission it lets the
      * human phase send its notice before preparation and present without a second proof. */
     rememberedSignedOut?(): boolean;
+    /** The site answered the saved login just submitted with its own message that it is wrong. */
+    savedLoginRefused?(): boolean;
     /** The sign-in form's targets named and prepared on the operation's grant (`credential.prepare`),
      * once the provider's own credential preparation evidence holds, its facts checked by the
      * provider. It may instead throw `PreparedOutcome` (contract 4b). */
     prepareCredential(operation: LocalHotelOperation, openTab: () => Promise<Params<'human.wait'>['tab']>): Promise<PreparedCredential>;
 }
 export interface CredentialRecovery {
+    /** The site refused this saved login in an earlier command, and it was not saved again since: it is
+     * not submitted. An unclear answer never holds it. */
+    held?(): boolean;
+    /** Remembers the site's refusal for later commands, until the login is saved again. */
+    refused?(): void;
     /** Before the attempt is reserved: the signed worker is installed and the owned credential
      * document is ready. Reads no secret and submits nothing. */
     prepare?(): Promise<void>;
@@ -86,7 +97,7 @@ export class InitialRecovery extends Error {
 }
 /** The sign-in ended without a proven session and the fallback is on (`InvocationAuth.fallback`): the
  * call closes this exclusive operation and reruns the work signed out in a fresh shared one, whose
- * deadline keeps the person's time (`humanMs`) outside the working time. Never an outcome itself. */
+ * deadline keeps the person's time and the evidence wait (`humanMs`) outside the working time. Never an outcome itself. */
 export class SignedOutRetry extends Error {
     constructor(readonly humanMs: number) { super('the work reruns signed out'); }
 }
@@ -232,6 +243,27 @@ export class HotelRecoveryPolicy {
             outcome: outcome.startsWith('skipped-') || outcome === 'closed-at-reservation' ? 'skipped' : outcome === 'submitted' || outcome === 'preparation-authenticated' ? 'completed'
                 : outcome === 'receipt-unknown' || outcome === 'preparation-human-required' ? 'partial' : 'refused'});
     }
+    /** The sign-in page as the driver last saw it, on the local evidence file: never awaited while the
+     * sign-in goes on. `tab` names the handed-off tab. */
+    private async evidence(step: string, reason: string, options: {state?: string; tab?: string; page?: false} = {}): Promise<void> {
+        try {
+            let at = options.page === false ? undefined : this.driver.signInPage?.(this.operation);
+            if (at && options.tab && at.tab !== options.tab) at = {...at, tab: options.tab, document: undefined};
+            await recordSignInPage({source: this.operation.snapshot.source, step, reason, state: options.state}, at);
+        } catch { /* evidence never changes the sign-in */ }
+    }
+    /** The record of a sign-in that ended in `error`. The decision is made; the short wait only lets the
+     * page be read before its tab is closed. The caller's cancellation and a tab the person closed leave
+     * no page to read. Returns the time it took, which the signed-out rerun gets back. */
+    private async failed(error: unknown): Promise<number> {
+        const started = Date.now();
+        const failure = failureOf(error, validatedStep);
+        const recorded = this.evidence('sign-in-end', [failure.error, ...failure.steps].join('.').slice(0, 96), failure.outcome === 'cancelled' ? {page: false} : {});
+        const wait = new AbortController();
+        await Promise.race([recorded, delay(finalReadMs, wait.signal)]);
+        wait.abort();
+        return Date.now() - started;
+    }
     /** One page step of this policy, bounded by the operation as well. The step itself never
      * starts after the end. */
     private page<T>(guard: PageGuard, step: (guard: PageGuard) => Promise<T>): Promise<T> {
@@ -293,6 +325,8 @@ export class HotelRecoveryPolicy {
         // The trace's human layer: the fixed code it was entered with, then how it ended.
         const source = this.operation.snapshot.source, started = performance.now(), entered = codeSlug(exhausted);
         hotelTrace({source, stage: 'sign-in', step: 'human', phase: 'start', cause: entered});
+        // Before the preparation may navigate the tab: the page that led to the handoff.
+        void this.evidence('human-handoff', entered);
         try {
             const authenticated = await this.humanLayer(salt, early);
             hotelTrace({source, stage: 'sign-in', step: 'human', phase: 'end', outcome: 'completed', cause: entered, dur: elapsedSince(started)});
@@ -379,7 +413,8 @@ export class HotelRecoveryPolicy {
                 }
                 this.note({step: 'proof', kind: 'post-human', verdict: evidence.state === 'signed-in' ? 'authenticated' : evidence.state === 'sign-in' ? 'signed-out' : evidence.state === 'challenge' ? 'challenge' : 'unknown',
                     reason: evidence.state === 'signed-in' ? 'session' : evidence.state === 'challenge' ? 'challenge' : evidence.state === 'sign-in' ? 'saved-eligible' : 'unavailable'});
-                if (evidence.state === 'signed-in') {
+                if (evidence.state !== 'signed-in') void this.evidence('human-wait', (trigger as HumanProofTrigger).kind, {state: evidence.state, tab: current.id});
+                else {
                     // A proof is accepted only inside the window: no late success.
                     if (Date.now() >= end) throw this.operation.loginTimeout();
                     return evidence.proof;
@@ -433,6 +468,10 @@ export class HotelRecoveryPolicy {
             this.saved(!this.credentials ? 'skipped-no-credentials' : `skipped-${this.invocation.savedClosedBy() ?? 'vetoed'}`);
             return this.human(salt, 'SIGNED_OUT');
         }
+        // Repeating a login the site refused could lock the account: the person is asked instead. An
+        // uncertain result holds nothing, unlike flights: in the traces since 2026-12-19, 7 of 57 saved
+        // sign-ins ended uncertain, never more than two in a row, and the saved login later worked again at every hotel.
+        if (this.credentials.held?.()) { this.saved('skipped-refused'); return this.human(salt, 'SIGNED_OUT'); }
         // Credential preparation is one page step: worker and document preparation (nested human-tab
         // preparation included), delivery admission and its final prepared-context validation, all
         // before reservation. The lane is no session evidence; it is released on every path after it.
@@ -452,7 +491,7 @@ export class HotelRecoveryPolicy {
             });
         } catch (error) {
             this.operation.releaseCredential();
-            if (error instanceof HotelError && ['CREDENTIAL_WORKER_UPDATE_REQUIRED', 'CREDENTIAL_RECOVERY_UNAVAILABLE'].includes(error.code)) { this.saved('preparation-unavailable', undefined, error); return this.human(salt, 'SIGNED_OUT'); }
+            if (error instanceof HotelError && ['CREDENTIAL_WORKER_UPDATE_REQUIRED', 'CREDENTIAL_RECOVERY_UNAVAILABLE'].includes(error.code)) { this.saved('preparation-unavailable', undefined, error); void this.evidence('saved-not-entered', error.step ?? error.code); return this.human(salt, 'SIGNED_OUT'); }
             throw error;
         }
         if (prepared !== true) {
@@ -514,7 +553,9 @@ export class HotelRecoveryPolicy {
         this.driver.submitted?.();
         if (mechanical === 'not-submitted') return this.human(salt, 'LOGIN_UNCONFIRMED');
         // Only a fresh read-only proof decides; no receipt or worker status authenticates.
-        const proof = await signingIn(source, () => this.prove(salt, settled));
+        let proof: Outcome;
+        try { proof = await signingIn(source, () => this.prove(salt, settled)); }
+        finally { if (this.driver.savedLoginRefused?.()) this.credentials.refused?.(); }
         if (proof.status === 'authenticated') return proof;
         const early = proof.status === 'signed-out' && (() => { try { return this.driver.rememberedSignedOut?.() === true; } catch { return false; } })();
         return this.human(salt, proof.status === 'human-required' && proof.code === 'VERIFICATION_REQUIRED' ? 'VERIFICATION_REQUIRED' : 'LOGIN_UNCONFIRMED', early);
@@ -547,9 +588,10 @@ export class HotelRecoveryPolicy {
                 if (cause) {
                     this.invocation.markSignInFailed(cause);
                     hotelTrace({source: this.operation.snapshot.source, stage: 'sign-in', step: 'pricing-session', phase: 'point', outcome: 'failed', cause: `sign-in-failed.${cause.replaceAll('_', '-')}`});
-                    throw new SignedOutRetry(this.operation.humanMs);
+                    const waited = await this.failed(error);
+                    throw new SignedOutRetry(this.operation.humanMs + waited);
                 }
-                if (!(error instanceof InitialRecovery) && !(error instanceof SignedOutRetry)) this.invocation.fail(error);
+                if (!(error instanceof InitialRecovery) && !(error instanceof SignedOutRetry)) { this.invocation.fail(error); await this.failed(error); }
                 throw error;
             }
         };

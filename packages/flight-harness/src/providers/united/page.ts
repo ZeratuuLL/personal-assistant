@@ -3,7 +3,7 @@
 // this directory; the extension only resolves the paths it is given, reports
 // bounded facts and performs the guarded actions it is sent.
 import {PrimitiveError,type PrimitiveClient,type PrimitiveGrant} from '../../../../browser-extension/src/primitives/client.js';
-import type {Action,BatchStep,BatchStepResult,DigestSpec,Placement,PropName,ReadField,ReadRow} from '../../../../browser-extension/src/primitives/wire.js';
+import type {Action,BatchStep,BatchStepResult,DigestSpec,Placement,PropName,ReadField,ReadRow,TextMode} from '../../../../browser-extension/src/primitives/wire.js';
 import {tabPlacement} from '../../../../domain_api/tab-placement.js';
 
 export type UnitedTabFailure='browser-required'|'cancelled'|'ready-timeout'|'injection-failed'|'network-error';
@@ -26,7 +26,7 @@ export function tabFailure(error:unknown):UnitedTabError|UnitedStaleError {
 }
 
 /** One bounded query in a batch: a path below the document or a node handle. */
-export interface Query {root?:string;css:string;fields:ReadField[];attributes?:string[];props?:PropName[];limit?:number}
+export interface Query {root?:string;css:string;fields:ReadField[];attributes?:string[];props?:PropName[];text?:TextMode;limit?:number}
 export interface QueryResult {count:number;rows:ReadRow[]}
 const maxQueries=16; // one register per query, two steps each
 
@@ -90,7 +90,7 @@ export class UnitedTab {
   const steps:BatchStep[]=[];
   chunk.forEach((q,i)=>{
    steps.push({op:'find',path:[{css:q.css}],...(typeof q.root==='string'?{root:q.root}:{}),into:`r${i}`,...(q.limit?{limit:q.limit}:{})},
-    {op:'read',reg:`r${i}`,fields:q.fields,...(q.attributes?{attributes:q.attributes}:{}),...(q.props?{props:q.props}:{})});
+    {op:'read',reg:`r${i}`,fields:q.fields,...(q.attributes?{attributes:q.attributes}:{}),...(q.props?{props:q.props}:{}),...(q.text?{text:q.text}:{})});
   });
   let result;
   try{result=await this.grant.call('dom.batch',{document:this.bound(),steps});}

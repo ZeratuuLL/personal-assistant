@@ -32,8 +32,9 @@ data; see [saved device state](device-local-state.md).
 For an already completed joint installation, use the
 [joint upgrade command](../packages/hotel-harness/README.md#update-the-joint-installation).
 It automatically reloads the same extension ID and verifies the authenticated
-target build before completing. A partial update remains unavailable to tasks;
-preserve its transaction and resolve the failure before resuming the same target.
+target build before completing. A partial update remains unavailable to tasks until
+the same command is repeated or
+[turned back](../packages/hotel-harness/README.md#go-back-or-recover-an-unfinished-update).
 This command does not deploy the shared signed helper or copy an existing
 installation's state.
 
@@ -143,13 +144,16 @@ Airlines and hotel chains use one [Personal Assistant extension](#the-personal-a
 Expedia connects directly.
 Airline and hotel searches add inactive tabs to an existing ordinary,
 non-incognito Chrome window. When
-no ordinary window exists, the extension creates one. A sign-in that needs the
+no ordinary window exists, the extension creates one, except for hidden reads (below).
+A sign-in that needs the
 person brings its tab forward and waits two minutes for the sign-in. If the person
 closes the tab or the time runs out, the search continues without signing in and
-says so in its result. IHG and Marriott also bring a tab forward for a few
-seconds while they read parts that Chrome draws only in a visible tab; sources take
-[turns](device-local-state.md#front-tab-turns) for this. Owned provider tabs close when proof and the
-original request no longer need them; existing user tabs stay open.
+says so in its result. IHG and Marriott read in
+[hidden tabs](../packages/hotel-harness/README.md#hidden-reading): Chrome shows a
+"started debugging this browser" bar meanwhile, and pressing Cancel on it stops the
+pages open at that moment from drawing. The search goes on, and parts of its result
+may be marked not read. They need an ordinary window to be open. Owned provider tabs
+close when proof and the original request no longer need them; existing user tabs stay open.
 
 ### Maps
 

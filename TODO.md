@@ -19,7 +19,7 @@ Mostly left over from the unified Chrome extension (#62).
 - **List IHG rooms that can only be booked with points.** Rooms are read from
   the cash page, so points-only rooms are missing. Today the result only says
   so when points were asked for.
-- **Show sold-out hotels clearly on Hilton and IHG,** as Marriott already does.
+- **Show sold-out hotels clearly on IHG,** as Marriott and Hilton already do.
 - **Include fare conditions in flight results,** such as change and refund
   rules.
 
@@ -44,14 +44,12 @@ Mostly left over from the unified Chrome extension (#62).
   once, but a crash can hold that one site for 10 to 13 minutes. The extension
   should wait briefly for a reconnect, then free the site. Needs a new
   extension release.
-- **Read hotel pages without bringing their tab to the front.** Start only from
-  the working visible path, and compare against it before switching.
-  - Consider [Faster Mac Use](https://github.com/lifan-builds/faster-mac-use)
-    for this path. It says it drives signed-in Chrome in the background through
-    its own extension. First check that IHG's full hotel list and Marriott's
-    rooms and points load there while the tab is not visible, since those pages
-    only draw when shown. Also check what its extension can access, how it would
-    fit with our saved-login rules, and its AGPL-3.0 license.
+
+- **Report a leftover ordinary tab as not closed.** When a search ends, cleanup
+  can report an ordinary (not hidden) tab as closed while it is still open: after
+  a failed tab lookup, a failed removal, a tab still being created, or two
+  overlapping closes. Hidden tabs already handle this. Needs a new extension
+  release.
 
 ### Cleanup
 
@@ -75,3 +73,4 @@ Mostly left over from the unified Chrome extension (#62).
   sign-in tab, or the two-minute wait.
 - Expedia renewing its Google sign-in and reading a fresh email code.
 - Marriott using the saved login after its first account check is redirected.
+- Hidden IHG and Marriott reads while signed out, and with the display asleep.

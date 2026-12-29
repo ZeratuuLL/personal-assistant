@@ -3,19 +3,18 @@
 // unitedAccountMenu). It recognizes United's sign-in and account pages, performs
 // United's fixed account clicks, names the credential targets for the shared
 // sign-in orchestration (M-account) and proves the account by digest. No input
-// value, account identifier or page text leaves this module; identifiers are
-// hashed in the page and only compared here.
+// value, account identifier or page text leaves this module, except the visible
+// texts noted for the sign-in evidence (account/evidence.ts). The account summary's
+// number is hashed in the page; the one a password step shows is hashed here, from
+// the same read its display is judged by.
+import {createHash} from 'node:crypto';
 import type {IdentityRequirement,ReadRow} from '../../../../browser-extension/src/primitives/wire.js';
 import type {AccountMenuDiagnostic,AccountProof,FormShape,PageState} from '../../../../flight-transport/src/account-protocol.js';
 import {readEvery,unitedOrigin,UnitedStaleError,type QueryResult,type UnitedTab} from './page.js';
-import {flightTrace} from '../../flight-trace.js';
+import type {ShownFacts} from '../../account/evidence.js';
 import {visitorControl,visitorPage,type VisitorSample} from '../visitor-sample.js';
+import type {ShownAccount} from '../../account/sign-in.js';
 import {accessBlocked,accessDeniedHeading} from '../../account/site-block.js';
-/** r35: which structural check refused the remembered account or the account switch, as a closed
- * code (counts are element counts only). No page text, identifier or digest is recorded. */
-const refused=(step:'united-remembered'|'united-account-switch',cause:string,counts?:Record<string,number>)=>
- flightTrace('sign-in',step,'point',{source:'united',outcome:'refused',cause,...(counts?{counts}:{})});
-
 const S={
  ciam:'[class*="app-components-Ciam-styles__innerContainer"]',
  user:'input#MPIDEmailField',
@@ -27,10 +26,8 @@ const S={
  controls:'button,a,[role="button"]',
  section:'section[class*="app-components-Ciam-Password-styles__container"]',
  display:'[class*="app-components-Ciam-MPDisplay-styles__mpSwitch"]',
- wrapper:'[class*="app-components-Ciam-MPDisplay-styles__mpNumberWrapper"]',
  fields:'input,select,textarea',
  submits:'button,input[type="submit"]',
- switchAccount:'button#switch-account-button',
  summaryRoot:'[class*="app-components-MyUnited-AccountSummaryDetails-AccountSummary-accountSummary__accountSummaryContainer--"]',
  summaryHeading:'[class*="app-components-MyUnited-AccountSummaryDetails-AccountSummary-accountSummary__accountNumberHeading--"]',
  summaryNumber:'[class*="app-components-MyUnited-AccountSummaryDetails-AccountSummary-accountSummary__mpNumber--"]',
@@ -42,13 +39,41 @@ const shown=(rows:readonly ReadRow[])=>rows.filter(r=>r.visible===true);
 const submitLabel=/^(?:sign in|log in|continue)$/i;
 const label=(r:ReadRow)=>r.tag==='input'?String(r.props?.value??''):clean(r.text);
 
+const masked=/[*•●∙⦁﹡∗＊…]|x{3}|\.{4}/i;
+/** The kind of text one part of the account display shows, never the text itself. */
+export function displayTextKind(text:string):'empty'|'number'|'masked'|'words'|'words-and-number'{
+ if(!text)return 'empty';
+ if(masked.test(text))return 'masked';
+ if(/^[a-z0-9]{8,11}$/i.test(text)&&/\d/.test(text))return 'number';
+ return /\p{N}/u.test(text)?'words-and-number':'words';
+}
+/** The words of a text that have the shape of a full account number: 8 to 11 letters and digits with at
+ * least one digit, whatever stands around them. Two or more masking characters in a row, or `XXX`, belong
+ * to the number they touch, so what a mask leaves visible is never a full one. */
+const fullNumbers=(text:string):string[]=>{
+ const mask='*•●∙⦁﹡∗＊…';
+ return text.replace(new RegExp(`(?<![${mask}])[${mask}](?![${mask}])`,'gu'),' ').split(new RegExp(`[^\\p{L}\\p{N}${mask}]+`,'u'))
+  .filter(word=>/^[a-z0-9]{8,11}$/i.test(word)&&/\d/.test(word)&&!/x{3}/i.test(word));
+};
+/** Whose account the display's texts show: `other-account` when any full number in them is not the saved
+ * one. A masked or partial number, or none, is `unreadable` and says nothing about whose account it is. */
+export function shownNumber(texts:readonly string[],proof:AccountProof):'saved'|'other-account'|'unreadable'{
+ const numbers=texts.flatMap(fullNumbers);
+ if(!numbers.length)return 'unreadable';
+ return numbers.every(number=>equalDigest(createHash('sha256').update(`${proof.salt}\0${number}`).digest('hex'),proof.identityDigest))?'saved':'other-account';
+}
+
 /** The node handles of United's current sign-in step; the shared orchestration
  * prepares them for credential entry (g0-contract.md section 6). */
 export interface UnitedCredentialTargets {state:'identifier'|'password'|'credentials';username?:string;password?:string;submit:string}
 interface FormView {node:string;visible:boolean;action:string|null;target:string|null;ariaLabel:string|null;inputs:ReadRow[];passwords:ReadRow[];newPassword:number;submits:ReadRow[];required:ReadRow[]}
-interface View {state:PageState;blocked?:true;hasTarget?:true;form?:FormView;user?:ReadRow;password?:ReadRow;legacyUser?:ReadRow;container?:ReadRow;logout:ReadRow[];signIn:ReadRow[]}
+interface View {state:PageState;blocked?:true;hasTarget?:true;form?:FormView;user?:ReadRow;password?:ReadRow;legacyUser?:ReadRow;logout:ReadRow[];signIn:ReadRow[]}
 
 export class UnitedAccountPage {
+ /** The visible texts the last recognition read, for the sign-in evidence (account/evidence.ts). */
+ shown:{alerts:string[];headings:string[];buttons:string[]}={alerts:[],headings:[],buttons:[]};
+ /** Why the last recognition did not know the page, in fixed words. */
+ why:string|undefined;
  constructor(private readonly tab:UnitedTab){}
 
  private async onUnited():Promise<URL|null>{const at=await this.tab.location();return at&&at.origin===unitedOrigin?at:null;}
@@ -67,11 +92,24 @@ export class UnitedAccountPage {
    inputs:inner[i*5]!.rows,passwords:inner[i*5+1]!.rows,newPassword:inner[i*5+2]!.count,submits:inner[i*5+3]!.rows,required:inner[i*5+4]!.rows}));
  }
 
+ /** `before` with the sign-in container's own alerts first (the page keeps a screen-sharing dialog marked
+  * as an alert), its headings, and its buttons in place of the whole page's. For the evidence only:
+  * read apart from recognition, which it can neither fail nor change. */
+ async signInTexts(before:ShownFacts):Promise<ShownFacts>{
+  const [headings,buttons,alerts]=await this.tab.query([
+   {css:`${S.ciam} h2,${S.ciam} h3`,fields:['text','visible']},{css:`${S.ciam} button`,fields:['tag','text','visible','props'],props:['disabled','value']},
+   {css:S.alerts.split(',').map(s=>`${S.ciam} ${s}`).join(','),fields:['text','visible']},
+  ]) as QueryResult[] as [QueryResult,QueryResult,QueryResult];
+  const texts=(rows:readonly ReadRow[])=>shown(rows).map(r=>clean(r.text)),own=shown(buttons.rows).map(r=>label(r)+(r.props?.disabled===true?' (disabled)':''));
+  return {alerts:[...texts(alerts.rows),...before.alerts??[]],headings:[...before.headings??[],...texts(headings.rows)],buttons:own.length?own:before.buttons};
+ }
+
  /** United's page state, as the former page function classified it. `nodes`
   * also returns the handles of controls the next action may click. */
  private async view(nodes=false):Promise<View>{
-  const unknown:View={state:'unknown',logout:[],signIn:[]};
+  const unknown:View={state:'unknown',logout:[],signIn:[]};this.why='its address is not on united';
   const at=await this.onUnited();if(!at)return unknown;
+  this.why=undefined;
   const [otp,alerts,challenge,users,passwords,allPasswords,legacy,containers,headings]=await this.tab.query([
    {css:S.otp,fields:['visible']},{css:S.alerts,fields:['text','visible']},{css:S.challenge,fields:['visible']},
    {css:S.user,fields:['node','visible','props'],props:['disabled','readOnly']},
@@ -81,6 +119,8 @@ export class UnitedAccountPage {
    {css:S.ciam,fields:['node','visible']},
    {css:'h1',fields:['text','visible']},
   ]) as QueryResult[] as [QueryResult,QueryResult,QueryResult,QueryResult,QueryResult,QueryResult,QueryResult,QueryResult,QueryResult];
+  const texts=(rows:readonly ReadRow[])=>shown(rows).map(r=>clean(r.text));
+  this.shown={alerts:texts(alerts.rows),headings:texts(headings.rows),buttons:[]};
   const alertText=shown(alerts.rows).map(r=>clean(r.text)).join(' ').slice(0,8000);
   const verification=shown(challenge.rows).length>0||/(?:enter|send).{0,30}(?:verification|security|one.time) code|verify (?:it.s|your identity)|complete the captcha/i.test(alertText);
   // The standard site block page (account/site-block.ts): its own failure, never the person's.
@@ -91,31 +131,32 @@ export class UnitedAccountPage {
   if(/incorrect|invalid (?:password|credentials)|password.{0,20}incorrect|account.{0,20}locked/i.test(alertText))return {...unknown,state:'credential-rejected'};
   if(/something went wrong|try again later|temporarily unavailable|unable to sign in/i.test(alertText))return {...unknown,state:'site-error'};
   if(verification)return {...unknown,state:'verification-required'};
-  const controls=shown(await readEvery(this.tab,S.controls,nodes?['node','text','visible','tag','attributes']:['text','visible'],200,nodes?['href']:undefined));
+  const controls=shown(await readEvery(this.tab,S.controls,nodes?['node','text','visible','tag','attributes']:['text','visible','tag'],200,nodes?['href']:undefined));
+  this.shown.buttons=controls.filter(c=>c.tag==='button').map(label);
   const logout=controls.filter(c=>/^(?:sign out|log out)$/i.test(clean(c.text))),signIn=controls.filter(c=>/^(?:sign in|log in)$/i.test(clean(c.text)));
   const base={logout,signIn};
+  const no=(why:string):View=>{this.why=why;return {...unknown,...base,hasTarget:true};};
   const username=shown(users.rows),visiblePasswords=shown(passwords.rows);
-  if(username.length>1||visiblePasswords.length>1||shown(allPasswords.rows).length!==visiblePasswords.length)return {...unknown,...base,hasTarget:true};
+  if(username.length>1||visiblePasswords.length>1||shown(allPasswords.rows).length!==visiblePasswords.length)return no('it has several number or password fields');
   const legacyUsers=shown(legacy.rows);
-  if(legacyUsers.length>1||legacyUsers.length&&username.length)return {...unknown,...base,hasTarget:true};
+  if(legacyUsers.length>1||legacyUsers.length&&username.length)return no('it has two kinds of number field');
   const password=visiblePasswords[0],legacyUser=legacyUsers[0],user=username[0]??legacyUser;
-  if(password&&username.length)return {...unknown,...base,hasTarget:true};
-  if(password?.props?.disabled===true||password?.props?.readOnly===true||user?.props?.disabled===true||user?.props?.readOnly===true)return {...unknown,...base,hasTarget:true};
+  if(password&&username.length)return no('it has an email or number field beside a password field');
+  if(password?.props?.disabled===true||password?.props?.readOnly===true||user?.props?.disabled===true||user?.props?.readOnly===true)return no('its field is disabled or read only');
   const target=password??user;
-  if(!target)return {...base,state:logout.length===1?'signed-in':'unknown'};
+  if(!target){if(logout.length!==1)this.why='it has no number or password field';return {...base,state:logout.length===1?'signed-in':'unknown'};}
   // The United password contract must stay inside its observed CIAM component.
   const ciam=shown(containers.rows);
   const inside=await this.tab.query(containers.rows.map(c=>({root:c.node!,css:`${S.user},${S.legacyUser},${S.password}`,fields:['node']})));
-  const targeted={...unknown,...base,hasTarget:true} as View;
-  if(!inside.some(r=>r.rows.some(x=>x.node===target.node)))return targeted;
+  if(!inside.some(r=>r.rows.some(x=>x.node===target.node)))return no('its field is outside the sign in container');
   const forms=await this.forms();
   const formOf=(node:string)=>forms.find(f=>f.inputs.some(i=>i.node===node));
   const form=formOf(target.node!);
-  if(!form||!form.visible||!sameOrigin(form.action,at)||form.target&&form.target!=='_self')return {...unknown,...base,hasTarget:true};
-  if(password&&user&&formOf(password.node!)!==formOf(user.node!))return {...unknown,...base,hasTarget:true};
-  if(form.newPassword||/create (?:an )?account|reset password|change password/i.test(form.ariaLabel??''))return {...unknown,...base,hasTarget:true};
+  if(!form||!form.visible||!sameOrigin(form.action,at)||form.target&&form.target!=='_self')return no('its form is missing hidden or leads elsewhere');
+  if(password&&user&&formOf(password.node!)!==formOf(user.node!))return no('its fields are in different forms');
+  if(form.newPassword||/create (?:an )?account|reset password|change password/i.test(form.ariaLabel??''))return no('its form creates or resets an account');
   const submits=shown(form.submits).filter(s=>s.props?.disabled!==true&&submitLabel.test(label(s)));
-  if(submits.length!==1)return {...unknown,...base,hasTarget:true};
+  if(submits.length!==1)return no('it has no single usable sign in button');
   // The legacy combined form is a distinct public CIAM component. Never treat
   // MPNumber alone as the modern identifier step or adopt a remembered identity.
   if(legacyUser){
@@ -130,10 +171,10 @@ export class UnitedAccountPage {
    if(!password||ciam.length!==1||!sections||shown(sections.rows).length!==1||!direct?.rows.some(r=>r.node===form.node)||
       !form.inputs.some(i=>i.node===legacyUser.node)||!form.inputs.some(i=>i.node===password.node)||legacyUser.props?.type!=='text'||
       attr(legacyUser,'autocomplete')!=='username'||attr(legacyUser,'required')===null||attr(legacyUser,'maxlength')!=='11'||
-      shown(containerForms!.rows).length!==1||shown(displays!.rows).length)return {...unknown,...base,hasTarget:true};
-   if(shown(fields!.rows).some(e=>e.node!==legacyUser.node&&e.node!==password.node&&!allowedField(e)))return {...unknown,...base,hasTarget:true};
+      shown(containerForms!.rows).length!==1||shown(displays!.rows).length)return no('its combined form differs from the known one');
+   if(shown(fields!.rows).some(e=>e.node!==legacyUser.node&&e.node!==password.node&&!allowedField(e)))return no('its combined form has an unknown extra field');
   }
-  return {...base,state:legacyUser?'credentials':password?'password':'identifier',form,...(user?{user}:{}),...(password?{password}:{}),...(legacyUser?{legacyUser}:{}),...(ciam.length===1?{container:ciam[0]!}:{})};
+  return {...base,state:legacyUser?'credentials':password?'password':'identifier',form,...(user?{user}:{}),...(password?{password}:{}),...(legacyUser?{legacyUser}:{})};
  }
 
  /** The one account-state sample of a signed-out search (visitor-sample.ts): the page state once,
@@ -189,36 +230,18 @@ export class UnitedAccountPage {
   return this.signOut();
  }
 
- /** Switches away from a remembered account on the password step. Returns
-  * `password` for a recognized form without a usable switch control. */
- async selectAccount():Promise<PageState>{
-  const view=await this.view();
-  // Without a sign-in step the page state itself is the answer, as before.
-  if(!view.form){refused('united-account-switch','no-form');return view.hasTarget?'unknown':view.state;}
-  if(view.state!=='password'||view.user||!view.container){refused('united-account-switch',view.state!=='password'?'not-password-step':view.user?'identifier-shown':'no-container');return 'unknown';}
-  const [switches,sections,containerForms,fields]=await this.tab.query([
-   {css:S.switchAccount,fields:['node','text','visible','props','attributes'],props:['disabled','type'],attributes:['aria-disabled']},
-   {root:view.container.node!,css:S.section,fields:['node','visible']},
-   {root:view.container.node!,css:'form',fields:['node','visible']},
-   {root:view.container.node!,css:S.fields,fields:['node','visible','tag','props','attributes'],props:['type'],attributes:['name']},
-  ]) as QueryResult[] as [QueryResult,QueryResult,QueryResult,QueryResult];
-  if(!containerForms.rows.some(f=>f.node===view.form!.node)){refused('united-account-switch','form-outside-container');return 'unknown';}
-  const visibleSwitches=shown(switches.rows),button=visibleSwitches[0];
-  const switchCounts={switches:switches.rows.length,visible:visibleSwitches.length,sections:shown(sections.rows).length};
-  if(visibleSwitches.length!==1||!button){refused('united-account-switch','switch-count',switchCounts);return 'password';}
-  if(button.props?.type!=='button'){refused('united-account-switch','switch-not-button',switchCounts);return 'password';}
-  if(button.props?.disabled===true||attr(button,'aria-disabled')==='true'){refused('united-account-switch','switch-disabled',switchCounts);return 'password';}
-  if(clean(button.text)!=='Switch accounts'){refused('united-account-switch','switch-label',switchCounts);return 'password';}
-  const [inForm,ancestorForm]=await this.tab.query([{root:view.form.node,css:S.switchAccount,fields:['node']},{css:`form ${S.switchAccount}`,fields:['node']}]);
-  const section=shown(sections.rows);
-  const [direct,displays]=section.length===1?await this.tab.query([{root:section[0]!.node!,css:':scope > form',fields:['node']},{root:section[0]!.node!,css:`:scope > ${S.display}`,fields:['node','visible']}]):[];
-  const displayNodes=displays?shown(displays.rows):[];
-  const [displayHas]=displayNodes.length===1?await this.tab.query([{root:displayNodes[0]!.node!,css:S.switchAccount,fields:['node']}]):[];
-  const outsideForm=!ancestorForm!.rows.some(r=>r.node===button.node)&&section.length===1&&!!direct?.rows.some(r=>r.node===view.form!.node)&&
-   !!displayHas?.rows.some(r=>r.node===button.node)&&shown(containerForms.rows).length===1&&
-   shown(fields.rows).every(e=>e.node===view.password?.node||allowedField(e));
-  if(!inForm!.rows.some(r=>r.node===button.node)&&!outsideForm){refused('united-account-switch','switch-placement',switchCounts);return 'password';}
-  return await this.tab.click(button.node!,'sign-in')?'submitted':'unknown';
+ /** What kind of text each part of the last account display showed, for the sign-in evidence. */
+ structure:string[]=[];
+ /** Whose account the password step shows. The texts are judged here and go nowhere. */
+ async shownAccount(proof:AccountProof|undefined):Promise<ShownAccount>{
+  // The whole display with a space between all its text nodes, so text beside a button counts and stays
+  // apart from it; and each innermost part on its own, where one number may be several text nodes.
+  const [displays,parts]=await this.tab.query([{css:S.display,fields:['visible','text'],text:'slotted'},
+   {css:`${S.display}:not(:has(*)),${S.display} :not(:has(*))`,fields:['tag','visible','text']}]) as [QueryResult,QueryResult];
+  this.structure=parts.rows.filter(r=>clean(r.text)).slice(0,20).map(r=>`display ${r.tag} ${r.visible?'visible':'hidden'} ${displayTextKind(clean(r.text))}`);
+  const texts=[...shown(displays.rows),...shown(parts.rows)].map(r=>clean(r.text)).filter(Boolean);
+  if(!texts.length)return 'none';
+  return proof?shownNumber(texts,proof):'account-unbound';
  }
 
  /** The targets of United's current sign-in step, for credential entry by the shared
@@ -232,6 +255,15 @@ export class UnitedAccountPage {
   if(!submit)return null;
   const username=view.user?.node,password=view.password?.node;
   return {state:view.state,...(username?{username}:{}),...(password?{password}:{}),submit:submit.node!};
+ }
+
+ /** The visible input fields, for the sign-in evidence: type and purpose in fixed words, never a value. */
+ async fieldTexts():Promise<string[]>{
+  const [fields]=await this.tab.query([{css:S.fields,fields:['tag','visible','props','attributes'],props:['type'],attributes:['autocomplete','required','id'],limit:40}]);
+  const word=(value:unknown,known:readonly string[])=>value===null||value===''?'none':known.includes(String(value))?String(value):'other';
+  return shown(fields!.rows).slice(0,12).map(r=>`field type ${word(r.props?.type??null,['text','email','password','tel','checkbox','submit','button','number'])} autocomplete ${
+   word(attr(r,'autocomplete'),['username','email','current-password','new-password','on','off'])} ${attr(r,'required')===null?'optional':'required'} ${
+   ['MPIDEmailField','MPNumber'].includes(attr(r,'id')??'')?'known number field':'other field'}`);
  }
 
  async formShape():Promise<FormShape|null>{
@@ -269,69 +301,6 @@ export class UnitedAccountPage {
    submit:controls.length>1?'multiple':controls.length===0?'missing':controls[0]!.props?.disabled===true?'disabled':'ready',
    requiredInvalid:Math.min(8,invalid),providerError,
   };
- }
-
- /** The remembered account shown on United's password step, located by the same
-  * exact structure as before. Its number is only ever hashed in the page. */
- private async remembered():Promise<{value:string;password:string;submit:string;section:string}|null>{
-  const view=await this.view();
-  const no=(cause:string,counts?:Record<string,number>)=>{refused('united-remembered',cause,counts);return null;};
-  if(view.state!=='password'||!view.container||!view.form||!view.password)return no(view.state!=='password'?'not-password-step':!view.container?'no-container':!view.form?'no-form':'no-password-field');
-  const c=view.container.node!;
-  const [sections,forms,displays,fields]=await this.tab.query([
-   {root:c,css:S.section,fields:['node','visible']},{root:c,css:'form',fields:['node','visible']},
-   {root:c,css:S.display,fields:['node','visible']},
-   {root:c,css:S.fields,fields:['node','visible','tag','props','attributes'],props:['type'],attributes:['name']},
-  ]) as QueryResult[] as [QueryResult,QueryResult,QueryResult,QueryResult];
-  const section=shown(sections.rows),form=shown(forms.rows),display=shown(displays.rows);
-  const counts={sections:section.length,forms:form.length,displays:display.length};
-  if(section.length!==1)return no('section-count',counts);
-  if(form.length!==1||form[0]!.node!==view.form.node)return no('form-count',counts);
-  if(display.length!==1)return no('display-count',counts);
-  const [direct,inForm,directDisplay,wrappers]=await this.tab.query([
-   {root:section[0]!.node!,css:':scope > form',fields:['node']},{root:view.form.node,css:S.display,fields:['node']},
-   {root:section[0]!.node!,css:`:scope > ${S.display}`,fields:['node']},{root:display[0]!.node!,css:S.wrapper,fields:['node','visible']},
-  ]) as QueryResult[] as [QueryResult,QueryResult,QueryResult,QueryResult];
-  if(!direct.rows.some(r=>r.node===view.form!.node))return no('form-not-direct',counts);
-  if(!inForm.rows.some(r=>r.node===display[0]!.node)&&!directDisplay.rows.some(r=>r.node===display[0]!.node))return no('display-placement',counts);
-  const wrapper=shown(wrappers.rows);if(wrapper.length!==1)return no('wrapper-count',{...counts,wrappers:wrapper.length});
-  const [children]=await this.tab.query([{root:wrapper[0]!.node!,css:':scope > *',fields:['node','tag','visible']}]);
-  if(children!.count!==2)return no('wrapper-children',{...counts,children:children!.count});
-  const [labelNode,value]=children!.rows as [ReadRow,ReadRow];
-  if(labelNode.tag!=='p'||value.tag!=='p'||labelNode.visible!==true||value.visible!==true)return no('wrapper-children-shape',counts);
-  const [valueChildren]=await this.tab.query([{root:value.node!,css:':scope > *',fields:['node']}]);
-  if(valueChildren!.count!==0)return no('value-has-children',{...counts,children:valueChildren!.count});
-  if(shown(fields.rows).some(e=>e.node!==view.password!.node&&!allowedField(e)))return no('extra-field',counts);
-  const submits=shown(view.form.submits).filter(e=>e.props?.disabled!==true&&attr(e,'aria-disabled')!=='true'&&submitLabel.test(label(e)));
-  if(submits.length!==1||submits[0]!.props?.type!=='submit')return no('submit-count',{...counts,submits:submits.length});
-  return {value:value.node!,password:view.password.node!,submit:submits[0]!.node!,section:section[0]!.node!};
- }
-
- /** A digest of the remembered account under the caller's salt, read twice on the
-  * same nodes; null when the structure is not exactly the observed one. */
- async rememberedProof(salt:string):Promise<string|null>{
-  if(!/^[a-f0-9]{64}$/.test(salt)){refused('united-remembered','salt-invalid');return null;}
-  const before=await this.remembered();if(!before)return null;
-  const digest=await this.valueDigest(before.section,before.value,salt);
-  if(!digest){refused('united-remembered','number-unreadable');return null;}
-  const after=await this.remembered();
-  if(!after)return null;
-  if(after.value!==before.value||after.password!==before.password||after.submit!==before.submit){refused('united-remembered','unstable');return null;}
-  return digest;
- }
- /** The password step's targets, only while the remembered account is the bound one. */
- async rememberedPasswordTargets(proof:AccountProof):Promise<UnitedCredentialTargets|null>{
-  const digest=await this.rememberedProof(proof.salt);
-  if(!digest||!equalDigest(digest,proof.identityDigest))return null;
-  const current=await this.remembered();
-  return current?{state:'password',password:current.password,submit:current.submit}:null;
- }
- private async valueDigest(root:string,node:string,salt:string):Promise<string|null>{
-  try{
-   const read=await this.tab.read(`${S.wrapper} > p:last-child`,['node'],{root,digest:{salt,of:'ownText',require:rememberedNumberShape}});
-   const row=read.rows.find(r=>r.node===node);
-   return row?.shape==='valid'&&typeof row.digest==='string'?row.digest:null;
-  }catch(error){if(error instanceof UnitedStaleError)return null;throw error;}
  }
 
  /** The MyUnited account summary's account number, as a digest handle. Public
@@ -388,12 +357,8 @@ export class UnitedSummaryIdentity {
  }
 }
 
-/** The former pages' identity shapes, checked by the page's `require`: a full
- * MileagePlus number on the summary (2–32 letters or digits), and the remembered
- * number on the password step. The former page took exactly 8 or 11 characters;
- * `require` bounds 8–11, so 9 or 10 characters also pass. */
+/** The shape of a full MileagePlus number on the summary, checked by the page's `require`. */
 const summaryNumberShape:IdentityRequirement={minLength:2,maxLength:32,charset:'alnum'};
-const rememberedNumberShape:IdentityRequirement={minLength:8,maxLength:11,charset:'alnum'};
 const randomSalt=()=>Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,'0')).join('');
 function sameOrigin(raw:string|null,at:URL):boolean{try{return new URL(raw||at.href,at.href).origin===at.origin;}catch{return false;}}
 function allowedField(e:ReadRow):boolean{

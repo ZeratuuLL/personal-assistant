@@ -1,6 +1,6 @@
 {
   "tool": "hotel",
-  "description": "Browse IHG, Hilton, Marriott and Expedia hotels, signed in with the person's saved accounts or as a visitor who is not signed in, in layers: hotels in an area, then chosen hotels' details and room types, then chosen rooms' rates; and read points balances. Expedia offers only the hotels view, with cash prices. One to three sources per request, each reported on its own. Nothing is booked.",
+  "description": "Browse IHG, Hilton, Marriott and Expedia hotels, signed in with the person's saved accounts, in layers: hotels in an area, then chosen hotels' details and room types, then chosen rooms' rates; and read points balances. Expedia offers only the hotels view, with cash prices. One to three sources per request, each reported on its own. Leave a source's profile out to use its one saved account; with none saved it is read as a visitor who is not signed in, and with several it asks which. Use the profile \"@visitor\" only when the person wants visitor prices, or after a sign-in for the same stay failed. Nothing is booked.",
   "selector": "view",
   "launcher": ["npm", "run", "hotel", "--"],
   "command": ["$words", "$fields", "--json"],
@@ -8,13 +8,13 @@
   "fields": {
     "accounts": {
       "type": "array",
-      "description": "The sources to read, each with the saved account to sign in with: one to three, at most one per source. Each source is read and reported separately.",
+      "description": "The sources to read, each with its saved account unless told otherwise: one to three, at most one per source. Each source is read and reported separately.",
       "minItems": 1, "maxItems": 3,
       "items": {
         "type": "object",
         "properties": {
           "source": {"type": "string", "description": "The hotel chain, or Expedia.", "enum": ["ihg", "hilton", "marriott", "expedia"]},
-          "profile": {"type": "string", "description": "Name of the saved account for that source. Leave it out to read the hotels, details and rates views as a visitor who is not signed in; the points view needs it.", "pattern": "^(?![\\s\\S]{33})[a-z0-9_-]+(\\.[a-z0-9_-]+)*(?![\\s\\S])"}
+          "profile": {"type": "string", "description": "Leave it out to use the source's one saved account. Name an account only to choose between several. \"@visitor\" reads as a visitor who is not signed in; not for points or Expedia.", "pattern": "^(?![\\s\\S]{33})(@visitor|[a-z0-9_-]+(\\.[a-z0-9_-]+)*)(?![\\s\\S])"}
         },
         "required": ["source"]
       },
@@ -91,7 +91,7 @@
   },
   "operations": {
     "hotels": {
-      "description": "List the hotels in an area for a stay: name, location, distance and starting price per source, with the query object the details and rates views take. Expedia gives the total stay price and a booking link. Each source's part carries `pricing_session`: its `state` (signed_in, signed_out or not_member_priced) and `reason` (profile_verified, no_profile, sign_in_failed with a `cause`, or service_access for Expedia), and `site_shows_signed_in` when the site showed an account that was not proven. Every part not signed in with the given profile also carries `pricing_note`, a sentence to pass on.",
+      "description": "List the hotels in an area for a stay: name, location, distance and starting price per source, with the query object the details and rates views take. Expedia gives the total stay price and a booking link. Each source's part carries `pricing_session`: its `state` (signed_in, signed_out or not_member_priced) and `reason` (profile_verified, no_profile when none is saved, visitor_requested, sign_in_failed with a `cause`, or service_access for Expedia), and `site_shows_signed_in` when the site showed an account that was not proven. Each source's `profile` is the account used; it is absent for a visitor. Every part not signed in with it also carries `pricing_note`, to pass on to the user. A signed-in part has one only when the site refused the login saved on this Mac; it names the command with which the person saves it again.",
       "effect": "read", "words": ["search"],
       "fields": ["accounts", "destination", "check_in", "check_out", "arrival_from", "arrival_through", "nights", "weekdays_only",
                  "adults", "payments", "max_distance", "distance_unit", "name", "brand", "fresh", "page_timeout_seconds"],
@@ -107,7 +107,7 @@
         {"requires": ["max_distance", "distance_unit"]}, {"requires": ["distance_unit", "max_distance"]}
       ],
       "examples": [
-        {"view": "hotels", "accounts": [{"source": "ihg", "profile": "personal"}, {"source": "hilton", "profile": "personal"}, {"source": "marriott", "profile": "personal"}],
+        {"view": "hotels", "accounts": [{"source": "ihg"}, {"source": "hilton"}, {"source": "marriott"}],
          "destination": "Downtown Miami, FL, USA", "check_in": "2027-03-10", "check_out": "2027-03-13", "adults": 2, "fresh": true}
       ]
     },
@@ -117,27 +117,27 @@
       "fields": ["accounts", "query", "hotels", "fresh", "page_timeout_seconds"], "required": ["accounts", "query", "hotels"],
       "rules": [{"unique_by": ["accounts", "source"]}],
       "examples": [
-        {"view": "details", "accounts": [{"source": "hilton", "profile": "personal"}],
+        {"view": "details", "accounts": [{"source": "hilton"}],
          "query": {"destination": "Downtown Miami, FL, USA", "checkIn": "2027-03-10", "checkOut": "2027-03-13", "adults": 2, "currency": "USD", "payments": ["cash", "points"]},
          "hotels": [{"source": "hilton", "hotel": "Hampton Inn & Suites Miami Brickell Downtown"}]}
       ]
     },
     "rates": {
-      "description": "Read chosen rooms from a details result: the room's features and every rate with its label, amount and unit, cancellation and payment options, with `pricing_session` and `pricing_note` per source as in the hotels view. Signed out, a room may carry `points_note`; pass it on. Not available for Expedia.",
+      "description": "Read chosen rooms from a details result: the room's features and every rate with its label, amount and unit, cancellation and payment options, with `pricing_session` and `pricing_note` per source as in the hotels view. Signed out, a room may carry `points_note`; pass it on. When the sign-in for a verify fails, the rates are a visitor's and the chosen rate is not verified. Not available for Expedia.",
       "effect": "read", "words": ["rooms"],
       "fields": ["accounts", "query", "rooms", "fresh", "page_timeout_seconds"], "required": ["accounts", "query", "rooms"],
       "rules": [{"unique_by": ["accounts", "source"]}],
       "examples": [
-        {"view": "rates", "accounts": [{"source": "hilton", "profile": "personal"}],
+        {"view": "rates", "accounts": [{"source": "hilton"}],
          "query": {"destination": "Downtown Miami, FL, USA", "checkIn": "2027-03-10", "checkOut": "2027-03-13", "adults": 2, "currency": "USD", "payments": ["cash", "points"]},
          "rooms": [{"source": "hilton", "hotel": "Hampton Inn & Suites Miami Brickell Downtown", "room": "1 King Bed"}]}
       ]
     },
     "points": {
-      "description": "Read the points balance of each named account, live. Not available for Expedia.", "effect": "read",
+      "description": "Read the points balance of each source's account, live, with `pricing_note` when the site refused the login saved on this Mac. Not available for Expedia or \"@visitor\".", "effect": "read",
       "fields": ["accounts", "page_timeout_seconds"], "required": ["accounts"],
-      "rules": [{"unique_by": ["accounts", "source"]}, {"each_requires": ["accounts", "profile"]}],
-      "examples": [{"view": "points", "accounts": [{"source": "ihg", "profile": "personal"}, {"source": "hilton", "profile": "personal"}, {"source": "marriott", "profile": "personal"}]}]
+      "rules": [{"unique_by": ["accounts", "source"]}],
+      "examples": [{"view": "points", "accounts": [{"source": "ihg"}, {"source": "hilton"}, {"source": "marriott"}]}]
     }
   },
   "errors": {
@@ -176,7 +176,7 @@
     "CREDENTIAL_LOCKED": "Saved sign-in credentials are locked; the person must unlock access before trying again.",
     "CREDENTIAL_ACCESS_DENIED": "Access to this saved credential was denied.",
     "CREDENTIAL_AUTHORIZATION_NOT_PERSISTED": {"line": "Access to saved credentials is incomplete. Do not repeat the request while it is investigated.", "public_code": "credential_access_incomplete"},
-    "CREDENTIAL_REJECTED": "The hotel site rejected the saved credential. No password was retried; the person needs to update it.",
+    "CREDENTIAL_REJECTED": "The hotel site refused the login saved on this Mac, and it is not sent again. The person needs to check it by signing in on the hotel's site, then save it again by running `npm run hotel -- auth enroll --source <hotel> --profile <name>` in the Personal Assistant folder.",
     "CREDENTIAL_RECOVERY_UNAVAILABLE": "Saved sign-in is not available for this chain.",
     "CREDENTIAL_WORKER_UPDATE_REQUIRED": {"line": "Saved hotel sign-in needs an update by the person before it can be used.", "public_code": "credential_sign_in_update_required"},
     "LOGIN_TIMEOUT": "Human login is still needed. The person did not sign in within the sign-in time (two minutes once the tab was shown). Make sure the person is available to sign in before calling this tool again.",
@@ -186,6 +186,8 @@
     "INVALID_SEARCH": "The stay could not be used: check-in must be today or later with a later check-out, and filters must be complete.",
     "SITE_CHANGED": "The hotel site's search controls or results did not look as expected. No results are claimed.",
     "INVALID_INPUT": "The request could not be used as given.",
+    "PROFILE_CHOICE_REQUIRED": "Several accounts are saved for this source and none was named, so nothing was read. Name one of `choices` as its profile, asking the person when it is not clear which.",
+    "ACCOUNT_REQUIRED": "A points balance needs an account: none is saved for this source, or a visitor was asked for. Nothing was read.",
     "PROFILE_MISMATCH": "The saved account or connection does not match the requested source and account.",
     "PROFILE_BUSY": "This saved account is in use by another request right now; try again shortly.",
     "ACCESS_DENIED": "The hotel site denied access. This does not show whether the sign-in expired. Do not retry automatically.",
@@ -193,7 +195,7 @@
     "SIGNED_OUT": "The hotel account was signed out during the request. No results are claimed.",
     "SESSION_UNKNOWN": "The hotel site's sign-in state could not be read reliably. No results are claimed.",
     "BROWSER_ERROR": {"line": "The hotel connection failed. No results are claimed.", "public_code": "hotel_connection_error"},
-    "EXPEDIA_UNSUPPORTED": "Expedia cannot take this request: it offers only the hotels view with cash prices, without a brand filter, a name filter over 100 characters or a distance other than 1 to 200 whole kilometres. Nothing was requested from Expedia; other sources are reported separately.",
+    "EXPEDIA_UNSUPPORTED": "Expedia cannot take this request: it offers only the hotels view with cash prices, without \"@visitor\", a brand filter, a name filter over 100 characters or a distance other than 1 to 200 whole kilometres. Nothing was requested from Expedia; other sources are reported separately.",
     "EXPEDIA_STORE_FAILED": {"line": "The saved Expedia access could not be read or updated reliably. No results are claimed.", "public_code": "expedia_saved_access_failed"},
     "EXPEDIA_VERIFICATION_FAILED": "Expedia verification did not succeed. No new access was saved and no results are claimed.",
     "EXPEDIA_VERIFICATION_PENDING": "Another request for this Expedia account is still verifying its access; try again in a few minutes.",

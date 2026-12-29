@@ -15,7 +15,7 @@ interface Private {ref?:unknown}
  * link a source supplies for the card, exactly as it gave it (Expedia only).
  * `points`: the card's lowest points price where a source reads one; "not read" while its basis is
  * unverified. */
-export interface SearchHotel extends Private {name:string;location?:string;distance?:string;price:ShownAmount|'no price shown'|'sold out'|'not read';link?:string;points?:ShownAmount|'no points shown'|'not read'}
+export interface SearchHotel extends Private {name:string;location?:string;distance?:string;price:ShownAmount|'no price shown'|'sold out'|'coming soon'|'not read';link?:string;points?:ShownAmount|'no points shown'|'not read'}
 export interface SearchPage {hotels:SearchHotel[];coverage:string}
 /** Level 2: one hotel's page. */
 export interface RoomType extends Private {name:string;description?:string}
@@ -53,7 +53,8 @@ interface Input {profile?:string;query:LayerQuery;payments:PaymentKind[]}
  * `open` returns each hotel's information page text: dispatch extracts from it after the read resolved.
  * `payments` are the query's payments this provider supports. A `rooms` pair with `verify` carries
  * `listed`, the saved fresh rooms result of that pair: the reader then performs only the site's deeper
- * read for those rates and returns that listing with their details as `verified`. */
+ * read for those rates and returns that listing with their details as `verified`. A reader reads
+ * `input.rooms` inside its work, never before: a rerun signed out gets the rooms without `listed`. */
 export interface LayerReader {
  search(input:Input,context:LayerContext):Promise<SearchPage>;
  open(input:Input&{hotels:SearchHotel[]},context:LayerContext):Promise<HotelPageRead[]>;
