@@ -10,7 +10,8 @@ struct Runtime: Decodable, Identifiable, Equatable {
 
     static func label(_ name: String) -> String {
         ["claude-code-local": "Claude Code", "codex-local": "Codex",
-         "openai-api": "OpenAI API", "anthropic-api": "Anthropic API"][name] ?? name
+         "openai-api": "OpenAI API", "anthropic-api": "Anthropic API",
+         "local-api": "Local models"][name] ?? name
     }
 }
 
