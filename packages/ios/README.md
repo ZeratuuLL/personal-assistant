@@ -1,8 +1,8 @@
 # Personal Assistant iPhone app
 
 A native SwiftUI client for the [agent server](../agent/README.md): saved chats,
-streaming replies, tool progress and sign-in notices, and model and effort
-choices. It uses the same HTTP interface and rules as the
+streaming replies, tool progress and sign-in notices, model and effort
+choices, and spoken messages. It uses the same HTTP interface and rules as the
 [browser app](../app/README.md). iOS 17.4 or later, iPhone and iPad.
 
 ## Build
@@ -19,7 +19,7 @@ no entitlements, so a free Apple account can sign it. The tool that installs it
 adds the signature.
 
 `packages/ios/test.sh` checks event parsing, a live turn's state, decoding, addresses,
-model search and Markdown on the Mac. It does not run the app.
+model search, Markdown and what happens to a recording. It does not run the app.
 
 ## Publish a release for Sidelight
 
@@ -102,6 +102,25 @@ then a small bubble with its outcome, which stays in the chat. Neighbouring call
 tool with the same outcome share a bubble with their number. A call that was cut off says
 that its result is unknown. An older agent server does not report calls, so none show.
 
+## Speak a message
+
+Tap the microphone beside the message box, speak, tap the red Stop, read the text, tap Send.
+The first time, iOS asks whether the app may use the microphone.
+
+- The phone only records. After Stop it uploads the whole recording to the agent server, which
+  [turns it into text](../agent/README.md#spoken-messages) with OpenAI, whatever backend the chat uses.
+- The text goes on a new line after what is in the message box. From there it is like typed text:
+  nothing is sent before Send, and closing the app before Send loses it.
+- The phone keeps one recording, in the app's private storage and outside device backups, and
+  deletes it once its text is in the message box or when you tap Delete.
+- If the text does not come, the notice says why and offers Try again and Delete. It stays
+  after the app is closed. Nothing is tried again by itself.
+- Text goes only into the message box where Stop or Try again was tapped, and only while that box is
+  on screen. If you leave the chat first, the text is dropped, the recording stays, and Try again in
+  any chat puts the text there. That turns the same recording into text again, at the same cost.
+- The screen stays on while recording. Recording cannot start while a reply runs in that chat, and
+  Send is off while recording.
+
 ## Layout
 
 - `Sources/API.swift`: requests, event stream parsing and error wording
@@ -109,6 +128,8 @@ that its result is unknown. An older agent server does not report calls, so none
 - `Sources/LiveTurn.swift`: a turn shown live, across the streams that carry it
 - `Sources/Markdown.swift`: a reply as blocks, from Foundation's Markdown parser
 - `Sources/Model.swift`: app and chat state, sending, joining and reading back
+- `Sources/Voice.swift`: the recording, from Record until its text is in a message box
+- `Sources/Recorder.swift`: the microphone
 - the other sources: screens
 - `Info.plist`, `Assets.xcassets`: bundle settings and icon
 - `build-test.sh`, `test-icon.png`: the separate test app

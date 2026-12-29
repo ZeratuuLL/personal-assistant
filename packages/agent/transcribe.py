@@ -2,7 +2,7 @@
 
 A ``Transcriber`` takes the recording's bytes and media type and returns non-empty text, or
 raises ``TranscriptionFailed`` with a sentence for the person who spoke. Another service or a
-local model is another function of that type, passed to ``server.Server``.
+local model is another function of that type, made the default in ``server.Server``.
 """
 from collections.abc import Callable
 
