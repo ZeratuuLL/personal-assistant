@@ -24,6 +24,7 @@ contracts. Include the relevant links in assignments and review briefs.
 | Tasks and saved notes | [Todo component](../../packages/todo/README.md) |
 | Weather | [Weather component](../../packages/weather/README.md) |
 | Local assistant runtime and frontend | [Agent setup](../../packages/agent/README.md), [browser app](../../packages/app/README.md), [iPhone app](../../packages/ios/README.md) |
+| Voice messages and speech recognition | [Report and decisions](voice-messages.md), [iPhone app](../../packages/ios/README.md#speak-a-message) |
 
 Read the relevant [lessons](lessons-learned.md) before editing. For skills or
 utilities, also read [skill design](skill-design.md).
