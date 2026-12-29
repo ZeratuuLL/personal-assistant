@@ -1,7 +1,7 @@
 # Personal Assistant iPhone app
 
 A native SwiftUI client for the [agent server](../agent/README.md): saved chats,
-streaming replies, pictures, tool progress and sign-in notices, and model and effort
+streaming replies, pictures, spoken messages, tool progress and sign-in notices, and model and effort
 choices, plus a list of reminders that alert on the phone. It uses the same HTTP interface and rules as the
 [browser app](../app/README.md). iOS 17.4 or later, iPhone and iPad.
 
@@ -19,8 +19,8 @@ no entitlements, so a free Apple account can sign it. The tool that installs it
 adds the signature.
 
 `packages/ios/test.sh` checks event parsing, a live turn's state, decoding, addresses,
-model search, Markdown, shrinking pictures, which alerts the reminders need and the location
-fields of a message on the Mac. It does not run the app.
+model search, Markdown, shrinking pictures, which alerts the reminders need, the location
+fields of a message and what happens to a recording on the Mac. It does not run the app.
 
 ## Publish a release for Sidelight
 
@@ -119,12 +119,13 @@ Each message carries the phone's position, when available, to your own Mac, unle
 **Share my location** in Settings. The assistant sees it only when it calls its
 [location tool](../agent/README.md#device-and-location-of-a-message).
 
-- iOS asks the first time you tap a message box, and only for use while the app is open.
+- iOS asks the first time you tap a message box or [spoken text](#speak-a-message) arrives in it,
+  and only for use while the app is open.
   After Don't Allow it does not ask again; Settings says so and links to iOS Settings.
   Allow Once ends some time after you leave the app, and iOS then asks again when you
   next write. The switch shows your choice, and Off stays off.
-- The app looks for the position once you tap the message box and while you write, and
-  stops when you send, clear the text, leave the app or pause for a minute. The newest
+- The app looks for the position once you tap the message box, while you write and when spoken
+  text arrives, and stops when you send, clear the text, leave the app or pause for a minute. The newest
   position is taken together with the text. Send never waits, and a position older than
   2 minutes is not sent.
 - A message without a position says why: sharing is off, not allowed, not found yet, or
@@ -149,6 +150,31 @@ small grey cards labelled "Thinking". Some models share a summary or only headin
 - The light bulb above a chat that has thinking hides or shows it, also while a reply runs. The
   phone remembers the choice for all chats.
 - Thinking is not part of the answer: Copy reply leaves it out, and it cannot be selected.
+
+## Speak a message
+
+Tap the microphone to the right of the message box, speak, tap the red Stop, read the text, tap Send.
+The first time, iOS asks whether the app may use the microphone.
+
+- The phone only records. After Stop it uploads the whole recording to the agent server, which
+  [turns it into text](../agent/README.md#spoken-messages) with OpenAI, whatever backend the chat uses.
+- The text goes on a new line after what is in the message box. From there it is like typed text:
+  nothing is sent before Send, and closing the app before Send loses it.
+- The phone keeps one recording, in the app's private storage and outside device backups, and
+  deletes it once its text is in the message box or when you tap Delete.
+- If the text does not come, the notice says why and offers Try again and Delete. Nothing is
+  tried again by itself.
+- Once Stop was tapped, the recording survives closing the app. One cut off before Stop may be
+  unreadable.
+- Text goes only into the message box where Stop or Try again was tapped, and only while that box is
+  on screen: come back to the same chat before the text arrives and it still goes there. Otherwise the
+  text is dropped, the recording stays, and Try again in any chat puts the text there. That turns
+  the same recording into text again, at the same cost.
+- Text that arrives while the app is not in front waits until it is.
+- From Record until the text or the notice arrives, Send is off in every chat and the screen stays
+  on. Recording cannot start while a reply runs in that chat.
+- Pictures can be added or removed at any time, also while recording. They stay in the message box when
+  the text arrives or does not, and Send sends both together.
 
 ## Reminders
 
@@ -182,6 +208,8 @@ Each message carries the phone's time zone, so that "at 5 pm" means the time whe
 - `Sources/PictureCoder.swift`: shrinks a picture for sending or showing
 - `Sources/Pictures.swift`: picking, taking and showing pictures
 - `Sources/Model.swift`: app and chat state, sending, joining and reading back
+- `Sources/Voice.swift`: the recording, from Record until its text is in a message box
+- `Sources/Recorder.swift`: the microphone
 - `Sources/Reminder.swift`: a reminder, its requests, and the rule for which alerts to set
 - `Sources/Reminders.swift`: reading the list, the iOS notifications, and changes
 - the other sources: screens

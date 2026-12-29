@@ -17,6 +17,7 @@ Routes (JSON bodies; errors are ``{"error": {"code", "message"}}``):
 - ``POST /v1/conversations/{id}/dismiss`` ``{turn}`` -> 200 ``{turn, dismissed}``
 - ``POST /v1/conversations/{id}/delete`` ``{}`` -> 200 ``{id, deleted}``
 - ``POST /v1/conversations/{id}/cancel`` ``{turn?}`` -> 200 once the final record is written
+- ``POST /v1/transcriptions`` with a recording as ``audio/mp4`` -> 200 ``{text}``
 - ``GET /v1/reminders`` -> ``{list, version, reminders}``
 - ``POST /v1/reminders`` ``{request_id, text, due, timezone}`` -> 201 ``{"reminder": R}``
 - ``POST /v1/reminders/{id}`` ``{text?, due? with timezone?, status?}`` -> 200 ``{"reminder": R}``
@@ -105,7 +106,8 @@ saved or logged; a field not in the documented form counts as absent.
 
 A turn's ``pictures`` are 1 to ``MAX_PICTURES`` strings, each the base64 of one JPEG file of
 at most ``MAX_PICTURE_BYTES``; ``text`` may be empty only beside them. Only a turn with
-pictures may use ``MAX_TURN_BODY_BYTES``; any other request stays within ``MAX_BODY_BYTES``.
+pictures may use ``MAX_TURN_BODY_BYTES``, and a recording ``MAX_AUDIO_BYTES``; any other request
+stays within ``MAX_BODY_BYTES``.
 A refused picture is 400 ``invalid_request`` and saves and launches nothing. The check reads
 the JPEG's structure up to its size (``_jpeg_size``), not the image data. ``picture_limits``
 in the list gives both limits, and its presence says that this server takes pictures. A user
@@ -131,6 +133,10 @@ a turn in progress it is 409 ``not_running``; the saved chat then has the outcom
 Cancel with a ``turn`` stops only that turn: 409 ``not_running`` when another one, or
 none, is in progress.
 
+``transcriptions`` turns one finished recording into text and does nothing else: it starts no
+turn, belongs to no conversation and keeps neither the recording nor the text. Without words
+the answer is an error whose message is a sentence for the person (see ``transcribe``).
+
 A reminder is a task of the to-do list whose due value is an exact time (``packages/todo/reminders``).
 R is ``{id, text, notes, due, timezone, status, revision}``: ``due`` is RFC 3339 with an offset,
 ``timezone`` an IANA name or null, ``status`` ``open`` or ``completed``. The list holds every open
@@ -145,8 +151,9 @@ a loopback name or the one name given with ``serve --allow-host`` (any port), wh
 is how a private proxy on this Mac reaches it; forwarded headers are never read.
 An ``Origin`` header must name one of the same hosts, ``OPTIONS`` is always
 refused, no response carries a cross-origin grant, and a POST is accepted only as
-``application/json``, so a page from another site cannot drive the service or read
-from it. Every response forbids caching, framing and content loaded from elsewhere.
+``application/json``, or ``audio/mp4`` for a recording, which a page cannot send elsewhere
+without asking by ``OPTIONS`` first. So a page from another site cannot drive the service or
+read from it. Every response forbids caching, framing and content loaded from elsewhere.
 """
 import base64
 import json
@@ -165,7 +172,7 @@ from ..app import WEB_DIR
 from ..todo import reminders
 from ..todo.models import TodoError
 from ..todo.store import Store as TodoStore
-from . import origin, runtimes, store as storage
+from . import origin, runtimes, store as storage, transcribe
 from .model_catalog import Catalogs, stated_name
 from .api import splash, wire
 from .api.usage import summarize
@@ -179,6 +186,8 @@ MAX_BODY_BYTES = 1 << 20
 MAX_PICTURES = 4
 MAX_PICTURE_BYTES = 1 << 20
 MAX_TURN_BODY_BYTES = 6 << 20  # the pictures as base64, plus the text
+AUDIO_TYPE = "audio/mp4"
+MAX_AUDIO_BYTES = 16 << 20
 # The repository checkout this server runs from; runtimes work here so they find its skills.
 SKILL_CHECKOUT = Path(__file__).resolve().parents[2]
 # What a refusal of the to-do list means here; any other code says the list cannot be used now.
@@ -364,6 +373,17 @@ class Handler(BaseHTTPRequestHandler):
             raise _Reply(400, "invalid_request", "The request body must be a JSON object.")
         return body
 
+    def _audio(self) -> bytes:
+        length = self.headers.get("Content-Length") or ""
+        if not length.isdecimal() or int(length) == 0:
+            raise _Reply(400, "invalid_request", "The request carries no recording.")
+        if int(length) > MAX_AUDIO_BYTES:
+            raise _Reply(413, "audio_too_large", "The recording is too long to turn into text.")
+        audio = self.rfile.read(int(length))
+        if len(audio) < int(length):
+            raise _Reply(400, "invalid_request", "The recording did not arrive whole.")
+        return audio
+
     def _route(self, method: str) -> None:
         hostnames = self.server.hostnames
         if _hostname("//" + self.headers.get("Host", "")) not in hostnames:
@@ -373,9 +393,10 @@ class Handler(BaseHTTPRequestHandler):
             raise _Reply(403, "origin_not_allowed", "This service does not answer requests from that origin.")
         if method == "OPTIONS":
             raise _Reply(403, "cors_not_allowed", "This service grants no cross-origin access.")
-        if method == "POST" and self.headers.get_content_type() != "application/json":
-            raise _Reply(415, "content_type_invalid", "POST requests must be application/json.")
         parts = [part for part in urlsplit(self.path).path.split("/") if part]
+        wanted = AUDIO_TYPE if parts == ["v1", "transcriptions"] else "application/json"
+        if method == "POST" and self.headers.get_content_type() != wanted:
+            raise _Reply(415, "content_type_invalid", f"This POST request must be {wanted}.")
         store, turns = self.server.store, self.server.turns
         if method == "GET" and not parts:
             return self._static(WEB_INDEX)
@@ -406,6 +427,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._create(self._body())
         if method == "GET" and parts[:2] == ["v1", "conversations"] and parts[3:4] == ["pictures"] and len(parts) == 5:
             return self._picture(parts[2], parts[4])
+        if (method, parts) == ("POST", ["v1", "transcriptions"]):
+            try:
+                return self._json(200, {"text": self.server.transcriber(self._audio(), AUDIO_TYPE)})
+            except transcribe.TranscriptionFailed as failure:
+                raise _Reply(failure.status, failure.code, failure.message) from None
         if parts[:2] == ["v1", "conversations"] and len(parts) in (3, 4):
             meta = store.meta(parts[2])
             if method == "GET" and len(parts) == 3:
@@ -579,8 +605,9 @@ class Server(ThreadingHTTPServer):
     request_queue_size = 32
 
     def __init__(self, port: int, store: storage.Store, turns: Turns, allow_host: str | None = None,
-                 catalogs: Catalogs | None = None):
+                 catalogs: Catalogs | None = None, transcriber: transcribe.Transcriber | None = None):
         self.store, self.turns = store, turns
+        self.transcriber = transcriber or transcribe.openai()
         # Probed runtimes start where their turns run, so both see the same configuration.
         self.catalogs = catalogs or Catalogs(turns.lookup, turns.cwd)
         # Host names this server answers for, on any port; the listener itself stays on loopback.
@@ -588,7 +615,8 @@ class Server(ThreadingHTTPServer):
         super().__init__((HOST, port), Handler)
 
 
-def serve(port: int = DEFAULT_PORT, allow_host: str | None = None, *, browser_installation=None) -> int:
+def serve(port: int = DEFAULT_PORT, allow_host: str | None = None, *, browser_installation=None,
+          transcriber: transcribe.Transcriber | None = None) -> int:
     store = storage.Store(storage.home())
     lock = FileLock(str(store.lock_path), mode=0o600)
     try:
@@ -601,7 +629,7 @@ def serve(port: int = DEFAULT_PORT, allow_host: str | None = None, *, browser_in
         splash.SERVER.recover()
         turns = Turns(store, str(SKILL_CHECKOUT), runtimes.get, browser_installation=browser_installation)
         try:
-            httpd = Server(port, store, turns, allow_host)
+            httpd = Server(port, store, turns, allow_host, transcriber=transcriber)
         except OSError as error:
             print(f"Cannot listen on {HOST}:{port}: {error.strerror or error}", file=sys.stderr)
             return 1

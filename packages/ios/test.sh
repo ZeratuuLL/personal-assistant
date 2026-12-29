@@ -6,5 +6,5 @@ cd "$(dirname "$0")"
 grep -A 1 'TextField(running ?' Sources/ChatView.swift | grep -q '^ *\.findsLocation(for: draft\.text)$' ||
   { echo "FAILED: the message box in ChatView.swift must have .findsLocation(for: draft.text)"; exit 1; }
 mkdir -p dist
-xcrun swiftc -swift-version 5 Sources/API.swift Sources/Draft.swift Sources/LiveTurn.swift Sources/Location.swift Sources/Markdown.swift Sources/PictureCoder.swift Sources/Reminder.swift Tests/main.swift -o dist/checks
+xcrun swiftc -swift-version 5 Sources/API.swift Sources/Draft.swift Sources/LiveTurn.swift Sources/Location.swift Sources/Markdown.swift Sources/PictureCoder.swift Sources/Reminder.swift Sources/Voice.swift Tests/main.swift -o dist/checks
 dist/checks

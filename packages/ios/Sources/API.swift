@@ -324,9 +324,9 @@ struct AgentAPI {
         return parts.url
     }
 
-    func runtimes() async throws -> [Runtime] {
+    func runtimes(timeout: TimeInterval = 60) async throws -> [Runtime] {
         struct Body: Decodable { let runtimes: [Runtime] }
-        return try await call("v1/runtimes", as: Body.self).runtimes
+        return try await call("v1/runtimes", timeout: timeout, as: Body.self).runtimes
     }
 
     func catalog(_ runtime: String, refresh: Bool) async throws -> Catalog {
@@ -366,6 +366,20 @@ struct AgentAPI {
     func dismiss(_ id: String, turn: Int) async throws {
         struct Body: Decodable {}
         _ = try await call("v1/conversations/\(id)/dismiss", body: ["turn": turn], as: Body.self)
+    }
+
+    /// The words of a finished recording. The answer can take minutes, so a short question first
+    /// finds out whether the Mac answers at all.
+    func transcribe(_ recording: URL) async throws -> String {
+        _ = try await runtimes(timeout: 15)
+        struct Body: Decodable { let text: String }
+        do {
+            // The server gives up earlier and says why.
+            return try await call("v1/transcriptions", audio: recording, timeout: 150, as: Body.self).text
+        } catch let error as APIError where [404, 415].contains(error.status) {
+            throw APIError(status: error.status, code: error.code,
+                           message: "The agent server on the Mac is an older version that cannot do this. Update and restart it.")
+        }
     }
 
     /// Send one message and deliver the reply's events until the stream ends. Never retried.
@@ -432,9 +446,9 @@ struct AgentAPI {
         return request
     }
 
-    func call<T: Decodable>(_ path: String, body: [String: Any]? = nil, timeout: TimeInterval = 60,
+    func call<T: Decodable>(_ path: String, body: [String: Any]? = nil, audio: URL? = nil, timeout: TimeInterval = 60,
                             as type: T.Type) async throws -> T {
-        let data = try await answer(path, body: body, timeout: timeout)
+        let data = try await answer(path, body: body, audio: audio, timeout: timeout)
         do {
             return try Self.decoder.decode(type, from: data)
         } catch {
@@ -443,12 +457,18 @@ struct AgentAPI {
         }
     }
 
-    private func answer(_ path: String, body: [String: Any]? = nil, timeout: TimeInterval = 60) async throws -> Data {
+    private func answer(_ path: String, body: [String: Any]? = nil, audio: URL? = nil, timeout: TimeInterval = 60) async throws -> Data {
         var request = try makeRequest(path, body: body)
         request.timeoutInterval = timeout
         let data: Data, response: URLResponse
         do {
-            (data, response) = try await Self.session.data(for: request)
+            if let audio {
+                request.httpMethod = "POST"
+                request.setValue("audio/mp4", forHTTPHeaderField: "Content-Type")
+                (data, response) = try await Self.session.upload(for: request, fromFile: audio)
+            } else {
+                (data, response) = try await Self.session.data(for: request)
+            }
         } catch {
             throw Self.unreachable(error, server)
         }

@@ -72,6 +72,7 @@ func originFields(kind: String, _ sharing: Sharing, _ position: Position?, faile
     @ObservationIgnored private var failed = false
     @ObservationIgnored private var idle: Task<Void, Never>?
     @ObservationIgnored private var boxInUse = false  // someone is in a message box
+    @ObservationIgnored private var spoken = false    // one that nobody was in holds spoken text
     @ObservationIgnored fileprivate private(set) var question = Question()
 
     override private init() {
@@ -99,7 +100,7 @@ func originFields(kind: String, _ sharing: Sharing, _ position: Position?, faile
 
     /// Someone tapped into a message box, or left it.
     func box(inUse: Bool, text: String) {
-        boxInUse = inUse
+        (boxInUse, spoken) = (inUse, false)
         if inUse { begin() } else if text.isEmpty { stop() }
     }
 
@@ -108,11 +109,14 @@ func originFields(kind: String, _ sharing: Sharing, _ position: Position?, faile
         if text.isEmpty { stop() } else { begin() }
     }
 
+    /// Spoken text was put into the box, which takes no tap in it.
+    func spoke() { spoken = !boxInUse }
+
     @objc private func left() { stop() }
 
     @objc private func returned() {
         question.returned()
-        if boxInUse { begin() }  // an Allow Once may have ended meanwhile
+        if boxInUse || spoken { begin() }  // an Allow Once may have ended meanwhile
     }
 
     /// Look for the position until they send, clear the text or pause for a minute. While iOS has no
@@ -147,6 +151,7 @@ func originFields(kind: String, _ sharing: Sharing, _ position: Position?, faile
     /// What goes with the message taken from the box now. It never waits, and the next message gets its own.
     func take() -> [String: Any] {
         defer { drop() }
+        spoken = false
         return originFields(kind: UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone",
                             sharing, position, failed: failed)
     }
@@ -163,7 +168,7 @@ func originFields(kind: String, _ sharing: Sharing, _ position: Position?, faile
         MainActor.assumeIsolated {
             status = self.manager.authorizationStatus
             question.answered(sharing)
-            if boxInUse { begin() }
+            if boxInUse || spoken { begin() }
         }
     }
 
@@ -187,7 +192,7 @@ struct LocationSection: View {
         Section {
             Toggle("Share my location", isOn: Binding(get: { locator.sharing != .off }, set: locator.share))
             if locator.sharing == .unasked {
-                Text("iOS will ask the next time you tap a message box.").foregroundStyle(.secondary)
+                Text("iOS will ask the next time you tap a message box or speak a message.").foregroundStyle(.secondary)
             }
             if locator.sharing == .refused {
                 Label("Not allowed. iOS does not let this app use your location, so none is sent.", systemImage: "location.slash.fill")
@@ -197,7 +202,7 @@ struct LocationSection: View {
                 }
             }
         } footer: {
-            Text("On until you turn it off. While you write, this device finds its position and, when available, sends it to your Mac with your message. The assistant sees it only when it looks it up, for example for the weather here. iOS asks the first time you tap a message box, and again after an Allow Once has ended.")
+            Text("On until you turn it off. While you write, this device finds its position and, when available, sends it to your Mac with your message. The assistant sees it only when it looks it up, for example for the weather here. iOS asks the first time you tap a message box or speak a message, and again after an Allow Once has ended.")
         }
     }
 }

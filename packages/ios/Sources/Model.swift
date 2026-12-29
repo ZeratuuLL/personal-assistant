@@ -102,6 +102,7 @@ struct ListNotice: Equatable {
     @ObservationIgnored private var loadingCatalogs: [String: UUID] = [:]  // the current read of each runtime
     @ObservationIgnored private var listEpoch = 0  // bumps when this app adds or removes a chat
     private var chats: [String: Chat] = [:]
+    let voice = Voice(microphone: Recorder())
 
     init() {
         server = UserDefaults.standard.string(forKey: "server").flatMap(URL.init)
@@ -280,9 +281,10 @@ struct ListNotice: Equatable {
     }
 
     /// On an older server a closed stream stops the turn, and a locked phone suspends the app. So
-    /// there, and only there, the screen stays on while a reply streams.
+    /// there, and only there, the screen stays on while a reply streams. It always does while
+    /// a recording is made or turned into text.
     func streamsChanged() {
-        UIApplication.shared.isIdleTimerDisabled = !follows && chats.values.contains { $0.live?.ended == false }
+        UIApplication.shared.isIdleTimerDisabled = voice.isBusy || !follows && chats.values.contains { $0.live?.ended == false }
     }
 }
 

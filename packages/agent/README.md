@@ -34,6 +34,7 @@ You need:
 - for `claude-code-local`, the Claude Code CLI (`claude`), installed and logged in
   with support for `--system-prompt-snapshot off` (available since 2.1.257)
 - for an API runtime, that provider's key [enrolled below](#api-key-enrollment)
+- for [spoken messages](#spoken-messages) from the iPhone app, the OpenAI key, whatever runtime you use
 - for `local-api`, Splash (`splash`) and the [model files](#local-models)
 
 Check that the commands are on your `PATH`:
@@ -402,6 +403,25 @@ Every backend takes pictures. An API or local chat sends every earlier picture a
 A new backend must send the pictures or fail the turn, never leave them out silently.
 [`runtimes/base.py`](runtimes/base.py) describes how a backend receives them.
 
+### Spoken messages
+
+`POST /v1/transcriptions` takes one finished recording as `audio/mp4`, up to 16 MiB, and answers
+`{"text": "..."}`. It starts no turn: the [iPhone app](../ios/README.md#speak-a-message) puts the
+text in the message box, and Send sends it like typed text, on every backend.
+
+The recording goes to OpenAI's `gpt-transcribe` with the [enrolled](#api-key-enrollment) OpenAI key,
+also in a chat on another backend, and costs $0.0045 per minute on that key. The chat's cost does not
+include it. The server keeps neither the recording nor the text, and never asks twice by itself.
+Chinese and English are expected, also mixed in one sentence, with Chinese in simplified characters.
+
+Without words the answer is an error with a sentence for the person: `api_key_required` (503),
+`api_key_rejected`, `transcription_limit` or `transcription_failed` (502), `transcription_timeout`
+(504), `no_speech` (422) or `audio_too_large` (413).
+
+[`transcribe.py`](transcribe.py) is the only speech step. To use another service or a local model,
+write a function that takes the recording's bytes and media type and returns its text, and make it
+the default in `server.Server`.
+
 ### Runtime task integration (developers)
 
 The [domain API](../domain_api/README.md) owns validation, dispatch and
@@ -507,8 +527,9 @@ Native full history stays with the vendor; chats never import another backend's 
 
 The folder and files are readable only by you. Chat text, pictures and tool answers are stored there in plain
 form, so treat it as private. The app stores its own transcripts locally and adds
-no remote logging or storage. Messages still go to the selected backend service;
-that service controls its own retention, independently of this app.
+no remote logging or storage. Messages still go to the selected backend service, and
+[recordings](#spoken-messages) to OpenAI; each service controls its own retention,
+independently of this app.
 
 ### Using a fresh folder for testing
 

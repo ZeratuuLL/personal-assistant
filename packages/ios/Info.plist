@@ -13,6 +13,7 @@
 	<key>CFBundleVersion</key><string>1</string>
 	<key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
 	<key>LSRequiresIPhoneOS</key><true/>
+	<key>NSMicrophoneUsageDescription</key><string>Records what you say when you tap Record, so that your Mac can turn it into text.</string>
 	<key>MinimumOSVersion</key><string>17.4</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>If you allow this, each message you send carries your position, when available, to your own Mac. The assistant sees it only when it looks it up, for example for the weather here. You can turn this off in the app's Settings.</string>
