@@ -89,7 +89,7 @@ struct ListNotice: Equatable {
     private(set) var follows = false  // the server's turns outlive their streams and can be joined
     private(set) var listLoaded = false
     private(set) var listError: String?
-    var listNotice: ListNotice?  // why the last delete did not happen
+    var listNotice: ListNotice?  // why a delete did not happen, or where a new chat went
     var path: [Route] = []
     @ObservationIgnored private var loadingCatalogs: [String: UUID] = [:]  // the current read of each runtime
     @ObservationIgnored private var listEpoch = 0  // bumps when this app adds or removes a chat
@@ -212,7 +212,7 @@ struct ListNotice: Equatable {
     /// The server's word, or this device's own stream where the list is older or does not say.
     func isRunning(_ item: Conversation) -> Bool { item.running == true || chats[item.id]?.live?.ended == false }
 
-    func create(runtime: String, choice: Choice) async throws -> Chat {
+    func create(runtime: String, choice: Choice, draft: Draft) async throws -> Chat {
         guard let api else { throw APIError(status: 0, code: "address", message: "Set the server address first.", neverSent: true) }
         do {
             let item = try await api.create(runtime: runtime, model: choice.model, effort: choice.effort)
@@ -221,7 +221,13 @@ struct ListNotice: Equatable {
             preferences.models[runtime] = choice.model
             preferences.efforts[runtime] = choice.effort
             preferences.save()
-            let chat = Chat(item, api: api, app: self)
+            let chat = Chat(item, api: api, app: self, draft: draft)
+            chat.opening = true
+            // The message still goes to the server it was written for.
+            guard api.server == server else {
+                listNotice = ListNotice(title: "New chat is on the other server", text: "You changed the server while the chat was being created. Switch back to see it." + (draft.isBlank ? "" : " This was not sent: \(draft.text)"))
+                return chat
+            }
             listEpoch += 1
             chats[item.id] = chat
             all.insert(item, at: 0)
@@ -291,7 +297,8 @@ struct Exchange: Identifiable {
     private(set) var loadError: String?
     private(set) var gone = false  // deleted, here or on another device
     var notice: String?  // something the person should know about their last action
-    var draft = ""
+    let draft: Draft
+    var opening = false  // new, and its first message is not handed over yet
     @ObservationIgnored private weak var app: AppModel?
     @ObservationIgnored private var settingsEpoch = 0
     @ObservationIgnored private var reads = 0       // transcript reads started
@@ -299,19 +306,20 @@ struct Exchange: Identifiable {
     @ObservationIgnored private var streaming: Task<Void, Never>?  // the stream that feeds `live`
     @ObservationIgnored private var flush: Task<Void, Never>?
 
-    init(_ info: Conversation, api: AgentAPI, app: AppModel) {
+    init(_ info: Conversation, api: AgentAPI, app: AppModel, draft: Draft = Draft()) {
         id = info.id
         runtime = info.runtime
         self.info = info
         self.api = api
         self.app = app
+        self.draft = draft
     }
 
     var isRunning: Bool { live != nil || savedRunning }
     var savedRunning: Bool { saved?.running != nil }
     var follows: Bool { app?.follows == true }
-    private var ready: Bool { !gone && !isRunning && !savingSettings && saved != nil }
-    var canSend: Bool { ready && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var ready: Bool { !gone && !opening && !isRunning && !savingSettings && saved != nil }
+    var canSend: Bool { ready && !draft.isBlank }
 
     func update(_ item: Conversation) {
         if !savingSettings, info != item { info = item }
@@ -366,7 +374,7 @@ struct Exchange: Identifiable {
             // Whether an unanswered message arrived is settled by a read that began after its stream was over.
             guard live.stream == ended else { return }
             if !read.messages.contains(where: { $0.role == "user" && $0.turn > live.after && $0.text == live.userText }) {
-                draft = Chat.giveBack(live.userText, to: draft)
+                draft.giveBack(live.userText)
                 notice = Chat.unseen
             }
         }
@@ -428,21 +436,14 @@ struct Exchange: Identifiable {
     /// One read cannot prove that a message never arrives, so the chat is read on while this shows.
     static let unseen = "The connection was lost and the agent server did not show your message, so it is back in the text box. It may still arrive: check this chat before sending it again."
 
-    /// Text that was not sent goes back in front of anything typed since.
-    static func giveBack(_ text: String, to draft: String) -> String {
-        draft.isEmpty ? text : text + "\n\n" + draft
-    }
-
     func send() async {
         guard canSend else { return }
-        let text = draft
-        draft = ""
-        await send(text)
+        await send(draft.take())
     }
 
     func send(_ text: String) async {
         guard ready else {
-            draft = Chat.giveBack(text, to: draft)
+            draft.giveBack(text)
             return
         }
         notice = nil
@@ -468,7 +469,7 @@ struct Exchange: Identifiable {
                 if live?.stream == stream, failure?.refused == true || failure?.neverSent == true {
                     // Nothing started, so the text goes back for the person to decide.
                     live = nil
-                    draft = Chat.giveBack(text, to: draft)
+                    draft.giveBack(text)
                     notice = failure?.message
                 }
             }
@@ -591,26 +592,26 @@ struct Exchange: Identifiable {
 
 /// A chat that exists only on this screen until its first message is sent.
 @MainActor @Observable final class NewChat {
-    var draft = ""
+    let draft = Draft()
     var problem: String?
     private(set) var creating = false
 
-    /// Send what is written now. Anything typed while the chat is created becomes its next draft.
+    /// Send what is written now. Anything typed while the chat is created stays in `draft`, which
+    /// the chat takes over.
     func send(runtime: String, choice: Choice, app: AppModel, opened: (Chat) -> Void) async {
         guard !creating else { return }
-        let text = draft
-        draft = ""
+        let text = draft.take()
         problem = nil
         creating = true
         defer { creating = false }
         do {
-            let chat = try await app.create(runtime: runtime, choice: choice)
+            let chat = try await app.create(runtime: runtime, choice: choice, draft: draft)
             await chat.load()
-            chat.draft = draft
             opened(chat)
+            chat.opening = false
             await chat.send(text)
         } catch {
-            draft = Chat.giveBack(text, to: draft)
+            draft.giveBack(text)
             problem = (error as? APIError)?.message ?? error.localizedDescription
         }
     }

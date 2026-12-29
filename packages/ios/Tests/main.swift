@@ -185,5 +185,12 @@ check(bubbles == [ToolCall(id: "a", tool: "Weather", outcome: "failed", at: 4), 
 check(replyParts("ab🙂cd", bubbles) == [.text("ab🙂"), .call(bubbles[0], count: 1), .text("cd"), .call(bubbles[1], count: 1)],
       "a live call is placed even when later text came first")
 
+let draft = Draft()
+draft.text = "first"
+check(draft.take() == "first" && draft.isBlank, "sending takes the text and empties the box")
+draft.text = "typed since"
+draft.giveBack("first")
+check(draft.text == "first\n\ntyped since", "an unsent message comes back in front of what was typed since")
+
 print(failures == 0 ? "All checks passed." : "\(failures) failed.")
 exit(failures == 0 ? 0 : 1)

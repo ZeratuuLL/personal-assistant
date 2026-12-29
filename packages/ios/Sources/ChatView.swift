@@ -10,7 +10,9 @@ struct ChatScreen: View {
     @State private var showSettings = false
 
     var body: some View {
-        Group {
+        // Not a Group: that would make the bar below anew, with its text box and keyboard, when a
+        // new chat's form gives way to the created chat.
+        ZStack {
             if chat?.gone == true {
                 ContentUnavailableView("This chat was deleted", systemImage: "trash",
                                        description: Text("It is no longer on the agent server."))
@@ -46,16 +48,12 @@ struct ChatScreen: View {
             if let text = chat?.notice ?? new.problem {
                 Banner(text: text) { chat?.notice = nil; new.problem = nil }
             }
-            if let chat {
-                @Bindable var chat = chat
-                let shown = chat.stoppable
-                Composer(text: $chat.draft, canSend: chat.canSend, running: chat.isRunning, stopping: chat.stopping,
-                         canStop: shown != nil,
-                         send: { Task { await chat.send() } }, stop: { if let shown { Task { await chat.stop(shown) } } })
-            } else {
-                Composer(text: $new.draft, canSend: canCreate, running: new.creating, stopping: false, canStop: false,
-                         send: create, stop: {})
-            }
+            // One box for both states, so that typing goes on while the chat is created.
+            let shown = chat?.stoppable
+            Composer(draft: chat?.draft ?? new.draft, canSend: chat?.canSend ?? canCreate,
+                     running: chat?.isRunning ?? new.creating, stopping: chat?.stopping ?? false, canStop: shown != nil,
+                     send: { if let chat { Task { await chat.send() } } else { create() } },
+                     stop: { if let chat, let shown { Task { await chat.stop(shown) } } })
         }
         .background(.bar)
     }
@@ -68,7 +66,7 @@ struct ChatScreen: View {
     }
 
     private var canCreate: Bool {
-        !new.creating && !new.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !new.creating && !new.draft.isBlank
             && app.runtimes.contains { $0.name == setup.runtime && $0.installed }
             && app.catalogs[setup.runtime]?.model(setup.choice.model)?.efforts?.contains(setup.choice.effort) == true
     }
@@ -94,7 +92,7 @@ private struct Banner: View {
 }
 
 private struct Composer: View {
-    @Binding var text: String
+    @Bindable var draft: Draft
     let canSend: Bool
     let running: Bool
     let stopping: Bool
@@ -104,7 +102,7 @@ private struct Composer: View {
 
     var body: some View {
         HStack(alignment: .bottom, spacing: 8) {
-            TextField(running ? "Wait for the reply to finish…" : "Message", text: $text, axis: .vertical)
+            TextField(running ? "Wait for the reply to finish…" : "Message", text: $draft.text, axis: .vertical)
                 .lineLimit(1...7)
                 .padding(.horizontal, 14).padding(.vertical, 9)
                 .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 20))
