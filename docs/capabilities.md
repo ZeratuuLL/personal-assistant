@@ -85,7 +85,8 @@ times, send invitations, and arrange video calls when requested.
 
 Save tasks and notes, find them by person, place, text or due date, and
 complete, reopen or delete them. A task saved with an exact time is a one-time
-reminder: the iPhone app alerts at that time. No repeating reminders.
+reminder: an up-to-date iPhone app with notifications allowed alerts at that time. No
+repeating reminders.
 
 - Stored on this device
 
