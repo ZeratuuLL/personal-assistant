@@ -192,5 +192,20 @@ draft.text = "typed since"
 draft.giveBack("first")
 check(draft.text == "first\n\ntyped since", "an unsent message comes back in front of what was typed since")
 
+// Where a message says it was written: the landmark is the Space Needle.
+let writtenAt = Date(timeIntervalSince1970: 1_798_532_102)
+func origin(_ sharing: Sharing, age: TimeInterval?, failed: Bool = false) -> NSDictionary {
+    let position = age.map { _ in Position(latitude: 47.6205, longitude: -122.3493, accuracy: 35, at: writtenAt) }
+    return originFields(kind: "iphone", sharing, position, failed: failed, now: writtenAt + (age ?? 0),
+                        zone: TimeZone(identifier: "America/Los_Angeles")!)["location"] as! NSDictionary
+}
+let sent: NSDictionary = ["latitude": 47.6205, "longitude": -122.3493, "accuracy_m": 35.0,
+                          "at": "2026-12-29T08:15:02Z", "time_zone": "America/Los_Angeles"]
+check(origin(.on, age: 0) == sent && origin(.on, age: 120, failed: true) == sent, "a position up to 2 minutes old goes with a message")
+check(origin(.on, age: 121) == ["unavailable": "not_ready"] && origin(.on, age: nil) == ["unavailable": "not_ready"], "an older one never does")
+check(origin(.on, age: nil, failed: true) == ["unavailable": "failed"], "the phone could not find its position")
+check(origin(.off, age: 0) == ["unavailable": "off"] && origin(.refused, age: 0) == ["unavailable": "not_allowed"], "no position without the switch and permission")
+check(originFields(kind: "ipad", .off, nil)["device"] as? NSDictionary == ["kind": "ipad", "client": "app"], "the device is named")
+
 print(failures == 0 ? "All checks passed." : "\(failures) failed.")
 exit(failures == 0 ? 0 : 1)

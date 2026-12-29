@@ -438,10 +438,10 @@ struct Exchange: Identifiable {
 
     func send() async {
         guard canSend else { return }
-        await send(draft.take())
+        await send(draft.take(), origin: Locator.shared.take())
     }
 
-    func send(_ text: String) async {
+    func send(_ text: String, origin: [String: Any]) async {
         guard ready else {
             draft.giveBack(text)
             return
@@ -463,7 +463,7 @@ struct Exchange: Identifiable {
         defer { release() }
         let turn = Task {
             do {
-                try await api.turn(id, text: text) { self.receive($0, stream) }
+                try await api.turn(id, text: text, origin: origin) { self.receive($0, stream) }
             } catch {
                 let failure = error as? APIError
                 if live?.stream == stream, failure?.refused == true || failure?.neverSent == true {
@@ -600,7 +600,7 @@ struct Exchange: Identifiable {
     /// the chat takes over.
     func send(runtime: String, choice: Choice, app: AppModel, opened: (Chat) -> Void) async {
         guard !creating else { return }
-        let text = draft.take()
+        let text = draft.take(), origin = Locator.shared.take()
         problem = nil
         creating = true
         defer { creating = false }
@@ -609,7 +609,7 @@ struct Exchange: Identifiable {
             await chat.load()
             opened(chat)
             chat.opening = false
-            await chat.send(text)
+            await chat.send(text, origin: origin)
         } catch {
             draft.giveBack(text)
             problem = (error as? APIError)?.message ?? error.localizedDescription
