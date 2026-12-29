@@ -75,15 +75,16 @@ def summary(events: list) -> list:
         elif name in ("call_started", "call_ended"):
             shown.append((name, data))
         elif name == "thinking":
-            if data["index"] in blocks:
-                blocks[data["index"]]["text"] += data["text"]
-            else:
-                blocks[data["index"]] = dict(data)
+            if data["index"] not in blocks:
+                blocks[data["index"]] = {**data, "text": []}
                 shown.append((name, blocks[data["index"]]))
+            blocks[data["index"]]["text"].append(data["text"])
         elif name == "tool_result":
             calls.pop(data["call_id"], None)
         else:
             calls.setdefault(data["call_id"], {})[name] = (name, data)
+    for block in blocks.values():
+        block["text"] = "".join(block["text"])
     joined = [("text", {"turn": started[1]["turn"], "text": text})] if text else []
     return [started, *joined, *shown, *(event for call in calls.values() for event in call.values())]
 
