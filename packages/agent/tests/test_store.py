@@ -4,6 +4,7 @@ import unittest
 import uuid
 from pathlib import Path
 
+from packages.agent.context import public_history
 from packages.agent.runner import Turns, _Turn
 from packages.agent.runtimes.base import AssistantMessage, Text, ToolCall, ToolResult
 from packages.agent.store import Missing, Store, calls, shorten
@@ -115,6 +116,32 @@ class DeleteTests(unittest.TestCase):
         self.assertEqual([meta["id"] for meta in self.store.all()], [kept])
         for use in (self.store.meta, self.store.records, self.store.delete):
             self.assertRaises(Missing, use, gone)
+
+
+class PictureTests(unittest.TestCase):
+    def setUp(self):
+        self.root = WORK / uuid.uuid4().hex
+        self.addCleanup(shutil.rmtree, self.root)
+        self.store = Store(self.root)
+        self.id = self.store.create("anthropic-api", "m", "low")["id"]
+
+    def send(self, turn, text, *pictures):
+        attached = {"pictures": self.store.save_pictures(self.id, turn, pictures)} if pictures else {}
+        self.store.append(self.id, turn, "user", text=text, **attached)
+        self.store.append(self.id, turn, "end", status="completed", reply="ok")
+
+    def test_saved_pictures_are_private_files_and_reach_the_public_history(self):
+        self.send(1, "", b"one", b"two")
+        self.send(2, "next")
+        folder = self.store.conversations / self.id / "pictures"
+        self.assertEqual({path.name: path.read_bytes() for path in folder.iterdir()},
+                         {"1-1.jpg": b"one", "1-2.jpg": b"two"})
+        self.assertEqual([stat.S_IMODE(path.stat().st_mode) for path in (folder, folder / "1-1.jpg")], [0o700, 0o600])
+        history = public_history(self.store.records(self.id), lambda row: self.store.pictures(self.id, row))
+        self.assertEqual([entry for entry in history if entry["type"] == "user"], [
+            {"turn": 1, "type": "user", "text": "", "pictures": [
+                {"path": str(folder / name), "media_type": "image/jpeg"} for name in ("1-1.jpg", "1-2.jpg")]},
+            {"turn": 2, "type": "user", "text": "next"}])
 
 
 if __name__ == "__main__":

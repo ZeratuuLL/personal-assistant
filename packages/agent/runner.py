@@ -545,8 +545,9 @@ class Turns:
                               **{key: meta[key] for key in ("runtime", "model", "effort")})
             turn.launch_acknowledged = True
         updates.append({"turn": turn.number, "text": clock})
+        history = public_history(records, lambda row: self.store.pictures(turn.conversation_id, row))
         request = ManagedRequest(turn.conversation_id, turn.number, meta["runtime"], meta["model"], meta["effort"],
-                                 public_history(records), continuation, context_updates=updates, browser_installation=self.browser_installation)
+                                 history, continuation, context_updates=updates, browser_installation=self.browser_installation)
         callbacks = ManagedCallbacks(lambda item: self._event(turn, item), turn.tool_event,
                                      lambda child: self._on_child(turn, child))
         final = runtime.run(request, callbacks, turn.cancel)

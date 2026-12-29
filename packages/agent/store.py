@@ -6,8 +6,9 @@ folder): ``server.lock``, ``conversations/<id>/meta.json``,
 ``conversations/<id>/pictures/<turn>-<n>.jpg``, n from 1 in the order sent.
 Directories are 0700 and files 0600. Each turn record is one complete JSON line
 flushed before execution proceeds. Log readers and writers share an OS lock. An
-incomplete crash tail is archived privately in the conversation's incomplete-records/ directory before log repair; completed
-records and their schema stay unchanged. A runtime's own session data
+incomplete crash tail is archived privately in the conversation's
+incomplete-records/ directory before log repair; completed records and their
+schema stay unchanged. A runtime's own session data
 lives wherever that runtime keeps it and is never touched here. A conversation
 exists for readers once its ``meta.json`` does; a new one gets its turn log first,
 so a folder without ``meta.json`` is not a conversation and is never listed.

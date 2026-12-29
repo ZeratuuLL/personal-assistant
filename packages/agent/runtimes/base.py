@@ -298,7 +298,12 @@ class Cancellation:
 
 @dataclass(frozen=True)
 class ManagedRequest:
-    """Public history through the current question, selected settings and separate private continuation."""
+    """Public history through the current question, selected settings and separate private continuation.
+
+    A ``user`` entry of ``history`` has ``pictures``, a list of ``Picture`` in order, only when its
+    message has some. The driver reads the files and sends every picture of every user entry on each
+    request, before that message's text, which can be empty. A picture it cannot read or send fails the turn.
+    """
     conversation_id: str
     turn: int
     runtime: str
