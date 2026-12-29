@@ -26,6 +26,9 @@ STDERR_KEPT_CHARS = 65536
 SINK_ENV, TOKEN_ENV = "PA_EVENT_SINK", "PA_EVENT_TOKEN"
 DRAIN_SECONDS = 5.0
 SESSION_KEYS = {"claude-code-local": "session_id", "codex-local": "thread_id"}
+# Google's policies do not allow keeping Places content (docs/place-info.md), so a CLI turn saves such
+# a call without its answer. An API turn keeps it: its saved history is what the model knows.
+ANSWER_NOT_KEPT = frozenset({"map"})
 
 
 def _valid_session(native, runtime):
@@ -118,7 +121,7 @@ class _Turn:
         self.driver_done = self.settled = False
         self.managed = False
         self.pending = set()
-        self.called = set()
+        self.called = {}                # call ID -> tool name
         self.children = []
         self.meta = {}
         self.native = {}
@@ -546,10 +549,12 @@ class Turns:
         with turn.guard:
             if turn.settled or turn.driver_done:
                 return
-            # Results of already dispatched calls remain evidence during cancellation. What a stopped
-            # CLI prints for one is not the tool's own outcome.
-            if turn.stop and not (isinstance(item, (Continuation, Usage)) or not turn.ordinary and
-                                  isinstance(item, ToolResult) and item.call_id in turn.pending):
+            # Results of already dispatched calls remain evidence during cancellation. A stopped CLI's
+            # late calls are saved too, and a result only when it is the tool's own; neither is streamed.
+            if turn.stop and not (isinstance(item, (Continuation, Usage))
+                                  or isinstance(item, ToolResult) and item.call_id in turn.pending
+                                  and (not turn.ordinary or item.result is not None)
+                                  or turn.ordinary and isinstance(item, ToolCall)):
                 return
             if turn.ordinary and not isinstance(item, (Text, Usage, ToolCall, ToolResult)):
                 raise ValueError("unsupported ordinary CLI event")
@@ -572,19 +577,21 @@ class Turns:
                 self.store.append(turn.conversation_id, turn.number, "tool_call", call_id=item.call_id,
                                   name=item.name, arguments=item.arguments)
                 turn.pending.add(item.call_id)
-                turn.called.add(item.call_id)
-                if item.name != HIDDEN_TOOL:
+                turn.called[item.call_id] = item.name
+                if item.name != HIDDEN_TOOL and not turn.stop:
                     turn.events.put(("call_started", {"turn": turn.number, "call_id": item.call_id,
                                                       "tool": tool_label(item.name), "at": turn.said}))
             elif isinstance(item, ToolResult):
                 if item.call_id not in turn.pending:
                     raise ValueError("unmatched tool result")
+                kept = not (turn.ordinary and turn.called[item.call_id] in ANSWER_NOT_KEPT)
                 self.store.append(turn.conversation_id, turn.number, "tool_result", call_id=item.call_id,
-                                  result=item.result, outcome=item.outcome)
+                                  result=item.result if kept else None, outcome=item.outcome)
                 turn.pending.remove(item.call_id)
-                turn.events.put(("call_ended", {"turn": turn.number, "call_id": item.call_id,
-                                                "outcome": item.outcome if turn.ordinary
-                                                else shown_outcome(item.result)}))
+                if not (turn.stop and turn.ordinary):
+                    turn.events.put(("call_ended", {"turn": turn.number, "call_id": item.call_id,
+                                                    "outcome": item.outcome if turn.ordinary
+                                                    else shown_outcome(item.result)}))
             elif isinstance(item, Usage):
                 self.store.append(turn.conversation_id, turn.number, "usage", data=item.data)
             elif isinstance(item, Continuation):

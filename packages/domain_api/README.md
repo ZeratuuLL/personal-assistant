@@ -150,8 +150,10 @@ The app bootstrap supplies skill names/descriptions. Provider adapters preserve
 structured call/result correlation; private dispatcher helpers are not tools.
 
 The vendor CLI owns native MCP correlation and full tool/session history.
-The app keeps a visible copy, not native execution acknowledgements. Owned API
-loops retain complete typed calls/results. See [continuation limits](../agent/README.md#native-runtime-boundaries).
+The app keeps its own copy of each call's arguments and answer, except Maps answers,
+not native execution acknowledgements. When the app launches the tool server, every tool declares
+`anthropic/maxResultSizeChars`, so Claude Code passes on successful answers of up to 500,000
+characters whole; other hosts keep their own limits. Owned API loops retain complete typed calls/results. See [continuation limits](../agent/README.md#native-runtime-boundaries).
 
 The host owns model context, authorized tools and lifecycle delivery. Model
 data cannot change trusted definitions or their private utility mappings. Export

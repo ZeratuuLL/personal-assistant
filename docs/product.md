@@ -7,7 +7,8 @@ family, including on resume; another backend or family requires a new chat.
 
 Ordinary Claude Code/Codex CLIs own context, full tool/session history, the model
 loop, authentication and provider HTTP. The app keeps the vendor session ID and
-visible user/assistant/partial/status copy, sending only the current question.
+visible user/assistant/partial/status copy, with each tool call's arguments and answer,
+sending only the current question. Maps answers are left out of that copy.
 It does not own a typed native-effect ledger, import history, intercept HTTP or
 substitute an SDK runtime. Resume uses the saved session without replacement or replay.
 

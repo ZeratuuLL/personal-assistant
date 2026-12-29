@@ -21,8 +21,9 @@ runtime was started, and ``end`` (``status``, ``next_actor``, the ``error_code``
 text is also saved as it arrives (``assistant_fragment``), and an older ``end`` may hold a
 ``history`` of ordered assistant segments and tools. ``tool_call`` and ``tool_result``
 records append between the text pieces as calls start and end, so an unfinished turn keeps
-them: with arguments and full public result on the API backends, with name and outcome only
-on the CLIs, whose skill loads are left out. API turns also append their usage.
+them, each call with its arguments and its result with the full public answer. On the CLIs skill
+loads are left out, and a result holds null when the CLI did not print the tool's own answer or
+the answer is not kept (``runner.ANSWER_NOT_KEPT``). API turns also append their usage.
 
 ``meta.json`` holds the conversation's runtime, its *current* model and effort
 (``set_settings``), the runtime's own session state (``native``) and, once a turn
@@ -284,7 +285,7 @@ class Store:
         """Append while the caller holds the existing complete-record boundary."""
         sequence = saved[-1]["seq"] + 1 if saved else 1
         record = {"seq": sequence, "turn": turn, "type": type_, **fields}
-        line = (json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8")
+        line = (json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8", "backslashreplace")
         log.seek(0, os.SEEK_END)
         remaining = memoryview(line)
         while remaining:
