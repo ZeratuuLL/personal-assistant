@@ -385,7 +385,7 @@ Rules:
 
 ## todo
 
-The person's saved tasks and notes: add, find, edit, complete, reopen and delete them. Lookup matches exact people and locations or a text search. It sends no reminders and acts on nothing outside the saved list.
+The person's saved tasks, reminders and notes: add, find, edit, complete, reopen and delete them. Lookup matches exact people and locations or a text search. A task due at an exact time is a reminder: the person's iPhone app sets a one-time alert for it when it next has contact with the Mac. After saving one, tell the person its exact date, time and zone, and that the app will set the alert at that next contact; never that the alert is already set. The tool itself changes only the saved list.
 
 | Parameter | Type or values | Description |
 | --- | --- | --- |
@@ -404,7 +404,7 @@ The person's saved tasks and notes: add, find, edit, complete, reopen and delete
 | `dimension` | `people` \| `locations` | Which saved labels to return. |
 | `text` | string | Short title of the record, on one line. |
 | `notes` | string | Further details, without line breaks. An update replaces the saved details. |
-| `due` | string | When a task is due: YYYY-MM-DD, or an RFC 3339 timestamp with seconds and offset that agrees with timezone. |
+| `due` | string | When a task is due: YYYY-MM-DD, which never alerts, or for a reminder an RFC 3339 timestamp with seconds and offset that agrees with timezone. A reminder for a day without an hour, or for its morning, is at 09:00, afternoon 15:00, evening 19:00. Never save a reminder for a time already past; ask instead. |
 | `due_text` | string | The person's own wording of when, such as next week, kept when it names no exact date. |
 | `origin` | `direct` \| `implicit`, default `"direct"` | direct: the person asked to save it. implicit: you captured a need they stated. |
 | `quote` | string | The person's words that led to the record. |

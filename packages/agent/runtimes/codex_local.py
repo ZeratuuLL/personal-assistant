@@ -12,7 +12,7 @@ Launch (the driver prepends the resolved ``codex``; the prompt arrives on stdin)
          -c mcp_servers.pa.startup_timeout_sec=60
          -c mcp_servers.pa.tool_input_schema_max_bytes=20000
          -c mcp_servers.pa.default_tools_approval_mode="approve"
-         -c approval_policy="never" -c web_search="disabled" -s read-only
+         -c approval_policy="never" -c web_search="disabled" -c include_environment_context=false -s read-only
          -c features.code_mode.direct_only_tool_namespaces=["mcp__pa","mcp__pa__","pa"]
          -c developer_instructions=TEXT --ignore-rules
          --disable shell_tool --disable unified_exec --disable apps --disable plugins
@@ -117,6 +117,8 @@ class CodexLocal:
             f"{server}.default_tools_approval_mode": "approve",
             "approval_policy": "never",
             "web_search": "disabled",
+            # Codex would name this Mac's time zone as if it were the zone of the person's device.
+            "include_environment_context": False,
             # The project tools are offered to the model directly, not through the (switched-off) code host.
             "features.code_mode.direct_only_tool_namespaces": list(DIRECT_NAMESPACES),
         }

@@ -81,10 +81,11 @@ times, send invitations, and arrange video calls when requested.
 - Google Calendar
 - Google Meet
 
-## Tasks and saved notes
+## Tasks, reminders and saved notes
 
 Save tasks and notes, find them by person, place, text or due date, and
-complete, reopen or delete them. No reminders.
+complete, reopen or delete them. A task saved with an exact time is a one-time
+reminder: the iPhone app alerts at that time. No repeating reminders.
 
 - Stored on this device
 
