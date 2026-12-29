@@ -99,26 +99,29 @@ The address stays on the device. iOS refuses plain `http://` addresses here.
 
 ### Location
 
-**Share my location** in Settings is off at first. With it on, each message carries the
-phone's position, which the assistant sees only when it calls its
+Each message carries the phone's position, when available, to your own Mac, unless you turn off
+**Share my location** in Settings. The assistant sees it only when it calls its
 [location tool](../agent/README.md#device-and-location-of-a-message).
 
-- iOS asks once, when the switch is turned on, and only for use while the app is open.
-  After Don't Allow, Settings says so and links to iOS Settings. Allow Once ends some
-  time after you leave the app, and the switch is then off again.
-- The app looks for the position while you write, and stops when you send, clear the
-  text, leave the app or pause for a minute. The newest position is taken together with
-  the text. Send never waits, and a position older than 2 minutes is not sent.
+- iOS asks the first time you tap a message box, and only for use while the app is open.
+  After Don't Allow it does not ask again; Settings says so and links to iOS Settings.
+  Allow Once ends some time after you leave the app, and iOS then asks again when you
+  next write. The switch shows your choice, and Off stays off.
+- The app looks for the position once you tap the message box and while you write, and
+  stops when you send, clear the text, leave the app or pause for a minute. The newest
+  position is taken together with the text. Send never waits, and a position older than
+  2 minutes is not sent.
 - A message without a position says why: sharing is off, not allowed, not found yet, or
-  the phone could not find it.
+  the phone could not find it. The Location bubble then says so, such as "Location is off".
 - A position is held in memory only and dropped after sending, or 2 minutes after the app
-  stops looking. Only the switch is saved on the phone.
+  stops looking. Only your choice is saved on the phone.
 
 ### Tool calls
 
 A tool call shows where it happened in the reply: "Calling tool Weather…" while it runs,
 then a small bubble with its outcome, which stays in the chat. Neighbouring calls of one
-tool with the same outcome share a bubble with their number. A call that was cut off says
+tool with the same outcome share a bubble with their number. The server can send a short
+note to show instead of the outcome. A call that was cut off says
 that its result is unknown. An older agent server does not report calls, so none show.
 
 ## Layout

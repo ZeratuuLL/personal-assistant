@@ -102,7 +102,7 @@ enum TurnEvent: Equatable {
     /// A tool call as the reply records it. Its ID may differ from the one the three cases above
     /// use, so the app tracks the two apart. The API backends use one ID for both.
     case callStarted(call: String, tool: String, at: Int)
-    case callEnded(call: String, outcome: String)
+    case callEnded(call: String, outcome: String, note: String? = nil)
     case finished
 }
 
@@ -154,7 +154,7 @@ struct SSEParser {
 extension TurnEvent {
     init?(name: String, data: String) {
         struct Body: Decodable { let turn: Int?; let text: String?; let callId: String?; let message: String?
-                                let tool: String?; let outcome: String?; let at: Int? }
+                                let tool: String?; let outcome: String?; let note: String?; let at: Int? }
         guard let body = try? AgentAPI.decoder.decode(Body.self, from: Data(data.utf8)) else { return nil }
         let call = body.callId ?? ""
         switch name {
@@ -164,7 +164,7 @@ extension TurnEvent {
         case "tool_readiness": self = .readiness(call: call, message: body.message ?? "")
         case "tool_result": self = .toolEnded(call: call)
         case "call_started": self = .callStarted(call: call, tool: body.tool ?? "", at: body.at ?? 0)
-        case "call_ended": self = .callEnded(call: call, outcome: body.outcome ?? "uncertain")
+        case "call_ended": self = .callEnded(call: call, outcome: body.outcome ?? "uncertain", note: body.note)
         case "turn_completed", "turn_failed", "turn_cancelled": self = .finished
         default: return nil
         }
@@ -177,10 +177,12 @@ struct ToolCall: Decodable, Equatable {
     let tool: String
     var outcome: String?  // nil while it runs
     let at: Int  // how many UTF-16 units of the reply's text came before it
+    var note: String?  // what to say instead of the outcome, from the server
 
     func line(count: Int = 1) -> String {
         let line: String
         switch outcome {
+        case _ where note != nil: line = note!
         case nil: line = "Calling tool \(tool)…"
         case "completed": line = "Tool \(tool) succeeded"
         case "failed": line = "Tool \(tool) failed"
@@ -196,8 +198,8 @@ extension [ToolCall] {
     mutating func apply(_ event: TurnEvent) {
         switch event {
         case .callStarted(let call, let tool, let at): append(ToolCall(id: call, tool: tool, at: at))
-        case .callEnded(let call, let outcome):
-            if let index = lastIndex(where: { $0.id == call }) { self[index].outcome = outcome }
+        case .callEnded(let call, let outcome, let note):
+            if let index = lastIndex(where: { $0.id == call }) { (self[index].outcome, self[index].note) = (outcome, note) }
         default: break
         }
     }
@@ -209,8 +211,8 @@ enum ReplyPart: Equatable {
 }
 
 /// A reply's text with its calls where they happened. Neighbouring calls of one tool with the same
-/// outcome share a bubble. A saved turn that ended without a reply has calls but no text; a running
-/// one has its text so far. Same rule as the web client.
+/// outcome and note share a bubble. A saved turn that ended without a reply has calls but no text; a
+/// running one has its text so far. Same rule as the web client.
 func replyParts(_ text: String?, _ calls: [ToolCall]) -> [ReplyPart] {
     let units = Array((text ?? "").utf16)
     var parts: [ReplyPart] = []
@@ -223,7 +225,7 @@ func replyParts(_ text: String?, _ calls: [ToolCall]) -> [ReplyPart] {
     for call in calls {
         upTo(min(call.at, units.count))
         if case .call(let last, let count)? = parts.last, call.outcome != nil,
-           last.tool == call.tool, last.outcome == call.outcome, last.at == call.at {
+           last.tool == call.tool, last.outcome == call.outcome, last.note == call.note, last.at == call.at {
             parts[parts.count - 1] = .call(last, count: count + 1)
         } else {
             parts.append(.call(call, count: 1))
