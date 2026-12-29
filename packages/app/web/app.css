@@ -607,6 +607,30 @@ input:disabled, select:disabled {
 
 .message[data-empty] { display: none; }
 
+/* The pictures of a user message: one whole, several as squares. Their height is fixed, so
+   the thread does not move when they load. */
+.pictures {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.picture {
+  height: 240px;
+  max-width: 100%;
+  object-fit: contain;
+  object-position: right;
+  border-radius: var(--radius);
+}
+
+.picture:not(:only-child) {
+  width: 160px;
+  height: 160px;
+  object-fit: cover;
+  object-position: center;
+}
+
 /* ---------- Markdown in a reply ---------- */
 
 .message.assistant { min-width: 0; }
