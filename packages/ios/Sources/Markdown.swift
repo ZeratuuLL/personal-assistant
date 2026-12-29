@@ -104,3 +104,18 @@ struct MarkdownBlock: Identifiable {
         return text
     }
 }
+
+/// Text with only its bold, italic and code styled, for a model's thinking. Every line stays a line,
+/// and nothing is tappable.
+func inlineMarkdown(_ source: String) -> AttributedString {
+    let options = AttributedString.MarkdownParsingOptions(
+        interpretedSyntax: .inlineOnlyPreservingWhitespace, failurePolicy: .returnPartiallyParsedIfPossible)
+    var text = AttributedString()
+    for (number, line) in source.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
+        if number > 0 { text += AttributedString("\n") }
+        text += (try? AttributedString(markdown: String(line), options: options)) ?? AttributedString(String(line))
+    }
+    text.link = nil
+    text.imageURL = nil
+    return text
+}

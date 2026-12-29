@@ -173,6 +173,11 @@ h1, h2, p { margin: 0; }
 
 .delete { flex: none; margin-left: auto; }
 
+/* While a reply runs. It keeps its room, so nothing in the header moves under the pointer. */
+.delete.away { visibility: hidden; }
+
+.thinking-toggle { flex: none; }
+
 .main-sub {
   font-size: 14px;
   color: var(--muted);
@@ -796,6 +801,90 @@ input:disabled, select:disabled {
   .tool-call[data-outcome="open"]::before { animation: none; opacity: 0.7; }
 }
 
+/* What the model was thinking: quieter than the answer, and never part of what is copied. */
+.thinking {
+  align-self: flex-start;
+  min-width: 0;
+  max-width: min(100%, 72ch);
+  padding: 6px 12px 10px;
+  font-size: 14px;
+  color: var(--muted);
+  background: var(--surface-2);
+  border-left: 3px solid var(--border);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.thinking-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 28px;
+  font-weight: 600;
+}
+
+/* As tall as a finger needs without making the line taller. */
+.thinking-more {
+  min-height: 44px;
+  margin: -8px -12px -8px 0;
+  padding: 0 12px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--accent);
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.thinking:not([data-long]) .thinking-more,
+.thinking:not([data-open]) .thinking-less { display: none; }
+
+/* The second "Show less", at the end of an opened card. */
+.thinking-less { display: block; margin: 0 -12px -10px auto; }
+
+.thinking-text {
+  max-height: 9em;  /* six lines */
+  overflow: hidden;
+}
+
+.thinking[data-open] .thinking-text { max-height: none; }
+
+.thinking[data-long]:not([data-open]) .thinking-text {
+  -webkit-mask-image: linear-gradient(#000 70%, transparent);
+  mask-image: linear-gradient(#000 70%, transparent);
+}
+
+/* While it arrives, the latest lines: what does not fit leaves at the top. */
+.thinking[data-stream] .thinking-text {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  -webkit-mask-image: linear-gradient(to top, #000 8.5em, transparent 9em);
+  mask-image: linear-gradient(to top, #000 8.5em, transparent 9em);
+}
+
+.thinking[data-stream] .md { flex: none; }
+
+/* A whole line apart, so that the box ends between two lines and not within one. */
+.thinking[data-stream] .md > :not(:last-child) { margin-bottom: 1.5em; }
+
+.thinking :is(h3, h4, h5, h6) { font-size: 1em; }
+
+.thinking :is(ul, ol) { padding-left: 2em; }  /* room for two digits, which the box would cut off */
+
+.thinking :is(code, pre) { background: var(--surface); }
+
+/* A selection on its way to the clipboard; see copyWithoutThinking. */
+.copying {
+  position: fixed;
+  left: -200vw;
+  width: 100vw;
+}
+
 /* What a task tool asks the person to do now, such as signing in; shown while the turn runs. */
 .readiness {
   align-self: flex-start;
@@ -873,6 +962,11 @@ input:disabled, select:disabled {
   .back { display: inline-flex; }
 
   .main-head { gap: 12px; padding: 4px 12px; min-height: 56px; }
+
+  /* Its two words stand on two lines, which leaves room for the title. */
+  .thinking-toggle { width: min-content; padding: 0 10px; font-size: 14px; line-height: 1.2; }
+
+  .delete:has(+ .thinking-toggle:not([hidden])) { padding: 0 10px; font-size: 14px; }
 
   .app[data-route="new"] .main-sub { display: none; }
 

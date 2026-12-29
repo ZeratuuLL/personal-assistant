@@ -106,6 +106,7 @@ struct TurnInfo: Decodable, Equatable {
     let effort: String?
     let dismissed: Bool
     let calls: [ToolCall]?  // absent on older servers
+    let thinking: [Thinking]?  // absent on older servers
 }
 
 struct Transcript: Decodable, Equatable {
@@ -130,6 +131,8 @@ enum TurnEvent: Equatable {
     /// use, so the app tracks the two apart. The API backends use one ID for both.
     case callStarted(call: String, tool: String, at: Int)
     case callEnded(call: String, outcome: String)
+    /// The next piece of a block of the model's thinking.
+    case thinking(Thinking)
     case finished
 }
 
@@ -181,7 +184,8 @@ struct SSEParser {
 extension TurnEvent {
     init?(name: String, data: String) {
         struct Body: Decodable { let turn: Int?; let text: String?; let callId: String?; let message: String?
-                                let tool: String?; let outcome: String?; let at: Int? }
+                                let tool: String?; let outcome: String?; let at: Int?
+                                let index: Int?; let after: Int? }
         guard let body = try? AgentAPI.decoder.decode(Body.self, from: Data(data.utf8)) else { return nil }
         let call = body.callId ?? ""
         switch name {
@@ -192,6 +196,7 @@ extension TurnEvent {
         case "tool_result": self = .toolEnded(call: call)
         case "call_started": self = .callStarted(call: call, tool: body.tool ?? "", at: body.at ?? 0)
         case "call_ended": self = .callEnded(call: call, outcome: body.outcome ?? "uncertain")
+        case "thinking": self = .thinking(Thinking(index: body.index, text: body.text ?? "", at: body.at ?? 0, after: body.after ?? 0))
         case "turn_completed", "turn_failed", "turn_cancelled": self = .finished
         default: return nil
         }
@@ -218,6 +223,14 @@ struct ToolCall: Decodable, Equatable {
     }
 }
 
+/// One block of a model's thinking, live or saved. It is never part of the reply.
+struct Thinking: Decodable, Equatable {
+    var index: Int?  // which block of the turn; only while live
+    var text: String
+    let at: Int      // how many UTF-16 units of the reply's text came before it
+    let after: Int   // how many tool calls came before it
+}
+
 extension [ToolCall] {
     /// Follow a live turn.
     mutating func apply(_ event: TurnEvent) {
@@ -233,12 +246,13 @@ extension [ToolCall] {
 enum ReplyPart: Equatable {
     case text(String)
     case call(ToolCall, count: Int)
+    case thinking(String)
 }
 
-/// A reply's text with its calls where they happened. Neighbouring calls of one tool with the same
-/// outcome share a bubble. A saved turn that ended without a reply has calls but no text; a running
-/// one has its text so far. Same rule as the web client.
-func replyParts(_ text: String?, _ calls: [ToolCall]) -> [ReplyPart] {
+/// A reply's text with its calls and thinking where they happened. Neighbouring calls of one tool with
+/// the same outcome share a bubble, and neighbouring thinking shares a card. A saved turn that ended
+/// without a reply has calls but no text; a running one has its text so far. Same rule as the web client.
+func replyParts(_ text: String?, _ calls: [ToolCall], _ thinking: [Thinking] = []) -> [ReplyPart] {
     let units = Array((text ?? "").utf16)
     var parts: [ReplyPart] = []
     var done = 0
@@ -247,7 +261,22 @@ func replyParts(_ text: String?, _ calls: [ToolCall]) -> [ReplyPart] {
         parts.append(.text(String(decoding: units[done..<end], as: UTF16.self)))
         done = end
     }
-    for call in calls {
+    var waiting = thinking
+    func think(upTo calls: Int) {
+        for block in waiting where block.after <= calls {
+            let thought = block.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if thought.isEmpty { continue }
+            upTo(min(block.at, units.count))
+            if case .thinking(let last)? = parts.last {
+                parts[parts.count - 1] = .thinking(last + "\n\n" + thought)
+            } else {
+                parts.append(.thinking(thought))
+            }
+        }
+        waiting.removeAll { $0.after <= calls }
+    }
+    for (number, call) in calls.enumerated() {
+        think(upTo: number)
         upTo(min(call.at, units.count))
         if case .call(let last, let count)? = parts.last, call.outcome != nil,
            last.tool == call.tool, last.outcome == call.outcome, last.at == call.at {
@@ -256,6 +285,7 @@ func replyParts(_ text: String?, _ calls: [ToolCall]) -> [ReplyPart] {
             parts.append(.call(call, count: 1))
         }
     }
+    think(upTo: .max)
     upTo(units.count)
     return parts
 }

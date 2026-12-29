@@ -8,6 +8,7 @@ struct ChatScreen: View {
     @State private var setup = NewChatChoice()
     @State private var new = NewChat()
     @State private var showSettings = false
+    @AppStorage("showThinking") private var showsThinking = true
 
     var body: some View {
         // Not a Group: that would make the bar below anew, with its text box and keyboard, when a
@@ -16,7 +17,7 @@ struct ChatScreen: View {
             if chat?.gone == true {
                 ContentUnavailableView("This chat was deleted", systemImage: "trash",
                                        description: Text("It is no longer on the agent server."))
-            } else if let chat { TranscriptView(chat: chat) } else { NewChatForm(setup: $setup) }
+            } else if let chat { TranscriptView(chat: chat, showsThinking: showsThinking) } else { NewChatForm(setup: $setup) }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if chat?.gone != true { bottomBar }
@@ -24,6 +25,12 @@ struct ChatScreen: View {
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            if let chat, !chat.gone, chat.exchanges.contains(where: { !$0.thoughts.isEmpty }) {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(showsThinking ? "Hide thinking" : "Show thinking",
+                           systemImage: showsThinking ? "lightbulb" : "lightbulb.slash") { showsThinking.toggle() }
+                }
+            }
             if let chat, !chat.gone {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Model and effort", systemImage: "slider.horizontal.3") { showSettings = true }
@@ -139,12 +146,13 @@ private struct Composer: View {
 
 private struct TranscriptView: View {
     let chat: Chat
+    let showsThinking: Bool
 
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    ForEach(chat.exchanges) { ExchangeView(chat: chat, exchange: $0) }
+                    ForEach(chat.exchanges) { ExchangeView(chat: chat, exchange: $0, showsThinking: showsThinking, scroll: proxy) }
                     if let error = chat.loadError {
                         Label(error, systemImage: "wifi.exclamationmark").font(.footnote).foregroundStyle(.orange)
                         Button("Reload") { Task { await chat.catchUp() } }.buttonStyle(.bordered)
@@ -182,6 +190,9 @@ private struct TranscriptView: View {
 private struct ExchangeView: View {
     let chat: Chat
     let exchange: Exchange
+    let showsThinking: Bool
+    let scroll: ScrollViewProxy
+    @State private var opened: Set<Int> = []  // which of the thinking cards are shown in full, by place
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -201,11 +212,22 @@ private struct ExchangeView: View {
                         .accessibilityLabel("You: \(exchange.user)")
                 }
             }
-            let parts = replyParts(exchange.reply ?? exchange.live?.text, exchange.live?.bubbles ?? exchange.calls)
+            let parts = replyParts(exchange.reply ?? exchange.live?.text, exchange.live?.bubbles ?? exchange.calls,
+                                   showsThinking ? exchange.thoughts : [])
             ForEach(parts.indices, id: \.self) { index in
                 switch parts[index] {
                 case .text(let text): MarkdownView(source: text)
                 case .call(let call, let count): CallBubble(call: call, count: count)
+                case .thinking(let text):
+                    let card = parts[..<index].filter { if case .thinking = $0 { true } else { false } }.count
+                    let place = "thinking \(exchange.id) \(card)"
+                    ThinkingCard(text: text, running: exchange.status == "running" && index == parts.count - 1,
+                                 open: opened.contains(card)) {
+                        opened.formSymmetricDifference([card])
+                        // Once laid out: a chat at its end would stay there, far from the card's start.
+                        Task { scroll.scrollTo(place, anchor: .top) }
+                    }
+                    .id(place)
                 }
             }
             if let reply = exchange.reply, !reply.isEmpty {
@@ -285,6 +307,55 @@ private struct CallBubble: View {
         .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(call.line(count: count))
+    }
+}
+
+/// A model's thinking, quieter than its reply: at most six lines, the latest while it goes on and the
+/// first afterwards, until the person asks for all of it. It cannot be selected or copied.
+private struct ThinkingCard: View {
+    let text: String
+    let running: Bool
+    let open: Bool
+    let toggle: () -> Void
+    @State private var cut = false  // six lines do not hold it
+    /// More than six lines ever need. Only this much of a long text is laid out while it is not open.
+    private static let excerpt = 1200
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Label(running ? "Thinking…" : "Thinking", systemImage: "lightbulb").fontWeight(.medium)
+                Spacer(minLength: 8)
+                // Beside the label, where it changes no height when it appears.
+                if !running, open || cut || !text.dropFirst(Self.excerpt).isEmpty { Button(open ? "Show less" : "Show all", action: toggle).foregroundStyle(.tint) }
+            }
+            if running { latest } else if open {
+                Text(inlineMarkdown(text))
+                Button("Show less", action: toggle).foregroundStyle(.tint).frame(maxWidth: .infinity, alignment: .trailing)
+            } else { beginning }
+        }
+        .font(.footnote).foregroundStyle(.secondary)
+        .padding(.horizontal, 12).padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private var latest: some View {
+        let end = Text(inlineMarkdown(String(text.suffix(Self.excerpt))))
+        return end.lineLimit(6).frame(maxWidth: .infinity, alignment: .leading).hidden()
+            .overlay(alignment: .bottomLeading) { end.fixedSize(horizontal: false, vertical: true) }
+            .clipped()
+    }
+
+    private var beginning: some View {
+        let start = Text(inlineMarkdown(String(text.prefix(Self.excerpt))))
+        return start.lineLimit(6).frame(maxWidth: .infinity, alignment: .leading)
+            .background {
+                ViewThatFits(in: .vertical) {
+                    start.hidden().onAppear { cut = false }
+                    Color.clear.onAppear { cut = true }
+                }
+            }
     }
 }
 

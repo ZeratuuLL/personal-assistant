@@ -22,6 +22,10 @@ class Stopped(ProviderError):
     pass
 
 
+class SummaryRefused(ProviderError):
+    """OpenAI does not give this organization reasoning summaries; it answered nothing."""
+
+
 def check_cancel(cancel):
     if cancel.cancelled:
         raise Stopped()
@@ -110,6 +114,9 @@ class Transport:
                                 document = response.json()
                             except ValueError:
                                 document = {}
+                            if (response.status_code == 400
+                                    and (document.get("error") or {}).get("param") == "reasoning.summary"):
+                                raise SummaryRefused()
                             raise provider_error(document)
                         if not response.headers.get("content-type", "").startswith("text/event-stream"):
                             raise ProviderError()
