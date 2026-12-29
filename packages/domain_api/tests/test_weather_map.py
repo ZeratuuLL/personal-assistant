@@ -31,6 +31,8 @@ class WeatherMapTest(unittest.TestCase):
                           "--include", "hours", "--include", "rating", "--json"),
                          words("map", {"operation": "place", "query": "Space Needle, Seattle, WA",
                                        "include": ["hours", "rating"]}))
+        self.assertEqual(("bin/place-info", "nearby", "--search", "coffee", "--json", "--", "-33.8568,151.2153"),
+                         words("map", {"operation": "nearby", "near_coordinates": "-33.8568,151.2153", "search": "coffee"}))
         self.assertEqual(("bin/route-plan", "plan", "--origin", "400 Broad St, Seattle, WA",
                           "--destination", "17801 International Blvd, SeaTac, WA", "--mode", "drive", "--mode",
                           "transit", "--arrive-by", f"{TOMORROW}T17:30:00", "--time-zone", "America/Los_Angeles", "--json"),
@@ -48,6 +50,8 @@ class WeatherMapTest(unittest.TestCase):
         self.assertEqual(results.invalid_parameter("rail_only"), validate(
             "map", {"operation": "route", "origin_address": "1 Main St", "destination_place_id": "ChIJ_x",
                     "modes": ["drive"], "rail_only": True}, DEFINITIONS))
+        self.assertEqual(results.invalid_parameter("near_coordinates"), validate(
+            "map", {"operation": "nearby", "near_coordinates": "Seattle", "search": "coffee"}, DEFINITIONS))
 
     def test_an_area_endpoint_says_why_and_offers_no_place_id(self):
         # Observed 2026-12-06 (redacted): a named market that Google resolves only to a neighborhood.
