@@ -36,8 +36,8 @@ struct ChatList: View {
             }
             .navigationDestination(for: Route.self) { route in
                 switch route {
-                case .new: ChatScreen(chat: nil)
-                case .chat(let id): ChatScreen(chat: app.chat(id))
+                case .new: ChatScreen(chat: nil).toolbar(.hidden, for: .tabBar)
+                case .chat(let id): ChatScreen(chat: app.chat(id)).toolbar(.hidden, for: .tabBar)
                 }
             }
             .sheet(isPresented: $showSettings) {

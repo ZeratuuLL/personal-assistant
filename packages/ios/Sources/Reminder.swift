@@ -22,6 +22,7 @@ struct ReminderSections: Equatable {
     let upcoming: [Reminder]
     let passed: [Reminder]
     let done: [Reminder]
+    var isEmpty: Bool { upcoming.isEmpty && passed.isEmpty && done.isEmpty }
 
     init(_ reminders: [Reminder], now: Date) {
         let open = reminders.filter { !$0.isDone }.sorted { ($0.due, $0.id) < ($1.due, $1.id) }

@@ -2,7 +2,7 @@
 
 A native SwiftUI client for the [agent server](../agent/README.md): saved chats,
 streaming replies, tool progress and sign-in notices, and model and effort
-choices. It uses the same HTTP interface and rules as the
+choices, plus a list of reminders that alert on the phone. It uses the same HTTP interface and rules as the
 [browser app](../app/README.md). iOS 17.4 or later, iPhone and iPad.
 
 ## Build
@@ -19,7 +19,7 @@ no entitlements, so a free Apple account can sign it. The tool that installs it
 adds the signature.
 
 `packages/ios/test.sh` checks event parsing, a live turn's state, decoding, addresses,
-model search and Markdown on the Mac. It does not run the app.
+model search, Markdown and which alerts the reminders need on the Mac. It does not run the app.
 
 ## Publish a release for Sidelight
 
@@ -102,6 +102,28 @@ then a small bubble with its outcome, which stays in the chat. Neighbouring call
 tool with the same outcome share a bubble with their number. A call that was cut off says
 that its result is unknown. An older agent server does not report calls, so none show.
 
+## Reminders
+
+The Reminders tab lists the open to-dos with an exact time and the recently completed ones.
+They can be added, edited, marked done and deleted there or in any chat.
+
+- The list lives on the Mac, and the phone sets its own iOS notifications from it. An alert
+  that is set needs no connection and stays at its moment when the phone changes time zone.
+- The phone reads the list when the app comes to the front, every 5 seconds while it is in
+  front, and when a tool call of a reply it follows ends. There is no push or background
+  refresh: a change made elsewhere reaches the alerts when the app is next opened.
+- Each open reminder says whether its alert is set on this iPhone. One whose time passed
+  without an alert here is `Missed`. It never alerts late, and the tab counts such reminders until
+  the list is opened.
+- iOS keeps a limited number of notifications, so only the soonest 60 are set. The others
+  follow at later reads.
+- The app asks for permission when a reminder first needs an alert. If it was refused, the
+  list says so and opens the setting.
+- An unanswered new reminder is repeated only with the same request ID, so it is saved once.
+  Any other unanswered change is settled by reading the list again.
+
+Each message carries the phone's time zone, so that "at 5 pm" means the time where the phone is.
+
 ## Layout
 
 - `Sources/API.swift`: requests, event stream parsing and error wording
@@ -109,6 +131,8 @@ that its result is unknown. An older agent server does not report calls, so none
 - `Sources/LiveTurn.swift`: a turn shown live, across the streams that carry it
 - `Sources/Markdown.swift`: a reply as blocks, from Foundation's Markdown parser
 - `Sources/Model.swift`: app and chat state, sending, joining and reading back
+- `Sources/Reminder.swift`: a reminder, its requests, and the rule for which alerts to set
+- `Sources/Reminders.swift`: reading the list, the iOS notifications, and changes
 - the other sources: screens
 - `Info.plist`, `Assets.xcassets`: bundle settings and icon
 - `build-test.sh`, `test-icon.png`: the separate test app
