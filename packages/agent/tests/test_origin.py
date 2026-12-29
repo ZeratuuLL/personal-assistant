@@ -32,7 +32,9 @@ class OriginTests(unittest.TestCase):
             answer = origin.read({"device": IPHONE, "location": {"unavailable": reason}})
             self.assertEqual((answer["available"], answer["device"], answer["reason"]), (False, "iPhone", reason))
         self.assertEqual(origin.read({"device": IPHONE, "location": {"unavailable": "off"}})["message"],
-                         "Location sharing is off on the iPhone that sent this message. Ask for a place.")
+                         "Location sharing is off on the iPhone that sent this message. Its switch is in this assistant "
+                         "itself, not in the device's settings: in the iPhone app under the app's own Settings, on the "
+                         "web page under the chat list. Ask for a place.")
 
     def test_an_old_style_or_malformed_message_has_no_location(self):
         bad = [{**READING, "latitude": 90.1}, {**READING, "longitude": "-122"}, {**READING, "accuracy_m": -1},
