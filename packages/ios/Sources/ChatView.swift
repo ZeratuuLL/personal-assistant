@@ -123,7 +123,7 @@ private struct Composer: View {
         HStack(alignment: .bottom, spacing: 8) {
             if let limits { PictureButton(draft: draft, limits: limits) }
             VoiceButton(draft: draft, replying: running)
-            TextField(running ? "Wait for the reply to finish…" : "Message", text: $draft.text, axis: .vertical)
+            TextField(running ? "Wait for reply…" : "Message", text: $draft.text, axis: .vertical)
                 .findsLocation(for: draft.text)
                 .lineLimit(1...7)
                 .padding(.horizontal, 14).padding(.vertical, 9)
