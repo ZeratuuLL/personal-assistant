@@ -119,12 +119,13 @@ Each message carries the phone's position, when available, to your own Mac, unle
 **Share my location** in Settings. The assistant sees it only when it calls its
 [location tool](../agent/README.md#device-and-location-of-a-message).
 
-- iOS asks the first time you tap a message box, and only for use while the app is open.
+- iOS asks the first time you tap a message box or [spoken text](#speak-a-message) arrives in it,
+  and only for use while the app is open.
   After Don't Allow it does not ask again; Settings says so and links to iOS Settings.
   Allow Once ends some time after you leave the app, and iOS then asks again when you
   next write. The switch shows your choice, and Off stays off.
-- The app looks for the position once you tap the message box and while you write, and
-  stops when you send, clear the text, leave the app or pause for a minute. The newest
+- The app looks for the position once you tap the message box, while you write and when spoken
+  text arrives, and stops when you send, clear the text, leave the app or pause for a minute. The newest
   position is taken together with the text. Send never waits, and a position older than
   2 minutes is not sent.
 - A message without a position says why: sharing is off, not allowed, not found yet, or
