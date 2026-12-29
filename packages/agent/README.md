@@ -261,7 +261,8 @@ backend.
 the message is longer than the preview, the preview ends at a word boundary with
 an ellipsis; a single word longer than half the preview is cut, also with an
 ellipsis. `running` says whether the chat has a turn in progress now, and
-`follow: true` beside the list says that this server has the `events` request below.
+`follow: true` beside the list says that this server has the `events` request below, and
+`picture_limits` that it takes [pictures](#pictures-with-a-message).
 
 A turn runs on the server until it ends by itself, someone stops it or the server
 stops, whether or not a client is connected. `GET /v1/conversations/{id}/events`
@@ -282,6 +283,22 @@ in progress.
 storage folder: the chat leaves the list but stays on disk, and nothing removes it
 from the trash automatically. Session data the native CLI or its vendor keeps for
 that chat is not touched.
+
+### Pictures with a message
+
+`POST /v1/conversations/{id}/turns` takes `{"text": "...", "pictures": ["..."]}`.
+`pictures` is optional: up to four strings, each the base64 of one JPEG file of at most
+1 MiB (1,048,576 bytes). `text` may be empty only beside pictures. Anything else is refused
+with 400 `invalid_request`, and nothing is saved or sent. `picture_limits` in the
+conversation list gives both limits; send pictures only to a server that answers with it.
+
+A saved user message lists its pictures by name, such as `"pictures": ["1-1.jpg"]`, and
+`GET /v1/conversations/{id}/pictures/{name}` returns the file. A chat that starts with
+pictures and no text is called "Picture" or "2 pictures" in the list. Deleting a chat moves
+its pictures to the trash with it. Copies that the native CLI or its vendor keeps are not touched.
+
+A new backend must send the pictures or fail the turn, never leave them out silently.
+[`runtimes/base.py`](runtimes/base.py) describes how a backend receives them.
 
 ### Runtime task integration (developers)
 
@@ -359,6 +376,7 @@ The server saves each conversation under its storage folder, shown in the
     chat-id/       one folder per chat, named by its id
       meta.json    fixed runtime/family, current model/effort, native SID, dismissed turns
       turns.jsonl  visible messages/status/settings; tool calls and answers; API usage
+      pictures/    pictures sent with messages, named by turn and order
   trash/           deleted chats, one folder each, kept until you remove them
   turns/           private per-turn launch configuration
 ```
@@ -368,7 +386,7 @@ status; native partial text and tool calls with their answers may be kept locall
 full skill results and typed outcomes. Missing replies never authorize replay.
 Native full history stays with the vendor; chats never import another backend's history.
 
-The folder and files are readable only by you. Chat text and tool answers are stored there in plain
+The folder and files are readable only by you. Chat text, pictures and tool answers are stored there in plain
 form, so treat it as private. The app stores its own transcripts locally and adds
 no remote logging or storage. Messages still go to the selected backend service;
 that service controls its own retention, independently of this app.

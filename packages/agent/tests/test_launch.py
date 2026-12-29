@@ -1,4 +1,5 @@
 """The clock line of a turn, and the command each native runtime is started with."""
+import base64
 import datetime
 import json
 import tempfile
@@ -33,6 +34,27 @@ class LaunchTests(unittest.TestCase):
             for native in ({}, {"thread_id": "saved"}):
                 argv = CodexLocal().launch("model", "high", native, context).argv
                 self.assertIn("developer_instructions=" + json.dumps(policy), argv)
+
+    def test_claude_code_takes_pictures_as_one_stream_json_message_before_the_text(self):
+        SCRATCH.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as private:
+            files = [Path(private) / name for name in ("1-1.jpg", "1-2.jpg")]
+            for file in files:
+                file.write_bytes(file.name.encode())
+            pictures = tuple({"path": str(file), "media_type": "image/jpeg"} for file in files)
+            images = [{"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                                   "data": base64.b64encode(file.name.encode()).decode()}} for file in files]
+            launch = {}
+            for text, sent in (("hi", ()), ("hi", pictures), ("", pictures)):
+                context = TurnContext("c", 1, REPO, Path(private) / "turns", "sink", "token", text=text, pictures=sent)
+                launch[text, bool(sent)] = ClaudeCodeLocal().launch("model", "low", {"session_id": "saved"}, context)
+        plain = launch["hi", False]
+        self.assertIsNone(plain.stdin)
+        self.assertNotIn("--input-format", plain.argv)
+        for text, content in (("hi", [*images, {"type": "text", "text": "hi"}]), ("", images)):
+            self.assertEqual(launch[text, True].argv, [*plain.argv, "--input-format", "stream-json"])
+            line, rest = launch[text, True].stdin.split("\n")
+            self.assertEqual((json.loads(line), rest), ({"type": "user", "message": {"role": "user", "content": content}}, ""))
 
 
 if __name__ == "__main__":

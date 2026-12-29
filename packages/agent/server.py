@@ -7,8 +7,10 @@ Routes (JSON bodies; errors are ``{"error": {"code", "message"}}``):
 - ``GET /v1/runtimes/{name}/models`` -> ``{runtime, status, reason, models}``
 - ``POST /v1/runtimes/{name}/models/refresh`` -> the same, asked of the runtime again
 - ``POST /v1/conversations`` ``{runtime, model, effort}`` -> 201 metadata
-- ``GET /v1/conversations`` -> ``{"conversations": [metadata plus preview and running], "follow": true}``
+- ``GET /v1/conversations`` -> ``{"conversations": [metadata plus preview and running], "follow": true,
+  "picture_limits": {count, bytes}}``
 - ``GET /v1/conversations/{id}`` -> metadata plus ``next_actor``, ``messages`` and ``turns``
+- ``GET /v1/conversations/{id}/pictures/{name}`` -> the picture's file
 - ``POST /v1/conversations/{id}/turns`` ``{text, pictures?}`` -> ``text/event-stream``
 - ``GET /v1/conversations/{id}/events`` -> ``text/event-stream`` of the running turn
 - ``POST /v1/conversations/{id}/settings`` ``{model, effort, runtime?}`` -> 200 metadata
@@ -18,7 +20,8 @@ Routes (JSON bodies; errors are ``{"error": {"code", "message"}}``):
 
 Metadata is ``{id, runtime, model, effort, created_at}``; ``model`` and ``effort``
 are the conversation's current settings, and ``preview`` is the start of its first
-user message on one line, ending in "…" at a word boundary when text was left out.
+user message on one line, ending in "…" at a word boundary when text was left out, or
+"Picture" or "N pictures" when that message has no text.
 ``running`` says whether the chat has a turn in progress now, and ``follow`` that this
 server has the ``events`` request.
 A read returns the saved messages in order and ``next_actor``, the saved owner of the
@@ -78,7 +81,10 @@ A turn's ``pictures`` are 1 to ``MAX_PICTURES`` strings, each the base64 of one 
 at most ``MAX_PICTURE_BYTES``; ``text`` may be empty only beside them. Only a turn with
 pictures may use ``MAX_TURN_BODY_BYTES``; any other request stays within ``MAX_BODY_BYTES``.
 A refused picture is 400 ``invalid_request`` and saves and launches nothing. The check reads
-the JPEG's structure up to its size (``_jpeg_size``), not the image data.
+the JPEG's structure up to its size (``_jpeg_size``), not the image data. ``picture_limits``
+in the list gives both limits, and its presence says that this server takes pictures. A user
+message with pictures has their names as ``pictures``; ``GET .../pictures/{name}`` returns
+the file as ``image/jpeg``, or 404 ``not_found`` for an unknown name or a deleted conversation.
 
 A turn stream carries ``turn_started``, ``text`` events, then one of
 ``turn_completed``, ``turn_failed`` or ``turn_cancelled``. ``text`` events are the
@@ -324,9 +330,12 @@ class Handler(BaseHTTPRequestHandler):
                                    "running": turns.events(meta["id"]) is not None})
                 except storage.Missing:  # deleted while listing
                     pass
-            return self._json(200, {"conversations": listed, "follow": True})
+            return self._json(200, {"conversations": listed, "follow": True,
+                                    "picture_limits": {"count": MAX_PICTURES, "bytes": MAX_PICTURE_BYTES}})
         if (method, parts) == ("POST", ["v1", "conversations"]):
             return self._create(self._body())
+        if method == "GET" and parts[:2] == ["v1", "conversations"] and parts[3:4] == ["pictures"] and len(parts) == 5:
+            return self._picture(parts[2], parts[4])
         if parts[:2] == ["v1", "conversations"] and len(parts) in (3, 4):
             meta = store.meta(parts[2])
             if method == "GET" and len(parts) == 3:
@@ -381,7 +390,16 @@ class Handler(BaseHTTPRequestHandler):
         content_type = WEB_TYPES.get(path.suffix)
         if not _WEB_NAME.fullmatch(name) or content_type is None or not path.is_file():
             raise _Reply(404, "not_found", "No such page.")
-        data = path.read_bytes()
+        self._file(content_type, path.read_bytes())
+
+    def _picture(self, conversation_id: str, name: str) -> None:
+        try:
+            path = self.server.store.picture_path(conversation_id, name)
+        except storage.Missing:
+            raise _Reply(404, "not_found", "No such picture.") from None
+        self._file("image/jpeg", path.read_bytes())
+
+    def _file(self, content_type: str, data: bytes) -> None:
         self.send_response(200)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))

@@ -231,9 +231,15 @@ class Store:
                 for entry in record.get("pictures", ())]
 
     def preview(self, conversation_id: str) -> str:
-        """The start of the first committed user message on one line; empty before any message."""
+        """The start of the first committed user message on one line; empty before any message.
+
+        A first message of pictures alone is "Picture" or "N pictures".
+        """
         records = self.records(conversation_id)
-        return shorten(records[0]["text"]) if records else ""
+        if not records:
+            return ""
+        count = len(records[0].get("pictures", ()))
+        return shorten(records[0]["text"]) or ("" if not count else "Picture" if count == 1 else f"{count} pictures")
 
     @contextmanager
     def _log(self, conversation_id: str):
@@ -346,12 +352,15 @@ def messages(records: list[dict]) -> list[dict]:
 
     A user message carries its turn's ``status`` (``running`` until the turn ends)
     and, when the turn did not complete, its saved ``error_code`` and ``reason``.
+    ``pictures`` holds the names of its pictures, only when it has some.
     An assistant message exists only for a completed turn.
     """
     result = []
     for record in records:
         if record["type"] == "user":
             result.append({"turn": record["turn"], "role": "user", "text": record["text"], "status": "running"})
+            if record.get("pictures"):
+                result[-1]["pictures"] = [picture["name"] for picture in record["pictures"]]
         elif record["type"] == "end":  # ends the turn of the last user message
             result[-1].update({key: record[key] for key in ("status", "error_code", "reason") if key in record})
             if record["status"] == "completed":

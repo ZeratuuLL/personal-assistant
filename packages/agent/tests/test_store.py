@@ -7,7 +7,8 @@ from pathlib import Path
 from packages.agent.context import public_history
 from packages.agent.runner import Turns, _Turn
 from packages.agent.runtimes.base import AssistantMessage, Text, ToolCall, ToolResult
-from packages.agent.store import Missing, Store, calls, shorten
+from packages.agent.server import _jpeg_size
+from packages.agent.store import Missing, Store, calls, messages, shorten
 
 WORK = Path(__file__).resolve().parents[3] / ".dev" / "test-store"
 
@@ -142,6 +143,45 @@ class PictureTests(unittest.TestCase):
             {"turn": 1, "type": "user", "text": "", "pictures": [
                 {"path": str(folder / name), "media_type": "image/jpeg"} for name in ("1-1.jpg", "1-2.jpg")]},
             {"turn": 2, "type": "user", "text": "next"}])
+
+    def test_messages_name_their_pictures_only_when_they_have_some(self):
+        self.send(1, "", b"one", b"two")
+        self.send(2, "next")
+        self.assertEqual([m for m in messages(self.store.records(self.id)) if m["role"] == "user"], [
+            {"turn": 1, "role": "user", "text": "", "status": "completed", "pictures": ["1-1.jpg", "1-2.jpg"]},
+            {"turn": 2, "role": "user", "text": "next", "status": "completed"}])
+
+    def test_a_chat_that_starts_without_text_is_named_by_its_pictures(self):
+        for text, pictures, expected in [("", [b"one"], "Picture"), ("", [b"one", b"two"], "2 pictures"),
+                                         ("What is this?", [b"one"], "What is this?")]:
+            with self.subTest(expected=expected):
+                self.id = self.store.create("codex-local", "m", "low")["id"]
+                self.send(1, text, *pictures)
+                self.assertEqual(self.store.preview(self.id), expected)
+
+    def test_only_a_saved_picture_name_gives_a_file(self):
+        self.send(1, "", b"one")
+        self.assertEqual(self.store.picture_path(self.id, "1-1.jpg").read_bytes(), b"one")
+        for name in ("1-2.jpg", "../turns.jsonl", "1-1.jpg.tmp"):
+            self.assertRaises(Missing, self.store.picture_path, self.id, name)
+        self.store.delete(self.id)
+        self.assertRaises(Missing, self.store.picture_path, self.id, "1-1.jpg")
+        self.assertEqual((self.store.trash / self.id / "pictures" / "1-1.jpg").read_bytes(), b"one")
+
+
+class JpegSizeTests(unittest.TestCase):
+    def test_a_size_needs_both_markers_and_a_frame_header(self):
+        start, end, comment = b"\xff\xd8", b"\xff\xd9", b"\xff\xfe\x00\x04hi"
+        frame = b"\xff\xc0\x00\x0b\x08\x04\xb0\x06\x40\x01\x01\x11\x00"
+        empty = b"\xff\xc0\x00\x0b\x08\x00\x00\x06\x40\x01\x01\x11\x00"
+        tables = b"\xff\xc4\x00\x09\x08\x04\xb0\x06\x40\x01\x01"
+        for data, expected in [
+            (start + comment + frame + end, (1600, 1200)),
+            (start + b"\xff", None), (start + end, None), (start + comment + end, None), (start + tables + end, None),
+            (start + empty + end, None), (start + frame, None), (frame + end, None),
+        ]:
+            with self.subTest(data=data):
+                self.assertEqual(_jpeg_size(data), expected)
 
 
 if __name__ == "__main__":
