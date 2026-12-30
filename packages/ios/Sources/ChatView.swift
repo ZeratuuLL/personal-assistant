@@ -27,20 +27,12 @@ struct ChatScreen: View {
         .toolbar {
             if let chat, !chat.gone {
                 let thinks = chat.exchanges.contains { !$0.thoughts.isEmpty }
+                let hidden = thinks && !showsThinking
                 ToolbarItem(placement: .topBarTrailing) {
-                    if thinks {
-                        Button(showsThinking ? "Hide thinking" : "Show thinking",
-                               systemImage: showsThinking ? "lightbulb" : "lightbulb.slash") { showsThinking.toggle() }
-                    } else {
-                        // Not a disabled button: that lets the tap through to the bar, which scrolls
-                        // the chat to the top. As wide as the button, so that the bar does not move.
-                        Image(systemName: "lightbulb")
-                            .foregroundStyle(Color.primary.opacity(0.35))
-                            .frame(width: 36, height: 44)
-                            .contentShape(Rectangle())
-                            .onTapGesture {}
-                            .accessibilityRepresentation { Button("No thinking in this chat") {}.disabled(true) }
-                    }
+                    // Not disabled without thinking: the bar would get the tap and scroll the chat to the top.
+                    Button(!thinks ? "No thinking in this chat" : hidden ? "Show thinking" : "Hide thinking",
+                           systemImage: hidden ? "lightbulb.slash" : "lightbulb") { if thinks { showsThinking.toggle() } }
+                        .tint(thinks ? Color.accent : Color(.tertiaryLabel))
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Model and effort", systemImage: "slider.horizontal.3") { showSettings = true }
