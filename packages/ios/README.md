@@ -147,8 +147,8 @@ small grey cards labelled "Thinking". Some models share a summary or only headin
 
 - A card shows the latest six lines while the model thinks and the first six afterwards.
   **Show all** opens a longer one.
-- The light bulb above a chat that has thinking hides or shows it, also while a reply runs. The
-  phone remembers the choice for all chats.
+- The light bulb above a chat hides or shows it, also while a reply runs. The phone remembers
+  the choice for all chats. In a chat without thinking the bulb is gray and does nothing.
 - Thinking is not part of the answer: Copy reply leaves it out, and it cannot be selected.
 
 ## Speak a message
