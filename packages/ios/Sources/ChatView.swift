@@ -418,9 +418,7 @@ struct MarkdownView: View {
                     ForEach(rows.indices, id: \.self) { row in
                         GridRow {
                             ForEach(rows[row].indices, id: \.self) { column in
-                                Text(rows[row][column]).fontWeight(row == 0 ? .semibold : .regular)
-                                    .frame(maxWidth: 220, alignment: .leading)
-                                    .fixedSize(horizontal: false, vertical: true)
+                                TableCell { Text(rows[row][column]).fontWeight(row == 0 ? .semibold : .regular) }
                             }
                         }
                         if row < rows.count - 1 { Divider().gridCellUnsizedAxes(.horizontal) }
@@ -430,5 +428,20 @@ struct MarkdownView: View {
             }
             .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
         }
+    }
+}
+
+/// One text of a table: as wide as the text, at most 220 points, and as tall as it is at that width.
+/// The sideways scroll view offers a table no width. A frame with only a maximum passes that on, so the
+/// rows would get the height of one line and the wrapped text would run over its neighbours.
+private struct TableCell: Layout {
+    private let limit = ProposedViewSize(width: 220, height: nil)
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        subviews[0].sizeThatFits(limit)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews[0].place(at: bounds.origin, proposal: limit)
     }
 }
