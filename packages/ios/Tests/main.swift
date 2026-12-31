@@ -510,6 +510,8 @@ check(voice.readLevel()! > freshLevel, "the bar starts lower in a quiet room")
 microphone.peak = nil
 check(voice.readLevel() == nil, "interrupted again")
 check(wobble(-38).allSatisfy { microphone.peak = $0; return voice.readLevel() == 0 }, "no bar in a louder room after the interruption")
+microphone.peak = -55
+check(voice.readLevel() == 0, "a quiet room at the end")
 microphone.peak = -28
 voice.delete()
 await voice.record()
