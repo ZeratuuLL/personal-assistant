@@ -607,7 +607,7 @@ class Server(ThreadingHTTPServer):
     def __init__(self, port: int, store: storage.Store, turns: Turns, allow_host: str | None = None,
                  catalogs: Catalogs | None = None, transcriber: transcribe.Transcriber | None = None):
         self.store, self.turns = store, turns
-        self.transcriber = transcriber or transcribe.openai()
+        self.transcriber = transcriber or transcribe.local()
         # Probed runtimes start where their turns run, so both see the same configuration.
         self.catalogs = catalogs or Catalogs(turns.lookup, turns.cwd)
         # Host names this server answers for, on any port; the listener itself stays on loopback.

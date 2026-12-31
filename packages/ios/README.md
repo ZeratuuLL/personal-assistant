@@ -161,7 +161,7 @@ Tap the microphone to the right of the message box, speak, tap the red Stop, rea
 The first time, iOS asks whether the app may use the microphone.
 
 - The phone only records. After Stop it uploads the whole recording to the agent server, which
-  [turns it into text](../agent/README.md#spoken-messages) with OpenAI, whatever backend the chat uses.
+  [turns it into text](../agent/README.md#spoken-messages) on the Mac, whatever backend the chat uses.
 - The text goes on a new line after what is in the message box. From there it is like typed text:
   nothing is sent before Send, and closing the app before Send loses it.
 - The phone keeps one recording, in the app's private storage and outside device backups, and
@@ -173,7 +173,7 @@ The first time, iOS asks whether the app may use the microphone.
 - Text goes only into the message box where Stop or Try again was tapped, and only while that box is
   on screen: come back to the same chat before the text arrives and it still goes there. Otherwise the
   text is dropped, the recording stays, and Try again in any chat puts the text there. That turns
-  the same recording into text again, at the same cost.
+  the same recording into text again.
 - Text that arrives while the app is not in front waits until it is.
 - From Record until the text or the notice arrives, Send is off in every chat and the screen stays
   on. Recording cannot start while a reply runs in that chat.
