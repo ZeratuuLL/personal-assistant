@@ -258,6 +258,10 @@ if (typeof document !== 'undefined') (() => {
       if (name === 'conv') return state.conv?.id === id && id !== state.gone ? id : '';  // once it is read
       return ui.app.dataset.route === 'home' && ui.main.offsetParent === null ? '' : 'new';  // a phone's chat list
     },
+    opening: () => {
+      const { name, id } = state.route;
+      return name === 'conv' && state.conv?.id !== id && id !== state.gone ? id : '';
+    },
     mayRecord: () => !state.creating && (state.route.name !== 'conv'
       || (!!state.conv && state.gone !== state.conv.id && !isRunning(state.conv))),
   });
@@ -1190,7 +1194,8 @@ if (typeof document !== 'undefined') (() => {
     const atEnd = box.selectionStart === end;
     box.setRangeText(spokenAfter(box.value, spoken), end, end, atEnd ? 'end' : 'preserve');
     box.dispatchEvent(new Event('input', { bubbles: true }));
-    if (!coarse.matches && document.activeElement === document.body) box.focus();
+    // Not left on Record, where Enter would open the microphone again.
+    if (!coarse.matches && [document.body, ui.voice].includes(document.activeElement)) box.focus();
   }
 
   async function startTurn(id, text, origin) {

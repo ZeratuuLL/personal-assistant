@@ -44,12 +44,13 @@ function voiceLevel(samples) {
 // `button` is Record and Stop, `notice` says what the recording is doing. What it needs of the page:
 //   place()            which chat's message box is on screen, 'new' for a new chat's, '' when none
 //                      can take text now
+//   opening()          the chat that is on screen but still being read, '' when there is none
 //   mayRecord()        whether that box takes a recording now
 //   composing()        whether an input method is composing a word in the box
 //   transcribe(blob)   the recording's text, or an error whose message is a sentence for the person
 //   insert(spoken)     put text into the box
 //   changed()          draw the page's own controls again, which calls render()
-function createVoice({ button, notice, place, mayRecord, composing, transcribe, insert, changed }) {
+function createVoice({ button, notice, place, opening, mayRecord, composing, transcribe, insert, changed }) {
   const UNPLACED = 'This recording is not in a message yet.';
   // idle; asking for the microphone; recording {since}; working, while its text is asked for;
   // kept {why, useless}, until Try again or Delete; blocked {why}, when no recording was made.
@@ -62,6 +63,7 @@ function createVoice({ button, notice, place, mayRecord, composing, transcribe, 
   let audio = null;   // a promise of the finished recording, until its text is in a box or it is deleted
   let drawn = {};     // the state the notice shows, and whether Try again was on
   let clock = 0;
+  let look = () => {};  // looks again whether waiting text can go into the box; see boxReady
 
   const isBusy = () => ['asking', 'recording', 'working'].includes(state.name);
 
@@ -197,7 +199,7 @@ function createVoice({ button, notice, place, mayRecord, composing, transcribe, 
       }
       const text = await transcribe(recording);
       if (!text.trim()) throw Object.assign(new Error('No speech was heard in it.'), { code: 'no_speech' });
-      await boxReady();
+      await boxReady(home);
       if (place() !== home) {
         become('kept', { why: UNPLACED });
         return;
@@ -213,17 +215,13 @@ function createVoice({ button, notice, place, mayRecord, composing, transcribe, 
     }
   }
 
-  // Text that arrives while nobody sees the page, or while a word is being composed, waits.
-  function boxReady() {
+  // Text that arrives while nobody sees the page, while a word is being composed, or while its own
+  // chat is being read again, waits.
+  function boxReady(home) {
     return new Promise((resolve) => {
-      const look = () => {
-        if (document.visibilityState !== 'visible' || composing()) return;
-        document.removeEventListener('visibilitychange', look);
-        document.removeEventListener('compositionend', look);
-        resolve();
+      look = () => {
+        if (document.visibilityState === 'visible' && !composing() && opening() !== home) resolve();
       };
-      document.addEventListener('visibilitychange', look);
-      document.addEventListener('compositionend', look);
       look();
     });
   }
@@ -245,6 +243,7 @@ function createVoice({ button, notice, place, mayRecord, composing, transcribe, 
   }
 
   function render() {
+    look();
     const { name } = state;
     // While it waits the button only looks disabled: a disabled one would lose the keyboard focus.
     const waits = name === 'asking' || name === 'working';
@@ -306,7 +305,8 @@ function createVoice({ button, notice, place, mayRecord, composing, transcribe, 
     if (name === 'blocked') action('Close', discard);
   }
 
-  button.addEventListener('click', () => {
+  button.addEventListener('click', (event) => {
+    if (event.detail > 1) return;  // the rest of a double click
     if (state.name === 'recording') write();
     else record();
   });
@@ -316,7 +316,9 @@ function createVoice({ button, notice, place, mayRecord, composing, transcribe, 
     else if (open) discard();
     if (ending) release(ending);
   });
+  document.addEventListener('compositionend', () => look());
   document.addEventListener('visibilitychange', () => {
+    look();
     if (ending && document.visibilityState !== 'visible') release(ending);
   });
   window.addEventListener('beforeunload', (event) => {

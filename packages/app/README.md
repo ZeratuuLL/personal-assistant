@@ -108,12 +108,13 @@ recording to the agent server, which [turns it into text](../agent/README.md#spo
   nothing is sent before Send.
 - The page asks for the microphone chosen in the system's settings, which Chrome alone would not
   always take. While recording, it shows the microphone's name and how loud it is.
-- The recording is AAC in MP4, one channel at 16 kHz, about 0.25 MB a minute. It ends by itself
-  just before the server's limit of 16 MB.
+- The recording is AAC in MP4. The page asks for one channel at 16 kHz, about 0.25 MB a minute. A
+  browser that cannot do that records the microphone as it is, and the page then shows no level.
+- It ends by itself just before the server's limit of 16 MiB.
 - The page keeps one recording, in its memory, until its text is in the message box or you press
-  Delete. Closing or reloading the page loses it, so the browser asks first.
+  Delete. Closing or reloading the page loses it. The page asks the browser to warn you first.
 - If the text does not come, the notice says why and offers Try again and Delete. Nothing is tried
-  again by itself. Try again turns the same recording into text again, at the same cost.
+  again by itself. Try again turns the same recording into text again.
 - Text goes only into the message box where Stop or Try again was pressed, and only while that box
   is on screen. Opening another chat while recording ends the recording and keeps it. Try again then
   puts its text into the chat that is open.
