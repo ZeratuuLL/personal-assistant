@@ -19,10 +19,10 @@ import AVFoundation
         self.recorder = recorder
     }
 
-    var level: Double? {
+    var peak: Float? {
         guard let recorder, recorder.isRecording else { return nil }
         recorder.updateMeters()
-        return Voice.level(decibels: recorder.peakPower(forChannel: 0))
+        return recorder.peakPower(forChannel: 0)
     }
 
     var input: String? { AVAudioSession.sharedInstance().currentRoute.inputs.first?.portName }

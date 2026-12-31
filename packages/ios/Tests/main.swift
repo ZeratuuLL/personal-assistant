@@ -456,10 +456,35 @@ check(empty.text == "hi", "spoken text in an empty box")
     func allowed() async -> Bool { permitted }
     func start(_ file: URL) throws { try Data("sound".utf8).write(to: file) }
     func stop() {}
-    var level: Double? { nil }
+    var peak: Float?
     var input: String? { nil }
 }
-check([-160, -60, -30, 0, 3].map(Voice.level) == [0, 0, 0.5, 1, 1], "the microphone's level, from -60 to 0 dB")
+
+/// Readings for the level bar, 10 for a second, that go up and down by a few dB.
+func wobble(_ middle: Float, by: Float = 3, _ count: Int = 50) -> [Float] {
+    (0..<count).map { middle + by * [0, 1, -0.6, 0.3, -1, 0.7, -0.2][$0 % 7] }
+}
+func bar(_ readings: [Float]) -> [Double] {
+    var meter = VoiceMeter()
+    return readings.map { meter.level($0) }
+}
+let silence = [Float](repeating: -160, count: 10)
+check(bar(silence).allSatisfy { $0 == 0 }, "no bar in digital silence")
+for noise: Float in [-70, -55, -45, -38] {
+    let room = wobble(noise)
+    check(bar(room).allSatisfy { $0 == 0 }, "no bar in room noise of \(noise) dB")
+    check(bar(silence + room + silence + room).allSatisfy { $0 == 0 }, "digital silence does not count as the room, \(noise) dB")
+    // Speech here has a pause of 0.3 s in every 1.5 s.
+    func speech(_ peak: Float) -> [Float] { (0..<4).flatMap { _ in wobble(peak, 12) + wobble(noise, 3) } }
+    let quiet = bar(room + speech(-28)).dropFirst(room.count), normal = bar(room + speech(-18)).dropFirst(room.count)
+    check(quiet.filter { $0 > 0 }.count == 4 * 12 && quiet.max()! > 0.25, "quiet speech moves the bar over \(noise) dB")
+    check(normal.filter { $0 > 0.4 }.count >= 4 * 11, "normal speech fills much of it over \(noise) dB")
+}
+check(bar(wobble(-28, 100)).allSatisfy { $0 > 0 }, "quiet speech from the first reading, without a pause for 10 s")
+let louder = bar(wobble(-55) + wobble(-40, 100))
+check(louder[50] > 0 && louder.dropFirst(50 + 30).allSatisfy { $0 == 0 }, "more noise during the recording: empty again after 3 s")
+check(bar([-10, 0, 3]).allSatisfy { $0 == 1 }, "a full bar")
+
 let folder = URL(filePath: "dist/voice-checks")
 try? FileManager.default.removeItem(at: folder)
 let microphone = MadeUpMicrophone(), voice = Voice(microphone: microphone, folder: folder)
@@ -472,6 +497,16 @@ if case .blocked(let why) = voice.state { check(why.contains("Settings"), "a ref
 microphone.permitted = true
 await voice.record()
 check(voice.isRecording && !voice.canRecord && fileKept, "recording")
+check(voice.readLevel() == nil, "no level while it is interrupted")
+microphone.peak = -28
+let freshLevel = voice.readLevel()!
+microphone.peak = -55
+check(freshLevel > 0 && voice.readLevel() == 0, "sound, then the room")
+microphone.peak = -28
+check(voice.readLevel()! > freshLevel, "the bar starts lower in a quiet room")
+voice.delete()
+await voice.record()
+check(voice.readLevel() == freshLevel, "each recording starts afresh")
 check(try voice.file.deletingLastPathComponent().resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true, "no backup of it")
 voice.shown = chatA
 await voice.write(into: chatA) { check(try Data(contentsOf: $0) == Data("sound".utf8) && voice.state == .working, "the recording is handed over"); return "one" }?.value

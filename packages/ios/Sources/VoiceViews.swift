@@ -93,10 +93,10 @@ private struct VoiceLevel: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Microphone level")
-        .accessibilityValue(level.map { $0 > 1 / 3 ? "sound" : "quiet" } ?? "Paused")  // sound: louder than -40 dB
+        .accessibilityValue(level.map { $0 > 0 ? "sound" : "quiet" } ?? "Paused")
         .task {
             while !Task.isCancelled {
-                level = voice.level
+                level = voice.readLevel()
                 try? await Task.sleep(for: .milliseconds(level == nil ? 1000 : 100))
             }
         }
