@@ -99,6 +99,35 @@ that device's own position, which the assistant sees only through its Location t
 
 `web/location.js` owns this. The [agent package](../agent/README.md) owns the message fields.
 
+## Speak a message
+
+Record, the microphone beside Send, turns into a red Stop. After Stop the page uploads the whole
+recording to the agent server, which [turns it into text](../agent/README.md#spoken-messages).
+
+- The text goes on a new line after what is in the message box. From there it is like typed text:
+  nothing is sent before Send.
+- The page asks for the microphone chosen in the system's settings, which Chrome alone would not
+  always take. While recording, it shows the microphone's name and how loud it is.
+- The recording is AAC in MP4, one channel at 16 kHz, about 0.25 MB a minute. It ends by itself
+  just before the server's limit of 16 MB.
+- The page keeps one recording, in its memory, until its text is in the message box or you press
+  Delete. Closing or reloading the page loses it, so the browser asks first.
+- If the text does not come, the notice says why and offers Try again and Delete. Nothing is tried
+  again by itself. Try again turns the same recording into text again, at the same cost.
+- Text goes only into the message box where Stop or Try again was pressed, and only while that box
+  is on screen. Opening another chat while recording ends the recording and keeps it. Try again then
+  puts its text into the chat that is open.
+- Text waits while the page is hidden or a word is being composed, as in typing Chinese.
+- From Record until the text or the notice arrives, Send is off. Recording cannot start while a
+  reply runs in that chat.
+- The page must be opened over HTTPS, or as `localhost` or `127.0.0.1`. On a Mac, macOS must also
+  allow the browser under Microphone.
+
+Unlike the page, the [iPhone app](../ios/README.md#speak-a-message) stores the recording on the
+phone, so there it survives closing the app.
+
+`web/voice.js` owns this.
+
 ## Tool calls in a reply
 
 A small line marks where each of the app's tools was called: `Calling tool Weather…` while it

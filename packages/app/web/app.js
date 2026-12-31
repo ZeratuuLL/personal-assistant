@@ -251,10 +251,11 @@ if (typeof document !== 'undefined') (() => {
 
   const voice = createVoice({
     button: ui.voice, notice: ui.voiceNotice, transcribe, insert: addSpoken, changed: updateComposer,
+    composing: () => state.composing,
     place: () => {
       const { name, id } = state.route;
       if (state.creating) return '';  // the page is about to go to the chat being created
-      if (name === 'conv') return id === state.gone ? '' : id;
+      if (name === 'conv') return state.conv?.id === id && id !== state.gone ? id : '';  // once it is read
       return ui.app.dataset.route === 'home' && ui.main.offsetParent === null ? '' : 'new';  // a phone's chat list
     },
     mayRecord: () => !state.creating && (state.route.name !== 'conv'
@@ -1183,13 +1184,8 @@ if (typeof document !== 'undefined') (() => {
   }
 
   // Spoken text goes after what is in the box. From here on it is like typed text; the cursor stays.
-  // A word being composed, as in typing Chinese, is finished first.
   function addSpoken(spoken) {
     const box = ui.composer;
-    if (state.composing) {
-      box.addEventListener('compositionend', () => addSpoken(spoken), { once: true });
-      return;
-    }
     const end = box.value.length;
     const atEnd = box.selectionStart === end;
     box.setRangeText(spokenAfter(box.value, spoken), end, end, atEnd ? 'end' : 'preserve');

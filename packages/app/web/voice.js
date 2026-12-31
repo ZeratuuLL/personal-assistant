@@ -45,10 +45,11 @@ function voiceLevel(samples) {
 //   place()            which chat's message box is on screen, 'new' for a new chat's, '' when none
 //                      can take text now
 //   mayRecord()        whether that box takes a recording now
+//   composing()        whether an input method is composing a word in the box
 //   transcribe(blob)   the recording's text, or an error whose message is a sentence for the person
 //   insert(spoken)     put text into the box
 //   changed()          draw the page's own controls again, which calls render()
-function createVoice({ button, notice, place, mayRecord, transcribe, insert, changed }) {
+function createVoice({ button, notice, place, mayRecord, composing, transcribe, insert, changed }) {
   const UNPLACED = 'This recording is not in a message yet.';
   // idle; asking for the microphone; recording {since}; working, while its text is asked for;
   // kept {why, useless}, until Try again or Delete; blocked {why}, when no recording was made.
@@ -56,7 +57,8 @@ function createVoice({ button, notice, place, mayRecord, transcribe, insert, cha
   // The microphone while asking or recording: {home, context, stream, name, source, meter, end, recorder,
   // done, pieces, bytes}. It holds the parts of the sound's way, so that they last as long as it does.
   let open = null;
-  let ending = null;  // the same, from Stop on
+  let ending = null;  // the same, from Stop until the recorder has given its last piece
+  let device = '';    // the name of the microphone that made the finished recording
   let audio = null;   // a promise of the finished recording, until its text is in a box or it is deleted
   let drawn = {};     // the state the notice shows, and whether Try again was on
   let clock = 0;
@@ -71,7 +73,10 @@ function createVoice({ button, notice, place, mayRecord, transcribe, insert, cha
   // End what still records and let go of the microphone. Safe to repeat.
   function release(mic) {
     if (mic.recorder && mic.recorder.state !== 'inactive') mic.recorder.stop();
-    if (mic.stream) for (const track of mic.stream.getTracks()) track.stop();
+    if (mic.stream) for (const track of mic.stream.getTracks()) {
+      track.stop();
+      track.onended = null;  // Chrome holds on to a stopped track, and through this to the whole recording
+    }
     if (mic.context && mic.context.state !== 'closed') mic.context.close();
   }
 
@@ -156,9 +161,14 @@ function createVoice({ button, notice, place, mayRecord, transcribe, insert, cha
     const mic = open;
     open = null;
     ending = mic;
+    device = mic.name;
     if (tail) setTimeout(release, tail, mic);
     else release(mic);
-    audio = mic.done.then(() => new Blob(mic.pieces, { type: 'audio/mp4' }));
+    audio = mic.done.then(() => {
+      release(mic);
+      ending = null;
+      return new Blob(mic.pieces, { type: 'audio/mp4' });
+    });
   }
 
   function keep(why) {
@@ -187,7 +197,7 @@ function createVoice({ button, notice, place, mayRecord, transcribe, insert, cha
       }
       const text = await transcribe(recording);
       if (!text.trim()) throw Object.assign(new Error('No speech was heard in it.'), { code: 'no_speech' });
-      await inFront();
+      await boxReady();
       if (place() !== home) {
         become('kept', { why: UNPLACED });
         return;
@@ -197,21 +207,23 @@ function createVoice({ button, notice, place, mayRecord, transcribe, insert, cha
       insert(text);
       changed();
     } catch (error) {
-      const device = error.code === 'no_speech' && ending.name ? ` The microphone was “${ending.name}”. `
+      const hint = error.code === 'no_speech' && device ? ` The microphone was “${device}”. `
         + 'On a Mac, choose another one in System Settings, under Sound, Input.' : '';
-      become('kept', { why: `Your recording was not turned into text. ${error.message}${device}` });
+      become('kept', { why: `Your recording was not turned into text. ${error.message}${hint}` });
     }
   }
 
-  // Text that arrives while nobody sees the page waits until somebody does.
-  function inFront() {
+  // Text that arrives while nobody sees the page, or while a word is being composed, waits.
+  function boxReady() {
     return new Promise((resolve) => {
       const look = () => {
-        if (document.visibilityState !== 'visible') return;
+        if (document.visibilityState !== 'visible' || composing()) return;
         document.removeEventListener('visibilitychange', look);
+        document.removeEventListener('compositionend', look);
         resolve();
       };
       document.addEventListener('visibilitychange', look);
+      document.addEventListener('compositionend', look);
       look();
     });
   }
@@ -226,6 +238,7 @@ function createVoice({ button, notice, place, mayRecord, transcribe, insert, cha
 
   // Another message box may be on screen: a recording never goes on in a place it did not begin in.
   function moved() {
+    if (ending && place() !== ending.home) release(ending);
     if (!open || place() === open.home) return;
     if (state.name === 'recording') keep(UNPLACED);
     else discard();
@@ -262,10 +275,10 @@ function createVoice({ button, notice, place, mayRecord, transcribe, insert, cha
       const time = part('time');
       time.setAttribute('aria-live', 'off');
       const { since } = state;
-      const { meter, name: device } = open;
+      const { meter } = open;
       const level = meter && part('level').appendChild(document.createElement('span'));
       const samples = meter && new Float32Array(meter.fftSize);
-      part('device', device);
+      part('device', open.name);
       const tick = () => {
         const now = voiceClock(Date.now() - since);
         if (time.textContent !== now) time.textContent = now;
@@ -302,6 +315,9 @@ function createVoice({ button, notice, place, mayRecord, transcribe, insert, cha
     if (state.name === 'recording') keep(UNPLACED);
     else if (open) discard();
     if (ending) release(ending);
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (ending && document.visibilityState !== 'visible') release(ending);
   });
   window.addEventListener('beforeunload', (event) => {
     if (state.name === 'recording' || audio) event.preventDefault();
