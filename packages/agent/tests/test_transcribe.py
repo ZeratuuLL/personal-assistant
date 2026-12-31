@@ -10,6 +10,7 @@ import uuid
 from email.parser import BytesParser
 from email.policy import HTTP
 from pathlib import Path
+from unittest import mock
 
 import httpx
 
@@ -28,6 +29,54 @@ def fields(request):
     form = BytesParser(policy=HTTP).parsebytes(head + request.content)
     return [(part.get_param("name", header="content-disposition"), part.get_filename(),
              part.get_content_type(), part.get_payload(decode=True)) for part in form.iter_parts()]
+
+
+class LocalTests(unittest.TestCase):
+    def ask(self, answer):
+        self.requests = []
+
+        def handler(request):
+            self.requests.append(request)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        return transcribe.local(http_transport=httpx.MockTransport(handler))(b"\x00sound\xff", "audio/mp4")
+
+    def test_the_recording_goes_only_to_this_mac_and_without_a_key(self):
+        self.assertEqual(self.ask(httpx.Response(200, json={"text": " 查一下 weather\n", "seconds": 0.1})), "查一下 weather")
+        [request] = self.requests
+        self.assertEqual((request.method, str(request.url)),
+                         ("POST", "http://127.0.0.1:18392/v1/audio/transcriptions"))
+        self.assertNotIn("authorization", request.headers)
+        self.assertEqual(fields(request), [("file", "recording.m4a", "audio/mp4", b"\x00sound\xff")])
+
+    def test_each_answer_without_words_has_its_own_code(self):
+        for answer, expected in [
+            (httpx.Response(200, json={"text": ""}), ("no_speech", 422)),
+            (httpx.Response(200, text="not json"), ("transcription_failed", 502)),
+            (httpx.Response(422, json={"detail": "private"}), ("transcription_failed", 502)),
+            (httpx.ConnectError("private"), ("speech_service_unavailable", 503)),
+            (httpx.ReadTimeout("private"), ("transcription_timeout", 504)),
+            (httpx.ReadError("private"), ("transcription_failed", 502)),
+        ]:
+            with self.subTest(answer=answer):
+                with self.assertRaises(transcribe.TranscriptionFailed) as caught:
+                    self.ask(answer)
+                error = caught.exception
+                self.assertEqual((error.code, error.status), expected)
+                self.assertIsNone(error.__context__)
+                self.assertNotIn("private", error.message)
+                self.assertEqual(len(self.requests), 1)
+
+    def test_the_server_uses_it_unless_told_otherwise(self):
+        root = WORK / uuid.uuid4().hex
+        self.addCleanup(shutil.rmtree, root)
+        store = Store(root)
+        with mock.patch.object(transcribe, "local", return_value="the local step"):
+            server = Server(0, store, Turns(store, "", None))
+        self.addCleanup(server.server_close)
+        self.assertEqual(server.transcriber, "the local step")
 
 
 class OpenAITests(unittest.TestCase):
