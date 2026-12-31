@@ -75,24 +75,30 @@ struct VoiceNotice: View {
 /// How loud the microphone hears the person, and its name.
 private struct VoiceLevel: View {
     let voice: Voice
-    @State private var level = 0.0
+    /// Nil while a call interrupts the recording. It starts at 0, so that "Paused" does not flash first.
+    @State private var level: Double? = 0
     @State private var input: String?
 
     var body: some View {
-        Capsule().fill(.quaternary)
-            .overlay(alignment: .leading) { Rectangle().fill(Color.accent).frame(width: 72 * level) }
-            .clipShape(Capsule())
-            .frame(width: 72, height: 6)
-            .accessibilityElement()
-            .accessibilityLabel("Microphone level")
-            .accessibilityValue(level > 1 / 3 ? "sound" : "quiet")  // louder than -40 dB
-            .task {
-                while !Task.isCancelled {
-                    let now = voice.level
-                    level = now ?? 0
-                    try? await Task.sleep(for: .milliseconds(now == nil ? 1000 : 100))
-                }
+        ZStack(alignment: .leading) {
+            if let level {
+                Capsule().fill(.quaternary)
+                    .overlay(alignment: .leading) { Rectangle().fill(Color.accent).frame(width: 72 * level) }
+                    .clipShape(Capsule())
+                    .frame(width: 72, height: 6)
+            } else {
+                Text("Paused").fixedSize()
             }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Microphone level")
+        .accessibilityValue(level.map { $0 > 1 / 3 ? "sound" : "quiet" } ?? "Paused")  // sound: louder than -40 dB
+        .task {
+            while !Task.isCancelled {
+                level = voice.level
+                try? await Task.sleep(for: .milliseconds(level == nil ? 1000 : 100))
+            }
+        }
         Text(input ?? "")
             .foregroundStyle(.secondary).lineLimit(1)
             .onAppear { input = voice.input }
