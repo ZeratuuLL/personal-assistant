@@ -148,6 +148,7 @@ if (typeof module === 'object' && module && module.exports) {
 if (typeof document !== 'undefined') (() => {
   const RETRY_MS = 2000;    // between attempts to read or follow a reply that is still running
   const LIST_MS = 5000;     // between reads of the chat list while it is on screen
+  const VOICE_MS = 150000;  // for the text of a recording; the server gives up earlier and says why
   const SILENT_MS = 10000;  // the server sends something every 2 seconds; this long without is a lost connection
   const MATCH_LIMIT = 8;
   // The Markdown parser, from commonmark.min.js loaded before this script; null without it.
@@ -179,6 +180,7 @@ if (typeof document !== 'undefined') (() => {
     settingsNotes: $('settings-notes'), settingsHint: $('settings-hint'),
     banner: $('banner'), bannerText: $('banner-text'), bannerClose: $('banner-close'),
     thread: $('thread'), form: $('composer-form'), composer: $('composer'), send: $('send'),
+    voice: $('voice'), voiceNotice: $('voice-notice'),
   };
   const coarse = window.matchMedia('(pointer: coarse)');
 
@@ -199,6 +201,8 @@ if (typeof document !== 'undefined') (() => {
     streams: new Map(),   // conversation id -> the live reply shown there; see newLive
     retryTimer: 0,
     creating: false,
+    gone: '',             // the id of a chat that was opened and no longer exists
+    composing: false,     // whether an input method is composing a word in the message box
     hideThinking: false,
     openCards: new Set(), // the thinking cards shown in full; see thinkingCard
   };
@@ -244,6 +248,23 @@ if (typeof document !== 'undefined') (() => {
       },
     }),
   };
+
+  const voice = createVoice({
+    button: ui.voice, notice: ui.voiceNotice, transcribe, insert: addSpoken, changed: updateComposer,
+    composing: () => state.composing,
+    place: () => {
+      const { name, id } = state.route;
+      if (state.creating) return '';  // the page is about to go to the chat being created
+      if (name === 'conv') return state.conv?.id === id && id !== state.gone ? id : '';  // once it is read
+      return ui.app.dataset.route === 'home' && ui.main.offsetParent === null ? '' : 'new';  // a phone's chat list
+    },
+    opening: () => {
+      const { name, id } = state.route;
+      return name === 'conv' && state.conv?.id !== id && id !== state.gone ? id : '';
+    },
+    mayRecord: () => !state.creating && (state.route.name !== 'conv'
+      || (!!state.conv && state.gone !== state.conv.id && !isRunning(state.conv))),
+  });
 
   // ---------- helpers ----------
 
@@ -467,6 +488,29 @@ if (typeof document !== 'undefined') (() => {
     const response = await request(path, body);
     if (!response.ok) throw await errorFrom(response);
     return response.json();
+  }
+
+  // The text of a finished recording. Asked for once; the caller keeps the recording if this throws.
+  async function transcribe(recording) {
+    let body;
+    try {
+      const response = await fetch('v1/transcriptions', {
+        method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'audio/mp4' }, body: recording,
+        signal: AbortSignal.timeout(VOICE_MS),
+      });
+      if ([404, 415].includes(response.status)) {
+        throw new ApiError(response.status, 'old_server',
+          'The agent server is an older version that cannot do this. Update and restart it.');
+      }
+      if (!response.ok) throw await errorFrom(response);
+      body = await response.json();
+    } catch (error) {
+      if (error instanceof ApiError) throw error;
+      if (error.name === 'TimeoutError') throw new ApiError(0, 'timeout', 'The agent server did not answer in time.');
+      throw unreachable();
+    }
+    if (typeof body?.text !== 'string') throw new ApiError(200, 'invalid', 'The agent server’s answer had no text.');
+    return body.text;
   }
 
   // Aborts `controller` once SILENT_MS pass without a call to `heard`.
@@ -918,6 +962,9 @@ if (typeof document !== 'undefined') (() => {
       }
       if (error.status === 404) {
         showBanner('This chat no longer exists.');
+        state.gone = id;
+        voice.moved();
+        updateComposer();
         return;
       }
       // Reading is safe to repeat until it succeeds. What is wrong is said in place, so it goes
@@ -1082,7 +1129,7 @@ if (typeof document !== 'undefined') (() => {
   // ---------- sending ----------
 
   function canSend() {
-    if (!ui.composer.value.trim()) return false;
+    if (!ui.composer.value.trim() || voice.isBusy()) return false;
     const route = state.route.name;
     if (route === 'home' || route === 'new') {
       const draft = state.draft;
@@ -1138,6 +1185,17 @@ if (typeof document !== 'undefined') (() => {
   function giveBack(text) {
     ui.composer.value = ui.composer.value ? `${text}\n\n${ui.composer.value}` : text;
     autoGrow();
+  }
+
+  // Spoken text goes after what is in the box. From here on it is like typed text; the cursor stays.
+  function addSpoken(spoken) {
+    const box = ui.composer;
+    const end = box.value.length;
+    const atEnd = box.selectionStart === end;
+    box.setRangeText(spokenAfter(box.value, spoken), end, end, atEnd ? 'end' : 'preserve');
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    // Not left on Record, where Enter would open the microphone again.
+    if (!coarse.matches && [document.body, ui.voice].includes(document.activeElement)) box.focus();
   }
 
   async function startTurn(id, text, origin) {
@@ -1881,6 +1939,7 @@ if (typeof document !== 'undefined') (() => {
     ui.send.disabled = !canSend();
     ui.send.textContent = state.creating ? 'Starting…' : 'Send';
     ui.composer.placeholder = running ? 'Wait for the reply to finish…' : 'Message';
+    voice.render();
   }
 
   // ---------- routing ----------
@@ -1901,6 +1960,7 @@ if (typeof document !== 'undefined') (() => {
     state.route = route;
     if (previous.name === 'conv' && previous.id !== route.id) leaveReply(previous.id);
     ui.app.dataset.route = route.name;
+    voice.moved();
     if (route.name === 'conv') {
       if (!state.conv || state.conv.id !== route.id) {
         state.conv = null;
@@ -1956,6 +2016,8 @@ if (typeof document !== 'undefined') (() => {
         submit();
       }
     });
+    ui.composer.addEventListener('compositionstart', () => { state.composing = true; });
+    ui.composer.addEventListener('compositionend', () => { state.composing = false; });
     ui.composer.addEventListener('input', () => {
       autoGrow();
       updateComposer();
@@ -1995,6 +2057,11 @@ if (typeof document !== 'undefined') (() => {
     if (window.visualViewport) window.visualViewport.addEventListener('resize', fitViewport);
     window.addEventListener('resize', fitViewport);
     window.addEventListener('resize', fitThinking);
+    // The width where the chat list takes the message box off the screen; see app.css.
+    window.matchMedia('(max-width: 719.98px)').addEventListener('change', () => {
+      voice.moved();
+      updateComposer();
+    });
     fitViewport();
   }
 

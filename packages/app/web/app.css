@@ -234,7 +234,7 @@ h1, h2, p { margin: 0; }
   background: transparent;
 }
 
-.button:disabled {
+.button:disabled, .button[aria-disabled="true"] {
   opacity: 0.5;
   cursor: not-allowed;
 }
@@ -949,6 +949,57 @@ input:disabled, select:disabled {
 
 .send { flex: none; min-width: 80px; }
 
+/* Record, and a red Stop in the same place while recording. */
+.voice { flex: none; width: 44px; padding: 0; }
+
+.voice-stop, .voice[data-state="recording"] .voice-mic { display: none; }
+
+.voice[data-state="recording"] .voice-stop { display: block; }
+
+.voice[data-state="recording"] {
+  color: var(--surface);
+  background: var(--danger);
+  border-color: var(--danger);
+}
+
+/* What the recording is doing, above the message box. */
+.voice-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  min-height: 60px;
+  padding: 8px 20px;
+  font-size: 14px;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+}
+
+.voice-notice + .composer { border-top: 0; }
+
+.voice-notice[hidden] + .composer { border-top: 1px solid var(--border); }
+
+.voice-notice[data-state="kept"], .voice-notice[data-state="blocked"] { color: var(--warn); }
+
+.voice-notice[data-state="kept"] .voice-text, .voice-notice[data-state="blocked"] .voice-text { flex: 1 1 260px; }
+
+.voice-notice[data-state="recording"]::before {
+  content: "";
+  width: 10px;
+  height: 10px;
+  background: var(--danger);
+  border-radius: 50%;
+}
+
+.voice-time { font-variant-numeric: tabular-nums; }
+
+/* How loud the microphone is, and its name. */
+.voice-level { width: 72px; height: 6px; overflow: hidden; background: var(--border); border-radius: 3px; }
+
+.voice-level span { display: block; height: 100%; background: var(--accent); }
+
+.voice-device { min-width: 0; overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
+
 /* ---------- phone: one column ---------- */
 
 @media (max-width: 719.98px) {
@@ -988,6 +1039,8 @@ input:disabled, select:disabled {
   .banner { margin: 8px 12px 0; }
 
   .message { max-width: 100%; }
+
+  .voice-notice { padding: 8px 12px; }
 
   .composer { padding: 8px 12px; padding-bottom: max(8px, env(safe-area-inset-bottom)); }
 
