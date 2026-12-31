@@ -9,6 +9,15 @@
       "versions": [
         {
           "version": "1.4.3",
+          "buildVersion": "261231.61549",
+          "date": "2026-12-29",
+          "minOSVersion": "17.4",
+          "size": 968108,
+          "sha256": "84c456fdff6d662b3a98555a997427e0a0e6e6fe88fd2a768d86721e274f4ef1",
+          "downloadURL": "https://github.com/ZeratuuLL/personal-assistant/releases/download/ios-test-261231.61549/AssistantTest.ipa"
+        },
+        {
+          "version": "1.4.3",
           "buildVersion": "261231.55726",
           "date": "2026-12-29",
           "minOSVersion": "17.4",
