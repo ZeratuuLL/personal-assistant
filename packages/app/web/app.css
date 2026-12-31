@@ -234,7 +234,7 @@ h1, h2, p { margin: 0; }
   background: transparent;
 }
 
-.button:disabled {
+.button:disabled, .button[aria-disabled="true"] {
   opacity: 0.5;
   cursor: not-allowed;
 }
@@ -992,6 +992,13 @@ input:disabled, select:disabled {
 }
 
 .voice-time { font-variant-numeric: tabular-nums; }
+
+/* How loud the microphone is, and its name. */
+.voice-level { width: 72px; height: 6px; overflow: hidden; background: var(--border); border-radius: 3px; }
+
+.voice-level span { display: block; height: 100%; background: var(--accent); }
+
+.voice-device { min-width: 0; overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
 
 /* ---------- phone: one column ---------- */
 

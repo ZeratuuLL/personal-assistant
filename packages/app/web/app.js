@@ -202,6 +202,7 @@ if (typeof document !== 'undefined') (() => {
     retryTimer: 0,
     creating: false,
     gone: '',             // the id of a chat that was opened and no longer exists
+    composing: false,     // whether an input method is composing a word in the message box
     hideThinking: false,
     openCards: new Set(), // the thinking cards shown in full; see thinkingCard
   };
@@ -252,11 +253,12 @@ if (typeof document !== 'undefined') (() => {
     button: ui.voice, notice: ui.voiceNotice, transcribe, insert: addSpoken, changed: updateComposer,
     place: () => {
       const { name, id } = state.route;
+      if (state.creating) return '';  // the page is about to go to the chat being created
       if (name === 'conv') return id === state.gone ? '' : id;
       return ui.app.dataset.route === 'home' && ui.main.offsetParent === null ? '' : 'new';  // a phone's chat list
     },
-    mayRecord: () => (state.route.name === 'conv'
-      ? !!state.conv && state.gone !== state.conv.id && !isRunning(state.conv) : !state.creating),
+    mayRecord: () => !state.creating && (state.route.name !== 'conv'
+      || (!!state.conv && state.gone !== state.conv.id && !isRunning(state.conv))),
   });
 
   // ---------- helpers ----------
@@ -1181,8 +1183,13 @@ if (typeof document !== 'undefined') (() => {
   }
 
   // Spoken text goes after what is in the box. From here on it is like typed text; the cursor stays.
+  // A word being composed, as in typing Chinese, is finished first.
   function addSpoken(spoken) {
     const box = ui.composer;
+    if (state.composing) {
+      box.addEventListener('compositionend', () => addSpoken(spoken), { once: true });
+      return;
+    }
     const end = box.value.length;
     const atEnd = box.selectionStart === end;
     box.setRangeText(spokenAfter(box.value, spoken), end, end, atEnd ? 'end' : 'preserve');
@@ -2008,6 +2015,8 @@ if (typeof document !== 'undefined') (() => {
         submit();
       }
     });
+    ui.composer.addEventListener('compositionstart', () => { state.composing = true; });
+    ui.composer.addEventListener('compositionend', () => { state.composing = false; });
     ui.composer.addEventListener('input', () => {
       autoGrow();
       updateComposer();
@@ -2047,6 +2056,11 @@ if (typeof document !== 'undefined') (() => {
     if (window.visualViewport) window.visualViewport.addEventListener('resize', fitViewport);
     window.addEventListener('resize', fitViewport);
     window.addEventListener('resize', fitThinking);
+    // The width where the chat list takes the message box off the screen; see app.css.
+    window.matchMedia('(max-width: 719.98px)').addEventListener('change', () => {
+      voice.moved();
+      updateComposer();
+    });
     fitViewport();
   }
 
