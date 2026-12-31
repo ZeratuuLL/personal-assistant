@@ -19,6 +19,7 @@ import Observation
 /// The numbers are estimates, not measured on a phone.
 struct VoiceMeter {
     private var recent: [Double] = []
+    private var shown = false
 
     /// 0 to 1. More than 0 means sound.
     mutating func level(_ peak: Float) -> Double {
@@ -28,8 +29,11 @@ struct VoiceMeter {
         recent = (recent + [peak]).suffix(30)
         // Speech without a pause must not pass for noise, so noise counts as -40 dB at most.
         let noise = min(-40, max(-55, recent.min() ?? peak))
-        let start = noise + 8  // noise is not quite steady
-        return min(1, max(0, (peak - start) / (-10 - start)))  // loud speech, -10 dB, fills it
+        // Noise is not quite steady. Of the two limits, one shows the bar and the lower one empties it, so
+        // that it does not flicker between them.
+        let start = noise + 6
+        shown = peak > (shown ? start : noise + 10)
+        return shown ? min(1, (peak - start) / (-10 - start)) : 0  // loud speech, -10 dB, fills it
     }
 }
 
@@ -79,7 +83,13 @@ struct VoiceMeter {
     }
 
     /// The level now, to be read 10 times a second. Nil while a call interrupts the recording.
-    func readLevel() -> Double? { microphone.peak.map { meter.level($0) } }
+    func readLevel() -> Double? {
+        guard let peak = microphone.peak else {
+            meter = VoiceMeter()  // it may continue in another room
+            return nil
+        }
+        return meter.level(peak)
+    }
     var input: String? { microphone.input }
 
     func record() async {

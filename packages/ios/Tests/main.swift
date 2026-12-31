@@ -483,6 +483,9 @@ for noise: Float in [-70, -55, -45, -38] {
 check(bar(wobble(-28, 100)).allSatisfy { $0 > 0 }, "quiet speech from the first reading, without a pause for 10 s")
 let louder = bar(wobble(-55) + wobble(-40, 100))
 check(louder[50] > 0 && louder.dropFirst(50 + 30).allSatisfy { $0 == 0 }, "more noise during the recording: empty again after 3 s")
+let near = (0..<20).map { $0 % 2 == 0 ? Float(-43) : -41 }  // over a room of -50 dB
+check(bar([-50] + near).allSatisfy { $0 == 0 }, "sound around the start does not show the bar")
+check(bar([-50, -30] + near).dropFirst().allSatisfy { $0 > 0 }, "nor empty it")
 check(bar([-10, 0, 3]).allSatisfy { $0 == 1 }, "a full bar")
 
 let folder = URL(filePath: "dist/voice-checks")
@@ -504,6 +507,10 @@ microphone.peak = -55
 check(freshLevel > 0 && voice.readLevel() == 0, "sound, then the room")
 microphone.peak = -28
 check(voice.readLevel()! > freshLevel, "the bar starts lower in a quiet room")
+microphone.peak = nil
+check(voice.readLevel() == nil, "interrupted again")
+check(wobble(-38).allSatisfy { microphone.peak = $0; return voice.readLevel() == 0 }, "no bar in a louder room after the interruption")
+microphone.peak = -28
 voice.delete()
 await voice.record()
 check(voice.readLevel() == freshLevel, "each recording starts afresh")
