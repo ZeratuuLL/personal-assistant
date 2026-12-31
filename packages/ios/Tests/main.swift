@@ -478,7 +478,7 @@ for noise: Float in [-70, -55, -45, -38] {
     func speech(_ peak: Float) -> [Float] { (0..<4).flatMap { _ in wobble(peak, 12) + wobble(noise, 3) } }
     let quiet = bar(room + speech(-28)).dropFirst(room.count), normal = bar(room + speech(-18)).dropFirst(room.count)
     check(quiet.filter { $0 > 0 }.count == 4 * 12 && quiet.max()! > 0.25, "quiet speech moves the bar over \(noise) dB")
-    check(normal.filter { $0 > 0.4 }.count >= 4 * 11, "normal speech fills much of it over \(noise) dB")
+    check(normal.filter { $0 > 0.3 }.count >= 4 * 11, "normal speech fills more of it over \(noise) dB")
 }
 check(bar(wobble(-28, 100)).allSatisfy { $0 > 0 }, "quiet speech from the first reading, without a pause for 10 s")
 let louder = bar(wobble(-55) + wobble(-40, 100))
@@ -486,7 +486,7 @@ check(louder[50] > 0 && louder.dropFirst(50 + 30).allSatisfy { $0 == 0 }, "more 
 let near = (0..<20).map { $0 % 2 == 0 ? Float(-43) : -41 }  // over a room of -50 dB
 check(bar([-50] + near).allSatisfy { $0 == 0 }, "sound around the start does not show the bar")
 check(bar([-50, -30] + near).dropFirst().allSatisfy { $0 > 0 }, "nor empty it")
-check(bar([-10, 0, 3]).allSatisfy { $0 == 1 }, "a full bar")
+check(bar([0, 3]).allSatisfy { $0 == 1 } && bar([-1])[0] < 1, "full only at 0 dB")
 
 let folder = URL(filePath: "dist/voice-checks")
 try? FileManager.default.removeItem(at: folder)

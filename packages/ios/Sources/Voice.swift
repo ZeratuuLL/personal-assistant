@@ -33,7 +33,7 @@ struct VoiceMeter {
         // that it does not flicker between them.
         let start = noise + 6
         shown = peak > (shown ? start : noise + 10)
-        return shown ? min(1, (peak - start) / (-10 - start)) : 0  // loud speech, -10 dB, fills it
+        return shown ? min(1, 1 - peak / start) : 0  // full at 0 dB, the most the phone can record
     }
 }
 
