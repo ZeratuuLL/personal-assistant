@@ -78,6 +78,7 @@ private struct VoiceLevel: View {
     /// Nil while a call interrupts the recording. It starts at 0, so that "Paused" does not flash first.
     @State private var level: Double? = 0
     @State private var input: String?
+    @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
         ZStack(alignment: .leading) {
@@ -99,8 +100,9 @@ private struct VoiceLevel: View {
                 try? await Task.sleep(for: .milliseconds(level == nil ? 1000 : 100))
             }
         }
-        Text(input ?? "")
-            .foregroundStyle(.secondary).lineLimit(1)
+        // The name gives way to the rest: shortened, and with very large text left out.
+        Text(textSize.isAccessibilitySize ? "" : input ?? "")
+            .foregroundStyle(.secondary).lineLimit(1).layoutPriority(-1)
             .onAppear { input = voice.input }
             .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification).receive(on: RunLoop.main)) { _ in
                 input = voice.input
