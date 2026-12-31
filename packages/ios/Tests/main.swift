@@ -456,7 +456,10 @@ check(empty.text == "hi", "spoken text in an empty box")
     func allowed() async -> Bool { permitted }
     func start(_ file: URL) throws { try Data("sound".utf8).write(to: file) }
     func stop() {}
+    var level: Double? { nil }
+    var input: String? { nil }
 }
+check([-160, -60, -30, 0, 3].map(Voice.level) == [0, 0, 0.5, 1, 1], "the microphone's level, from -60 to 0 dB")
 let folder = URL(filePath: "dist/voice-checks")
 try? FileManager.default.removeItem(at: folder)
 let microphone = MadeUpMicrophone(), voice = Voice(microphone: microphone, folder: folder)

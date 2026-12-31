@@ -7,6 +7,10 @@ import Observation
     func allowed() async -> Bool
     func start(_ file: URL) throws
     func stop()
+    /// How loud it is now, 0 to 1, or nil when it does not record, also while a call interrupts it.
+    var level: Double? { get }
+    /// The name of the microphone in use.
+    var input: String? { get }
 }
 
 @MainActor @Observable final class Voice {
@@ -52,6 +56,12 @@ import Observation
         default: false
         }
     }
+
+    var level: Double? { microphone.level }
+    var input: String? { microphone.input }
+
+    /// The website's scale: 0 at -60 dB or less, 1 at 0 dB.
+    nonisolated static func level(decibels: Float) -> Double { min(1, max(0, 1 + Double(decibels) / 60)) }
 
     func record() async {
         let allowed = await microphone.allowed()

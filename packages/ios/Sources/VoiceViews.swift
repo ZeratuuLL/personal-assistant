@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 
 /// Record, and Stop while recording. It also tells `Voice` which message box is on screen.
@@ -40,6 +41,7 @@ struct VoiceNotice: View {
                     Circle().fill(.red).frame(width: 10, height: 10)
                     Text("Recording")
                     Text(since, style: .timer).monospacedDigit()
+                    VoiceLevel(voice: app.voice)
                 }
             case .working:
                 HStack(spacing: 8) {
@@ -67,6 +69,36 @@ struct VoiceNotice: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 16).padding(.top, app.voice.state == .idle ? 0 : 10)
         .frame(maxWidth: 760)
+    }
+}
+
+/// How loud the microphone hears the person, and its name.
+private struct VoiceLevel: View {
+    let voice: Voice
+    @State private var level = 0.0
+    @State private var input: String?
+
+    var body: some View {
+        Capsule().fill(.quaternary)
+            .overlay(alignment: .leading) { Rectangle().fill(Color.accent).frame(width: 72 * level) }
+            .clipShape(Capsule())
+            .frame(width: 72, height: 6)
+            .accessibilityElement()
+            .accessibilityLabel("Microphone level")
+            .accessibilityValue(level > 1 / 3 ? "sound" : "quiet")  // louder than -40 dB
+            .task {
+                while !Task.isCancelled {
+                    let now = voice.level
+                    level = now ?? 0
+                    try? await Task.sleep(for: .milliseconds(now == nil ? 1000 : 100))
+                }
+            }
+        Text(input ?? "")
+            .foregroundStyle(.secondary).lineLimit(1)
+            .onAppear { input = voice.input }
+            .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification).receive(on: RunLoop.main)) { _ in
+                input = voice.input
+            }
     }
 }
 
