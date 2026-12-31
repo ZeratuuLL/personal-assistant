@@ -14,9 +14,18 @@ import AVFoundation
         let recorder = try AVAudioRecorder(url: file, settings: [
             AVFormatIDKey: kAudioFormatMPEG4AAC, AVNumberOfChannelsKey: 1,
             AVSampleRateKey: 16_000, AVEncoderBitRateKey: 32_000])
+        recorder.isMeteringEnabled = true
         guard recorder.record() else { throw CocoaError(.fileWriteUnknown) }
         self.recorder = recorder
     }
+
+    var peak: Float? {
+        guard let recorder, recorder.isRecording else { return nil }
+        recorder.updateMeters()
+        return recorder.peakPower(forChannel: 0)
+    }
+
+    var input: String? { AVAudioSession.sharedInstance().currentRoute.inputs.first?.portName }
 
     /// End the recording; its file is complete when this returns.
     func stop() {

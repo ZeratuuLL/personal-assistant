@@ -7,6 +7,34 @@ import Observation
     func allowed() async -> Bool
     func start(_ file: URL) throws
     func stop()
+    /// The peak power now, in decibels: 0 is the most it can record. Nil when it does not record, also
+    /// while a call interrupts it.
+    var peak: Float? { get }
+    /// The name of the microphone in use.
+    var input: String? { get }
+}
+
+/// How far the level bar is filled, from readings taken 10 times a second. The bar is empty in room noise,
+/// which differs by phone and room, so it starts above the quietest reading of the last 3 seconds.
+/// The numbers are estimates, not measured on a phone.
+struct VoiceMeter {
+    private var recent: [Double] = []
+    private var shown = false
+
+    /// 0 to 1. More than 0 means sound.
+    mutating func level(_ peak: Float) -> Double {
+        let peak = Double(peak)
+        // Below what 16 bits can hold: the microphone delivers nothing yet, which says nothing about the room.
+        guard peak > -90 else { return 0 }
+        recent = (recent + [peak]).suffix(30)
+        // Speech without a pause must not pass for noise, so noise counts as -40 dB at most.
+        let noise = min(-40, max(-55, recent.min() ?? peak))
+        // Noise is not quite steady. Of the two limits, one shows the bar and the lower one empties it, so
+        // that it does not flicker between them.
+        let start = noise + 6
+        shown = peak > (shown ? start : noise + 10)
+        return shown ? min(1, 1 - peak / start) : 0  // full at 0 dB, the most the phone can record
+    }
 }
 
 @MainActor @Observable final class Voice {
@@ -33,6 +61,7 @@ import Observation
     /// Outside the folders that Files shows, and left out of device backups.
     @ObservationIgnored let file: URL
     @ObservationIgnored private let microphone: Microphone
+    @ObservationIgnored private var meter = VoiceMeter()
 
     static let unplaced = "This recording is not in a message yet."
 
@@ -53,6 +82,16 @@ import Observation
         }
     }
 
+    /// The level now, to be read 10 times a second. Nil while a call interrupts the recording.
+    func readLevel() -> Double? {
+        guard let peak = microphone.peak else {
+            meter = VoiceMeter()  // it may continue in another room
+            return nil
+        }
+        return meter.level(peak)
+    }
+    var input: String? { microphone.input }
+
     func record() async {
         let allowed = await microphone.allowed()
         guard canRecord else { return }
@@ -67,6 +106,7 @@ import Observation
             values.isExcludedFromBackup = true
             try folder.setResourceValues(values)
             try microphone.start(file)
+            meter = VoiceMeter()
             state = .recording(since: .now)
         } catch {
             microphone.stop()

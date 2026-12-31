@@ -177,6 +177,8 @@ The first time, iOS asks whether the app may use the microphone.
 - Text that arrives while the app is not in front waits until it is.
 - From Record until the text or the notice arrives, Send is off in every chat and the screen stays
   on. Recording cannot start while a reply runs in that chat.
+- While it records, a bar beside the time shows how loud the phone hears you, with the name of the
+  microphone in use. The bar adjusts to background noise, so that it stays empty in a quiet room.
 - Pictures can be added or removed at any time, also while recording. They stay in the message box when
   the text arrives or does not, and Send sends both together.
 
