@@ -27,6 +27,14 @@ def refused():
     return MonarchError('REFUSED', 'Monarch refused this client or connection. Nothing was retried.')
 
 
+def request_not_accepted():
+    return MonarchError('REQUEST_NOT_ACCEPTED', 'Monarch did not accept this request. Nothing was retried.')
+
+
+def unexpected_answer():
+    return MonarchError('UNEXPECTED_ANSWER', "Monarch's answer was not in the expected form. Nothing was retried.")
+
+
 def check_url(url):
     """Keys, codes and the registration go to Monarch's own address only."""
     parsed = urlsplit(str(url))

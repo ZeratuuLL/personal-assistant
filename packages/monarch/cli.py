@@ -6,6 +6,7 @@ from datetime import datetime
 import json
 import logging
 from pathlib import Path
+import sys
 import time
 
 import anyio
@@ -20,6 +21,7 @@ from packages.device_state import files
 from .common import CLIENT_NAME, ENDPOINT, LOGIN_SECONDS, SCOPE, USER_AGENT, MonarchError, check_url, refused, sign_in_again
 from .connection import Connection
 from .login import Callback, OAuth
+from .lookups import LOOKUPS, arguments_for, read_answer, shape
 
 REQUEST_SECONDS = 90
 WANTED = ('GetTransactions', 'GetSpendingByCategory', 'GetCashFlow', 'GetRecurring',
@@ -61,10 +63,20 @@ async def login(connection):
     return auth.saved
 
 
+def signed_in(record):
+    return session(headers={'Authorization': f"Bearer {record['access_token']}"})
+
+
+async def ask(record, tool, arguments):
+    """One lookup, asked once."""
+    async with asyncio.timeout(REQUEST_SECONDS), signed_in(record) as monarch:
+        result = await monarch.call_tool(tool, arguments)
+    return read_answer(result)
+
+
 async def list_tools(record):
     tools, cursor = [], None
-    async with (asyncio.timeout(REQUEST_SECONDS),
-                session(headers={'Authorization': f"Bearer {record['access_token']}"}) as monarch):
+    async with asyncio.timeout(REQUEST_SECONDS), signed_in(record) as monarch:
         while True:
             page = await monarch.list_tools(cursor=cursor)
             tools += page.tools
@@ -125,6 +137,10 @@ def run(args, connection):
         return describe(connection.read())
     if args.command == 'renew':
         return describe(connection.current(renew=True))
+    if args.command == 'get':
+        fields = json.load(sys.stdin)
+        tool, arguments = arguments_for(args.operation, fields)
+        return shape(args.operation, fields, asyncio.run(ask(connection.current(), tool, arguments)))
     tools = asyncio.run(list_tools(connection.current()))
     chosen, missing = wanted(tools)
     output = {'status': 'ok', 'tools': [tool.name for tool in tools], 'missing': missing}
@@ -146,16 +162,19 @@ def main(argv=None, connection=None):
     commands.add_parser('renew', help='renew the key now, without a browser')
     tools = commands.add_parser('tools', help="list Monarch's tool names")
     tools.add_argument('--save', type=Path, metavar='PATH', help='write the eight read tools with their input schemas')
+    get = commands.add_parser('get', help='answer one lookup; its fields are a JSON object on standard input')
+    get.add_argument('operation', choices=LOOKUPS)
     args = parser.parse_args(argv)
+    layout = {'separators': (',', ':')} if args.command == 'get' else {'indent': 2}
     try:
-        output = run(args, connection or Connection())
+        output, code = run(args, connection or Connection()), 0
     except BaseException as error:
         failure = safe_error(error)
-        output = {'status': 'error', 'connected': False, 'code': failure.code, 'message': failure.message}
-        if failure.code != 'NOT_CONNECTED':
-            del output['connected']
-    print(json.dumps(output, indent=2, ensure_ascii=False))
-    return 0 if output['status'] == 'ok' else 1
+        output, code = {'status': 'error', 'code': failure.code, 'message': failure.message}, 1
+        if failure.code == 'NOT_CONNECTED' and args.command != 'get':
+            output['connected'] = False
+    print(json.dumps(output, ensure_ascii=False, **layout))
+    return code
 
 
 if __name__ == '__main__':

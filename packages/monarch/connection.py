@@ -99,7 +99,7 @@ class Connection:
 
     def _renew(self, record):
         if not record['refresh_token']:
-            raise sign_in_again()
+            raise MonarchError('LOGIN_REQUIRED', 'Monarch gave no way to renew this sign-in. When it has ended, run bin/monarch login and sign in again.')
         data = {'grant_type': 'refresh_token', 'refresh_token': record['refresh_token'], 'client_id': record['client_id']}
         if record['resource']:
             data['resource'] = record['resource']
