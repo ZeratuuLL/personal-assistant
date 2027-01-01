@@ -35,6 +35,7 @@ MODEL = "small4/Qwen3.5-4B-Q4_K_M.gguf"   # below the folder of this Mac's model
 START_SECONDS = 60.0    # for the model to load, and then to leave one alone that could not be reached
 ANSWER_SECONDS = 60.0
 POLL_SECONDS = 0.1
+GONE_SECONDS = 1.0           # until a model that is being stopped has left the port; it took half a second
 
 # The instruction the model was measured with. The last message of every request also names the
 # language, which ``mostly_chinese`` decides: the model alone gave Chinese chats English titles, and
@@ -302,14 +303,16 @@ class LocalModel:
                 self._reach(client, program, model)
                 try:
                     answer = client.post("/v1/chat/completions", json=body, timeout=ANSWER_SECONDS)
-                    break
+                    if last or answer.status_code < 500:   # a model that is being stopped answers 503
+                        break
                 except httpx.TimeoutException:
                     raise TitleFailed("the title model did not answer in time") from None
                 except httpx.HTTPError:   # such as the server that started it has stopped
                     if last:
                         raise TitleFailed("the connection to the title model broke") from None
+                time.sleep(GONE_SECONDS)
         if answer.status_code != 200:
-            raise TitleFailed("the title model refused the request")
+            raise TitleFailed(f"the title model answered with status {answer.status_code}")
         return answer.json()["choices"][0]["message"]["content"]
 
     def _reach(self, client: httpx.Client, program: Path, model: Path) -> None:

@@ -266,7 +266,7 @@ class LocalModelTests(unittest.TestCase):
         self.setting = self.root / "local-models.json"
         self.program("exit 1")
         self.save_setting()
-        for patch in (mock.patch.object(splash, "MODELS_FILE", self.setting), mock.patch.object(titles, "POLL_SECONDS", 0.01)):
+        for patch in (mock.patch.object(splash, "MODELS_FILE", self.setting), mock.patch.multiple(titles, POLL_SECONDS=0.01, GONE_SECONDS=0.01)):
             patch.start()
             self.addCleanup(patch.stop)
         self.requests = []
@@ -324,10 +324,12 @@ class LocalModelTests(unittest.TestCase):
         self.assertEqual(self.model.ask("User: A flat tire", False), "Flat tire")
         self.assertEqual([request.url.path for request in self.requests],
                          ["/props", "/props", "/v1/chat/completions", "/props", "/v1/chat/completions"])
+        self.answers.insert(0, httpx.Response(503))   # what a model that is being stopped answers
+        self.assertEqual(self.model.ask("User: A flat tire", False), "Flat tire")
         self.answers = [httpx.ReadError("gone")]
         with self.assertRaises(TitleFailed):
             self.model.ask("User: A flat tire", False)
-        self.assertEqual(len(self.sent()), 4)
+        self.assertEqual(len(self.sent()), 6)
 
     def test_a_program_that_ends_at_once_pauses_further_tries(self):
         self.props = [httpx.ConnectError("nothing there")]

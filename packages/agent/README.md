@@ -347,6 +347,59 @@ storage folder: the chat leaves the list but stays on disk, and nothing removes 
 from the trash automatically. Session data the native CLI or its vendor keeps for
 that chat is not touched.
 
+### Chat titles
+
+A chat gets a short title from its first message, without waiting for the reply, and a new one
+when a client leaves the chat after a turn that the title does not cover yet. `title` is in each
+chat of the list and in a chat read, or null; `titles: true` beside the list says that this
+server has the requests below. Without a title, clients show the `preview`.
+
+`POST /v1/conversations/{id}/left` with `{}` says that a client has left the chat. It answers 200
+`{id, title}`: at once when there is nothing new, otherwise when the title is made, for which it
+waits up to 15 seconds. The title is saved also when the client has gone.
+
+A small model on this Mac makes the titles, whatever backend the chat uses: Qwen3.5 4B in
+`llama-server`, after the examples of chats and titles in a private file. It costs nothing, and chat
+text goes only to that model on `127.0.0.1:18393`. It reads the person's messages and the replies
+of completed turns; of a long chat, the start and the newest messages. The title is in Chinese when
+the person writes mostly Chinese, and in English otherwise. Nothing else in a chat changes: not
+its place in the list, its dates, or what a reply's model reads.
+
+**Setup.** Titles are off until `local-models.json` (see [Local models](#local-models)) also has
+`titles`. `models_dir` must hold `small4/Qwen3.5-4B-Q4_K_M.gguf`, and `server` is `llama-server`
+of llama.cpp (tested with 1.3.0). `examples` can be any path to a JSON list of
+`{"chat": "...", "title": "..."}`. The examples come from private chats, so keep that file out of Git.
+
+```json
+{"models_dir": "/path/to/models",
+ "titles": {"server": "/path/to/llama-server", "examples": "/path/to/examples16.json"}}
+```
+
+The file is read for every title, so a change needs no restart.
+
+**Process.** The first title starts `llama-server`, and the server stops it before it exits. After
+10 idle minutes it frees the model's memory; the next title takes about two seconds instead of
+0.1 to 0.5. Agent servers on the same Mac share the process that one of them started, and another
+one starts it again when that server has stopped. Before every title the server checks that the
+port serves this model file. A chat whose title fails keeps the one it had, and the server prints one line
+with the reason, without chat text.
+
+**Chats without a title.** This makes one for every chat that has none, newest first, and answers
+when all are done with the counts `chats`, `titled`, `already`, `empty` (no text from the person)
+and `failed`. Running it again tries only what is still without one.
+
+```bash
+curl -sS -X POST -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:8377/v1/titles
+```
+
+**Undo.** A title is only the file `title.json` in the chat's folder. To remove all titles, wait
+until that request has ended, take `titles` out of `local-models.json` so that no new ones are
+made, and delete those files:
+
+```bash
+find "$HOME/Library/Application Support/Personal Assistant/agent/conversations" -mindepth 2 -maxdepth 2 -name title.json -delete
+```
+
 ### Reminders API
 
 `/v1/reminders` lists, adds and changes the to-do list's tasks that have an exact time, for
@@ -524,11 +577,13 @@ The server saves each conversation under its storage folder, shown in the
     chat-id/       one folder per chat, named by its id
       meta.json    fixed runtime/family, current model/effort, native SID, dismissed turns
       turns.jsonl  visible messages/status/settings; thinking; tool calls and answers; API usage
+      title.json   the chat's title and the last turn it covers
       pictures/    pictures sent with messages, named by turn and order
   trash/           deleted chats, one folder each, kept until you remove them
   turns/           private per-turn launch configuration
   todo/            a test server's own to-do list, only in another folder than this one
   splash/          Splash's log, temporary cache and process record (local models)
+  title-model.json process record of the title model this server started last
 ```
 
 Only completed turns save a reply. Failed/cancelled turns retain the message and
