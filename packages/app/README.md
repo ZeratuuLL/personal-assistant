@@ -6,7 +6,8 @@ It works on a laptop or a phone through private Tailscale access.
 
 ## Package boundary
 
-- `web/` owns the static HTML, CSS, JavaScript and bundled Markdown parser.
+- `web/` owns the static HTML, CSS, JavaScript and bundled Markdown parser. The parser
+  knows no tables; `addTables` in `app.js` adds them, with the rules of the iPhone app's parser.
 - `__init__.py` exposes the module-relative `WEB_DIR` asset location without
   importing agent code.
 
