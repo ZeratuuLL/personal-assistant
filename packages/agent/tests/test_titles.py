@@ -268,6 +268,8 @@ class TextTests(unittest.TestCase):
                 (True, "“How are you” 是什么意思？"), (True, "《三体》"), (True, "请翻译下面这句话：\nWhere is the nearest railway station?"),
                 (True, "翻译：How are you?"), (True, "请翻译：What time is it?"),
                 (True, "帮我翻译：Where is the nearest train station?"), (True, "翻译一下 What do you think about this?"),
+                (True, "翻译 How are you?"), (True, "翻译 What time is it?"), (True, "翻译\nHow are you?"),
+                (True, "解释 how does this work"),
                 (True, "How are you doing these days?\n这句话是什么意思"),
                 (True, "Explain 一下 transformer 的 attention mechanism"), (True, "How are you doing these days\n\n翻译成中文"),
                 (True, "Traceback (most recent call last):\n  File x, line 1\nKeyError: 1\n\n怎么解决？"),

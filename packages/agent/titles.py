@@ -66,7 +66,7 @@ _QUOTED = re.compile(r'"[^"]*"|“[^”]*”|「[^」]*」|《[^》]*》')
 _ENGLISH_ABOUT = re.compile(r"(?:(?:can|could|would|will) you |please |help me )*(?:(?:translate|explain|summari[sz]e)\b(?!\s*一下)|"
                             r"what (?:does|do|did|is)\b.*\bmean|how (?:do|would|should|can) (?:you|i|we) (?:say|write|read|pronounce)\b)",
                             re.IGNORECASE)
-_CHINESE_ABOUT = re.compile("(?:请|帮我|帮忙|麻烦|能不能|可不可以|能|可以|你)+(?:翻译|解释|总结)|(?:翻译|解释|总结) *[:：\u4e00-\u9fff]|"
+_CHINESE_ABOUT = re.compile("(?:请|帮我|帮忙|麻烦|能不能|可不可以|能|可以|你)*(?:翻译|解释|总结)|"
                             "这.{0,8}(?:什么意思|怎么说|怎么读)")
 _INTRODUCES = re.compile(r"(?:\b(?:this|these|following|below)\b|这|下面|以下).*[:：]$", re.IGNORECASE)
 _LABEL = re.compile(r"\**(?:title|标题)\**\s*[:：]\**\s*", re.IGNORECASE)
