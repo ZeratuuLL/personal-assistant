@@ -117,7 +117,7 @@ _ = waiting.apply(.started(turn: 1), from: waiting.join())
 check(waiting.calls.isEmpty, "joining again starts from the calls the server lists")
 
 var calling = LiveTurn(userText: "hi", model: nil, effort: nil, turn: 1)
-let weather = TurnEvent.callStarted(call: "a", tool: "Weather", at: 4)
+let weather = TurnEvent.callStarted(call: "a", tool: "Weather", skill: nil, at: 4)
 _ = apply(&calling, calling.stream, [.started(turn: 1), .text("ab🙂"), weather])
 check(calling.text == "ab🙂" && calling.bubbles.map(\.outcome) == [nil], "a call shows after the text that came before it")
 let rejoined = calling.join()
@@ -205,6 +205,13 @@ check(replyParts("ab", []) == [.text("ab")] && replyParts("", []).isEmpty, "a re
 check([nil, "completed", "failed", "cancelled", "uncertain"].map { call("Maps", $0, 0).line() }
       == ["Calling tool Maps…", "Tool Maps succeeded", "Tool Maps failed", "Tool Maps stopped", "Tool Maps interrupted, result unknown"], "every line")
 check(rain.line(count: 3) == "Tool Weather succeeded (3 calls)", "the number of calls")
+func load(_ skill: String, _ outcome: String?) -> ToolCall { ToolCall(tool: "Skill", skill: skill, outcome: outcome, at: 0) }
+check([nil, "completed", "failed", "cancelled", "uncertain"].flatMap { [load("weather", $0).line(), load("", $0).line()] }
+      == ["Loading skill: weather", "Loading skill", "Skill loaded: weather", "Skill loaded", "Skill failed: weather", "Skill failed",
+          "Skill stopped: weather", "Skill stopped", "Skill interrupted, result unknown: weather", "Skill interrupted, result unknown"],
+      "every line of a skill load, with and without its name")
+let loads = ["weather", "weather", "route-planning", ""].map { load($0, "completed") }
+check(replyParts(nil, loads) == [.call(loads[0], count: 2), .call(loads[2], count: 1), .call(loads[3], count: 1)], "only loads of one skill share a bubble")
 
 var question = Question()
 func answer(_ sharing: Sharing) { question.answered(sharing) }
@@ -221,22 +228,24 @@ check(!question.put(.refused) && !question.put(.off), "no second question after 
 check(transcript.turns[0].calls == nil, "a turn from a server that does not report calls")
 let called = try AgentAPI.decoder.decode(TurnInfo.self, from: Data("""
 {"turn": 1, "model": "m", "effort": "e", "dismissed": false, "usage": null,
- "calls": [{"tool": "Weather", "outcome": "completed", "at": 4}, {"tool": "Hotel search", "outcome": null, "at": 9}]}
+ "calls": [{"tool": "Weather", "outcome": "completed", "at": 4}, {"tool": "Hotel search", "outcome": null, "at": 9},
+           {"tool": "Skill", "skill": "weather", "outcome": "completed", "at": 0}, {"tool": "Skill", "skill": "", "outcome": "failed", "at": 0}]}
 """.utf8))
-check(called.calls == [rain, call("Hotel search", nil, 9)], "a turn's saved calls")
+check(called.calls == [rain, call("Hotel search", nil, 9), load("weather", "completed"), load("", "failed")], "a turn's saved calls and skill loads")
 
 let callEvents = events("""
 event: call_started\ndata: {"turn": 1, "call_id": "a", "tool": "Weather", "at": 4}\n
 event: call_started\ndata: {"turn": 1, "call_id": "b", "tool": "Maps", "at": 6}\n
+event: call_started\ndata: {"turn": 1, "call_id": "s", "tool": "Skill", "skill": "weather", "at": 6}\n
 event: call_ended\ndata: {"turn": 1, "call_id": "a", "outcome": "failed"}\n
 event: call_ended\ndata: {"turn": 1, "call_id": "unseen", "outcome": "completed"}\n\n
 """)
-check(callEvents.count == 4, "both call events")
+check(callEvents.count == 5, "both call events")
 var bubbles: [ToolCall] = []
 for event in callEvents { bubbles.apply(event) }
-check(bubbles == [ToolCall(id: "a", tool: "Weather", outcome: "failed", at: 4), ToolCall(id: "b", tool: "Maps", at: 6)],
+check(bubbles == [ToolCall(id: "a", tool: "Weather", outcome: "failed", at: 4), ToolCall(id: "b", tool: "Maps", at: 6), ToolCall(id: "s", tool: "Skill", skill: "weather", at: 6)],
       "a live call has the server's place and its own outcome, and an unseen one is ignored")
-check(replyParts("ab🙂cd", bubbles) == [.text("ab🙂"), .call(bubbles[0], count: 1), .text("cd"), .call(bubbles[1], count: 1)],
+check(replyParts("ab🙂cd", bubbles) == [.text("ab🙂"), .call(bubbles[0], count: 1), .text("cd"), .call(bubbles[1], count: 1), .call(bubbles[2], count: 1)],
       "a live call is placed even when later text came first")
 
 // Thinking: one API turn whose first response is text, a call, thinking and another call.
