@@ -572,7 +572,7 @@ How much there is differs:
 | Backend | What it shows |
 | --- | --- |
 | Claude Code, Claude API | A summary, as it is written. The app asks for it; short thinking may have none. |
-| Codex | Short headings, whole, and often none. Codex keeps the setting a chat was started with, so older chats may show none. |
+| Codex | A summary, if Codex sends one. The app asks for it, but none came back with `codex-cli` 0.175.0 and the GPT-6.2 and 6.3 models tried. Codex keeps the setting a chat was started with. |
 | OpenAI API | A summary. OpenAI refuses it to organizations that are not verified; the request is then sent once more without it, and that reply's cost is shown as incomplete. |
 | Local models | All of it. Replies from before thinking was recorded show it too, read from the saved provider state. |
 

@@ -219,7 +219,7 @@ h1, h2, p { margin: 0; }
   touch-action: manipulation;
 }
 
-.button:hover:not(:disabled) { border-color: var(--muted); }
+.button:hover:not(:disabled, [aria-disabled="true"]) { border-color: var(--muted); }
 
 .button.primary {
   background: var(--accent);
@@ -1052,10 +1052,10 @@ input:disabled, select:disabled {
 
   .main-head { gap: 12px; padding: 4px 12px; min-height: 56px; }
 
-  /* Its two words stand on two lines, which leaves room for the title. */
+  /* Both are there in every chat. Two words on two lines leave room for the title. */
   .thinking-toggle { width: min-content; padding: 0 10px; font-size: 14px; line-height: 1.2; }
 
-  .delete:has(+ .thinking-toggle:not([hidden])) { padding: 0 10px; font-size: 14px; }
+  .delete { padding: 0 10px; font-size: 14px; }
 
   .app[data-route="new"] .main-sub { display: none; }
 
