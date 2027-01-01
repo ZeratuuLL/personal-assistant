@@ -194,12 +194,12 @@ the tool server dies.
 
 Private state, results, captures and traces belong in protected device storage
 outside every checkout and system temporary directory. Trace records retain the
-useful original error with secrets redacted, indexed by a trusted host call ID
-or an ID assigned by the backend. For `weather`, `map` and `monarch` they leave out what the
-command printed and keep only the codes, because it can hold where the person is or, for
-`monarch`, the person's finances. The assistant receives no trace lookup tool,
-path or debugging identifier. See [device storage](../../docs/device-local-state.md)
-for integration-specific state.
+useful original error with secrets redacted, indexed by a trusted host call ID or an ID
+assigned by the backend. For `weather`, `map` and `monarch` they leave out what the command
+printed and keep only the codes, because it can hold where the person is or, for `monarch`, the
+person's finances. A failed or stopped `monarch` call also returns none of what the command
+printed. The assistant receives no trace lookup tool, path or debugging identifier. See [device
+storage](../../docs/device-local-state.md) for integration-specific state.
 
 Maintainers read the private `<call-id>.json` file in the trace directory using
 the internal call ID. Trace retention is 24 hours. Each call also has a value-free
