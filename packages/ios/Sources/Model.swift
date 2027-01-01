@@ -92,11 +92,15 @@ struct ListNotice: Equatable {
     var conversations: [Conversation] { all.filter { !deleting.contains($0.id) } }
     private(set) var catalogs: [String: CatalogState] = [:]
     private(set) var follows = false  // the server's turns outlive their streams and can be joined
+    private(set) var titles = false  // the server titles chats and wants to know when one is left
     private(set) var pictureLimits: PictureLimits?  // nil while the server is not known to take pictures
     private(set) var listLoaded = false
     private(set) var listError: String?
     var listNotice: ListNotice?  // why a delete did not happen, or where a new chat went
-    var path: [Route] = []
+    var path: [Route] = [] {
+        didSet { for route in oldValue where !path.contains(route) { left(route) } }
+    }
+    @ObservationIgnored var newChat: NewChat?  // the one sent from the new chat's screen
     var tab = AppTab.chats
     let reminders = Reminders()
     @ObservationIgnored private var loadingCatalogs: [String: UUID] = [:]  // the current read of each runtime
@@ -122,6 +126,7 @@ struct ListNotice: Equatable {
         loadingCatalogs = [:]
         chats = [:]
         follows = false
+        titles = false
         pictureLimits = nil
         listLoaded = false
         listError = nil
@@ -149,6 +154,7 @@ struct ListNotice: Equatable {
                 follows = list.follow == true
                 streamsChanged()
             }
+            if titles != (list.titles == true) { titles = list.titles == true }
             if pictureLimits != list.pictureLimits { pictureLimits = list.pictureLimits }
             for item in all { chats[item.id]?.update(item) }
             for (id, chat) in chats where chat.live == nil && !all.contains(where: { $0.id == id }) {
@@ -179,6 +185,17 @@ struct ListNotice: Equatable {
         // Not published: looking a chat up while drawing must not redraw.
         _chats[id] = chat
         return chat
+    }
+
+    /// The person went from that screen back to the list or to another chat. A sheet, the lock screen and
+    /// the Reminders tab keep the path, so they are no leaving.
+    private func left(_ route: Route) {
+        switch route {
+        case .chat(let id): chats[id]?.leave()
+        case .new:
+            newChat?.leave()
+            newChat = nil
+        }
     }
 
     /// Delete a chat: the server moves its files to a trash folder on the Mac. The row goes at
@@ -325,6 +342,7 @@ struct Exchange: Identifiable {
     private var outgoing: [Data] = []       // the pictures of the message sent last
     private var sent: [Int: [Data]] = [:]   // those of each turn sent from here, so they are not fetched back
     @ObservationIgnored private weak var app: AppModel?
+    @ObservationIgnored private var unreportedLeave = false  // the server is told once it has the message sent last
     @ObservationIgnored private var settingsEpoch = 0
     @ObservationIgnored private var reads = 0       // transcript reads started
     @ObservationIgnored private var newestRead = 0  // the latest started one that `saved` shows
@@ -406,8 +424,11 @@ struct Exchange: Identifiable {
                 if same { arrived = message; break }
             }
             guard self.live?.stream == ended else { return }  // another read decided meanwhile
-            if let arrived { sent[arrived.turn] = outgoing } else {
-                draft.giveBack(live.userText, pictures: outgoing)
+            if let arrived {
+                sent[arrived.turn] = outgoing
+                reportLeave()
+            } else {
+                giveBack(live.userText, outgoing)
                 notice = Chat.unseen
             }
         }
@@ -487,13 +508,13 @@ struct Exchange: Identifiable {
 
     func send(_ text: String, pictures: [Data], origin: [String: Any]) async {
         guard ready else {
-            draft.giveBack(text, pictures: pictures)
+            giveBack(text, pictures)
             return
         }
         // Asked here, because the answer can change while a new chat is created. After a change of
         // server it is about another one than this chat's.
         if let app, app.server == api.server, let refusal = PictureLimits.refusal(pictures.count, app.pictureLimits) {
-            draft.giveBack(text, pictures: pictures)
+            giveBack(text, pictures)
             notice = refusal
             return
         }
@@ -521,7 +542,7 @@ struct Exchange: Identifiable {
                 if live?.stream == stream, failure?.refused == true || failure?.neverSent == true {
                     // Nothing started, so the message goes back for the person to decide.
                     live = nil
-                    draft.giveBack(text, pictures: pictures)
+                    giveBack(text, pictures)
                     notice = failure?.message
                 }
             }
@@ -541,7 +562,10 @@ struct Exchange: Identifiable {
             Task { await catchUp() }
             return
         }
-        if unanswered, let turn = live?.turn { sent[turn] = outgoing }
+        if unanswered, let turn = live?.turn {
+            sent[turn] = outgoing
+            reportLeave()
+        }
         if event == .started(turn: 1) { Task { await app?.refresh() } }  // the list now has a preview for it
         if case .callEnded = event { Task { await app?.reminders.refresh() } }  // it may have changed a reminder
         switch event {
@@ -553,6 +577,32 @@ struct Exchange: Identifiable {
                 live?.show()
             }
         default: break
+        }
+    }
+
+    /// The message was not sent: it goes back into the box, and a leave has nothing new to report.
+    private func giveBack(_ text: String, _ pictures: [Data]) {
+        unreportedLeave = false
+        draft.giveBack(text, pictures: pictures)
+    }
+
+    // MARK: leaving
+
+    /// The person left this chat. The server hears of it at once, or after the message on its way has arrived,
+    /// so that its title covers that message.
+    func leave() {
+        unreportedLeave = true
+        if !opening, live == nil || live?.turn != nil { reportLeave() }
+    }
+
+    /// Asked once. Without an answer the title only stays as it is.
+    private func reportLeave() {
+        guard unreportedLeave else { return }
+        unreportedLeave = false
+        guard !gone, let app, app.titles, app.server == api.server else { return }
+        Task {
+            guard (try? await api.left(id)) != nil else { return }
+            await app.refresh()
         }
     }
 
@@ -666,6 +716,10 @@ struct Exchange: Identifiable {
     let draft = Draft()
     var problem: String?
     private(set) var creating = false
+    @ObservationIgnored private var chat: Chat?
+    @ObservationIgnored private var left = false  // before there was a chat
+
+    func leave() { if let chat { chat.leave() } else { left = true } }
 
     /// Send what is written now. Anything typed while the chat is created stays in `draft`, which
     /// the chat takes over.
@@ -678,6 +732,8 @@ struct Exchange: Identifiable {
         defer { creating = false }
         do {
             let chat = try await app.create(runtime: runtime, choice: choice, draft: draft)
+            self.chat = chat
+            if left { chat.leave() }
             await chat.load()
             opened(chat)
             chat.opening = false

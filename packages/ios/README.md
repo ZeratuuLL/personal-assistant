@@ -91,6 +91,9 @@ The address stays on the device. iOS refuses plain `http://` addresses here.
 - The chat list marks running chats, whichever device started them. It refreshes every
   5 seconds while the app is in front, and an open chat joins a reply that another
   device started in it.
+- A chat shows the title the agent server gives it, in the list and above the chat, and until then the
+  start of its first message. Going back to the list or to another chat tells the server, which renews the
+  title if the chat has a new message.
 - An older agent server stops a turn when its stream closes. The app notices such a
   server and keeps the screen on while a reply streams, but a long turn needs the app open.
 - Swipe a chat left in the list and tap Delete. There is no confirmation: the chat

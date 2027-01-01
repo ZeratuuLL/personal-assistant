@@ -91,7 +91,7 @@ private struct ChatRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline) {
-                Text(item.title)
+                Text(item.name ?? "No messages yet")
                     .font(.body.weight(.medium)).lineLimit(2)
                 Spacer(minLength: 8)
                 if running {

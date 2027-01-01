@@ -58,10 +58,12 @@ struct Conversation: Decodable, Identifiable, Equatable {
     var modelName: String?  // what a person is shown instead of the ID; absent on older servers
     var effort: String
     let createdAt: String
+    var title: String?  // the server's short name for it; absent on older servers
     var preview: String?
     var running: Bool?  // a turn is in progress on the server; absent on older servers
 
-    var title: String { preview.flatMap { $0.isEmpty ? nil : $0 } ?? "No messages yet" }
+    /// What the chat is called where it is shown. Nil before its first message.
+    var name: String? { [title, preview].compactMap { $0 }.first { !$0.isEmpty } }
 
     var date: Date? { Date(server: createdAt) }
 }
@@ -72,6 +74,8 @@ struct ConversationList: Decodable, Equatable {
     let follow: Bool?
     /// What one message may carry. Absent on servers that take no pictures.
     let pictureLimits: PictureLimits?
+    /// The server gives chats titles and wants to know when one is left. Absent on older ones.
+    let titles: Bool?
 }
 
 struct PictureLimits: Decodable, Equatable {
@@ -361,6 +365,12 @@ struct AgentAPI {
     func delete(_ id: String) async throws {
         struct Body: Decodable {}
         _ = try await call("v1/conversations/\(id)/delete", body: [:], timeout: 15, as: Body.self)
+    }
+
+    /// Say that the person left this chat. The answer comes once a title this calls for is made, or after 15 seconds.
+    func left(_ id: String) async throws {
+        struct Body: Decodable {}
+        _ = try await call("v1/conversations/\(id)/left", body: [:], as: Body.self)
     }
 
     func dismiss(_ id: String, turn: Int) async throws {
