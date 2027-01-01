@@ -98,7 +98,10 @@ struct ListNotice: Equatable {
     private(set) var listError: String?
     var listNotice: ListNotice?  // why a delete did not happen, or where a new chat went
     var path: [Route] = [] {
-        didSet { for route in oldValue where !path.contains(route) { left(route) } }
+        didSet {
+            for route in oldValue where !path.contains(route) { left(route) }
+            if !path.contains(.new) { newChat = nil }
+        }
     }
     @ObservationIgnored var newChat: NewChat?  // the one sent from the new chat's screen
     var tab = AppTab.chats
@@ -187,16 +190,16 @@ struct ListNotice: Equatable {
         return chat
     }
 
-    /// The person went from that screen back to the list or to another chat. A sheet, the lock screen and
-    /// the Reminders tab keep the path, so they are no leaving.
+    /// The person went from that screen back to the list, to another chat or out of the app. What only covers
+    /// a chat, such as a sheet or the Reminders tab, is no leaving.
     private func left(_ route: Route) {
         switch route {
         case .chat(let id): chats[id]?.leave()
-        case .new:
-            newChat?.leave()
-            newChat = nil
+        case .new: newChat?.leave()
         }
     }
+
+    func enteredBackground() { path.forEach(left) }
 
     /// Delete a chat: the server moves its files to a trash folder on the Mac. The row goes at
     /// once and comes back, with the reason, when the server refuses or does not confirm.
@@ -719,7 +722,7 @@ struct Exchange: Identifiable {
     @ObservationIgnored private var chat: Chat?
     @ObservationIgnored private var left = false  // before there was a chat
 
-    func leave() { if let chat { chat.leave() } else { left = true } }
+    func leave() { if let chat { chat.leave() } else { left = creating } }
 
     /// Send what is written now. Anything typed while the chat is created stays in `draft`, which
     /// the chat takes over.
@@ -729,6 +732,7 @@ struct Exchange: Identifiable {
         guard problem == nil else { return }
         let text = draft.take(), pictures = draft.takePictures(), origin = Locator.shared.take()
         creating = true
+        left = false
         defer { creating = false }
         do {
             let chat = try await app.create(runtime: runtime, choice: choice, draft: draft)

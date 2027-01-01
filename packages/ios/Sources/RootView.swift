@@ -13,7 +13,10 @@ struct RootView: View {
             }
         }
         .tint(.accent)
-        .onChange(of: phase, initial: true) { app.voice.inFront = phase == .active }
+        .onChange(of: phase, initial: true) {
+            app.voice.inFront = phase == .active
+            if phase == .background { app.enteredBackground() }
+        }
         // Text from the server may carry any link; only web and mail links leave the app.
         .environment(\.openURL, OpenURLAction { url in
             ["http", "https", "mailto"].contains(url.scheme?.lowercased()) ? .systemAction : .discarded
