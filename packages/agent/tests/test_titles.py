@@ -149,6 +149,7 @@ class RuleTests(TitleCase):
         busy, chat = self.chat(("Another chat",)), self.chat(("A flat tire",))
         self.model.free.clear()
         self.titles.first(busy, "Another chat")
+        self.assertTrue(self.model.busy.wait(10))
         leaving = threading.Thread(target=self.titles.left, args=(chat,))
         leaving.start()
         wait_until("the leave is queued", lambda: self.titles._jobs.qsize() == 1)
@@ -264,10 +265,12 @@ class TextTests(unittest.TestCase):
                 (True, "How long does it take?", "那加急呢？需要准备哪些材料？", "Thanks!"),
                 (False, "What's the difference between 红烧肉 and 东坡肉?"), (False, "What does 加油 mean?"), (False, "Can you translate this?\n\n" + long),
                 (False, long + "\n\nSummarize this in three points."), (False, "你好", "Find me a hotel in Kyoto please"),
-                (True, "“How are you” 是什么意思？"), (True, "请翻译下面这句话：\nWhere is the nearest railway station?"),
+                (True, "“How are you” 是什么意思？"), (True, "《三体》"), (True, "请翻译下面这句话：\nWhere is the nearest railway station?"),
                 (True, "Explain 一下 transformer 的 attention mechanism"), (True, "How are you doing these days\n\n翻译成中文"),
                 (True, "Traceback (most recent call last):\n  File x, line 1\nKeyError: 1\n\n怎么解决？"),
                 (False, "What does 我不知道 mean?"), (False, "What does 我想你 mean?"), (False, "Is “我是说” too informal?"),
+                (False, "Is “翻译” a noun or a verb?"), (False, "Is “什么意思” rude?"),
+                (False, "What is the difference between 翻译 and 口译?"), (False, "Which is better, 百度翻译 or Google Translate?"),
                 (False, "Translate this into English:\n你明天想去哪儿？"), (False, "Reply to this message:\n你明天想去哪儿？"),
                 (False, "How do you say 你明天想去哪儿 in Cantonese?"), (False, "你明天想去哪儿？\nTranslate this please"),
                 (False, "hi"), (False, "🙂 123"), (False, "")):

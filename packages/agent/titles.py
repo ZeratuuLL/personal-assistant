@@ -139,13 +139,10 @@ def _about_a_text(line: str) -> bool:
 
 
 def _in_chinese(line: str) -> bool:
-    if _ENGLISH_ABOUT.match(line):
-        return False
-    if _CHINESE_ABOUT.search(line):
-        return True
-    line = _QUOTED.sub("", line)
-    return ((len(_CHINESE_GRAMMAR.findall(line)), len(_CHINESE.findall(line)))
-            > (len(_ENGLISH_GRAMMAR.findall(line)), len(_LATIN_WORD.findall(line))))
+    line = _QUOTED.sub("", line).strip() or line
+    return not _ENGLISH_ABOUT.match(line) and (
+        (len(_CHINESE_GRAMMAR.findall(line)), len(_CHINESE.findall(line)))
+        > (len(_ENGLISH_GRAMMAR.findall(line)), len(_LATIN_WORD.findall(line))))
 
 
 def clean(answer: str) -> str:
