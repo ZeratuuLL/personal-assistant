@@ -131,7 +131,8 @@ class LookupTests(unittest.TestCase):
         food = {**row, 'category': 'Made-up Food', 'category_group': 'Made-up Needs', 'category_type': 'expense'}
         answer = {'budget_system': 'x', 'data': [
             food, {**food, 'category': 'Made-up Trip', 'rollover_amount': 50.0, 'available_amount': 150.0, 'difference': 20.0, 'status': 'Under made-up'},
-            {**food, 'category': 'Made-up Fun', 'is_flex_allocation': True}, {**row, 'is_flex_budget': True},
+            {**food, 'category': 'Made-up Fun', 'is_flex_allocation': True}, {**food, 'category': 'Made-up Games', 'is_flex_allocation': True},
+            {**row, 'is_flex_budget': True},
             {**row, 'category_group': 'Made-up Home', 'category_type': 'expense', 'is_group_budget': True}],
             'totals_by_month': [{'month': '2001-02-01', 'expense_rollover': 50.0}],
             'totals_by_group': [{'category_group': 'Made-up Needs', 'category_type': 'expense', 'planned_amount': 200.0, 'rollover_amount': 50.0,
@@ -139,14 +140,20 @@ class LookupTests(unittest.TestCase):
                                 {'category_group': 'Made-up Rest', 'planned_amount': 0, 'actual_amount': 0, 'difference': 0, 'status': 'x'}],
             'totals_overall': {'budgeted_income': 900, 'budgeted_expenses': 400.0, 'unallocated': 500.0, 'actual_income': 901, 'actual_expenses': 520.25}}
         needs = {'group': 'Made-up Needs', 'type': 'expense'}
-        without = {**answer, 'totals_by_month': [{'month': '2001-02-01'}]}  # Seen for months in which nothing rolls over.
-        self.assertEqual(self.shaped('budget', {'month': '2001-02'}, without)['overall'], {'budgeted': 400.0, 'actual': 520.25, 'remaining': -120.25})
+
+        def overall(**changed):
+            return self.shaped('budget', {'month': '2001-02'}, {**answer, **changed})['overall']
+        self.assertEqual(overall(data=[item for item in answer['data'] if 'is_flex_allocation' not in item]), overall())
+        # Monarch leaves the rollover out of a month in which nothing rolls over.
+        for month in ({'month': '2001-02-01'}, {'month': '2001-02-01', 'expense_rollover': 0}):
+            self.assertEqual(overall(totals_by_month=[month]), {'budgeted': 400.0, 'actual': 520.25, 'remaining': -120.25})
         self.assertEqual(self.shaped('budget', {'month': '2001-02'}, answer), {
             'month': '2001-02', 'overall': {'budgeted': 400.0, 'rollover': 50.0, 'actual': 520.25, 'remaining': -70.25},
             'lines': [{'name': 'Made-up Food', **needs, **over},
                       {'name': 'Made-up Trip', **needs, 'budgeted': 100.0, 'rollover': 50.0, 'available': 150.0, 'actual': 130.0,
                        'remaining': 20.0, 'status': 'Under made-up'},
                       {'name': 'Made-up Fun', **needs, **over, 'flex_allocation': True},
+                      {'name': 'Made-up Games', **needs, **over, 'flex_allocation': True},
                       {'name': 'Flex Budget', 'type': 'expense', **over, 'flex_budget': True}],
             'group_budgets': [{'name': 'Made-up Home', 'type': 'expense', **over}],
             'group_subtotals': [{'name': 'Made-up Needs', 'budgeted': 200.0, 'rollover': 50.0, 'actual': 260.0, 'remaining': -10.0},

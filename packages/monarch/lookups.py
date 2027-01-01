@@ -125,11 +125,12 @@ def budget(fields, answer):
             lines.append({'name': 'Flex Budget', 'type': 'expense', **budget_item(row)})
         else:
             lines.append({'name': row['category'], 'group': row['category_group'], **budget_item(row)})
-    totals, rollover = answer['totals_overall'], answer['totals_by_month'][0].get('expense_rollover')
+    # Monarch gives no overall result. Its totals count the flex budget once; adding rows might not.
+    totals, rollover = answer['totals_overall'], answer['totals_by_month'][0].get('expense_rollover', 0)
     budgeted, actual = totals['budgeted_expenses'], totals['actual_expenses']
     return {'month': fields['month'],
-            'overall': {'budgeted': amount(budgeted), **({} if rollover is None else {'rollover': amount(rollover)}),
-                        'actual': amount(actual), 'remaining': amount(budgeted + (rollover or 0) - actual)},
+            'overall': {'budgeted': amount(budgeted), **({'rollover': amount(rollover)} if rollover else {}),
+                        'actual': amount(actual), 'remaining': amount(budgeted + rollover - actual)},
             'lines': lines, 'group_budgets': group_budgets,
             'group_subtotals': [{'name': row['category_group'], **figures(row, row['planned_amount'])} for row in answer['totals_by_group']]}
 

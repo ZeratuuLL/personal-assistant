@@ -246,7 +246,7 @@ Rules:
 
 ## monarch
 
-Read the person's own money records in Monarch Money: spending by category, transactions, income and expenses, upcoming recurring items and the monthly budget. It only reads: nothing in Monarch can be changed and no money can be moved. Dates are YYYY-MM-DD and both ends of a period are included; take today from the date of the current message. Amounts are numbers in the account's currency. Totals (`spent`, `income`, `expenses`, budget figures) are sizes. A single transaction or recurring item is signed: negative is money out, positive is money in. Ids come from `merchants`, `categories` and `tags`. An answer that has `more` is incomplete.
+Read the person's own money records in Monarch Money: spending by category, transactions, income and expenses, upcoming recurring items and the monthly budget. It only reads: nothing in Monarch can be changed and no money can be moved. Dates are YYYY-MM-DD and both ends of a period are included; take today from the date of the current message. Amounts are numbers in the account's currency. Totals (`spent`, `income`, `expenses`, budget figures) are sizes; a budget's `remaining` is what is left and is negative when over. A single transaction or recurring item is signed: negative is money out, positive is money in. Ids come from `merchants`, `categories` and `tags`. An answer that has `more` is incomplete.
 
 | Parameter | Type or values | Description |
 | --- | --- | --- |

@@ -80,16 +80,16 @@ once, with its next date and frequency. When none is due, say so.
 {"operation":"budget","month":"2026-11"}
 ```
 
-- Give the overall result first, from `overall`, which covers expenses. It is over when
-  `remaining` is negative, under when positive, on budget when zero.
+- Give the overall result first, from `overall`, which covers expenses. It is over budget when
+  `remaining` is negative, under when positive, on budget when zero. State `budgeted`,
+  `actual` and, when present, `rollover`: money carried over from earlier months, already
+  counted in `remaining`. Never work the overall out by adding items.
 - The budget items are the entries of `lines` and `group_budgets`, each counted once. An
   item is over when its `status` says so, and only when its `type` is `expense`. The amount
-  over is the size of its negative `remaining`.
-- `remaining` is `budgeted` plus `rollover` (left from earlier months) minus `actual`. Say so
-  when a `rollover` is part of an amount you give.
+  over is the size of its negative `remaining`, which counts money rolled over into it.
+- `Flex Budget` is one item, the budget shared by the flexible categories. A line marked
+  `flex_allocation` is part of it; say so when naming it.
 - `group_subtotals` are sums of their lines. Never list one as an item that went over.
-- An item marked `flex_allocation` is part of the one marked `flex_budget`; say so when
-  naming it.
 - When `budgeted` in `overall` is zero, say there is no budget for that month, whatever the
   items say. Never make up a figure.
 
