@@ -540,6 +540,15 @@ input:disabled, select:disabled {
   white-space: nowrap;
 }
 
+/* Two lines, so that a title that names two subjects shows both. */
+.session-preview.title {
+  display: -webkit-box;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
 .pill {
   padding: 0 8px;
   font-size: 14px;

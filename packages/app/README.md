@@ -44,6 +44,13 @@ A chat saved on such a model keeps working, and its effort can change while the 
 still lists the model. Switching to an offered model asks first, because the server does
 not allow switching back.
 
+## Chat titles
+
+A chat's row in the list shows the title the server made for it, or the start of its first message
+while it has none. When you open another chat, New chat or the list, or close the page, the page tells
+the server which chat was left, and the server decides whether that chat needs a new title. A title
+that cannot be made shows no error.
+
 ## Deleting a chat
 
 Delete, at the top of an open chat, asks first and then moves the chat's files to the
