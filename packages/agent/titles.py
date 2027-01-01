@@ -36,17 +36,28 @@ START_SECONDS = 60.0    # for the model to load, and then to leave one alone tha
 ANSWER_SECONDS = 60.0
 POLL_SECONDS = 0.1
 
-# The instruction the model was measured with. The sentence about the language is added for a chat
-# with a letter outside ASCII: without it, Chinese chats got English titles.
+# The instruction the model was measured with. The last message of every request also names the
+# language, which ``mostly_chinese`` decides: the model alone gave Chinese chats English titles, and
+# told to use "the user's language" it gave English chats Chinese ones.
 INSTRUCTION = ("Write a short phrase of at most 8 words that names the main topic of the chat above, "
                "like a chat title in an app's sidebar. If it covers several main topics, name each one.\n"
                "Reply with only the phrase.")
-OWN_LANGUAGE = " Write it in the language the user writes in."
+IN_ENGLISH = " Write it in English."
+# "The title must be in simplified Chinese, even with much English in the chat. Only product names and
+# proper nouns may stay in English."
+IN_CHINESE = "\n标题必须用简体中文写，即使聊天里有很多英文。只有产品名和专有名词可以保留英文。"
 
 # Lengths of chat text in units: an ASCII character is one, any other two. The examples take half of
 # the model's window, and a chat within ``CHAT_UNITS`` fits in the rest.
 MESSAGE_UNITS, START_UNITS, CHAT_UNITS = 600, 1000, 4000
+OWN_LINE_UNITS = 140
 GAP = "[…]"
+_CHINESE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
+_LATIN_WORD = re.compile(r"[A-Za-z][A-Za-z'\u2019]*")
+# Words that make a sentence Chinese or English, whatever dishes, products or terms it names.
+_CHINESE_GRAMMAR = re.compile("[的了是我你吗呢怎么什哪这那个和跟把在有要想帮请给从到为说一下不没会能更最几多]")
+_ENGLISH_GRAMMAR = re.compile(r"\b(the|an?|is|are|was|do|does|did|can|could|should|what|how|why|when|where|which|who|i|my|me|you|your|"
+                              r"it|this|that|to|of|for|in|on|at|and|or|with|between|from|please)\b", re.IGNORECASE)
 _LABEL = re.compile(r"(?:title|标题)\s*[:：]\s*", re.IGNORECASE)
 _MARKS = ("**", "**"), ("*", "*"), ("`", "`"), ('"', '"'), ("'", "'"), ("“", "”"), ("‘", "’"), ("「", "」")
 
@@ -92,6 +103,24 @@ def transcript(messages: list[dict]) -> str:
         end -= 1
         used += sizes[end]
     return "\n\n".join([*said[:start], GAP, *said[end:]])
+
+
+def mostly_chinese(messages: list[dict]) -> bool:
+    """Whether the person wrote more of these messages in Chinese than in English, English terms included.
+
+    Of a message with several lines only one counts, so that a pasted text or code does not decide: the
+    first, or the last when that is a question or the first is too long to be a request about the paste.
+    """
+    balance = 0
+    for message in messages:
+        if message["role"] == "user" and message["text"].strip():
+            lines = message["text"].strip().splitlines()
+            own = lines[-1] if lines[-1].endswith(("?", "？")) or _units(lines[0]) > OWN_LINE_UNITS else lines[0]
+            chinese, words = len(_CHINESE.findall(own)), len(_LATIN_WORD.findall(own))
+            in_chinese = (len(_CHINESE_GRAMMAR.findall(own)), chinese) > (len(_ENGLISH_GRAMMAR.findall(own)), words)
+            size = 2 * chinese + 3 * words   # three Chinese characters say about as much as two English words
+            balance += size if in_chinese else -size
+    return balance > 0
 
 
 def clean(answer: str) -> str:
@@ -204,7 +233,7 @@ class Titles:
         covered = self._covered(job.conversation_id)
         if turn <= covered or job.untitled and covered:
             return "already"
-        title = clean(self.model.ask(transcript(messages)))
+        title = clean(self.model.ask(transcript(messages), mostly_chinese(messages)))
         if not title:
             raise TitleFailed("the model gave none")
         self.store.set_title(job.conversation_id, title, turn)
@@ -258,14 +287,13 @@ class LocalModel:
             return False
         return True
 
-    def ask(self, chat: str) -> str:
-        """The model's answer for this text of a chat; ``TitleFailed`` without one."""
+    def ask(self, chat: str, chinese: bool) -> str:
+        """The model's answer, in Chinese or English, for this text of a chat; ``TitleFailed`` without one."""
         program, model, shots = _setup()
         if time.monotonic() < self._pause_until:
             raise TitleFailed("the title model could not be reached a moment ago")
         question = _message(chat)
-        if any(c.isalpha() and not c.isascii() for c in chat):
-            question["content"] += OWN_LANGUAGE
+        question["content"] += IN_CHINESE if chinese else IN_ENGLISH
         body = {"messages": [*shots, question], "temperature": 0, "max_tokens": 256,
                 "chat_template_kwargs": {"enable_thinking": False}}
         with httpx.Client(base_url=f"http://127.0.0.1:{PORT}", trust_env=False, follow_redirects=False,

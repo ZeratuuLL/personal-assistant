@@ -18,7 +18,7 @@ from packages.agent.runner import Turns
 from packages.agent.runtimes.base import AssistantMessage, Final, Text
 from packages.agent.server import Server
 from packages.agent.store import Missing, Store
-from packages.agent.titles import LocalModel, TitleFailed, Titles, TitlesOff, clean, transcript
+from packages.agent.titles import LocalModel, TitleFailed, Titles, TitlesOff, clean, mostly_chinese, transcript
 
 WORK = Path(__file__).resolve().parents[3] / ".dev" / "test-work"
 
@@ -34,7 +34,7 @@ class MadeUpModel:
     def ready(self):
         return self.set_up
 
-    def ask(self, chat):
+    def ask(self, chat, chinese):
         if not self.set_up:
             raise TitlesOff()
         self.asked.append(chat)
@@ -230,6 +230,19 @@ class TextTests(unittest.TestCase):
             self.assertGreater(gap, 0)
         self.assertEqual(transcript([{"role": "user", "text": "字" * 301}]), "User: " + "字" * 300 + " …")
 
+    def test_the_language_is_the_one_the_person_mostly_writes(self):
+        long = "这是一段很长的文章，" * 30
+        for chinese, *said in (
+                (True, "怎么做红烧肉？"), (True, "Docker container 一直 restart，log 里说 port already in use，怎么排查？"),
+                (True, "这段代码为什么报错？\n\ndf = left.merge(right, on='user_id', how='left')\nprint(len(df))"),
+                (True, "for name, group in df.groupby('user_id'):\n    print(name)\n为什么报错？"),
+                (True, "How long does it take?", "那加急呢？需要准备哪些材料？", "Thanks!"),
+                (False, "What's the difference between 红烧肉 and 东坡肉?"), (False, "What does 加油 mean?"), (False, "Can you translate this?\n\n" + long),
+                (False, long + "\n\nSummarize this in three points."), (False, "你好", "Find me a hotel in Kyoto please"),
+                (False, "hi"), (False, "🙂 123"), (False, "")):
+            self.assertEqual(mostly_chinese([{"role": "user", "text": text} for text in said]), chinese, said[0][:40])
+        self.assertFalse(mostly_chinese([{"role": "user", "text": "Say it in Chinese"}, {"role": "assistant", "text": long}]))
+
     def test_the_answer_becomes_one_short_line(self):
         for answer, title in (
                 ("\n  Fixing a   flat tire. \nMore", "Fixing a flat tire"), ('Title: "Flat tire"', "Flat tire"),
@@ -284,39 +297,43 @@ class LocalModelTests(unittest.TestCase):
         return [json.loads(request.content) for request in self.requests if request.method == "POST"]
 
     def test_the_request_is_the_measured_one(self):
-        self.assertEqual(self.model.ask("User: A flat tire"), "Flat tire")
+        self.assertEqual(self.model.ask("User: A flat tire", False), "Flat tire")
         self.assertEqual([str(request.url) for request in self.requests],
                          ["http://127.0.0.1:18393/props", "http://127.0.0.1:18393/v1/chat/completions"])
+        self.model.ask("User: 红烧肉", True)
         ask = "\n\n---\n" + titles.INSTRUCTION
-        self.assertEqual(self.sent(), [{
+        english, chinese = self.sent()
+        self.assertEqual(chinese["messages"].pop()["content"], "User: 红烧肉" + ask + titles.IN_CHINESE)
+        self.assertEqual(chinese, {**english, "messages": english["messages"][:-1]})
+        self.assertEqual(english, {
             "messages": [{"role": "user", "content": "A: Hi\nB: Hello" + ask}, {"role": "assistant", "content": "Greeting"},
-                         {"role": "user", "content": "User: A flat tire" + ask}],
-            "temperature": 0, "max_tokens": 256, "chat_template_kwargs": {"enable_thinking": False}}])
+                         {"role": "user", "content": "User: A flat tire" + ask + titles.IN_ENGLISH}],
+            "temperature": 0, "max_tokens": 256, "chat_template_kwargs": {"enable_thinking": False}})
 
     def test_chat_text_goes_only_to_our_model_file(self):
         for answer in (httpx.Response(200, json={"model_path": "/another.gguf"}), httpx.Response(200, text="Hello"),
                        httpx.Response(404)):
             self.props = [answer]
             with self.assertRaises(TitleFailed):
-                self.model.ask("User: private")
+                self.model.ask("User: private", False)
         self.assertEqual(self.sent(), [])
 
     def test_a_loading_model_is_waited_for_and_a_broken_connection_tried_once_more(self):
         self.props.insert(0, httpx.Response(503))
         self.answers.insert(0, httpx.ReadError("gone"))
-        self.assertEqual(self.model.ask("User: A flat tire"), "Flat tire")
+        self.assertEqual(self.model.ask("User: A flat tire", False), "Flat tire")
         self.assertEqual([request.url.path for request in self.requests],
                          ["/props", "/props", "/v1/chat/completions", "/props", "/v1/chat/completions"])
         self.answers = [httpx.ReadError("gone")]
         with self.assertRaises(TitleFailed):
-            self.model.ask("User: A flat tire")
+            self.model.ask("User: A flat tire", False)
         self.assertEqual(len(self.sent()), 4)
 
     def test_a_program_that_ends_at_once_pauses_further_tries(self):
         self.props = [httpx.ConnectError("nothing there")]
         for _ in range(2):
             with self.assertRaises(TitleFailed):
-                self.model.ask("User: A flat tire")
+                self.model.ask("User: A flat tire", False)
             self.requests, tried = [], len(self.requests)
         self.assertEqual(tried, 0)
 
@@ -329,7 +346,7 @@ class LocalModelTests(unittest.TestCase):
         ready, kept = self.props[0], self.root / "env.txt"
         self.props = [httpx.ConnectError("nothing there"), httpx.Response(503), ready]
         with mock.patch.dict(os.environ, LLAMA_ARG_PORT="1"):
-            self.model.ask("User: A flat tire")
+            self.model.ask("User: A flat tire", False)
         running = json.loads((self.root / "title-model.json").read_text())
         self.assertTrue(procs.owned(running))
         while not kept.exists() or "ready" not in kept.read_text():
@@ -339,12 +356,12 @@ class LocalModelTests(unittest.TestCase):
         self.assertFalse(procs.owned(running))
         self.props = [httpx.ConnectError("nothing there")]
         with self.assertRaises(TitleFailed):   # and none starts after the stop
-            self.model.ask("User: A flat tire")
+            self.model.ask("User: A flat tire", False)
         self.assertEqual(json.loads((self.root / "title-model.json").read_text()), running)
         left_behind = LocalModel(self.root, http_transport=httpx.MockTransport(self.port))
         self.addCleanup(left_behind.stop)
         self.props = [httpx.ConnectError("nothing there"), ready]
-        left_behind.ask("User: A flat tire")
+        left_behind.ask("User: A flat tire", False)
         LocalModel(self.root).recover()
         self.assertIsNotNone(left_behind._process.wait(10))
 
@@ -357,7 +374,7 @@ class LocalModelTests(unittest.TestCase):
             change()
             self.assertFalse(self.model.ready())
             with self.assertRaises(TitlesOff):
-                self.model.ask("User: A flat tire")
+                self.model.ask("User: A flat tire", False)
         self.assertEqual(self.requests, [])
 
 
