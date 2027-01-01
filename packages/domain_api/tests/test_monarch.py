@@ -59,7 +59,8 @@ class MonarchDefinitionTest(unittest.TestCase):
                 self.assertTrue(refusal["parameter"].startswith(field), refusal)
         self.assertEqual(results.invalid_parameter("month"), check(operation="budget"))
         # Monarch refuses a list of transactions without both dates (seen 2026-12-31).
-        self.assertEqual(results.invalid_parameter("end_date"), check(operation="transactions", start_date="2001-02-01"))
+        for missing, given in (("start_date", "end_date"), ("end_date", "start_date")):
+            self.assertEqual(results.invalid_parameter(missing), check(operation="transactions", **{given: PERIOD[given]}))
         self.assertEqual(results.invalid_parameter("due_to"), check(operation="recurring", due_from="2001-02-02", due_to="2001-02-01"))
 
     def test_the_offered_operations_are_the_ones_the_command_answers(self):

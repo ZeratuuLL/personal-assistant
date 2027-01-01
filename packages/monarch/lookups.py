@@ -39,11 +39,12 @@ def given(source, *names):
     return {name: source[name] for name in names if name in source}
 
 
-def read_answer(result):
+def read_answer(tool, result):
     """Monarch's JSON document. A refusal is another plain sentence, and is not marked as an error."""
     try:
         text = result.structuredContent['result']
-        answer = NO_CASH_FLOW if text == NO_TRANSACTIONS else json.loads(text, parse_float=Decimal)
+        empty = tool == 'GetCashFlow' and text == NO_TRANSACTIONS
+        answer = NO_CASH_FLOW if empty else json.loads(text, parse_float=Decimal)
     except (KeyError, TypeError, ValueError):
         answer = None
     if result.isError or not isinstance(answer, dict):

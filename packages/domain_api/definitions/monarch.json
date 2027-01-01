@@ -37,7 +37,7 @@
       "examples": [{"operation": "spending", "start_date": "2026-11-01", "end_date": "2026-11-30"}]
     },
     "transactions": {
-      "description": "Single transactions, newest first, optionally only for given merchants, categories or tags.",
+      "description": "Single transactions in a period, newest first, optionally only for given merchants, categories or tags.",
       "effect": "read",
       "fields": ["start_date", "end_date", "merchant_ids", "category_ids", "tag_ids", "limit", "offset"],
       "required": ["start_date", "end_date"],

@@ -24,6 +24,8 @@ line when there is none. Always give explicit dates; both ends are included.
 - "Last month" is the first to the last day of the previous calendar month.
 - "This month so far" is the first of the month to today.
 - "The next 30 days" is today and the 29 days after it. State both dates.
+- `transactions` always needs both dates. When the person names no period, use the 12 months
+  up to today and say so.
 
 ## Spending by category
 
@@ -90,8 +92,8 @@ once, with its next date and frequency. When none is due, say so.
 - `Flex Budget` is one item, the budget shared by the flexible categories. A line marked
   `flex_allocation` is part of it; say so when naming it.
 - `group_subtotals` are sums of their lines. Never list one as an item that went over.
-- When `budgeted` in `overall` is zero, say there is no budget for that month, whatever the
-  items say. Never make up a figure.
+- When `budgeted` in `overall` is zero, say there is no budget for that month and list
+  no item as over, whatever its `status` says. Never make up a figure.
 
 ## Totals
 

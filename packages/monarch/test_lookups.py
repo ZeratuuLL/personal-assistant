@@ -37,7 +37,7 @@ class LookupTests(unittest.TestCase):
 
     def shaped(self, operation, fields, answer):
         """The document for an answer that came as Monarch's JSON text."""
-        return lookups.shape(operation, fields, lookups.read_answer(answered(json.dumps(answer))))
+        return lookups.shape(operation, fields, lookups.read_answer(lookups.LOOKUPS[operation][0], answered(json.dumps(answer))))
 
     def test_requests(self):
         spending, page = {'intent': 'spending_analysis'}, {'limit': 50, 'offset': 0}
@@ -65,8 +65,14 @@ class LookupTests(unittest.TestCase):
                          {**PERIOD, 'income': 4444.44, 'expenses': 3333.33, 'net': 1111.11})
 
     def test_a_period_without_transactions_has_no_cash_flow(self):
-        answer = lookups.read_answer(answered('No transactions found.'))
+        sentence = 'No transactions found.'
+        answer = lookups.read_answer('GetCashFlow', answered(sentence))
         self.assertEqual(lookups.shape('cash_flow', PERIOD, answer), {**PERIOD, 'income': 0.0, 'expenses': 0.0, 'net': 0.0})
+        for tool, result in [('GetCashFlow', answered(sentence, error=True)), ('GetCashFlow', answered('No transactions allowed.')),
+                             ('GetTransactions', answered(sentence))]:
+            with self.subTest(tool=tool, result=result), self.assertRaises(MonarchError) as caught:
+                lookups.read_answer(tool, result)
+            self.assertEqual(caught.exception.code, 'REQUEST_NOT_ACCEPTED')
 
     def test_spending_is_positive_and_money_back_is_negative(self):
         answer = {**PERIOD, 'total_spending': {'raw': '-380.5', 'absolute': '380.50', 'display': '$380.50', 'is_net_inflow': False},

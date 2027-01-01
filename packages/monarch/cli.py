@@ -71,7 +71,7 @@ async def ask(record, tool, arguments):
     """One lookup, asked once."""
     async with asyncio.timeout(REQUEST_SECONDS), signed_in(record) as monarch:
         result = await monarch.call_tool(tool, arguments)
-    return read_answer(result)
+    return read_answer(tool, result)
 
 
 async def list_tools(record):
