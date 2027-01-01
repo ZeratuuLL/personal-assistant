@@ -194,9 +194,8 @@ class CodexCatalog:
 
     A page that names a ``nextCursor`` is followed by a request carrying it as
     ``cursor``, until a page names none; only then is there a result. ``MODEL``
-    gives ``model`` (the value ``--model`` takes), ``displayName``, ``hidden``,
-    ``supportedReasoningEfforts`` (each with a ``reasoningEffort``) and
-    ``defaultReasoningEffort``. A model that lists no efforts field has unknown
+    gives ``model`` (the value ``--model`` takes), ``displayName``, ``hidden`` and
+    ``supportedReasoningEfforts`` (each with a ``reasoningEffort``). A model that lists no efforts field has unknown
     efforts. An ``error`` answer, a repeated cursor or a page of another shape
     fails the listing. Messages that answer nothing asked here (notifications, the
     server's own requests) are skipped. The catalog file Codex keeps on disk is
@@ -238,8 +237,7 @@ class CodexCatalog:
             efforts = model.get("supportedReasoningEfforts")
             self._models.append(CatalogModel(
                 id=model["model"], label=model.get("displayName"),
-                efforts=None if efforts is None else tuple(level["reasoningEffort"] for level in efforts),
-                default_effort=model.get("defaultReasoningEffort")))
+                efforts=None if efforts is None else tuple(level["reasoningEffort"] for level in efforts)))
         cursor = result.get("nextCursor")
         if cursor is None:
             self._complete = True

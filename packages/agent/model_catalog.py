@@ -10,8 +10,9 @@ left behind. ``Catalogs.get(name)`` answers, for one runtime description::
   ``older`` the other listed ones, which only a chat already on one may keep. Each is
   ``{id, label, resolved_id, family, efforts, default_effort}``. ``label`` is the name a
   canonical ID states (``stated_name``), else the runtime's own label, else the ID. ``efforts``
-  is null when the runtime did not say which efforts the model takes. ``family`` is what the canonical
-  ID states, else null.
+  is null when the runtime did not say which efforts the model takes. ``default_effort`` is this app's
+  choice, never the runtime's own (``_default_effort``), and null when no effort is known. ``family`` is
+  what the canonical ID states, else null.
 - ``unavailable``: the catalog could not be read, and ``reason`` is one of
   ``REASONS``. Both lists are empty.
 - ``unsupported``: the description offers no catalog at all. ``reason`` is null.
@@ -134,6 +135,17 @@ def stated_name(model_id: str, runtime: str | None = None) -> str | None:
     return None
 
 
+def _default_effort(efforts: list[str] | None) -> str | None:
+    """Medium, or for a model without it the middle of its levels apart from "none", of two the higher.
+
+    Every catalog lists a model's levels from low to high, and clients show them in that order.
+    """
+    if efforts and "medium" in efforts:
+        return "medium"
+    levels = [effort for effort in efforts or () if effort != "none"]
+    return levels[len(levels) // 2] if levels else None
+
+
 def _clean(models, runtime: str | None = None) -> list[dict]:
     """The catalog as passed on; ``ValueError`` or ``TypeError`` for a malformed one.
 
@@ -157,15 +169,13 @@ def _clean(models, runtime: str | None = None) -> list[dict]:
             if isinstance(efforts, str) or len(efforts) > MAX_EFFORTS:
                 raise ValueError("malformed catalog efforts")
             efforts = list(dict.fromkeys(_token(effort, MAX_EFFORT_CHARS) for effort in efforts))
-        default = model.default_effort
         cleaned.setdefault(model_id, {
             "id": model_id,
             "label": stated_name(resolved or model_id, runtime) or _shown(model.label, MAX_LABEL_CHARS) or model_id,
             "resolved_id": resolved,
             "family": declared or known,
             "efforts": efforts,
-            # A default the model does not list is not a choice, so it is not passed on.
-            "default_effort": default if efforts and isinstance(default, str) and default in efforts else None,
+            "default_effort": _default_effort(efforts),
         })
     return list(cleaned.values())
 

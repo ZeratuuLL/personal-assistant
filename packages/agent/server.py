@@ -66,7 +66,8 @@ only when asked for, never as part of ``GET /v1/runtimes``. ``status`` is ``ok``
 ``runtime_not_logged_in``, ``catalog_timeout`` or ``catalog_failed``) or
 ``unsupported`` for a runtime that lists no models; ``reason`` is null otherwise.
 Each model is ``{id, label, resolved_id, family, efforts, default_effort}``, with
-``efforts`` null when the runtime does not say which efforts the model takes. An
+``efforts`` null when the runtime does not say which efforts the model takes, and
+``default_effort`` what a client preselects: medium or the model's middle level. An
 unknown runtime name is 404 ``not_found``.
 
 A model and effort are selected when a conversation is created and when its

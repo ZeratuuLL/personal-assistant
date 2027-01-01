@@ -181,7 +181,7 @@ class ClaudeCodeCatalog:
     ``supportedEffortLevels``. The ``default`` entry is skipped: it is an alias
     whose meaning Claude Code may change, not a model to save. A model that says it
     supports no effort has none; one that says nothing about effort has unknown
-    efforts. Claude Code names no default effort. Only ``models`` is read from the
+    efforts. Only ``models`` is read from the
     answer; the account details beside it are dropped. An answer of any other
     subtype fails the listing, and every other line is skipped.
     """

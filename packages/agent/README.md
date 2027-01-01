@@ -256,7 +256,7 @@ needs no key, and its cost shows as unknown. It offers:
 
 | Model | ID | Efforts (default in bold) |
 | --- | --- | --- |
-| Muse Glimmer 1.5 30B INT4 | `muse-glimmer-1.5-30b-int4` | low, medium, high, **xhigh** |
+| Muse Glimmer 1.5 30B INT4 | `muse-glimmer-1.5-30b-int4` | low, **medium**, high, xhigh |
 | Qwen4 35B-A3B UD-Q4 | `qwen4-35b-a3b-ud-q4` | none, low, **high**, xhigh |
 | Qwen4 35B-A3B Q8 | `qwen4-35b-a3b-q8` | none, low, **high**, xhigh |
 

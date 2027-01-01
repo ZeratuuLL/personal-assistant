@@ -137,6 +137,17 @@ class OfferTests(unittest.TestCase):
             self.assertEqual(refused.exception.code, code)
 
 
+class DefaultEffortTests(unittest.TestCase):
+    def test_medium_or_the_middle_level_is_preselected(self):
+        for efforts, expected in (
+                (("low", "medium", "high", "xhigh", "max"), "medium"), (("none", "minimal", "low", "medium"), "medium"),
+                (("none", "low", "high", "xhigh"), "high"),   # "none" is not a level
+                (("low", "high"), "high"),                    # two in the middle
+                (("none", "low", "high"), "high"), (("low",), "low"), (("none",), None), ((), None), (None, None)):
+            with self.subTest(efforts=efforts):
+                self.assertEqual(_clean([CatalogModel("a-model", efforts=efforts)])[0]["default_effort"], expected)
+
+
 class CostTests(unittest.TestCase):
     def cost(self, model_id, raw):
         model = next(model for model in MODELS if model.id == model_id)
