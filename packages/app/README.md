@@ -153,9 +153,10 @@ as a quieter card labelled `Thinking`. It arrives live and is saved with the cha
 reply that was stopped. A card is about six lines high: the latest lines while it arrives, the first
 ones afterwards, with `Show all` for the rest and `Show less` at both ends of an opened card.
 
-`Hide thinking`, at the top of a chat that has any, hides or shows it all, also while a reply
-runs. The choice is kept in this browser for every chat. Tool calls that only thinking had
-kept apart then share a line again.
+`Hide thinking`, at the top of every chat, hides or shows it all, also while a reply runs. The
+choice is kept in this browser for every chat. Tool calls that only thinking had kept apart then
+share a line again. In a chat without thinking the button is gray and does nothing; its tooltip says
+`No thinking in this chat`.
 
 Thinking is left out of what is copied from the page, and of titles and previews.
 

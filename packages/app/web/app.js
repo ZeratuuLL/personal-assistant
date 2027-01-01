@@ -1121,7 +1121,7 @@ if (typeof document !== 'undefined') (() => {
           live.ready.delete(data.call_id);
           renderMain();
         } else if (name === 'thinking') {
-          const began = applyThinking(live, data);  // it may be the chat's first, which brings the button
+          const began = applyThinking(live, data);  // it may be the chat's first, which turns the button on
           if (began || !state.hideThinking) scheduleStreamRender(id, live, began);
         } else if (applyCall(live, name, data)) {
           scheduleStreamRender(id, live, true);
@@ -1574,7 +1574,7 @@ if (typeof document !== 'undefined') (() => {
     ui.remove.hidden = isNew || !state.conv;
     ui.remove.classList.toggle('away', isRunning(state.conv));
     ui.thinking.textContent = state.hideThinking ? 'Show thinking' : 'Hide thinking';
-    if (isNew || !state.conv) ui.thinking.hidden = true;  // else renderThread decides
+    ui.thinking.hidden = isNew || !state.conv;
     ui.newChat.setAttribute('aria-pressed', String(route === 'new'));
     if (isNew) {
       notes.settings.clear();
@@ -1636,7 +1636,13 @@ if (typeof document !== 'undefined') (() => {
         });
       }
     }
-    ui.thinking.hidden = !exchanges.some(({ live, info }) => ((live || info || {}).thinking || []).length);
+    // Gray without thinking in the chat, and not `disabled`, which would take its tooltip away. Its text
+    // stays, so nothing in the header moves when the first thinking arrives.
+    const thinks = exchanges.some(({ live, info }) => ((live || info || {}).thinking || []).length);
+    ui.thinking.setAttribute('aria-disabled', String(!thinks));
+    ui.thinking.title = thinks ? '' : 'No thinking in this chat';
+    if (thinks) ui.thinking.removeAttribute('aria-label');
+    else ui.thinking.setAttribute('aria-label', ui.thinking.title);
     if (!exchanges.length) {
       ui.thread.replaceChildren(el('div', { class: 'empty' }, el('p', { text: 'No messages yet. Say hello.' })));
       return;
@@ -1859,6 +1865,7 @@ if (typeof document !== 'undefined') (() => {
   // Show or hide all thinking and keep the reader's place: at the end of the chat, else at the
   // exchange that starts in or below the view, else as far from the end as before.
   function toggleThinking() {
+    if (ui.thinking.getAttribute('aria-disabled') === 'true') return;
     state.hideThinking = !state.hideThinking;
     try { localStorage.setItem(THINKING_KEY, state.hideThinking ? 'hidden' : 'shown'); } catch { /* storage unavailable */ }
     const { thread } = ui;
