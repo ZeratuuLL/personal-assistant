@@ -4,7 +4,10 @@ import http.client
 import json
 import os
 import shutil
+import socket
+import struct
 import threading
+import time
 import unittest
 import uuid
 from pathlib import Path
@@ -21,6 +24,15 @@ from packages.agent.store import Missing, Store
 from packages.agent.titles import LocalModel, TitleFailed, Titles, TitlesOff, clean, mostly_chinese, transcript
 
 WORK = Path(__file__).resolve().parents[3] / ".dev" / "test-work"
+
+
+def wait_until(what, condition):
+    """Return once ``condition()`` holds; fail, naming ``what`` did not happen, after ten seconds."""
+    deadline = time.monotonic() + 10
+    while not condition():
+        if time.monotonic() > deadline:
+            raise AssertionError(f"did not happen: {what}")
+        time.sleep(0.005)
 
 
 class MadeUpModel:
@@ -133,6 +145,20 @@ class RuleTests(TitleCase):
             thread.join(10)
         self.assertEqual((answers, len(self.model.asked)), (["Title 1", "Title 1"], 1))
 
+    def test_a_leave_covers_only_the_turns_there_were_then(self):
+        busy, chat = self.chat(("Another chat",)), self.chat(("A flat tire",))
+        self.model.free.clear()
+        self.titles.first(busy, "Another chat")
+        leaving = threading.Thread(target=self.titles.left, args=(chat,))
+        leaving.start()
+        wait_until("the leave is queued", lambda: self.titles._jobs.qsize() == 1)
+        self.add(chat, 2, "A birthday menu")   # back again before its title is made
+        self.model.free.set()
+        leaving.join(10)
+        self.assertEqual(self.store.title(chat), {"title": "Title 2", "turn": 1})
+        self.assertEqual(self.model.asked[1], "User: A flat tire\n\nAssistant: Sure.")
+        self.assertEqual(self.titles.left(chat), "Title 3")
+
     def test_a_late_title_never_replaces_a_newer_one_or_brings_a_chat_back(self):
         chat = self.chat(("A flat tire",))
         self.store.set_title(chat, "Newer", 2)
@@ -184,8 +210,7 @@ class RuleTests(TitleCase):
         self.model.busy.wait(10)
         leave = threading.Thread(target=self.titles.left, args=(oldest,))
         leave.start()
-        while self.titles._jobs.qsize() < 3:
-            pass
+        wait_until("the leave is queued", lambda: self.titles._jobs.qsize() == 3)
         self.model.free.set()
         whole.join(10)
         leave.join(10)
@@ -239,6 +264,12 @@ class TextTests(unittest.TestCase):
                 (True, "How long does it take?", "那加急呢？需要准备哪些材料？", "Thanks!"),
                 (False, "What's the difference between 红烧肉 and 东坡肉?"), (False, "What does 加油 mean?"), (False, "Can you translate this?\n\n" + long),
                 (False, long + "\n\nSummarize this in three points."), (False, "你好", "Find me a hotel in Kyoto please"),
+                (True, "“How are you” 是什么意思？"), (True, "请翻译下面这句话：\nWhere is the nearest railway station?"),
+                (True, "Explain 一下 transformer 的 attention mechanism"), (True, "How are you doing these days\n\n翻译成中文"),
+                (True, "Traceback (most recent call last):\n  File x, line 1\nKeyError: 1\n\n怎么解决？"),
+                (False, "What does 我不知道 mean?"), (False, "What does 我想你 mean?"), (False, "Is “我是说” too informal?"),
+                (False, "Translate this into English:\n你明天想去哪儿？"), (False, "Reply to this message:\n你明天想去哪儿？"),
+                (False, "How do you say 你明天想去哪儿 in Cantonese?"), (False, "你明天想去哪儿？\nTranslate this please"),
                 (False, "hi"), (False, "🙂 123"), (False, "")):
             self.assertEqual(mostly_chinese([{"role": "user", "text": text} for text in said]), chinese, said[0][:40])
         self.assertFalse(mostly_chinese([{"role": "user", "text": "Say it in Chinese"}, {"role": "assistant", "text": long}]))
@@ -248,6 +279,8 @@ class TextTests(unittest.TestCase):
                 ("\n  Fixing a   flat tire. \nMore", "Fixing a flat tire"), ('Title: "Flat tire"', "Flat tire"),
                 ("**Flat tire.**", "Flat tire"), ("标题：红烧肉做法。", "红烧肉做法"), ("「红烧肉」", "红烧肉"),
                 ('"Dune" and "Emma"', '"Dune" and "Emma"'), ("《三体》读后感", "《三体》读后感"), (" \n", ""),
+                ("**Title: Flat tire**", "Flat tire"), ("**Title:** Flat tire", "Flat tire"), ("Title: **Flat tire**", "Flat tire"),
+                ('Title: ""', ""), ("Title: ****", ""), ("**", ""), ("…", ""),
                 ("x" * 80, "x" * 80), ("x" * 81, "x" * 79 + "…")):
             self.assertEqual(clean(answer), title)
 
@@ -339,21 +372,28 @@ class LocalModelTests(unittest.TestCase):
             self.requests, tried = [], len(self.requests)
         self.assertEqual(tried, 0)
 
+    def test_a_program_that_cannot_be_run_pauses_further_tries(self):
+        (self.root / "llama-server").chmod(0o644)
+        self.props = [httpx.ConnectError("nothing there")]
+        for _ in range(2):
+            with self.assertRaises(TitleFailed):
+                self.model.ask("User: A flat tire", False)
+        self.assertEqual(len(self.requests), 1)
+
     def test_the_process_is_started_as_set_and_ended_with_the_server_or_at_its_next_start(self):
         self.assertEqual(titles.serve_arguments(Path("/p/llama-server"), Path("/m.gguf")), [
             "/p/llama-server", "-m", "/m.gguf", "--host", "127.0.0.1", "--port", "18393", "-ngl", "999", "-fa", "on",
             "-c", "16384", "-np", "1", "--jinja", "-lm", "none", "--cache-ram", "0", "--sleep-idle-seconds", "600",
             "--no-slots", "--no-webui"])
-        self.program("env > env.txt; echo ready >> env.txt; exec sleep 60")
-        ready, kept = self.props[0], self.root / "env.txt"
+        self.program('echo "${LLAMA_ARG_PORT+passed on} ready" > started.txt; exec sleep 60')
+        ready, started = self.props[0], self.root / "started.txt"
         self.props = [httpx.ConnectError("nothing there"), httpx.Response(503), ready]
         with mock.patch.dict(os.environ, LLAMA_ARG_PORT="1"):
             self.model.ask("User: A flat tire", False)
         running = json.loads((self.root / "title-model.json").read_text())
         self.assertTrue(procs.owned(running))
-        while not kept.exists() or "ready" not in kept.read_text():
-            pass
-        self.assertNotIn("LLAMA_ARG_PORT", kept.read_text())
+        wait_until("the program runs", lambda: started.exists() and "ready" in started.read_text())
+        self.assertEqual(started.read_text().strip(), "ready")
         self.model.stop()
         self.assertFalse(procs.owned(running))
         self.props = [httpx.ConnectError("nothing there")]
@@ -424,8 +464,7 @@ class RequestTests(TitleCase):
         self.assertTrue(listed["titles"])
         self.assertEqual([(row["title"], row["preview"]) for row in listed["conversations"]], [(None, "A flat tire")])
         self.model.free.set()
-        while self.store.title(chat) is None:
-            pass
+        wait_until("the first message is titled", lambda: self.store.title(chat))
         self.assertEqual(self.ask("GET", "/conversations")[1]["conversations"][0]["title"], "Title 1")
         self.assertEqual(self.ask("GET", f"/conversations/{chat}")[1]["title"], "Title 1")
         self.ask("POST", f"/conversations/{chat}/turns", {"text": "A birthday menu"})
@@ -450,9 +489,24 @@ class RequestTests(TitleCase):
             self.model.busy.wait(10)
             connection.close()
             self.model.free.set()
-            while self.store.title(chat) is None:
-                pass
+            wait_until("the chat is titled", lambda: self.store.title(chat))
             self.ask("GET", "/conversations")
+        problem.assert_not_called()
+
+    def test_a_client_that_is_gone_when_its_chat_was_deleted_is_no_error(self):
+        chat, answered = self.chat(("A flat tire",)), threading.Event()
+        self.model.free.clear()
+        finish = self.server.shutdown_request
+        with mock.patch.object(self.server, "handle_error") as problem, \
+                mock.patch.object(self.server, "shutdown_request", lambda request: (finish(request), answered.set())):
+            connection = http.client.HTTPConnection(*self.server.server_address, timeout=20)
+            connection.request("POST", f"/v1/conversations/{chat}/left", "{}", {"Content-Type": "application/json"})
+            self.assertTrue(self.model.busy.wait(10))
+            connection.sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            connection.close()   # with a reset, so that the answer cannot be written
+            self.store.delete(chat)
+            self.model.free.set()
+            self.assertTrue(answered.wait(10))
         problem.assert_not_called()
 
     def test_a_server_without_a_title_service_asks_no_model(self):

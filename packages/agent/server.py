@@ -354,7 +354,7 @@ class Handler(BaseHTTPRequestHandler):
         except _Reply as reply:
             self._json(reply.status, {"error": {"code": reply.code, "message": reply.message}})
         except storage.Missing:  # never there, or deleted while this request waited
-            self._json(404, {"error": {"code": "not_found", "message": "No such conversation."}})
+            self._late(404, {"error": {"code": "not_found", "message": "No such conversation."}})
         except TodoError as error:
             status, code = TODO_REFUSALS.get(error.code, (503, "reminders_unavailable"))
             self._json(status, {"error": {"code": code, "message": error.message}})
@@ -367,10 +367,10 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def _late(self, body) -> None:
+    def _late(self, status: int, body) -> None:
         """An answer that took a while: whoever asked may have gone, which is no error."""
         try:
-            self._json(200, body)
+            self._json(status, body)
         except OSError:
             pass
 
@@ -448,7 +448,7 @@ class Handler(BaseHTTPRequestHandler):
         if (method, parts) == ("POST", ["v1", "titles"]):
             self._body()
             try:
-                return self._late(self.server.titles.untitled())
+                return self._late(200, self.server.titles.untitled())
             except titles.TitlesOff:
                 raise _Reply(503, "titles_off", "The title model is not set up on the Mac.") from None
         if (method, parts) == ("POST", ["v1", "transcriptions"]):
@@ -483,7 +483,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._stream(events, *joined)
             if method == "POST" and parts[3:] == ["left"]:
                 self._body()
-                return self._late({"id": meta["id"], "title": self.server.titles.left(meta["id"])})
+                return self._late(200, {"id": meta["id"], "title": self.server.titles.left(meta["id"])})
             if method == "POST" and parts[3:] == ["settings"]:
                 return self._settings(meta, self._body())
             if method == "POST" and parts[3:] == ["dismiss"]:

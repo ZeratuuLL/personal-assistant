@@ -59,7 +59,15 @@ _LATIN_WORD = re.compile(r"[A-Za-z][A-Za-z'\u2019]*")
 _CHINESE_GRAMMAR = re.compile("[的了是我你吗呢怎么什哪这那个和跟把在有要想帮请给从到为说一下不没会能更最几多]")
 _ENGLISH_GRAMMAR = re.compile(r"\b(the|an?|is|are|was|do|does|did|can|could|should|what|how|why|when|where|which|who|i|my|me|you|your|"
                               r"it|this|that|to|of|for|in|on|at|and|or|with|between|from|please)\b", re.IGNORECASE)
-_LABEL = re.compile(r"(?:title|标题)\s*[:：]\s*", re.IGNORECASE)
+_QUOTED = re.compile(r'"[^"]*"|“[^”]*”|「[^」]*」|《[^》]*》')
+# A request about a text, whose own words say nothing about the person's language: "What does … mean?",
+# "Translate …", "… 是什么意思？", "请翻译 …", and a line such as "Reply to this message:" above the text.
+_ENGLISH_ABOUT = re.compile(r"(?:(?:can|could|would|will) you |please |help me )*(?:(?:translate|explain|summari[sz]e)\b(?!\s*一下)|"
+                            r"what (?:does|do|did|is)\b.*\bmean|how (?:do|would|should|can) (?:you|i|we) (?:say|write|read|pronounce)\b)",
+                            re.IGNORECASE)
+_CHINESE_ABOUT = re.compile("翻译|什么意思|怎么说|怎么读|解释一下|总结一下")
+_INTRODUCES = re.compile(r"(?:\b(?:this|these|following|below)\b|这|下面|以下).*[:：]$", re.IGNORECASE)
+_LABEL = re.compile(r"\**(?:title|标题)\**\s*[:：]\**\s*", re.IGNORECASE)
 _MARKS = ("**", "**"), ("*", "*"), ("`", "`"), ('"', '"'), ("'", "'"), ("“", "”"), ("‘", "’"), ("「", "」")
 
 
@@ -110,29 +118,50 @@ def mostly_chinese(messages: list[dict]) -> bool:
     """Whether the person wrote more of these messages in Chinese than in English, English terms included.
 
     Of a message with several lines only one counts, so that a pasted text or code does not decide: the
-    first, or the last when that is a question or the first is too long to be a request about the paste.
+    first or last when it is a request about a text, else the last when that is a question or the first is
+    too long to be the person's own, else the first.
     """
     balance = 0
     for message in messages:
         if message["role"] == "user" and message["text"].strip():
             lines = message["text"].strip().splitlines()
-            own = lines[-1] if lines[-1].endswith(("?", "？")) or _units(lines[0]) > OWN_LINE_UNITS else lines[0]
-            chinese, words = len(_CHINESE.findall(own)), len(_LATIN_WORD.findall(own))
-            in_chinese = (len(_CHINESE_GRAMMAR.findall(own)), chinese) > (len(_ENGLISH_GRAMMAR.findall(own)), words)
-            size = 2 * chinese + 3 * words   # three Chinese characters say about as much as two English words
-            balance += size if in_chinese else -size
+            own = next((line for line in (lines[0], lines[-1]) if _about_a_text(line)), None) or (
+                lines[-1] if lines[-1].endswith(("?", "？")) or _units(lines[0]) > OWN_LINE_UNITS else lines[0])
+            # Three Chinese characters say about as much as two English words.
+            size = 2 * len(_CHINESE.findall(own)) + 3 * len(_LATIN_WORD.findall(own))
+            balance += size if _in_chinese(own) else -size
     return balance > 0
 
 
+def _about_a_text(line: str) -> bool:
+    return _units(line) <= OWN_LINE_UNITS and any(
+        (_ENGLISH_ABOUT.match(line), _CHINESE_ABOUT.search(line), _INTRODUCES.search(line.rstrip())))
+
+
+def _in_chinese(line: str) -> bool:
+    if _ENGLISH_ABOUT.match(line):
+        return False
+    if _CHINESE_ABOUT.search(line):
+        return True
+    line = _QUOTED.sub("", line)
+    return ((len(_CHINESE_GRAMMAR.findall(line)), len(_CHINESE.findall(line)))
+            > (len(_ENGLISH_GRAMMAR.findall(line)), len(_LATIN_WORD.findall(line))))
+
+
 def clean(answer: str) -> str:
-    """The model's answer as a title: one line of at most ``MAX_CHARS``, empty when it has none."""
+    """The model's answer as a title: one line of at most ``MAX_CHARS``, empty when it has no words."""
     line = next((" ".join(line.split()) for line in answer.splitlines() if line.strip()), "")
-    line = _LABEL.sub("", line, count=1) if _LABEL.match(line) else line
-    for left, right in _MARKS:
-        inner = line[len(left):-len(right)]
-        if line.startswith(left) and line.endswith(right) and inner and left not in inner:
-            line = inner.strip()
-    line = re.sub(r"[.。]$", "", line)
+    before = None
+    while line != before:   # a label can be inside the marks or outside them
+        before = line
+        for left, right in _MARKS:
+            inner = line[len(left):-len(right)]
+            if line.startswith(left) and line.endswith(right) and inner and left not in inner:
+                line = inner.strip()
+        line = re.sub(r"[.。]$", "", line)
+        line = line[label.end():] if (label := _LABEL.match(line)) else line
+    if not any(c.isalnum() for c in line):
+        return ""
     return line if len(line) <= MAX_CHARS else storage.shorten(line, MAX_CHARS - 1)
 
 
@@ -140,6 +169,7 @@ def clean(answer: str) -> str:
 class _Job:
     conversation_id: str
     first: str | None = None    # the text of turn 1, for a title from that message alone
+    until: int | None = None    # the last turn when a client left; a later one waits for the next leave
     untitled: bool = False      # only when the chat has no title yet
     outcome: str = "failed"     # or ``titled``, ``already`` or ``empty``
     done: threading.Event = field(default_factory=threading.Event)
@@ -165,7 +195,7 @@ class Titles:
         """The chat's title after a client left it, renewed first when a turn is not covered yet."""
         records = self.store.records(conversation_id)
         if self.model is not None and records and records[-1]["turn"] > self._covered(conversation_id):
-            self._add(0, _Job(conversation_id)).done.wait(LEFT_SECONDS)
+            self._add(0, _Job(conversation_id, until=records[-1]["turn"])).done.wait(LEFT_SECONDS)
             self.store.meta(conversation_id)   # ``Missing`` when it was deleted meanwhile
         return self.title(conversation_id)
 
@@ -227,7 +257,8 @@ class Titles:
         if job.first is not None:
             messages, turn = [{"role": "user", "text": job.first}], 1
         else:
-            records = self.store.records(job.conversation_id)
+            records = [record for record in self.store.records(job.conversation_id)
+                       if job.until is None or record["turn"] <= job.until]
             messages, turn = storage.messages(records), records[-1]["turn"] if records else 0
         if not any(message["role"] == "user" and message["text"].strip() for message in messages):
             return "empty"
@@ -323,7 +354,10 @@ class LocalModel:
                 answer = client.get("/props", timeout=5)   # does not wake a sleeping model
             except httpx.ConnectError:
                 if not started:
-                    self._start(program, model)
+                    try:
+                        self._start(program, model)
+                    except OSError:   # such as a program that may not be run
+                        break
                     started = True
                 elif self._process.poll() is not None:   # a port won by another server would answer
                     break

@@ -362,7 +362,8 @@ A small model on this Mac makes the titles, whatever backend the chat uses: Qwen
 `llama-server`, after the examples of chats and titles in a private file. It costs nothing, and chat
 text goes only to that model on `127.0.0.1:18393`. It reads the person's messages and the replies
 of completed turns; of a long chat, the start and the newest messages. The title is in Chinese when
-the person writes mostly Chinese, and in English otherwise. Nothing else in a chat changes: not
+the person writes mostly Chinese; every other chat, in whatever language, gets an English one (or
+sometimes a Chinese one for Japanese). Nothing else in a chat changes: not
 its place in the list, its dates, or what a reply's model reads.
 
 **Setup.** Titles are off until `local-models.json` (see [Local models](#local-models)) also has
@@ -375,7 +376,9 @@ of llama.cpp (tested with 1.3.0). `examples` can be any path to a JSON list of
  "titles": {"server": "/path/to/llama-server", "examples": "/path/to/examples16.json"}}
 ```
 
-The file is read for every title, so a change needs no restart.
+The file is read for every title, so adding `titles` or changing `examples` needs no restart. Another
+`models_dir` or `server` takes effect only when the title model that runs now has ended, which is when
+the agent server that started it stops; until then a changed `models_dir` makes titles fail.
 
 **Process.** The first title starts `llama-server`, and the server stops it before it exits. After
 10 idle minutes it frees the model's memory; the next title takes about two seconds instead of
@@ -392,9 +395,9 @@ and `failed`. Running it again tries only what is still without one.
 curl -sS -X POST -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:8377/v1/titles
 ```
 
-**Undo.** A title is only the file `title.json` in the chat's folder. To remove all titles, wait
-until that request has ended, take `titles` out of `local-models.json` so that no new ones are
-made, and delete those files:
+**Undo.** A title is only the file `title.json` in the chat's folder. To remove all titles,
+take `titles` out of `local-models.json` first, so that no new ones are made. Then wait until the
+request above and any title still being made have ended, at most a few minutes. Then delete the files:
 
 ```bash
 find "$HOME/Library/Application Support/Personal Assistant/agent/conversations" -mindepth 2 -maxdepth 2 -name title.json -delete
