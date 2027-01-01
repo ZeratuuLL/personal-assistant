@@ -5,8 +5,10 @@ connection and credentials belong to this device.
 
 ## The Personal Assistant extension
 
-Airline and hotel chain searches use one Chrome extension, **Personal Assistant
-Joint** (the Personal Assistant extension). `npm run setup` builds it into
+Airline and hotel chain searches read their pages through one Chrome extension,
+**Personal Assistant Joint** (the Personal Assistant extension). A second one, the
+[password extension](#add-the-password-extension), can take over entering saved
+passwords; searches work without it. `npm run setup` builds it into
 `dist/joint-browser-extension`; building installs nothing. Install it once per Mac
 as [Install the Personal Assistant extension](#install-the-personal-assistant-extension)
 describes. Signed recovery and first association are separate steps
@@ -22,8 +24,8 @@ Without a record, the servers still start, and every call that needs no browser
 runs as usual (metadata, Expedia and the other services). A browser call refuses
 and points to this guide until the extension is set up. A record that is
 incomplete or unreadable, or an installation that changed, refuses browser calls
-the same way until it is finished or repaired. There is no other extension to fall
-back to.
+the same way until it is finished or repaired. No other extension can read
+the pages instead.
 
 The older flight and hotel extensions have been removed from this repository and
 are no longer used. Nothing uninstalls their Chrome entries or deletes their saved
@@ -124,6 +126,98 @@ To update a completed installation, use the
 [joint upgrade command](../packages/hotel-harness/README.md#update-the-joint-installation)
 instead; it takes no worker options.
 
+## Add the password extension
+
+Optional, once per Mac, for saved airline and hotel passwords. The
+[password extension guide](../packages/password-extension/README.md) says what it is,
+what each command does and what to do when it does not answer. Until a site is
+switched on in step 4, every sign-in works as before.
+
+1. Update the Personal Assistant extension to 1.0.5 or later with the
+   [joint upgrade command](../packages/hotel-harness/README.md#update-the-joint-installation).
+   Restart the tool server and `bin/agent serve`, so that they run the current code.
+
+2. Update the signed worker. If `bin/password-extension status` already says
+   `Signed worker supports it: yes`, go on with step 3; there is then no saved worker
+   and nothing to put back.
+
+   Let running searches finish and start none until this step is done. Stop at the
+   first check that fails.
+
+   1. The installer keeps no copy of the worker it replaces. Save one, complete with
+      its bundled Node:
+
+      ```bash
+      WORKER="$HOME/Library/Application Support/Personal Assistant/PersonalAssistantWorker.app"
+      SAVED="$HOME/Library/Application Support/Personal Assistant/PersonalAssistantWorker.saved.app"
+      [ ! -e "$SAVED" ] && ditto "$WORKER" "$SAVED" && diff -r "$WORKER" "$SAVED" &&
+        codesign --verify --strict --deep "$SAVED" && echo saved
+      ```
+
+      Go on only when it prints `saved`. It also stops when there is a saved copy already.
+
+   2. Install the new worker with `npm run setup:credentials`. With the Keychain helper
+      already installed it replaces only the worker. Then check it:
+
+      ```bash
+      codesign --verify --strict --deep "$WORKER" && bin/password-extension status
+      ```
+
+      Go on only when it says `Signed worker supports it: yes`.
+
+   3. Try the way back once, before anything depends on it: put the saved worker back
+      as below, check that `status` says `Signed worker supports it: no`, then repeat
+      the install and its check.
+
+   If macOS asks for an approval, pause and find out what asks for what. The only one
+   to give is signing with "Personal Assistant Local Code Signing". A request to read a
+   saved login is not expected here or in any later step: do not approve it, and do not
+   go on until its cause is known.
+
+   **Way back**, only with the copy saved above: switch every site off, let running
+   searches finish, and put the saved worker back. The copy is checked before the
+   working one is removed:
+
+   ```bash
+   WORKER="$HOME/Library/Application Support/Personal Assistant/PersonalAssistantWorker.app"
+   SAVED="$HOME/Library/Application Support/Personal Assistant/PersonalAssistantWorker.saved.app"
+   codesign --verify --strict --deep "$SAVED" && rm -rf "$WORKER" &&
+     ditto "$SAVED" "$WORKER" && diff -r "$SAVED" "$WORKER" &&
+     codesign --verify --strict --deep "$WORKER" && echo restored
+   ```
+
+   It is back only when this prints `restored`. Otherwise the saved copy is still
+   there: find the cause and run it again. Keep the copy until the sites you want are
+   on and have signed in.
+
+3. Load the extension and pair it:
+
+   ```bash
+   bin/password-extension install
+   bin/password-extension pair
+   ```
+
+   The first command names a folder. In `chrome://extensions`, turn on **Developer
+   mode** and leave it on, choose **Load unpacked** and select that folder. In the
+   file window, Command-Shift-G accepts the folder's path. `pair` waits for this and
+   needs nothing else in Chrome.
+
+   **Way back:** switch every site off, then remove **Personal Assistant Passwords**
+   in `chrome://extensions`.
+
+4. Switch the sites on, one at a time, Hilton and Alaska first, and let each sign in
+   once before the next. Search a site that is on only from code that has the password
+   extension: an older checkout does not know the switch and would still use the other
+   way. It stays usable for sites that are off.
+
+   ```bash
+   bin/password-extension on hilton
+   ```
+
+   **Way back:** `bin/password-extension off hilton`. The next sign-in runs as before.
+
+A later update of the Personal Assistant extension needs none of these steps.
+
 ## Connect the services you use
 
 Follow the service guide for initial enrollment and the intended account or
@@ -140,7 +234,7 @@ workspace. Credentials stay in the service's secure prompt or device storage.
 | Expedia hotel and flight searches | Shared profile and private contact setup; a Google connection for the contact's email, from which a search reads its verification code | [Expedia setup](flight-accounts.md#expedia-profiles) |
 | Weather | No key or sign-in | [Weather](../packages/weather/README.md) |
 
-Airlines and hotel chains use one [Personal Assistant extension](#the-personal-assistant-extension).
+Airlines and hotel chains are read through one [Personal Assistant extension](#the-personal-assistant-extension).
 Expedia connects directly.
 Airline and hotel searches add inactive tabs to an existing ordinary,
 non-incognito Chrome window. When

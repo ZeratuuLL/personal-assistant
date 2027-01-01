@@ -1,11 +1,11 @@
 import type {Params} from '../../connector/compat/legacy-contract.js';
-import type {CredentialFacts} from '../../../../browser-extension/src/primitives/wire.js';
 import type {LocalHotelOperation} from '../../connector/operation.js';
+import {prepareEntry, type RoutedCredential} from '../../connector/password-route.js';
 import {currentPage, inPage, type PageGuard, type PageKind} from '../../connector/page-budget.js';
 import type {HumanProofTrigger, HumanTabEvidence} from '../../connector/primitive-human.js';
 import type {AccountDriver, AccountObservation} from '../../connector/recovery.js';
 import {recordSignInPage, type SignInPageAt} from '../../connector/sign-in-page.js';
-import {requirePreparedPost, requireSafeSubmit} from '../../connector/submit-guard.js';
+import {requireSafeSubmit} from '../../connector/submit-guard.js';
 import {HotelError} from '../../errors.js';
 import {hiltonHomeURL, hiltonLoginURL} from './addresses.js';
 import {classifyLogin, classifyPage, credentialFactsProblem, hiltonCredentialMode, hiltonRouteClass, loginEvidence, loginPath, observeLogin, readLoginForm, samplePage, signInPoint, submitHandlerReady,
@@ -237,17 +237,16 @@ export class HiltonPrimitiveAccount implements AccountDriver {
     /** The saved credential's entry on the primitives build: the named targets prepared with
      * Hilton's fill mode, the facts checked here, and the site's sign-in response observed from
      * before the submission (read by the post-submit proof). K's channel then fills and submits. */
-    async prepareCredential(operation: LocalHotelOperation, openTab: () => Promise<Params<'human.wait'>['tab']>): Promise<{document: string; targets: string; facts: CredentialFacts; factsDigest: string}> {
+    async prepareCredential(operation: LocalHotelOperation, openTab: () => Promise<Params<'human.wait'>['tab']>): Promise<RoutedCredential> {
         return this.step(operation, 'credential-preparation', async () => {
             const targets = await this.signInForm(operation, openTab);
             const tab = this.tab!;
             const method = await requireSafeSubmit(operation, {document: tab.document!, grant: tab}, targets, operation.signal);
-            const prepared = await tab.call('credential.prepare', {document: tab.document!, targets, ...hiltonCredentialMode});
-            requirePreparedPost('hilton', method, prepared);
+            const prepared = await prepareEntry(operation, tab, {document: tab.document!, targets, ...hiltonCredentialMode}, method);
             const problem = credentialFactsProblem(prepared.facts);
             if (problem) throw new HotelError('CREDENTIAL_RECOVERY_UNAVAILABLE', `hilton-prim-account-form-${problem}`);
             this.loginObserver = await observeLogin(tab, loginObserveMs);
-            return {document: tab.document!, targets: prepared.targets, facts: prepared.facts, factsDigest: prepared.factsDigest};
+            return prepared;
         }, true);
     }
 }

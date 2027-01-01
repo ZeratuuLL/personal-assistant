@@ -60,7 +60,8 @@ The assistant makes a single flight request. The local flight harness
 ([airline providers](../flight-harness/src/providers/)) chooses the airline
 workflow, reads pages, interprets observations, verifies the selected account and
 decides when to continue or stop. The signed credential worker handles saved
-credentials.
+credentials. On a site switched to the [password extension](../password-extension/README.md),
+that extension enters them; what this guide says about credential fills holds for the other sites.
 
 The extension passes information, actions and events only. It connects one lane
 per airline (`flight-lanes.json`, [lane protocol](../flight-transport/src/lane-wire.ts))
@@ -105,7 +106,8 @@ not verify which account Chrome holds. Chrome must remain running for background
 commands.
 
 The stable native Keychain helper passes credentials privately to its signed
-worker. The worker connects directly to this extension. Install the matching
+worker. The worker delivers them, sealed, to this extension, or on a switched site to
+the [password extension](../password-extension/README.md). Install the matching
 worker and extension before using the account commands. Stored credentials alone
 do not establish a successful provider sign-in. Routine work does not rebuild the
 native helper.
@@ -216,8 +218,9 @@ The harness chooses the sources; see the
 - Under emulation the page reports itself visible and focused, so page state
   cannot show that a tab stayed hidden. `src/primitives/hidden-life.ts` records
   Chrome's own tab events instead, and `grant.close` returns their summary.
-- An extension older than 1.0.5 refuses these tabs. Before going back to one,
-  empty `hiddenSources` in `packages/domain_api/tab-placement.ts`, then follow
+- An extension older than 1.0.5 refuses these tabs. Before going back to one, switch
+  every site off the password extension and empty `hiddenSources` in
+  `packages/domain_api/tab-placement.ts`, both as described under
   [Go back](../hotel-harness/README.md#go-back-or-recover-an-unfinished-update).
 
 ### Account checks and troubleshooting
@@ -260,7 +263,7 @@ ordinary listener is one source lane with its own verified policy and its own
 [primitive executor](src/primitives/executor.ts), which holds no hotel knowledge
 (`src/hotel/connector/runtime/primitive-service.ts`). Provider selectors, page
 rules, parsers, session proof and sign-in decisions live in the hotel harness.
-Prepared credential fills reach only the lane that holds the grant, through the
+On a site not switched to the password extension, prepared credential fills reach only the lane that holds the grant, through the
 [credential channel](src/hotel/connector/credentials/README.md). This source tree
 no longer builds the Hotels 1.0 page methods. The harness keeps its own copy of
 that contract for installations that still run the incumbent build.

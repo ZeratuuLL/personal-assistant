@@ -12,11 +12,16 @@
  *
  * The ordinary harness never holds the secret. An entry whose submission is not known to be
  * undispatched is never repeated in the flow that made it; the extension's durable suppression
- * (keyed by lane and action ID, wired by K) refuses a replay of the same action across reconnects. */
+ * (keyed by lane and action ID, wired by K) refuses a replay of the same action across reconnects.
+ *
+ * On a site that is switched on, the password extension takes the place of the browser extension in
+ * steps 2 to 4 (`PasswordExtensionEntry`): `credential.prepare` is never called there. */
 import {randomUUID} from 'node:crypto';
 import type {CredentialFacts} from '../../../browser-extension/src/primitives/wire.js';
+import type {PasswordRoute, PasswordSide, Unavailable} from '../../../password-extension/src/local/index.js';
 import {ConnectorError} from '../../../browser-extension/src/hotel/connector/transport/wire.js';
 import {pairingRefusal, type PairingRefusal} from '../../../credential-worker/src/prepared-recovery/transport.js';
+import {requestCancelled} from '../extension-runtime/account-tabs.js';
 import type {BoundPage, CredentialStep, SignInAdapter} from './sign-in.js';
 import {preparedByPost, submitByPost, submitGuard, type SubmitMethod} from './submit-guard.js';
 import {flightTrace} from '../flight-trace.js';
@@ -38,6 +43,11 @@ export interface CredentialEntryResult {filled: boolean; submitted: 'dispatched'
 export interface CredentialChannel {
     enter(request: CredentialEntryRequest, signal: AbortSignal): Promise<CredentialEntryResult>;
 }
+/** The other way to enter, on a site that is switched on. `ready`: the password extension's side with
+ * the channel through it, or why it cannot be used now; then nothing is entered and the person signs in. */
+export interface PasswordExtensionEntry {
+    ready(): Promise<{side: Pick<PasswordSide, 'prepare'>; channel: CredentialChannel} | Unavailable>;
+}
 /** The channel's typed refusals before dispatch (airline-installation-merged.md A3). */
 export type PreDispatchRefusal = PairingRefusal | 'update-required';
 /** Which pre-dispatch refusal an error is: K's pairing classifier (a `PairingAmbiguousError` keeps
@@ -53,6 +63,10 @@ function entryTrace(source: string, step: CredentialStep, submitted: string, res
     const stage = result && /^[a-z][a-z0-9-]{0,31}$/.test(result.stage) ? result.stage : result ? 'other' : 'none';
     flightTrace('sign-in', 'credential-entry', 'point', {source, cause: `${step}.${submitted}.${stage}`, ...(result ? {counts: {filled: result.filled ? 1 : 0}} : {})});
 }
+/** Which extension an entry goes through, or why the password extension did not take it. */
+function routeTrace(source: string, route: PasswordRoute, refused?: string): void {
+    flightTrace('sign-in', 'password-route', 'point', {source, outcome: refused ? 'refused' : 'completed', cause: refused ? `${route}.${refused}` : route});
+}
 /** Thrown when this flow would enter a credential again after an uncertain submission. */
 export class SubmissionReplayRefused extends Error { constructor() { super('submission-replay-refused'); } }
 
@@ -64,7 +78,7 @@ export class CredentialEntries {
     private readonly dispatched = new Set<CredentialStep>();
     /** The forms made POST here (submit-guard.ts): a later step judges them as the page made them. */
     private readonly madePost = new Set<string>();
-    constructor(private readonly channel: CredentialChannel, private readonly scope: {source: string; profile: string; operation: string}) {}
+    constructor(private readonly via: CredentialChannel | PasswordExtensionEntry, private readonly scope: {source: string; profile: string; operation: string}) {}
     /** Whether an entry may still have been dispatched without confirmation. */
     get ambiguous(): boolean { return this.uncertain; }
     async enter(page: BoundPage, adapter: Pick<SignInAdapter, 'targets'>, step: CredentialStep, signal: AbortSignal,
@@ -80,22 +94,42 @@ export class CredentialEntries {
             flightTrace('sign-in', 'submit-guard', 'point', {source: this.scope.source, outcome: refused ? 'refused' : 'completed', cause: refused ? 'submit-handler-not-ready' : proof, counts: {'wait-ms': waitedMs}});
             if (refused) return 'unusable';
         }
-        let method: SubmitMethod | undefined;
-        if (submit) {
-            method = await submitByPost(page, {field: (password ?? username)!, submit}, this.madePost);
-            flightTrace('sign-in', 'submit-method', 'point', {source: this.scope.source, outcome: 'completed', cause: method});
-        }
+        const {source} = this.scope, extension = 'ready' in this.via ? await this.via.ready() : undefined;
+        /** Nothing was entered: `unusable` hands the page to the person. */
+        const unavailable = ({unavailable}: Unavailable): EntryOutcome => {
+            routeTrace(source, 'password-extension', unavailable);
+            if (unavailable === 'cancelled') throw requestCancelled();
+            return 'unusable';
+        };
+        if (extension && 'unavailable' in extension) return unavailable(extension);
+        const made: {method?: SubmitMethod} = {};
+        const post = async () => {
+            if (!submit) return;
+            made.method = await submitByPost(page, {field: (password ?? username)!, submit}, this.madePost);
+            flightTrace('sign-in', 'submit-method', 'point', {source: this.scope.source, outcome: 'completed', cause: made.method});
+        };
         // Preparation has no effect: a failure here leaves nothing dispatched.
-        const prepared = await page.grant.call('credential.prepare', {document: page.document, ...named});
-        if (method && !preparedByPost(method, prepared)) {
+        let prepared: Parameters<typeof preparedByPost>[1], where: Pick<CredentialEntryRequest, 'grant' | 'document' | 'prepared'>;
+        if (extension) {
+            const step = await extension.side.prepare({grant: page.grant, document: page.document, ...named, post});
+            if ('unavailable' in step) return unavailable(step);
+            if ('refused' in step) { routeTrace(source, 'password-extension', step.refused); return step.changed ? 'changed' : 'unusable'; }
+            prepared = step; where = step.entry;
+        } else {
+            await post();
+            const answer = await page.grant.call('credential.prepare', {document: page.document, ...named});
+            prepared = answer; where = {grant: page.grant.id, document: page.document, prepared: answer};
+        }
+        if (made.method && !preparedByPost(made.method, prepared)) {
             flightTrace('sign-in', 'submit-method', 'point', {source: this.scope.source, outcome: 'refused', cause: 'form-not-post'});
             return 'unusable';
         }
-        const request: CredentialEntryRequest = {...this.scope, attempt: this.attempt, actionId: randomUUID(), step, grant: page.grant.id, document: page.document, prepared};
+        const request: CredentialEntryRequest = {...this.scope, attempt: this.attempt, actionId: randomUUID(), step, ...where};
+        routeTrace(source, extension ? 'password-extension' : 'browser-extension');
         // Claimed before the request leaves: a lost reply is an unknown submission.
         this.uncertain = true;
         let result: CredentialEntryResult;
-        try { result = await this.channel.enter(request, signal); }
+        try { result = await (extension?.channel ?? this.via as CredentialChannel).enter(request, signal); }
         catch (error) {
             // A typed refusal before dispatch left nothing behind: no submission is claimed and
             // the refusal ends the flow as itself. Any other rejection may follow a dispatch.

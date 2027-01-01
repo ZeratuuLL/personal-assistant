@@ -30,8 +30,11 @@ export type PreparedRefusal = typeof preparedRefusals[number];
 /** `installationId` (airlines) only selects an existing joint pairing: the worker never enrolls one,
  * and the extension refuses a hello from any identity but its pinned worker. `relay`: the harness's
  * loopback relay for this one entry (airlines), reached with a one-use token. It carries only
- * signed and sealed frames, so it grants nothing by itself. */
-export interface PreparedDispatch {version: 1; ticket: PreparedTicket; facts: CredentialFacts; installationId?: string; relay?: {port: number; token: string}}
+ * signed and sealed frames, so it grants nothing by itself.
+ *
+ * `route: 'password'` delivers to the password extension: for every source the dispatch then names
+ * its pairing and the relay. Without `route` the browser extension's route applies. */
+export interface PreparedDispatch {version: 1; ticket: PreparedTicket; facts: CredentialFacts; route?: 'password'; installationId?: string; relay?: {port: number; token: string}}
 
 const str = (v: unknown): v is string => typeof v === 'string' && v.length <= 2048;
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -55,10 +58,11 @@ export function validFacts(v: unknown): v is CredentialFacts {
 export function validDispatch(v: unknown): v is PreparedDispatch {
     if (!record(v)) return false;
     const relay = v.relay;
-    return exact(v, ['version', 'ticket', 'facts', ...('installationId' in v ? ['installationId'] : []), ...('relay' in v ? ['relay'] : [])]) && v.version === 1 &&
+    return exact(v, ['version', 'ticket', 'facts', ...('route' in v ? ['route'] : []), ...('installationId' in v ? ['installationId'] : []), ...('relay' in v ? ['relay'] : [])]) && v.version === 1 &&
         preparedTicketSchema.check(v.ticket) && validFacts(v.facts) && (v.installationId === undefined || typeof v.installationId === 'string' && /^[a-f0-9]{64}$/.test(v.installationId)) &&
         (relay === undefined || record(relay) && exact(relay, ['port', 'token']) && Number.isInteger(relay.port) && Number(relay.port) >= 1024 && Number(relay.port) <= 65535 &&
-            typeof relay.token === 'string' && /^[a-f0-9]{64}$/.test(relay.token));
+            typeof relay.token === 'string' && /^[a-f0-9]{64}$/.test(relay.token)) &&
+        (!('route' in v) || v.route === 'password' && v.installationId !== undefined && relay !== undefined);
 }
 export const factsDigest = (facts: CredentialFacts): Promise<string> => sha256Hex(canonicalJson(facts));
 

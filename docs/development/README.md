@@ -13,7 +13,7 @@ contracts. Include the relevant links in assignments and review briefs.
 | --- | --- |
 | Device installation and setup | [Initial setup](../setup.md), [device-local state](../device-local-state.md) |
 | Task tools, schemas and skills | [Skill design](skill-design.md), [domain tools](../../packages/domain_api/README.md) |
-| Saved connections and credentials | [Device-local state](../device-local-state.md), [credential accessor](../../packages/credential-accessor/README.md) |
+| Saved connections and credentials | [Device-local state](../device-local-state.md), [credential accessor](../../packages/credential-accessor/README.md), [password extension](../../packages/password-extension/README.md) |
 | Airline accounts and browser access | [Flight accounts](../flight-accounts.md), [browser integration](../../packages/browser-extension/README.md) |
 | Hotels and connector lifecycle | [Hotel component](../../packages/hotel-harness/README.md), [browser integration](../../packages/browser-extension/README.md#hotels) |
 | Expedia hotel and flight source | [Expedia component](../../packages/expedia/README.md), [credential setup](../flight-accounts.md) |

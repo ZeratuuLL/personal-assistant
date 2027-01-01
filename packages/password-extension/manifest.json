@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "Personal Assistant Passwords",
+  "version": "1.0.0",
+  "minimum_chrome_version": "137",
+  "description": "Fills a saved airline or hotel password that the Personal Assistant on this Mac sends sealed.",
+  "permissions": ["alarms", "offscreen", "scripting", "storage"],
+  "background": {"service_worker": "worker.js"},
+  "content_security_policy": {
+    "extension_pages": "default-src 'none'; script-src 'self'; worker-src 'self'; connect-src 'self' http://127.0.0.1:* ws://127.0.0.1:*"
+  }
+}

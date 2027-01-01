@@ -1,12 +1,13 @@
 import os from 'node:os';
 import { submissionStages,type SubmissionStage } from '../connector/compat/legacy-contract.js';
-import { type HotelCredentialChannel,type HotelCredentialEntryRequest,type HotelCredentialEntryResult,type PreparedCredential } from '../connector/credential-entry.js';
+import { type HotelCredentialChannel,type HotelCredentialEntryRequest,type HotelCredentialEntryResult } from '../connector/credential-entry.js';
 import { mapConnectorError } from '../browser-connection.js';
 import { marked } from '../connector/diagnostics.js';
 import { slug } from '../connector/trace.js';
 import { ConnectorError } from '../connector/client.js';
 import { LocalHotelOperation,primitiveMethod,type LocalOperationOptions } from '../connector/operation.js';
 import { holdSavedLogin,savedLoginHold } from '../../../flight-harness/src/account/saved-login.js';
+import { routeTrace,type RoutedCredential } from '../connector/password-route.js';
 import { HotelRecoveryPolicy,InitialRecovery,InvocationAuth,SignedOutRetry,type AccountDriver,type CredentialRecovery } from '../connector/recovery.js';
 import type { ConsumedReceipt,ReceiptConsumer } from '../connector/receipts.js';
 import { LocalHotelState } from '../connector/state.js';
@@ -93,28 +94,33 @@ const stageOf = (stage: string | undefined): SubmissionStage | undefined => (sub
  * provider's prepared targets, then one sealed entry through the signed worker's channel. The
  * policy's reservation, veto and post-submit proof are unchanged; the channel's mechanical status
  * stands in for the legacy signed receipt. The production channel is K's, over the unchanged
- * accessor ABI, publishing its dispatch in this run's profile `directory` (loaded on this route only). */
+ * accessor ABI, publishing its dispatch in this run's profile `directory` (loaded on this route only).
+ * On a site that is switched on, `operation.password` takes the place of that channel and of its checks. */
 export function primitiveCredentials(operation: LocalHotelOperation, profile: string, driver: AccountDriver, humanTab: AccountDriver['humanTab'], seams: ConnectorSeams, directory: string, onReceipt?: SubmissionTrace['receipt']): CredentialRecovery {
- let prepared: PreparedCredential | undefined, result: HotelCredentialEntryResult | undefined, entry: HotelCredentialChannel | undefined;
+ let prepared: RoutedCredential | undefined, result: HotelCredentialEntryResult | undefined, entry: HotelCredentialChannel | undefined;
  const preparedRoute = () => import('../../../credential-worker/src/prepared-recovery/channel.js');
  const channel = async (): Promise<HotelCredentialChannel> => entry ??= seams.credentialChannel ?? await (async () => {
   const {accessorInvoke, hotelPreparedChannel} = await preparedRoute();
   return hotelPreparedChannel({invoke: accessorInvoke(operation.snapshot.target), directory: () => directory});
  })();
+ const readyChannel = async () => {
+  // The installed worker must declare the prepared route (K's check); otherwise the saved layer is unavailable.
+  if (seams.assertWorker) seams.assertWorker();
+  else if (!seams.credentialChannel) {
+   const {requirePreparedWorker} = await preparedRoute();
+   try { requirePreparedWorker(); }
+   catch (error) { if (error instanceof ConnectorError && error.code === 'update-required') throw new HotelError('CREDENTIAL_WORKER_UPDATE_REQUIRED', 'prepared-worker'); throw error; }
+  }
+  await channel();
+ };
+ operation.password?.connect();
  return {
   held: () => !!savedLoginHold(directory),
   refused: () => holdSavedLogin(directory, 'rejected'),
   prepare: async () => {
    // A build without browser-primitives has no grant to enter through.
    if (!operation.primitive) throw new ConnectorError('update-required');
-   // The installed worker must declare the prepared route (K's check); otherwise the saved layer is unavailable.
-   if (seams.assertWorker) seams.assertWorker();
-   else if (!seams.credentialChannel) {
-    const {requirePreparedWorker} = await preparedRoute();
-    try { requirePreparedWorker(); }
-    catch (error) { if (error instanceof ConnectorError && error.code === 'update-required') throw new HotelError('CREDENTIAL_WORKER_UPDATE_REQUIRED', 'prepared-worker'); throw error; }
-   }
-   await channel();
+   await (operation.password ? operation.password.ready() : readyChannel());
    prepared = await driver.prepareCredential(operation, () => humanTab(operation));
   },
   // After admission: the prepared document must still be the tab's current exact document. Any call
@@ -128,8 +134,9 @@ export function primitiveCredentials(operation: LocalHotelOperation, profile: st
    }
   },
   invoke: async (ticket, signal) => {
-   const request: HotelCredentialEntryRequest = { source: operation.snapshot.source, profile, ticket, grant: operation.primitive!.id, document: prepared!.document, prepared: prepared! };
-   try { result = await (await channel()).enter(request, signal); }
+   const request: HotelCredentialEntryRequest = { source: operation.snapshot.source, profile, ticket, grant: operation.primitive!.id, document: prepared!.document, prepared: prepared!, ...prepared!.entry };
+   routeTrace(request.source, operation.password ? 'password-extension' : 'browser-extension');
+   try { result = await (await (operation.password?.channel(operation.snapshot.target, directory) ?? channel())).enter(request, signal); }
    catch { result = { filled: false, submitted: 'unknown', stage: 'error' }; }
    return 'unavailable' in result ? result.unavailable : 'dispatched';
   },

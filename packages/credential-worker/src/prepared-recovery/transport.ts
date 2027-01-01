@@ -4,7 +4,9 @@
  * - Hotels: the source's own reserved credential listener on the hotel connector (discovery
  *   `sourceCredentialPorts`), so different chains never share a slot.
  * - Airlines: the harness's one-entry loopback relay (relay.ts), forwarded over its lane
- *   connection. */
+ *   connection.
+ * - The password route (`dispatch.route`): that relay for every source, forwarded to the password
+ *   extension, with the pairing the dispatch names. It reads nothing of a browser installation. */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -14,7 +16,8 @@ import {ConnectorError, randomHex, sourceSlots, type ConnectorSite, type Discove
 import {hotelBridgeRoot, profilesRootOf} from '../../../hotel-state/src/bridge.js';
 import {readConnectorDiscovery} from '../../../hotel-harness/src/connector/client-discovery.js';
 import type {InstallationTarget} from '../../../browser-extension/src/installation-target.js';
-import {fileIdentityStore, workerIdentityDirectory} from '../hotel-credential-channel/store.js';
+import {readAccountAssociation} from '../../../flight-harness/src/extension-binding.js';
+import {fileIdentityStore, passwordIdentityDirectory, workerIdentityDirectory} from '../hotel-credential-channel/store.js';
 import type {IdentityStore} from '../../../browser-extension/src/hotel/connector/credentials/crypto.js';
 import type {PreparedDispatch} from './policy.js';
 import type {PreparedPeer} from './recovery.js';
@@ -42,9 +45,24 @@ export async function hotelPreparedPeer(discovery: Discovery, token: string, sou
  * enrolled. `installationId` can only select a pairing that already exists. */
 export function preparedIdentity(target: InstallationTarget, installationId: string | undefined): IdentityStore {
     if (target.kind !== 'joint' || installationId === undefined) throw new ConnectorError('pairing-required');
-    const directory = workerIdentityDirectory(target, installationId);
+    return existingPairing(workerIdentityDirectory(target, installationId));
+}
+/** The same for the password route: an existing pairing with the password extension, read only. */
+export function passwordIdentity(installationId: string | undefined): IdentityStore {
+    if (installationId === undefined) throw new ConnectorError('pairing-required');
+    return existingPairing(passwordIdentityDirectory(installationId));
+}
+function existingPairing(directory: string): IdentityStore {
     if (!fs.lstatSync(directory, {throwIfNoEntry: false})?.isDirectory()) throw new ConnectorError('pairing-required');
     return fileIdentityStore(directory);
+}
+/** Password route, airlines: the account must be associated for the installation the accessor
+ * named, as on the other route. Refused before the worker connects or reads the secret. */
+function requireAssociation(directory: string, target: InstallationTarget, {source, profile}: PreparedDispatch['ticket']): void {
+    if (isHotelSource(source)) return;
+    let associated = false;
+    try { associated = target.kind === 'joint' && !!readAccountAssociation(directory, source, profile, target.extensionId); } catch { /* unreadable or invalid */ }
+    if (!associated) throw new ConnectorError('unauthorized-action');
 }
 
 /** More than one valid joint pairing exists, so none is chosen. It keeps the `pairing-required` wire
@@ -94,9 +112,10 @@ export function preparedConnect(directory: string, target: InstallationTarget, d
         .then(({discovery, connection}) => ({discovery, token: connection.token}));
     return {
         // Hotels: the connector's discovery names the installation. Airlines: the dispatch does.
-        identity: async dispatch => preparedIdentity(target, isHotelSource(dispatch.ticket.source) ? (await discover(dispatch.ticket.profile)).discovery.installationId : dispatch.installationId),
+        identity: async dispatch => dispatch.route === 'password' ? passwordIdentity(dispatch.installationId) : preparedIdentity(target, isHotelSource(dispatch.ticket.source) ? (await discover(dispatch.ticket.profile)).discovery.installationId : dispatch.installationId),
         connect: async (dispatch, signal) => {
-            if (!isHotelSource(dispatch.ticket.source)) {
+            if (dispatch.route === 'password') requireAssociation(directory, target, dispatch.ticket);
+            if (dispatch.route === 'password' || !isHotelSource(dispatch.ticket.source)) {
                 if (!dispatch.relay) throw new ConnectorError('update-required');
                 return relayPreparedPeer(dispatch.relay, Math.min(deadline(), dispatch.ticket.expiresAt));
             }

@@ -21,7 +21,16 @@ export function workerIdentityDirectory(target:InstallationTarget={kind:'legacy'
 /** Deliberate joint pairing only. Existing singleton files are never read or removed. */
 export function prepareJointWorkerDirectory(target:InstallationTarget,installationId:string):string {
     if(target.kind!=='joint')throw new ConnectorError('invalid-input');
-    const directory=workerIdentityDirectory(target,installationId),base=workerIdentityDirectory();
+    return prepareIdentityDirectory(workerIdentityDirectory(target,installationId));
+}
+/** The password extension's pairing, beside `joint/` so that no joint selection ever sees it. It
+ * belongs to no browser installation. */
+export function passwordIdentityDirectory(installationId:string|undefined):string {
+    if(!s.installationId.check(installationId))throw new ConnectorError('invalid-input');
+    return path.join(workerIdentityDirectory(),'password',installationId);
+}
+export function prepareIdentityDirectory(directory:string):string {
+    const base=workerIdentityDirectory();
     privateDirectory(path.dirname(base));
     for(const item of [base,path.dirname(directory),directory]){
         try{fs.mkdirSync(item,{mode:0o700});syncDirectory(path.dirname(item));}

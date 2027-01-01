@@ -8,16 +8,17 @@
  * runs this path; any other keeps `performAccount` over its legacy port. Neither path ever sends
  * the other's commands. */
 import {createHash, randomBytes} from 'node:crypto';
-import type {PrimitiveClient} from '../../../browser-extension/src/primitives/client.js';
+import {PrimitiveError, type PrimitiveClient} from '../../../browser-extension/src/primitives/client.js';
 import {primitiveCapability, type Placement} from '../../../browser-extension/src/primitives/wire.js';
 import type {AccountCheck, AccountDiagnostic, AccountFailure, AccountProof, AccountRecoveryMetadata, AccountRequest, PageState} from '../../../flight-transport/src/account-protocol.js';
 import {newId, type Id} from '../../../flight-transport/src/wire.js';
+import {createFence, type Fence, type PasswordSide, type Unavailable} from '../../../password-extension/src/local/index.js';
 import {AccountTabError, pause, requestCancelled} from '../extension-runtime/account-tabs.js';
 import {diagnoseAccount, humanLoginWindowMs, signInHandoffCapMs, recoveryMetadata, recoveryProgress, restoreReadMs, runAccountFlowTracked, waitForHumanVerification, type AccountDriver, type ObservedIdentity} from '../extension-runtime/account-flow.js';
 import type {AccountOutcome} from '../extension-runtime/account-result.js';
 import type {ProofOutcome} from '../extension-runtime/port.js';
 import {AssociationRefusal, observeAssociation, type AssociationInput, type AssociationProof} from '../extension-runtime/associate-account.js';
-import {CredentialEntries, preDispatchRefusal, type CredentialChannel, type EntryOutcome} from './credential-entry.js';
+import {CredentialEntries, preDispatchRefusal, type CredentialChannel, type EntryOutcome, type PasswordExtensionEntry} from './credential-entry.js';
 import {SignInWatch} from './evidence.js';
 import {holdSavedLogin, releaseSavedLogin, savedLoginHold} from './saved-login.js';
 import {profiles} from '../profile.js';
@@ -33,6 +34,12 @@ export const accountPath = (capabilities: readonly string[]): 'primitive' | 'leg
 /** A recovery on the new build carries no credential: the signed worker supplies it per entry. */
 type Recover = Extract<AccountRequest, {action: 'recover'}>;
 export type PrimitiveAccountRequest = Exclude<AccountRequest, {action: 'recover'}> | Omit<Recover, 'credential'>;
+/** How the flow reaches the password extension on a site that is switched on. */
+export interface PasswordExtensionRoute {
+    /** Never throws. The flow opens it once, inside its lane, and closes it before it returns. */
+    open(signal: AbortSignal): Promise<PasswordSide | Unavailable>;
+    channel(side: PasswordSide, fence: Fence): CredentialChannel;
+}
 export interface PrimitiveAccountOptions {
     /** Names the operation for the signed worker's offer. */
     operation: string;
@@ -41,6 +48,8 @@ export interface PrimitiveAccountOptions {
     /** The person-facing readiness notice; without it the flow never hands off. */
     onVerificationReady?: () => void;
     placement?: Placement;
+    /** The site is switched on: a recovery enters through this and is given no `channel`. */
+    password?: PasswordExtensionRoute;
 }
 
 /** Alaska's account check window. Live L1 (c-e5c080295df81adf): the identity data said "no user"
@@ -126,12 +135,21 @@ export async function performPrimitiveAccount(request: PrimitiveAccountRequest, 
             catch (error) { if (preDispatchRefusal(error)) { refusal = error; run.abort(); } throw error; }
         },
     } : undefined;
+    // The password extension's side. It starts to connect with the flow, so that an entry seldom waits for
+    // it. The fence is on the one grant that everything below uses.
+    const password = humanOnly ? undefined : options.password, ended = new AbortController();
+    let side: Promise<PasswordSide | Unavailable> | undefined, through: PasswordExtensionEntry | undefined;
     try {
         // The flow's own classes, with any the adapter's reads need (e.g. observe, request).
-        const classes = [...new Set<PrimitiveClass>(['tab', 'read', 'act', ...humanOnly ? [] : ['credential' as const], ...adapter.classes ?? []])];
+        const classes = [...new Set<PrimitiveClass>(['tab', 'read', 'act', ...humanOnly || password ? [] : ['credential' as const], ...adapter.classes ?? []])];
         grant = await client.open({classes, ttlMs: signInHandoffCapMs + 5 * 60_000});
+        if (password) {
+            const fence = createFence(() => new PrimitiveError('effect-unknown', 'none')), opening = side = password.open(AbortSignal.any([run.signal, ended.signal]));
+            grant = fence.wrap(grant);
+            through = {ready: async () => { const opened = await opening; return 'unavailable' in opened ? opened : {side: opened, channel: password.channel(opened, fence)}; }};
+        }
         const tab = await PrimitiveAccountTab.open(grant, request.source, adapter.urls.entry, run.signal, options.placement, owned);
-        const driver = primitiveDriver(request, adapter, tab, entry, run.signal, options, false, turns);
+        const driver = primitiveDriver(request, adapter, tab, through ?? entry, run.signal, options, false, turns);
         if (request.action === 'diagnose') result = await diagnoseAccount(driver, run.signal);
         else {
             // The shared state machine reads a credential only to pass it to `page`, which ignores it here.
@@ -152,6 +170,9 @@ export async function performPrimitiveAccount(request: PrimitiveAccountRequest, 
         const released = grant ? await grant.close().catch(() => ({cleanup: 'unconfirmed' as const})) : {cleanup: 'confirmed' as const};
         if (closed.confirmed && released.cleanup === 'confirmed') cleanup = 'confirmed';
         else if (request.action !== 'diagnose') result = failed('browser-required');
+        ended.abort();
+        const opened = await side;
+        if (opened && !('unavailable' in opened)) await opened.close();
     }
     if (refusal) throw refusal;
     if (request.action === 'diagnose') return result;
@@ -226,7 +247,7 @@ export class AssociationCleanupUnconfirmed extends Error { constructor() { super
 const submitReadyMs = 10_000;
 /** The state machine's driver over one adapter and one owned tab. */
 function primitiveDriver(request: PrimitiveAccountRequest, adapter: AirlineAccountAdapter, tab: PrimitiveAccountTab,
-    channel: CredentialChannel | undefined, signal: AbortSignal, options: PrimitiveAccountOptions,
+    channel: CredentialChannel | PasswordExtensionEntry | undefined, signal: AbortSignal, options: PrimitiveAccountOptions,
     /** A joint association: the check may grant one new proof (`performPrimitiveAssociation`). */
     association = false,
     /** Where the driver leaves the release of a turn it still holds, for the flow's end. */

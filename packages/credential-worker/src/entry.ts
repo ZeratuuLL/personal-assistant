@@ -1,5 +1,5 @@
 import {recoverSealedHotel} from './hotel-credential-channel/native-recovery.js';
-import {runHotelPairingMode} from './hotel-credential-channel/pairing-mode.js';
+import {runHotelPairingMode,runPasswordPairingMode} from './hotel-credential-channel/pairing-mode.js';
 import {recoverExtensionAccount} from './extension-recovery.js';
 import {recoverRoutedExtensionAccount} from './routed-extension-recovery.js';
 import fs from 'node:fs';
@@ -27,13 +27,14 @@ async function run(): Promise<RecoveryResult> {
     if(prepared&&target.kind!=='joint')return 'failed';
     route=prepared?undefined:parseRecoveryRoute(source,parsed.args);
     if(prepared&&parsed.args.length)return 'failed';
-    if(target.kind==='joint')initialConnection=JSON.stringify(readInstallationConnection(target));
+    // The prepared dispatch names its own route, whose checks follow its claim below.
+    if(target.kind==='joint'&&!prepared)initialConnection=JSON.stringify(readInstallationConnection(target));
   }catch{return 'failed';}
   const directory=path.join(os.homedir(),'Library','Application Support','Personal Assistant','browser-profiles',source,profile);
   // The flight branch proves completed account admission before consuming its
   // private credential pipe, independently of the invoking adapter.
   let flightAdmission:ReturnType<typeof preflightFlightInstallation>|undefined;
-  try{if(target.kind==='joint'&&(source==='alaska'||source==='delta'||source==='united'))flightAdmission=preflightFlightInstallation(target,directory,source,profile);}catch{return 'failed';}
+  try{if(!prepared&&target.kind==='joint'&&(source==='alaska'||source==='delta'||source==='united'))flightAdmission=preflightFlightInstallation(target,directory,source,profile);}catch{return 'failed';}
   const startedAt=Date.now();
   const events:RecoveryEvent[]=['worker-started'];
   const emit=(event:RecoveryEvent)=>{if(!events.includes(event) && events.length<24)events.push(event);};
@@ -68,13 +69,23 @@ async function run(): Promise<RecoveryResult> {
     // the extension has offered a key for it, before the secret is read from the private pipe.
     if(prepared){
       if(!ownedProfile())return result;
-      if(target.kind==='joint'&&JSON.stringify(readInstallationConnection(target))!==initialConnection)return result;
       // The receipt carries this route's mechanical evidence; the legacy routed outcome does not apply.
       routedEvidence=undefined;bound=true;
       // Loaded only on this route: its transports are not part of the legacy routes' start-up.
       const [{recoverPrepared},{preparedConnect}]=await Promise.all([import('./prepared-recovery/recovery.js'),import('./prepared-recovery/transport.js')]);
       const net=preparedConnect(directory,target,()=>startedAt+85_000);
-      await recoverPrepared({directory,source,profile,signal:controller.signal,identity:net.identity,connect:net.connect,
+      // The browser extension's route proves its installation, and an airline's account association
+      // there, after the claim. A failure leaves no receipt and no outcome. The password route
+      // reads none of it (preparedConnect has its checks).
+      const admitBrowserRoute=()=>{
+        try{
+          const connection=JSON.stringify(readInstallationConnection(target));
+          if(source==='alaska'||source==='delta'||source==='united')preflightFlightInstallation(target,directory,source,profile);
+          if(JSON.stringify(readInstallationConnection(target))!==connection)throw Error();
+        }catch(error){bound=false;throw error;}
+      };
+      await recoverPrepared({directory,source,profile,signal:controller.signal,connect:net.connect,
+        identity:dispatch=>{if(dispatch.route!=='password')admitBrowserRoute();return net.identity(dispatch);},
         readSecret:async()=>{const read=await readCredential();if(!read)throw Error();credential=read;return read;},
         onStep:step=>emit(`prepared-${step}`),
         onCause:cause=>emit('refusal' in cause?`prepared-refused-${cause.refusal}`:`prepared-failed-${cause.step}`)});
@@ -123,6 +134,11 @@ if (process.argv[2] === '--hotel-pairing') {
     const parsed=parseRecoveryInstallation('ihg',process.argv.slice(3));
     if(parsed.args.length)throw Error();
     await runHotelPairingMode(parsed.target);
+  } catch { process.stdout.write('failed\n'); process.exitCode=1; }
+} else if (process.argv[2] === '--password-pairing') {
+  try {
+    if(process.argv.length!==3)throw Error();
+    await runPasswordPairingMode();
   } catch { process.stdout.write('failed\n'); process.exitCode=1; }
 } else {
   const result=await run();

@@ -30,10 +30,13 @@ export interface PreparedChannelOptions {
     invoke: PreparedInvoke;
     /** The target profile directory; defaults to the standard browser-profiles layout. */
     directory?(source: string, profile: string): string;
+    /** `password`: deliver to the password extension, for any source. `installationId` then names its
+     * pairing and `relay` reaches it; both are required. Absent: the browser extension's route. */
+    route?: 'password';
     /** Airlines: the existing joint pairing the worker should use (it can only select one). */
     installationId?: string;
     /** The pinned pair's public identities, which check every receipt. Defaults to the pin of the
-     * existing joint pairing for the invoke's target (`pinnedWorker`). */
+     * existing joint pairing for the invoke's target, or of the password pairing on that route. */
     worker?(source: string, profile: string): Promise<PinnedPublic>;
     /** Airlines: forwards one worker frame over the harness's lane connection to the extension and
      * resolves with its answer. A loopback relay is opened for this one entry. */
@@ -47,7 +50,8 @@ const profilesRoot = () => path.join(appRoot(), 'browser-profiles');
 async function defaultWorker(options: PreparedChannelOptions, source: string, profile: string): Promise<PinnedPublic> {
     const target = options.invoke.target;
     if (target?.kind !== 'joint') throw new ConnectorError('pairing-required');
-    const {isHotelSource, preparedIdentity} = await import('./transport.js');
+    const {isHotelSource, passwordIdentity, preparedIdentity} = await import('./transport.js');
+    if (options.route === 'password') return pinnedWorker(passwordIdentity(options.installationId));
     let installationId = options.installationId;
     if (isHotelSource(source)) {
         const [{readConnectorDiscovery}, {hotelBridgeRoot}] = await Promise.all([import('../../../hotel-harness/src/connector/client-discovery.js'), import('../../../hotel-state/src/bridge.js')]);
@@ -61,7 +65,7 @@ export async function enterPrepared(options: PreparedChannelOptions, request: Cr
     const dispatch: PreparedDispatch = {version: 1, ticket: {version: 1, kind: 'prepared-fill', id: randomBytes(16).toString('hex'), source: request.source as PreparedSource, profile: request.profile,
         operation: request.operation, attempt: request.attempt, actionId: request.actionId, step: request.step, grant: request.grant, document: request.document,
         targets: request.prepared.targets, factsDigest: request.prepared.factsDigest, expiresAt: now + (options.ttlMs ?? preparedTicketTtlMs)},
-    facts: request.prepared.facts, ...(options.installationId ? {installationId: options.installationId} : {})};
+    facts: request.prepared.facts, ...(options.route ? {route: options.route} : {}), ...(options.installationId ? {installationId: options.installationId} : {})};
     const directory = (options.directory ?? ((source, profile) => path.join(profilesRoot(), source, profile)))(request.source, request.profile);
     if (signal.aborted) throw new Error('cancelled');
     // A failure here leaves nothing published: the worker was not asked.
@@ -95,14 +99,19 @@ export function accessorInvoke(target: InstallationTarget | undefined): Prepared
 /** The harness's capability check before preparing an entry: the installed worker declares the
  * prepared route (`preparedRecovery: 1`, with the joint and protocol-4 keys). The accessor checks
  * the sealed manifest again before the Keychain read. */
-export function requirePreparedWorker(manifestFile = path.join(appRoot(), 'PersonalAssistantWorker.app', 'Contents', 'Resources', 'worker', 'manifest.json')): void {
+export function requirePreparedWorker(manifestFile = installedManifest()): void { requireWorker(manifestFile, () => true); }
+/** The same for the password route: the installed worker also declares `passwordRoute: 1`. An older
+ * worker cannot read a dispatch that names a route, so check this before preparing an entry. */
+export function requirePasswordWorker(manifestFile = installedManifest()): void { requireWorker(manifestFile, manifest => manifest.passwordRoute === 1); }
+const installedManifest = () => path.join(appRoot(), 'PersonalAssistantWorker.app', 'Contents', 'Resources', 'worker', 'manifest.json');
+function requireWorker(manifestFile: string, declares: (manifest: {passwordRoute?: unknown}) => boolean): void {
     try {
         const fd = fs.openSync(manifestFile, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
         try {
             const st = fs.fstatSync(fd);
             if (!st.isFile() || st.uid !== process.getuid?.() || st.size > 4096) throw Error();
             const manifest = JSON.parse(fs.readFileSync(fd, 'utf8'));
-            if (manifest.preparedRecovery !== 1 || manifest.jointRecovery !== 1 || manifest.accessorProtocol?.minimum !== 4 || manifest.accessorProtocol?.maximum !== 4) throw Error();
+            if (manifest.preparedRecovery !== 1 || manifest.jointRecovery !== 1 || manifest.accessorProtocol?.minimum !== 4 || manifest.accessorProtocol?.maximum !== 4 || !declares(manifest)) throw Error();
         } finally { fs.closeSync(fd); }
     } catch { throw new ConnectorError('update-required'); }
 }
