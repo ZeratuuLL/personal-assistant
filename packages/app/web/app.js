@@ -9,7 +9,8 @@
 // An assistant reply is Markdown. The vendored commonmark parser (commonmark.min.js) turns
 // it into a syntax tree, and only that tree's known node types become elements here, built
 // one by one. No HTML string is ever produced or parsed, so HTML written in a reply shows
-// as the text it is. What the user typed is always plain text.
+// as the text it is. What the user typed is always plain text. That parser knows no tables, so
+// addTables gives it those.
 //
 // A model is always one exact id from the backend's catalog, chosen in a searchable
 // picker. What is typed there is only a search query: it is never created, saved or sent.
@@ -145,14 +146,90 @@ function applyThinking(live, { index, at, after, text }) {
   return !block;
 }
 
+// The cells of one table line, without the pipes around them. `\|` is a pipe inside a cell.
+function tableCells(line) {
+  const cells = line.trim().replace(/^\|/, '').split(/(?<!\\)\|/);
+  if (!cells.at(-1)) cells.pop();
+  return cells.map((cell) => cell.trim().replaceAll('\\|', '|'));
+}
+
+// Teach a commonmark parser GitHub's tables, which the iPhone app's parser reads too: a line of
+// cells, a line of dashes with as many, then a row per line until a blank line or another block.
+//
+// The tree gets a custom_block per table, holding a custom_block per row, holding its cells. The
+// table's `align` has one entry per column. A cell is a heading node, because the parser reads the
+// inline text of headings and paragraphs, but takes link definitions out of paragraphs. All parsers
+// share their `blocks`, so this is for the one parser of the page.
+function addTables(parser) {
+  const { blocks, addLine } = parser;
+  const readParagraph = blocks.paragraph.continue;
+
+  function add(parent, type, text) {
+    const node = new parent.constructor(type);
+    node._string_content = text;
+    node._open = false;
+    parent.appendChild(node);
+    return node;
+  }
+
+  function addRow(table, cells) {
+    const row = add(table, 'custom_block', null);
+    table.align.forEach((_, column) => add(row, 'heading', cells[column] || ''));
+  }
+
+  blocks.custom_block = {
+    continue: () => (parser.blank ? 1 : 0),
+    finalize() {},
+    canContain: (type) => type === 'paragraph',
+    acceptsLines: false,
+  };
+
+  // A line of dashes below a paragraph makes the paragraph's last line the head of a table. Only the
+  // first such line counts: one with another number of cells leaves the paragraph a paragraph.
+  blocks.paragraph.continue = (_, paragraph) => {
+    const line = parser.currentLine.slice(parser.nextNonspace);
+    const marks = tableCells(line);
+    // Dashes alone underline a heading, and a dash before a space begins a list.
+    if (parser.indented || paragraph.noTable || !marks.length || !marks.every((mark) => /^:?-+:?$/.test(mark))
+      || /^-(\s|-*\s*$)/.test(line)) return readParagraph(parser, paragraph);
+    const lines = paragraph._string_content.trimEnd().split('\n');
+    const head = tableCells(lines.pop());
+    if (marks.length !== head.length) {
+      paragraph.noTable = true;
+      return 0;
+    }
+    paragraph._string_content = lines.join('\n');
+    parser.finalize(paragraph, parser.lineNumber - 2);
+    if (!lines.length) paragraph.unlink();
+    const table = parser.addChild('custom_block', parser.offset);
+    table.sourcepos[0][0] -= 1;  // it began with the line before
+    table.align = marks.map((mark) => (mark.endsWith(':') ? (mark.startsWith(':') ? 'center' : 'right') : ''));
+    addRow(table, head);
+    return 2;  // the line is used up
+  };
+
+  // The parser makes a paragraph of any line in a table that begins no other block: that is a row.
+  parser.addLine = () => {
+    addLine.call(parser);
+    const line = parser.tip;
+    const table = line.parent;
+    if (table.type !== 'custom_block') return;
+    parser.finalize(line, parser.lineNumber);
+    line.unlink();
+    addRow(table, tableCells(line._string_content));
+  };
+  return parser;
+}
+
 globalThis.rankModels = rankModels;
 globalThis.safeHref = safeHref;
 globalThis.callLine = callLine;
 globalThis.replyParts = replyParts;
 globalThis.applyCall = applyCall;
 globalThis.applyThinking = applyThinking;
+globalThis.addTables = addTables;
 if (typeof module === 'object' && module && module.exports) {
-  module.exports = { rankModels, safeHref, callLine, replyParts, applyCall, applyThinking };
+  module.exports = { rankModels, safeHref, callLine, replyParts, applyCall, applyThinking, addTables };
 }
 
 if (typeof document !== 'undefined') (() => {
@@ -163,7 +240,7 @@ if (typeof document !== 'undefined') (() => {
   const MATCH_LIMIT = 8;
   // The Markdown parser, from commonmark.min.js loaded before this script; null without it.
   const markdownParser = typeof commonmark === 'object' && commonmark && typeof commonmark.Parser === 'function'
-    ? new commonmark.Parser()
+    ? addTables(new commonmark.Parser())
     : null;
   const CATALOG_STATUSES = ['ok', 'unavailable', 'unsupported'];
   // Refusals that mean this page's copy of a catalog is out of date.
@@ -1642,7 +1719,8 @@ if (typeof document !== 'undefined') (() => {
       return;
     }
     markBadges(conv, exchanges);
-    ui.thread.replaceChildren(...exchanges.map((exchange) => renderExchange(conv, exchange)));
+    const nodes = exchanges.map((exchange) => renderExchange(conv, exchange));
+    keepTables(ui.thread, () => ui.thread.replaceChildren(...nodes));
     fitThinking();
     if (stick) scrollToBottom();
   }
@@ -1684,7 +1762,30 @@ if (typeof document !== 'undefined') (() => {
       }
     }
     box.classList.toggle('plain', !content);
-    box.replaceChildren(content || text);
+    keepTables(box, () => box.replaceChildren(content || text));
+  }
+
+  // Draw `root` again without a table in it losing its sideways place or the keyboard. A table is known
+  // by its turn and its number there among those of the answer or of the thinking. Opening another
+  // chat empties the thread first, so nothing is handed over from there.
+  function keepTables(root, draw) {
+    const tables = () => {
+      const counts = {};
+      return [...root.querySelectorAll('.md-table')].map((table) => {
+        const part = `${table.closest('.exchange')?.dataset.turn} ${table.closest('.thinking') ? 'thinking' : 'answer'}`;
+        counts[part] = (counts[part] || 0) + 1;
+        return [`${part} ${counts[part]}`, table];
+      });
+    };
+    const before = tables().map(([name, table]) => [name, table.scrollLeft, table === document.activeElement]);
+    draw();
+    const after = new Map(tables());
+    for (const [name, left, focused] of before) {
+      const table = after.get(name);
+      if (!table) continue;
+      table.scrollLeft = left;
+      if (focused) table.focus({ preventScroll: true });
+    }
   }
 
   // The syntax tree as elements. Every element made here is named in this function; a node
@@ -1712,7 +1813,28 @@ if (typeof document !== 'undefined') (() => {
           open.push(list && list.type === 'list' && list.listTight ? parent : add(parent, 'p'));
           break;
         }
+        case 'custom_block': {
+          if (node.parent.type === 'custom_block') {
+            open.push(add(parent, 'tr'));
+            break;
+          }
+          // Its own box, so that a wide table scrolls there and not the page; in the tab order for the arrow keys.
+          const scroller = add(parent, 'div');
+          scroller.className = 'md-table';
+          scroller.tabIndex = 0;
+          scroller.setAttribute('role', 'group');
+          scroller.setAttribute('aria-label', 'Table');
+          open.push(add(scroller, 'table'));
+          break;
+        }
         case 'heading':
+          if (node.parent.type === 'custom_block') {
+            const row = node.parent;
+            const cell = add(parent, row.prev ? 'td' : 'th');
+            cell.style.textAlign = row.parent.align[parent.children.length - 1];
+            open.push(cell);
+            break;
+          }
           open.push(add(parent, `h${Math.min(Math.max(node.level, 1) + 2, 6)}`));
           break;
         case 'block_quote':

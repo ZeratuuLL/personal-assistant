@@ -677,7 +677,7 @@ input:disabled, select:disabled {
 .md > :first-child { margin-top: 0; }
 .md > :last-child { margin-bottom: 0; }
 
-.md p, .md ul, .md ol, .md pre, .md blockquote, .md h3, .md h4, .md h5, .md h6 { margin: 0 0 0.65em; }
+.md p, .md ul, .md ol, .md pre, .md-table, .md blockquote, .md h3, .md h4, .md h5, .md h6 { margin: 0 0 0.65em; }
 
 .md h3, .md h4, .md h5, .md h6 {
   font-weight: 650;
@@ -725,6 +725,35 @@ input:disabled, select:disabled {
   white-space: pre;
   background: none;
 }
+
+/* A table too wide for the page scrolls in its own box. A column is as wide as its longest text, up to
+   a limit where the text wraps. */
+.md-table {
+  width: fit-content;
+  max-width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.md-table table {
+  width: max-content;
+  font-size: 0.95em;
+  line-height: 1.4;
+  border-collapse: collapse;
+}
+
+.md-table :is(th, td) {
+  max-width: min(20em, 55vw);
+  padding: 6px 12px;
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.md li > .md-table { margin-top: 0.25em; }
+.md-table th { font-weight: 650; }
+.md-table tr + tr { border-top: 1px solid var(--border); }
 
 .md blockquote {
   padding-left: 12px;

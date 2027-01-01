@@ -7,7 +7,7 @@
     "build": "tsc -p tsconfig.build.json",
     "check": "tsc -p tsconfig.json --noEmit",
     "flight": "tsx packages/flight-harness/src/cli.ts",
-    "test": "node --experimental-test-module-mocks --import tsx --import ./packages/domain_api/tests/node-trace-home.mjs --test packages/flight-harness/test/*.test.ts packages/browser-extension/test/*.test.ts packages/credential-worker/test/*.test.ts packages/hotel-harness/test/*.test.ts packages/expedia/test/*.test.ts",
+    "test": "node --experimental-test-module-mocks --import tsx --import ./packages/domain_api/tests/node-trace-home.mjs --test packages/flight-harness/test/*.test.ts packages/browser-extension/test/*.test.ts packages/credential-worker/test/*.test.ts packages/hotel-harness/test/*.test.ts packages/expedia/test/*.test.ts packages/app/test/*.test.ts",
     "build:credential-worker": "node packages/credential-worker/build.mjs",
     "setup": "node scripts/setup.mjs",
     "setup:credentials": "node scripts/setup.mjs --credentials",
