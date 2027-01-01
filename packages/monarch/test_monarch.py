@@ -76,6 +76,15 @@ class SavedConnectionTests(WithFolder, unittest.TestCase):
                 self.assertEqual(record['access_token'], 'new-key-secret' if renewals else 'old-key-secret')
                 self.assertEqual(connection.read(), record)
 
+    def test_a_key_without_a_refresh_token_is_used_until_it_ends(self):
+        def ending_in(seconds, refresh_token=None):
+            record = {**RECORD, 'refresh_token': refresh_token, 'expires_at': time.time() + seconds}
+            return self.connection(record, httpx.Response(200, json=RENEWED))
+        self.assertEqual(ending_in(299).current()['access_token'], 'old-key-secret')
+        self.assertEqual(self.failure(ending_in(-1).current), 'LOGIN_REQUIRED')
+        self.assertEqual(self.sent, [])
+        self.assertEqual(ending_in(299, 'old-refresh-secret').current()['access_token'], 'new-key-secret')
+
     def test_renewal_request_and_kept_refresh_token(self):
         answer = {name: value for name, value in RENEWED.items() if name not in ('refresh_token', 'scope')}
         connection = self.connection(RECORD, httpx.Response(200, json=answer))

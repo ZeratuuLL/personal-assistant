@@ -116,7 +116,9 @@ class Connection:
 
 
 def due(record):
-    return record['expires_at'] - time.time() < RENEW_BEFORE_SECONDS
+    # A key that nothing can renew is used until it ends.
+    margin = RENEW_BEFORE_SECONDS if record['refresh_token'] else 0
+    return record['expires_at'] - time.time() <= margin
 
 
 def renewal_error(response):
