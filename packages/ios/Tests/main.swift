@@ -55,6 +55,15 @@ func list(_ chat: String, _ extra: String) throws -> ConversationList {
 let joinable = try list(#", "running": true"#, #", "follow": true"#), older = try list("", "")
 check(joinable.follow == true && joinable.conversations[0].running == true, "a list from a server whose turns can be joined")
 check(older.follow == nil && older.conversations[0].running == nil, "a list from an older server")
+let titled = try list(#", "title": "Flat bike tire""#, #", "titles": true"#), untitled = try list(#", "title": null"#, #", "titles": true"#)
+check(titled.titles == true && titled.conversations[0].title == "Flat bike tire" && untitled.titles == true && untitled.conversations[0].title == nil, "titles from the server")
+check(older.titles == nil && older.conversations[0].title == nil, "a server without titles")
+func shownName(_ title: String?, _ preview: String?) -> String? {
+    var chat = older.conversations[0]
+    (chat.title, chat.preview) = (title, preview)
+    return chat.name
+}
+check([shownName("t", "p"), shownName("t", nil), shownName(nil, "p"), shownName("", "p"), shownName(nil, nil), shownName("", "")] == ["t", "t", "p", "p", nil, nil], "a chat's title, else its preview")
 let taking = try list("", #", "picture_limits": {"count": 4, "bytes": 1048576}"#)
 check(taking.pictureLimits == PictureLimits(count: 4, bytes: 1048576) && older.pictureLimits == nil, "whether a server takes pictures")
 check([0, 1, 4].allSatisfy { PictureLimits.refusal($0, taking.pictureLimits) == nil } && PictureLimits.refusal(0, nil) == nil, "messages the server takes")
