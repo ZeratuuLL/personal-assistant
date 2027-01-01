@@ -31,7 +31,12 @@ def grouped_turns(records):
 
 
 def public_history(records, pictures=None):
-    """The turns as ordered entries. ``pictures(row)`` gives the pictures of a user row that has some."""
+    """The turns as ordered entries. ``pictures(row)`` gives the pictures of a user row that has some.
+
+    A call that is saved only to be shown, and its result, are left out.
+    """
+    shown = {(row["turn"], row["call_id"]) for row in records if row.get("shown_only")}
+    records = [row for row in records if (row["turn"], row.get("call_id")) not in shown]
     history = []
     for turn, rows in grouped_turns(records).items():
         end = next((row for row in rows if row["type"] == "end"), None)

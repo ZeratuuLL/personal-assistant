@@ -14,7 +14,7 @@ from packages.agent.api import wire
 from packages.agent.context import owned_clocks, public_history
 from packages.agent.runner import Events, Turns, _Turn
 from packages.agent.runtimes.base import Text, ToolCall, ToolResult, printed_result
-from packages.agent.store import Store
+from packages.agent.store import Store, calls
 from packages.domain_api import mcp_server
 
 WORK = Path(__file__).resolve().parents[3] / ".dev" / "test-work"
@@ -138,6 +138,39 @@ class SavedCallsTests(unittest.TestCase):
         self.assertEqual([(data["call_id"], data["outcome"]) for name, data in streamed if name == "call_ended"],
                          [("w1", "completed"), ("m1", "completed"), ("m2", "failed"), ("w2", "completed")])
 
+
+    def test_a_skill_load_is_shown_and_reaches_no_model(self):
+        """The history an API backend gets of this chat is the one it got when loads were not reported."""
+        def load(call_id, name):
+            return ToolCall(call_id, "expand_skill_details", {"name": name}), ToolResult(call_id, None)
+
+        chat, weather = self.turn.conversation_id, (ToolCall("w", "weather", {}), ToolResult("w", {"status": "ok"}))
+        self.store.append(chat, 1, "user", text="Hi", runtime="codex-local")
+        records, streamed = self.feed(Text("One "), *load("s", "weather"), Text("two."), *weather, load("t", "todo")[0])
+        self.assertEqual([(name, {key: data[key] for key in data if key != "turn"}) for name, data in streamed
+                          if name != "text" and data["call_id"] != "w"], [
+            ("call_started", {"call_id": "s", "tool": "Skill", "skill": "weather", "at": 4}),
+            ("call_ended", {"call_id": "s", "outcome": "completed"}),
+            ("call_started", {"call_id": "t", "tool": "Skill", "skill": "todo", "at": 8})])
+        self.turn.stop = "cancelled"
+        late, unseen = self.feed(load("t", "todo")[1])
+        self.assertEqual(([row["outcome"] for row in late], unseen), (["completed"], []))
+        self.store.append(chat, 1, "end", status="cancelled")
+        # The next turn is an API backend's, whose own load has the same call ID and stays in its history.
+        api = _Turn(chat, 2)
+        api.managed = True
+        self.store.append(chat, 2, "user", text="And now?", runtime="openai-api")
+        for item in (ToolCall("s", "expand_skill_details", {"name": "todo"}), ToolResult("s", "# To-do")):
+            self.turns._event(api, item)
+        records = self.store.records(chat)
+        before = [row for row in records if row["turn"] == 2 or row.get("call_id") not in ("s", "t")]
+        history = public_history(records)
+        self.assertEqual(history, public_history(before))
+        self.assertEqual([(entry["turn"], entry["type"]) for entry in history], [
+            (1, "user"), (1, "assistant"), (1, "tool_call"), (1, "tool_result"), (1, "turn_end"),
+            (2, "user"), (2, "tool_call"), (2, "tool_result")])
+        self.assertEqual(wire.loaded_skills(history), ("todo",))
+        self.assertEqual([call.get("skill") for turn in calls(records).values() for call in turn], ["weather", None, "todo", "todo"])
 
     def test_a_location_call_is_shown_and_saved_with_its_answer(self):
         body = json.dumps(self.turn.origin)

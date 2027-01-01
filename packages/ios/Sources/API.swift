@@ -131,7 +131,7 @@ enum TurnEvent: Equatable {
     case toolEnded(call: String)
     /// A tool call as the reply records it. Its ID may differ from the one the three cases above
     /// use, so the app tracks the two apart. The API backends use one ID for both.
-    case callStarted(call: String, tool: String, at: Int)
+    case callStarted(call: String, tool: String, skill: String?, at: Int)
     case callEnded(call: String, outcome: String)
     /// The next piece of a block of the model's thinking.
     case thinking(Thinking)
@@ -186,7 +186,7 @@ struct SSEParser {
 extension TurnEvent {
     init?(name: String, data: String) {
         struct Body: Decodable { let turn: Int?; let text: String?; let callId: String?; let message: String?
-                                let tool: String?; let outcome: String?; let at: Int?
+                                let tool: String?; let skill: String?; let outcome: String?; let at: Int?
                                 let index: Int?; let after: Int? }
         guard let body = try? AgentAPI.decoder.decode(Body.self, from: Data(data.utf8)) else { return nil }
         let call = body.callId ?? ""
@@ -196,7 +196,7 @@ extension TurnEvent {
         case "tool_progress": self = .toolStarted(call: call)
         case "tool_readiness": self = .readiness(call: call, message: body.message ?? "")
         case "tool_result": self = .toolEnded(call: call)
-        case "call_started": self = .callStarted(call: call, tool: body.tool ?? "", at: body.at ?? 0)
+        case "call_started": self = .callStarted(call: call, tool: body.tool ?? "", skill: body.skill, at: body.at ?? 0)
         case "call_ended": self = .callEnded(call: call, outcome: body.outcome ?? "uncertain")
         case "thinking": self = .thinking(Thinking(index: body.index, text: body.text ?? "", at: body.at ?? 0, after: body.after ?? 0))
         case "turn_completed", "turn_failed", "turn_cancelled": self = .finished
@@ -209,17 +209,29 @@ extension TurnEvent {
 struct ToolCall: Decodable, Equatable {
     var id: String?  // only while live
     let tool: String
+    var skill: String?  // only on a skill load: which one, or "" when that is not known
     var outcome: String?  // nil while it runs
     let at: Int  // how many UTF-16 units of the reply's text came before it
 
     func line(count: Int = 1) -> String {
         let line: String
-        switch outcome {
-        case nil: line = "Calling tool \(tool)…"
-        case "completed": line = "Tool \(tool) succeeded"
-        case "failed": line = "Tool \(tool) failed"
-        case "cancelled": line = "Tool \(tool) stopped"
-        default: line = "Tool \(tool) interrupted, result unknown"
+        if let skill {
+            let words = switch outcome {
+            case nil: "Loading skill"
+            case "completed": "Skill loaded"
+            case "failed": "Skill failed"
+            case "cancelled": "Skill stopped"
+            default: "Skill interrupted, result unknown"
+            }
+            line = skill.isEmpty ? words : "\(words): \(skill)"
+        } else {
+            switch outcome {
+            case nil: line = "Calling tool \(tool)…"
+            case "completed": line = "Tool \(tool) succeeded"
+            case "failed": line = "Tool \(tool) failed"
+            case "cancelled": line = "Tool \(tool) stopped"
+            default: line = "Tool \(tool) interrupted, result unknown"
+            }
         }
         return count > 1 ? line + " (\(count) calls)" : line
     }
@@ -237,7 +249,7 @@ extension [ToolCall] {
     /// Follow a live turn.
     mutating func apply(_ event: TurnEvent) {
         switch event {
-        case .callStarted(let call, let tool, let at): append(ToolCall(id: call, tool: tool, at: at))
+        case .callStarted(let call, let tool, let skill, let at): append(ToolCall(id: call, tool: tool, skill: skill, at: at))
         case .callEnded(let call, let outcome):
             if let index = lastIndex(where: { $0.id == call }) { self[index].outcome = outcome }
         default: break
@@ -251,9 +263,10 @@ enum ReplyPart: Equatable {
     case thinking(String)
 }
 
-/// A reply's text with its calls and thinking where they happened. Neighbouring calls of one tool with
-/// the same outcome share a bubble, and neighbouring thinking shares a card. A saved turn that ended
-/// without a reply has calls but no text; a running one has its text so far. Same rule as the web client.
+/// A reply's text with its calls and thinking where they happened. Neighbouring calls of one tool, or
+/// loads of one skill, with the same outcome share a bubble, and neighbouring thinking shares a card.
+/// A saved turn that ended without a reply has calls but no text; a running one has its text so far.
+/// Same rule as the web client.
 func replyParts(_ text: String?, _ calls: [ToolCall], _ thinking: [Thinking] = []) -> [ReplyPart] {
     let units = Array((text ?? "").utf16)
     var parts: [ReplyPart] = []
@@ -281,7 +294,7 @@ func replyParts(_ text: String?, _ calls: [ToolCall], _ thinking: [Thinking] = [
         think(upTo: number)
         upTo(min(call.at, units.count))
         if case .call(let last, let count)? = parts.last, call.outcome != nil,
-           last.tool == call.tool, last.outcome == call.outcome, last.at == call.at {
+           last.tool == call.tool, last.skill == call.skill, last.outcome == call.outcome, last.at == call.at {
             parts[parts.count - 1] = .call(last, count: count + 1)
         } else {
             parts.append(.call(call, count: 1))

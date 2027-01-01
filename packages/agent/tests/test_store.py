@@ -40,17 +40,18 @@ class CallsTests(unittest.TestCase):
 
     def test_a_stopped_cli_turn_places_each_call_after_the_text_before_it(self):
         records = self.records(
-            ("tool_call", {"call_id": "s", "name": "expand_skill_details", "arguments": {}}),
+            ("tool_call", {"call_id": "s", "name": "expand_skill_details", "arguments": {"name": "weather"}}),
             ("tool_result", {"call_id": "s", "result": None, "outcome": "completed"}),
             ("assistant_fragment", {"text": "\U0001f642 Rain.\n\n"}),
             ("tool_call", {"call_id": "w", "name": "weather", "arguments": {}}),
             ("tool_result", {"call_id": "w", "result": None, "outcome": "completed"}),
             ("tool_call", {"call_id": "h", "name": "hotel", "arguments": {}}))
+        load = {"tool": "Skill", "skill": "weather", "outcome": "completed", "at": 0}
         weather = {"tool": "Weather", "outcome": "completed", "at": 10}
         hotel = {"tool": "Hotel search", "outcome": None, "at": 10}
-        self.assertEqual(calls(records), {1: [weather, hotel]})
+        self.assertEqual(calls(records), {1: [load, weather, hotel]})
         records.append({"turn": 1, "type": "end", "status": "cancelled"})
-        self.assertEqual(calls(records), {1: [weather, {**hotel, "outcome": "uncertain"}]})
+        self.assertEqual(calls(records), {1: [load, weather, {**hotel, "outcome": "uncertain"}]})
 
     def test_an_api_turn_counts_whole_segments_only(self):
         records = self.records(
@@ -65,6 +66,22 @@ class CallsTests(unittest.TestCase):
             ("tool_call", {"call_id": "b", "name": "invented", "arguments": {}}),
             ("tool_result", {"call_id": "b", "result": {"status": "rejected"}, "outcome": "failed"}))
         self.assertEqual(calls(records), {1: [first, {"tool": "Unknown tool", "outcome": "failed", "at": 9}]})
+
+
+    def test_a_saved_load_of_an_api_turn_shows_its_skill_and_how_it_ended(self):
+        def load(arguments, result):
+            return calls(self.records(
+                ("user", {"runtime": "local-api"}),
+                ("tool_call", {"call_id": "s", "name": "expand_skill_details", "arguments": arguments}),
+                ("tool_result", {"call_id": "s", "result": result, "outcome": "completed"})))[1][0]
+
+        refused = {"status": "rejected", "error": "invalid_parameter"}
+        for arguments, result, skill, outcome in (
+                ({"name": "weather"}, "# Weather", "weather", "completed"), ({"name": "private words"}, refused, "", "failed"),
+                ({}, refused, "", "failed"), ({"name": ["weather"]}, refused, "", "failed"), (None, refused, "", "failed"),
+                ({"name": "todo"}, {"status": "error", "error": "cancelled"}, "todo", "cancelled"),
+                ({"name": "todo"}, None, "todo", "uncertain")):
+            self.assertEqual(load(arguments, result), {"tool": "Skill", "skill": skill, "outcome": outcome, "at": 0})
 
 
 class CallPlaceTests(unittest.TestCase):

@@ -65,7 +65,7 @@ class ToolCallTests(unittest.TestCase):
     def test_claude_call(self):
         block = {"type": "tool_use", "id": "toolu_1", "name": "mcp__pa__weather", "input": {"date": "tomorrow"}}
         self.assertEqual(self.claude("assistant", block), [ToolCall("toolu_1", "weather", {"date": "tomorrow"})])
-        for name in ("Bash", "mcp__pa__expand_skill_details", "mcp__pa__\ud800", None, ["mcp__pa__weather"]):
+        for name in ("Bash", "mcp__pa__\ud800", None, ["mcp__pa__weather"]):
             self.assertEqual(self.claude("assistant", {**block, "name": name}), [])
         self.assertEqual(self.claude("assistant", block, parent_tool_use_id="toolu_0"), [])
 
@@ -94,7 +94,7 @@ class ToolCallTests(unittest.TestCase):
     def test_codex_call(self):
         self.assertEqual(self.codex("item.started"), [ToolCall("item_2", "weather", {"date": "tomorrow"})])
         self.assertEqual(self.codex("item.started", arguments=None), [ToolCall("item_2", "weather", {})])
-        for odd in ({"server": "other"}, {"tool": "expand_skill_details"}, {"tool": None}, {"id": 2}, {"id": "\ud800"}):
+        for odd in ({"server": "other"}, {"tool": None}, {"id": 2}, {"id": "\ud800"}):
             self.assertEqual(self.codex("item.started", **odd), [])
         for item in (None, [], {}, {"type": "mcp_tool_call"}):
             self.assertEqual(CodexLocal().parse(json.dumps({"type": "item.completed", "item": item})), [])
@@ -110,6 +110,23 @@ class ToolCallTests(unittest.TestCase):
                 self.assertEqual(self.codex("item.completed", status="failed" if is_error else "completed",
                                             result={"content": [{"type": "text", "text": text}]}),
                                  [ToolResult("item_2", body, outcome)])
+
+    def test_a_skill_load_gives_its_outcome_and_never_the_text(self):
+        refused = '{"status":"rejected","error":"invalid_parameter"}'
+        for text, error, outcome in (("# Weather\nAsk for a day.", False, "completed"), (refused, True, "failed"),
+                                     (refused, False, "failed"), ("Connection closed", True, "uncertain"), ("", False, "uncertain")):
+            with self.subTest(text=text, error=error):
+                reader, content = ClaudeCodeLocal(), [{"type": "text", "text": text}]
+                blocks = [{"type": "tool_use", "id": "s", "name": "mcp__pa__expand_skill_details", "input": {"name": "weather"}},
+                          {"type": "tool_result", "tool_use_id": "s", "content": text if error else content, "is_error": error}]
+                lines = [{"type": kind, "message": {"id": "m", "content": [block]}}
+                         for kind, block in zip(("assistant", "user"), blocks)]
+                self.assertEqual([item for line in lines for item in reader.parse(json.dumps(line))],
+                                 [ToolCall("s", "expand_skill_details", {"name": "weather"}), ToolResult("s", None, outcome)])
+                self.assertEqual(self.codex("item.completed", tool="expand_skill_details", result={"content": content},
+                                            status="failed" if error else "completed"), [ToolResult("item_2", None, outcome)])
+        self.assertEqual(self.codex("item.completed", tool="expand_skill_details", status="failed"),
+                         [ToolResult("item_2", None, "uncertain")])
 
     def test_outcome_of_a_dispatched_result(self):
         for result, outcome in [

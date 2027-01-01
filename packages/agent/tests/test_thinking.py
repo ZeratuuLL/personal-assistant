@@ -28,11 +28,14 @@ OK = {"status": "ok"}
 BREAK = "\n\n"
 
 
+LOAD = "expand_skill_details"
+
+
 def example(first="weather"):
     """The items of a reply with thinking between two calls of one response, and after both."""
-    before = 0 if first == "expand_skill_details" else 1
-    return [Text("🙂"), *(Thinking(piece, before) for piece in (BREAK, "AB", "C", "D")), AssistantMessage("🙂"),
-            ToolCall("a", first, {}), ToolResult("a", OK), ToolCall("b", "weather", {}), ToolResult("b", OK),
+    return [Text("🙂"), *(Thinking(piece, 1) for piece in (BREAK, "AB", "C", "D")), AssistantMessage("🙂"),
+            ToolCall("a", first, {"name": "weather"}),
+            ToolResult("a", "The skill's text" if first == LOAD else OK), ToolCall("b", "weather", {}), ToolResult("b", OK),
             Thinking(BREAK), Thinking("EF"), Text("Done."), AssistantMessage("Done.")]
 
 
@@ -99,12 +102,35 @@ class PlaceTests(ChatCase):
                                            ended("a"), started("b"), ended("b"), piece(1, 2, 2, "EF")])
         self.assertEqual(events, kept)
 
-    def test_reading_a_skill_is_not_counted(self):
-        records, events = self.feed(example("expand_skill_details"))
-        self.assertEqual(storage.thinking(records), {1: [block("ABCD", 2, 0), block("EF", 2, 1)]})
-        for given in (events, summary(events)):
-            self.assertIn(ended("a"), given)
-            self.assertNotIn(started("a"), given)
+    def test_thinking_between_a_skill_load_and_another_call_keeps_its_place(self):
+        records, events = self.feed(example(LOAD))
+        load = "call_started", {"turn": 1, "call_id": "a", "tool": "Skill", "skill": "weather", "at": 2}
+        self.assertEqual(summary(events), [events[0], said("🙂Done."), piece(0, 2, 1, "ABCD"), load,
+                                           ended("a"), started("b"), ended("b"), piece(1, 2, 2, "EF")])
+        self.assertIn(load, events)
+        self.assertEqual(storage.thinking(records), {1: [block("ABCD", 2, 1), block("EF", 2, 2)]})
+        self.assertEqual([(call["tool"], call["outcome"]) for call in storage.calls(records)[1]],
+                         [("Skill", "completed"), ("Weather", "completed")])
+
+    def test_thinking_saved_while_loads_were_not_counted_gets_its_place_among_all_calls(self):
+        def after(*rows):
+            """Of records in this order: a number is a block saved with that ``after``, "L" a load, "w" another call."""
+            records = [{"turn": 1, "type": "thinking", "text": "x", "at": 0, "after": row} if isinstance(row, int) else
+                       {"turn": 1, "type": "tool_call", "call_id": str(at), "name": LOAD if row == "L" else "weather",
+                        "arguments": {}} for at, row in enumerate(rows)]
+            return [found["after"] for found in storage.thinking(records)[1]]
+
+        for rows, expected in (
+                ((0, "L", 0, "w", 1), [0, 1, 2]),             # before and after a load, and after its tool
+                ((0, "L", "L", 0, "w", "w", 2, "L", 2), [0, 2, 4, 5]),
+                ((1, "w", "w", 2), [1, 2]),                   # between two calls of one response
+                ((1, "L", "w", 1), [2, 2]),                   # one response: load, call, thinking
+                (("L", 2, "w", "L", "w", "w"), [4]),
+                (("L", "w", 2), [3]),                         # stopped before the response's other call was saved
+                ((1, "w", "L", 1), [1, 2]),                   # best guess: the load followed the thinking
+                ((0, "L", "w"), [0]),                         # the same
+                ((0, "w", 1), [0, 1])):
+            self.assertEqual(after(*rows), expected, rows)
 
     def test_white_space_alone_starts_no_block(self):
         records, events = self.feed([Thinking(BREAK), Thinking(" "), Text("Hi"), Thinking("\n")])
@@ -138,13 +164,13 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(read(type="reasoning", text="**One**\n**Two**"), [Thinking(BREAK), Thinking("**One**\n**Two**")])
         self.assertEqual(read(type="reasoning", text=None), [])
 
-    def anthropic(self, *deltas):
+    def anthropic(self, *deltas, name="weather"):
         """The items and the parser of a response with a call, then a thinking block of these pieces."""
         items = []
         parser = AnthropicStream(items.append)
         for event in ({"type": "message_start", "message": {"role": "assistant", "content": []}},
                       {"type": "content_block_start", "index": 0,
-                       "content_block": {"type": "tool_use", "id": "a", "name": "weather", "input": {}}},
+                       "content_block": {"type": "tool_use", "id": "a", "name": name, "input": {}}},
                       {"type": "content_block_stop", "index": 0},
                       {"type": "content_block_start", "index": 1,
                        "content_block": {"type": "thinking", "thinking": "", "signature": ""}},
@@ -159,6 +185,7 @@ class ParserTests(unittest.TestCase):
                                        {"type": "signature_delta", "signature": "sealed"})
         self.assertEqual(items, [Thinking(BREAK, 1), Thinking("One ", 1), Thinking("two", 1)])
         self.assertEqual(parser.output[1], {"type": "thinking", "thinking": "One two", "signature": "sealed"})
+        self.assertEqual(self.anthropic({"type": "thinking_delta", "thinking": "One"}, name=LOAD)[0][1], Thinking("One", 1))
         with self.assertRaises(TypeError):
             self.anthropic({"type": "thinking_delta", "thinking": 5})
 
@@ -321,7 +348,7 @@ class EarlierLocalChatTests(ChatCase):
     """A chat of a local model from before thinking was recorded."""
 
     OUTPUT = [{"type": "message", "content": [{"type": "output_text", "text": "🙂"}]},
-              {"type": "function_call", "name": "weather"},
+              {"type": "function_call", "name": LOAD},
               {"type": "reasoning", "summary": [], "content": [{"type": "reasoning_text", "text": "AB"}]},
               {"type": "function_call", "name": "weather"}]
     LAST = [{"type": "reasoning", "summary": [{"type": "summary_text", "text": "EF"}],
@@ -331,7 +358,7 @@ class EarlierLocalChatTests(ChatCase):
     def read(self, runtime="local-api", last=5):
         turns, turn = self.turn(runtime, [b"\xff\xd8p\xff\xd9"])
         chat = turn.conversation_id
-        for item in example():
+        for item in example(LOAD):
             if not isinstance(item, Thinking):
                 turns._event(turn, item)
         self.store.append(chat, 1, "end", status="completed", reply="🙂Done.")

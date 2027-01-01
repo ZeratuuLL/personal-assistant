@@ -145,7 +145,8 @@ Each message carries the phone's position, when available, to your own Mac, unle
 A tool call shows where it happened in the reply: "Calling tool Weather…" while it runs,
 then a small bubble with its outcome, which stays in the chat. Neighbouring calls of one
 tool with the same outcome share a bubble with their number. A call that was cut off says
-that its result is unknown. An older agent server does not report calls, so none show.
+that its result is unknown. Loading a skill shows the same way, with the skill's name:
+"Skill loaded: weather". An older agent server does not report calls, so none show.
 
 ### Thinking
 

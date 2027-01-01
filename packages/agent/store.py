@@ -23,12 +23,13 @@ pictures, ``pictures`` as ``[{name, media_type}]``, never their bytes), ``launch
 runtime was started, and ``end`` (``status``, ``next_actor``, the ``error_code`` and
 ``reason`` of a turn that did not complete, the ``reply`` of one that did). Reply
 text is also saved as it arrives (``assistant_fragment``), each block of the model's thinking
-as ``thinking`` when it ends (``text``, ``at``, ``after``; see ``thinking``), and an older ``end`` may hold a
+as ``thinking`` when it ends (``text``, ``at``, ``after_calls``; see ``thinking``), and an older ``end`` may hold a
 ``history`` of ordered assistant segments and tools. ``tool_call`` and ``tool_result``
 records append between the text pieces as calls start and end, so an unfinished turn keeps
-them, each call with its arguments and its result with the full public answer. On the CLIs skill
-loads are left out, and a result holds null when the CLI did not print the tool's own answer or
-the answer is not kept (``runner.ANSWER_NOT_KEPT``). API turns also append their usage,
+them, each call with its arguments and its result with the full public answer. On the CLIs a
+result holds null when the CLI did not print the tool's own answer or the answer is not kept
+(``runner.ANSWER_NOT_KEPT``, and every skill's text), and a skill load is ``shown_only``: no model
+reads it (``context.public_history``). API turns also append their usage,
 and have a ``launch``, which holds their clock, even when a stop came before the runtime started.
 
 ``meta.json`` holds the conversation's runtime, its *current* model and effort
@@ -54,14 +55,14 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .assistant_mode import HOME_SETTING, SKILL_TEXT as HIDDEN_TOOL  # reading instructions is not shown as a tool call
+from .assistant_mode import HOME_SETTING, SKILL_TEXT
 from .model_catalog import family as stated_family
 from .runtimes.base import Picture, shown_outcome
 
 DEFAULT_HOME = Path.home() / "Library" / "Application Support" / "Personal Assistant" / "agent"
 PREVIEW_CHARS = 80
 TOOL_LABELS = {"calendar": "Calendar", "flight": "Flight search", "gmail": "Gmail", "hotel": "Hotel search",
-               "location": "Location", "map": "Maps", "notion": "Notion", "slack": "Slack", "todo": "To-do list", "weather": "Weather"}
+               "location": "Location", "map": "Maps", "notion": "Notion", "slack": "Slack", SKILL_TEXT: "Skill", "todo": "To-do list", "weather": "Weather"}
 # A word cut by the preview's end. Chinese and Japanese are written without spaces, so their
 # characters are not part of one and the preview may end between any two of them.
 _CUT_WORD = re.compile(r"(?:[^\W\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]|['\u2019-])+$")
@@ -430,8 +431,23 @@ def tool_label(name: str) -> str:
     return TOOL_LABELS.get(name, "Unknown tool")
 
 
+def shown_call(name: str, arguments) -> dict:
+    """A call's ``tool`` and, for a skill load, ``skill``: which one, or "" when it names none of ours."""
+    shown = {"tool": tool_label(name)}
+    if name == SKILL_TEXT:
+        from ..domain_api.generate import SKILLS
+        asked = arguments.get("name") if isinstance(arguments, dict) else None
+        shown["skill"] = asked if isinstance(asked, str) and asked in SKILLS else ""
+    return shown
+
+
+def call_outcome(name: str, result) -> str:
+    """The outcome shown for a call by its full result, which for a loaded skill is its text."""
+    return "completed" if name == SKILL_TEXT and isinstance(result, str) else shown_outcome(result)
+
+
 def calls(records: list[dict]) -> dict[int, list[dict]]:
-    """Per turn, its tool calls in order as ``{tool, outcome, at}``.
+    """Per turn, its tool calls in order as ``{tool, outcome, at}``, a skill load also with ``skill``.
 
     ``outcome`` is None while a call's turn runs and ``uncertain`` when the turn ended without one.
     ``at`` is how many UTF-16 code units of the turn's reply came before the call.
@@ -440,28 +456,54 @@ def calls(records: list[dict]) -> dict[int, list[dict]]:
     api = {record["turn"] for record in records if str(record.get("runtime")).endswith("-api")}
     said: dict[int, int] = {}
     found: dict[int, dict[str, dict]] = {}
+    names: dict[tuple[int, str], str] = {}
     for record in records:
         turn, kind = record["turn"], record["type"]
         if kind == ("assistant" if turn in api else "assistant_fragment"):
             said[turn] = said.get(turn, 0) + utf16_length(record["text"])
-        elif kind == "tool_call" and record["name"] != HIDDEN_TOOL:
+        elif kind == "tool_call":
+            names[turn, record["call_id"]] = record["name"]
             found.setdefault(turn, {})[record["call_id"]] = {
-                "tool": tool_label(record["name"]), "outcome": "uncertain" if turn in ended else None,
+                **shown_call(record["name"], record["arguments"]), "outcome": "uncertain" if turn in ended else None,
                 "at": said.get(turn, 0)}
         elif kind == "tool_result" and record["call_id"] in found.get(turn, {}):
-            found[turn][record["call_id"]]["outcome"] = (shown_outcome(record["result"]) if turn in api
-                                                           else record.get("outcome") or "uncertain")
+            found[turn][record["call_id"]]["outcome"] = (
+                call_outcome(names[turn, record["call_id"]], record["result"]) if turn in api
+                else record.get("outcome") or "uncertain")
     return {turn: list(by_id.values()) for turn, by_id in found.items()}
 
 
 def thinking(records: list[dict]) -> dict[int, list[dict]]:
     """Per turn, its blocks of thinking in order as ``{text, at, after}``: ``at`` as in ``calls``, and
     ``after`` is how many of the turn's ``calls`` came before the block."""
-    found: dict[int, list[dict]] = {}
+    names: dict[int, list[str]] = {}
     for record in records:
-        if record["type"] == "thinking":
-            found.setdefault(record["turn"], []).append({key: record[key] for key in ("text", "at", "after")})
+        if record["type"] == "tool_call":
+            names.setdefault(record["turn"], []).append(record["name"])
+    found: dict[int, list[dict]] = {}
+    recorded: dict[int, int] = {}
+    for record in records:
+        turn = record["turn"]
+        if record["type"] == "tool_call":
+            recorded[turn] = recorded.get(turn, 0) + 1
+        elif record["type"] == "thinking":
+            after = (record["after_calls"] if "after_calls" in record
+                     else _after_with_loads(names.get(turn, []), recorded.get(turn, 0), record["after"]))
+            found.setdefault(turn, []).append({"text": record["text"], "at": record["at"], "after": after})
     return found
+
+
+def _after_with_loads(names: list[str], recorded: int, after: int) -> int:
+    """The place of a block saved while skill loads were not counted, among all calls of its turn.
+
+    It came after the ``recorded`` calls saved before it and after the first ``after`` calls that are not
+    loads; the rest of its response was saved later. A load of that same response right before the block
+    cannot be told from one right after it, and is taken to follow.
+    """
+    others = [place for place, name in enumerate(names, 1) if name != SKILL_TEXT]
+    if not after:
+        return recorded
+    return max(recorded, others[after - 1] if after <= len(others) else len(names) + after - len(others))
 
 
 def status(records: list[dict], turn: int) -> str | None:
