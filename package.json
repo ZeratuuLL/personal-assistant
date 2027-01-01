@@ -16,7 +16,8 @@
     "test:expedia": "node --import tsx --test packages/expedia/test/*.test.ts",
     "hotel": "node --import tsx packages/hotel-harness/src/cli.ts",
     "hotel-connector": "tsx packages/hotel-harness/src/connector-install.ts",
-    "test:notion": "uv run --frozen python -m unittest discover -s packages/notion -p \"test_*.py\""
+    "test:notion": "uv run --frozen python -m unittest discover -s packages/notion -p \"test_*.py\"",
+    "test:monarch": "uv run --frozen python -m unittest discover -s packages/monarch -t . -p \"test_*.py\""
   },
   "dependencies": {
     "playwright-core": "^1.55.0",
