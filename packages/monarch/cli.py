@@ -108,10 +108,14 @@ def internal_error():
 
 
 def describe(record):
-    return {'status': 'ok', 'connected': True, 'scope': SCOPE,
-            'key_expires_at': datetime.fromtimestamp(record['expires_at']).astimezone().isoformat(timespec='seconds'),
-            'key_expired': record['expires_at'] <= time.time(),
-            'renews_itself': bool(record['refresh_token'])}
+    ends = datetime.fromtimestamp(record['expires_at']).astimezone().isoformat(timespec='seconds')
+    output = {'status': 'ok', 'connected': True, 'scope': SCOPE, 'key_expires_at': ends,
+              'key_expired': record['expires_at'] <= time.time(),
+              'renews_itself': bool(record['refresh_token'])}
+    if not record['refresh_token']:
+        output['message'] = (f'Monarch gave no way to renew this sign-in. It ends at {ends}; '
+                             'after that, run bin/monarch login and sign in again.')
+    return output
 
 
 def run(args, connection):

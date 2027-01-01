@@ -9,7 +9,7 @@ import threading
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -244,6 +244,20 @@ class SmallPartTests(WithFolder, unittest.TestCase):
             with self.subTest(command=name):
                 code, output, _ = self.command(name, connection=self.connection())
                 self.assertEqual((code, output['code'], output['connected']), (1, 'NOT_CONNECTED', False))
+
+    def test_login_and_status_say_when_the_sign_in_cannot_renew(self):
+        for refresh_token in ('old-refresh-secret', None):
+            record = {**RECORD, 'refresh_token': refresh_token, 'expires_at': time.time() + 3600}
+            for name in ('login', 'status'):
+                with self.subTest(command=name, refresh_token=refresh_token), patch.object(cli, 'login', AsyncMock(return_value=record)):
+                    code, output, _ = self.command(name, connection=self.connection(record))
+                    self.assertEqual((code, output['connected']), (0, True))
+                    if refresh_token:
+                        self.assertNotIn('message', output)
+                    else:
+                        self.assertIn('no way to renew', output['message'])
+                        self.assertIn(output['key_expires_at'], output['message'])
+                        self.assertIn('bin/monarch login', output['message'])
 
     def test_no_credential_reaches_the_output(self):
         private = ['old-key-secret', 'old-refresh-secret', 'new-key-secret', 'new-refresh-secret', 'client-1']
