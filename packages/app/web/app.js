@@ -470,8 +470,8 @@ if (typeof document !== 'undefined') (() => {
 
   const unreachable = () => new ApiError(0, 'network', 'Cannot reach the agent server. Check that it is still running.');
 
-  async function request(path, body, signal) {
-    const options = { cache: 'no-store', signal };
+  async function request(path, body, signal, keepalive = false) {
+    const options = { cache: 'no-store', signal, keepalive };
     if (body !== undefined) {
       options.method = 'POST';
       options.headers = { 'Content-Type': 'application/json' };
@@ -889,7 +889,7 @@ if (typeof document !== 'undefined') (() => {
 
   function mergeListItem(meta) {
     const index = state.conversations.findIndex((item) => item.id === meta.id);
-    const keys = ['id', 'runtime', 'model', 'model_name', 'effort', 'created_at', 'preview'];
+    const keys = ['id', 'runtime', 'model', 'model_name', 'effort', 'created_at', 'preview', 'title'];
     const picked = {};
     for (const key of keys) if (meta[key] !== undefined) picked[key] = meta[key];
     if (index < 0) state.conversations.push(picked);
@@ -1025,6 +1025,7 @@ if (typeof document !== 'undefined') (() => {
       thinking: [],         // its blocks of thinking, collected also while hidden; for applyThinking and replyParts
       model: conv ? conv.model : null, model_name: conv ? conv.model_name : null, effort: conv ? conv.effort : null,
       acknowledged: false,  // whether the server has accepted the message
+      left: false,          // whether the chat was left before that; see tellLeft
       controller: null,
       joinedAt: 0,          // when following was last tried
     };
@@ -1227,6 +1228,7 @@ if (typeof document !== 'undefined') (() => {
       return;
     }
     live.acknowledged = true;
+    if (live.left) tellLeft(id);
     if (!viewing(id)) {
       leaveReply(id);
       renderList();
@@ -1242,6 +1244,22 @@ if (typeof document !== 'undefined') (() => {
     retire(live);
     state.streams.delete(id);
     refreshList({ quiet: true });
+  }
+
+  // The server may then give the chat a new title. It decides; a chat with nothing new keeps its own.
+  // A message it has not accepted yet would be missed, so the word waits for that, in startTurn.
+  async function tellLeft(id) {
+    const live = state.streams.get(id);
+    if (live && !live.acknowledged) {
+      live.left = true;
+      return;
+    }
+    if (id === state.gone) return;
+    try {
+      // Kept alive, because the page itself may be closing.
+      const response = await request(`v1/conversations/${id}/left`, {}, undefined, true);
+      if (response.ok) refreshList({ quiet: true });
+    } catch { /* the chat keeps the title it has */ }
   }
 
   // A reply arrives in pieces, and Markdown cannot be rendered piece by piece: what a
@@ -1318,6 +1336,7 @@ if (typeof document !== 'undefined') (() => {
     } finally {
       ui.remove.disabled = false;
     }
+    state.gone = id;
     if (viewing(id)) location.hash = '#/';  // which reads the list again
     else refreshList();
   }
@@ -1533,7 +1552,7 @@ if (typeof document !== 'undefined') (() => {
         running ? el('span', { class: 'pill', text: 'Running' }) : null,
         el('time', { class: 'session-time', datetime: item.created_at, text: formatTime(item.created_at) })),
       el('span', { class: 'session-settings', text: `${modelName(item.runtime, item.model, item.model_name)} · ${item.effort} effort` }),
-      el('span', { class: 'session-preview', text: item.preview || 'No messages yet' })));
+      el('span', { class: `session-preview${item.title ? ' title' : ''}`, text: item.title || item.preview || 'No messages yet' })));
     }));
   }
 
@@ -1958,7 +1977,10 @@ if (typeof document !== 'undefined') (() => {
     state.token += 1;
     stopRetry();
     state.route = route;
-    if (previous.name === 'conv' && previous.id !== route.id) leaveReply(previous.id);
+    if (previous.name === 'conv' && previous.id !== route.id) {
+      tellLeft(previous.id);
+      leaveReply(previous.id);
+    }
     ui.app.dataset.route = route.name;
     voice.moved();
     if (route.name === 'conv') {
@@ -2044,6 +2066,9 @@ if (typeof document !== 'undefined') (() => {
     document.addEventListener('copy', copyWithoutThinking);
     ui.bannerClose.addEventListener('click', hideBanner);
     window.addEventListener('hashchange', onRoute);
+    window.addEventListener('pagehide', () => {
+      if (state.route.name === 'conv') tellLeft(state.route.id);
+    });
     // The page is looked at again or the network is back. A stream or read from before may be
     // dead without having said so, so neither is waited for.
     const comeBack = () => {

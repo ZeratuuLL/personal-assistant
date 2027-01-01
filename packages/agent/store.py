@@ -2,8 +2,9 @@
 
 Layout under the storage root (``PA_AGENT_HOME``, default the Mac application-data
 folder): ``server.lock``, ``conversations/<id>/meta.json``,
-``conversations/<id>/turns.jsonl`` and, for the pictures sent with a message,
-``conversations/<id>/pictures/<turn>-<n>.jpg``, n from 1 in the order sent.
+``conversations/<id>/turns.jsonl``, for a chat with a title ``conversations/<id>/title.json`` and,
+for the pictures sent with a message, ``conversations/<id>/pictures/<turn>-<n>.jpg``, n from 1 in
+the order sent.
 Directories are 0700 and files 0600. Each turn record is one complete JSON line
 flushed before execution proceeds. Log readers and writers share an OS lock. An
 incomplete crash tail is archived privately in the conversation's
@@ -36,6 +37,9 @@ was dismissed, ``dismissed``: the numbers of turns the user chose to hide. What
 each turn actually ran with is its ``user``/``launch`` record (``turns``), so changing the
 current settings never rewrites history. Every metadata change rereads the file
 and replaces it whole under one guard, so concurrent changes do not undo each other.
+
+``title.json`` is ``{title, turn}``, with the last turn the title covers (see ``titles``). It is a file
+of its own, so a title leaves the chat's other files as they are, and removing it removes only the title.
 """
 import base64
 import fcntl
@@ -200,6 +204,22 @@ class Store:
             if turn not in meta.setdefault("dismissed", []):
                 meta["dismissed"].append(turn)
         return self._change(conversation_id, change)
+
+    def title(self, conversation_id: str) -> dict | None:
+        """The saved ``{title, turn}``; None without one."""
+        try:
+            return json.loads((self._dir(conversation_id) / "title.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+
+    def set_title(self, conversation_id: str, title: str, turn: int) -> None:
+        """Save a title that covers ``turn``, unless one for that or a later turn is saved; ``Missing``
+        when the conversation was deleted meanwhile."""
+        with self._guard:
+            self.meta(conversation_id)
+            saved = self.title(conversation_id)
+            if saved is None or saved["turn"] < turn:
+                _write_private(self._dir(conversation_id) / "title.json", json.dumps({"title": title, "turn": turn}))
 
     def delete(self, conversation_id: str) -> None:
         """Move an idle conversation's folder to the trash; ``Missing`` when there is none."""

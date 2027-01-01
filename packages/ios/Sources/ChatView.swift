@@ -70,7 +70,7 @@ struct ChatScreen: View {
 
     private var title: String {
         guard let chat else { return "New chat" }
-        let first = chat.info.preview.flatMap { $0.isEmpty ? nil : $0 } ?? chat.exchanges.first.flatMap { $0.user.isEmpty ? nil : $0.user }
+        let first = chat.info.name ?? chat.exchanges.first.flatMap { $0.user.isEmpty ? nil : $0.user }
         // The bar shortens it to the width there is, with an ellipsis.
         return first.map { $0.split(whereSeparator: \.isNewline).joined(separator: " ") } ?? Runtime.label(chat.runtime)
     }
@@ -82,6 +82,7 @@ struct ChatScreen: View {
     }
 
     private func create() {
+        app.newChat = new
         Task { await new.send(runtime: setup.runtime, choice: setup.choice, app: app) { chat = $0 } }
     }
 }
