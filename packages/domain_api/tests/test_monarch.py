@@ -7,6 +7,7 @@ import packages.domain_api.tests  # noqa: F401  gives the traces a test home, al
 from packages.agent.runtimes.codex_local import SCHEMA_MAX_BYTES
 from packages.domain_api import definition, dispatch, errors, generate, results, trace
 from packages.domain_api.validate import Request, check_examples, validate
+from packages.monarch.lookups import LOOKUPS
 from packages.monarch.test_lookups import RunsGet, SENTENCE, answered
 
 MONARCH = definition.load(definition.DEFAULT_DIRECTORY / "monarch.json", require_bound=True)
@@ -37,6 +38,32 @@ class MonarchDefinitionTest(unittest.TestCase):
                                  ("end_date", {"start_date": "2001-02-01"})]:
             with self.subTest(arguments=arguments):
                 self.assertEqual(results.invalid_parameter(field), check(operation="cash_flow", **arguments))
+
+    def test_fields_outside_their_limits_are_refused(self):
+        ids = [str(number) for number in range(51)]
+        good = [{"operation": "transactions", **PERIOD, "merchant_ids": ids[:20], "category_ids": ids[:50], "tag_ids": ids[:20], "limit": 100},
+                {"operation": "transactions", "start_date": "2001-02-01", "end_date": "2001-02-01"},
+                {"operation": "budget", "month": "2001-12"}, {"operation": "merchants", "search": "x" * 100}, {"operation": "tags"}]
+        for arguments in good:
+            self.assertIsInstance(check(**arguments), Request, arguments)
+        for operation, field, value in [
+                ("transactions", "merchant_ids", ids[:21]), ("transactions", "category_ids", ids), ("transactions", "tag_ids", ids[:21]),
+                ("transactions", "tag_ids", []), ("transactions", "tag_ids", ["1", "1"]), ("transactions", "merchant_ids", ["x" * 65]),
+                ("transactions", "limit", 0), ("transactions", "limit", 101), ("transactions", "offset", -1),
+                ("transactions", "search", "x"), ("recurring", "start_date", "2001-02-01"), ("recurring", "due_to", "2001-02-30"),
+                ("budget", "month", "2001-13"), ("budget", "month", "2001-02-01"),
+                ("merchants", "search", ""), ("merchants", "search", "x" * 101), ("categories", "search", "x")]:
+            with self.subTest(operation=operation, field=field, value=value):
+                refusal = check(operation=operation, **{**(PERIOD if operation == "transactions" else {}), field: value})
+                self.assertEqual("invalid_parameter", refusal["error"])
+                self.assertTrue(refusal["parameter"].startswith(field), refusal)
+        self.assertEqual(results.invalid_parameter("month"), check(operation="budget"))
+        # Monarch refuses a list of transactions without both dates (seen 2026-12-31).
+        self.assertEqual(results.invalid_parameter("end_date"), check(operation="transactions", start_date="2001-02-01"))
+        self.assertEqual(results.invalid_parameter("due_to"), check(operation="recurring", due_from="2001-02-02", due_to="2001-02-01"))
+
+    def test_the_offered_operations_are_the_ones_the_command_answers(self):
+        self.assertEqual(set(LOOKUPS), set(MONARCH.operations))
 
     def test_the_model_sees_the_whole_description_and_every_field(self):
         tool, = generate.tools_document({"monarch": MONARCH})["tools"]

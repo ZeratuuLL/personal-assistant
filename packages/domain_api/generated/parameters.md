@@ -252,14 +252,31 @@ Read the person's own money records in Monarch Money: spending by category, tran
 | --- | --- | --- |
 | `start_date` | string (date) | First day of the period, YYYY-MM-DD. The day is included. |
 | `end_date` | string (date) | Last day of the period, YYYY-MM-DD. The day is included. |
+| `merchant_ids` | list of string | Only transactions at these merchants. Ids come from `merchants`; never make one up. |
+| `category_ids` | list of string | Only transactions in these categories. Ids come from `categories`; never make one up. |
+| `tag_ids` | list of string | Only transactions that carry any of these tags. Ids come from `tags`; never make one up. |
+| `limit` | integer, default `50` | Most transactions to return. |
+| `offset` | integer, default `0` | Matching transactions to skip: the `next_offset` of the previous answer. |
+| `due_from` | string (date) | Only items whose next date is on or after this day, YYYY-MM-DD. |
+| `due_to` | string (date) | Only items whose next date is on or before this day, YYYY-MM-DD. |
+| `month` | string | The budget month, YYYY-MM. |
+| `search` | string | Part of the merchant's or tag's name; letter case does not matter. |
 
 | Operation (`operation`) | Effect | Required | Also accepted |
 | --- | --- | --- | --- |
+| `spending` | read | `start_date`, `end_date` | — |
+| `transactions` | read | `start_date`, `end_date` | `merchant_ids`, `category_ids`, `tag_ids`, `limit`, `offset` |
 | `cash_flow` | read | `start_date`, `end_date` | — |
+| `recurring` | read | — | `due_from`, `due_to` |
+| `budget` | read | `month` | — |
+| `merchants` | read | `search` | — |
+| `categories` | read | — | — |
+| `tags` | read | — | `search` |
 
 Rules:
 
-- `cash_flow`: `start_date` must be on or before `end_date` when both are given.
+- `spending`, `transactions`, `cash_flow`: `start_date` must be on or before `end_date` when both are given.
+- `recurring`: `due_from` must be on or before `due_to` when both are given.
 
 ## notion
 

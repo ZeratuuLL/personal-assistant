@@ -8,15 +8,79 @@
   "max_invocation_seconds": 300,
   "fields": {
     "start_date": {"type": "string", "format": "date", "description": "First day of the period, YYYY-MM-DD. The day is included."},
-    "end_date": {"type": "string", "format": "date", "description": "Last day of the period, YYYY-MM-DD. The day is included."}
+    "end_date": {"type": "string", "format": "date", "description": "Last day of the period, YYYY-MM-DD. The day is included."},
+    "month": {"type": "string", "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$", "description": "The budget month, YYYY-MM."},
+    "merchant_ids": {
+      "type": "array", "description": "Only transactions at these merchants. Ids come from `merchants`; never make one up.",
+      "minItems": 1, "maxItems": 20, "uniqueItems": true, "items": {"type": "string", "minLength": 1, "maxLength": 64}
+    },
+    "category_ids": {
+      "type": "array", "description": "Only transactions in these categories. Ids come from `categories`; never make one up.",
+      "minItems": 1, "maxItems": 50, "uniqueItems": true, "items": {"type": "string", "minLength": 1, "maxLength": 64}
+    },
+    "tag_ids": {
+      "type": "array", "description": "Only transactions that carry any of these tags. Ids come from `tags`; never make one up.",
+      "minItems": 1, "maxItems": 20, "uniqueItems": true, "items": {"type": "string", "minLength": 1, "maxLength": 64}
+    },
+    "limit": {"type": "integer", "description": "Most transactions to return.", "minimum": 1, "maximum": 100, "default": 50},
+    "offset": {"type": "integer", "description": "Matching transactions to skip: the `next_offset` of the previous answer.", "minimum": 0, "default": 0},
+    "search": {"type": "string", "description": "Part of the merchant's or tag's name; letter case does not matter.", "minLength": 1, "maxLength": 100},
+    "due_from": {"type": "string", "format": "date", "description": "Only items whose next date is on or after this day, YYYY-MM-DD."},
+    "due_to": {"type": "string", "format": "date", "description": "Only items whose next date is on or before this day, YYYY-MM-DD."}
   },
   "operations": {
+    "spending": {
+      "description": "Total spent in a period and the amount per category, biggest first.",
+      "effect": "read",
+      "fields": ["start_date", "end_date"], "required": ["start_date", "end_date"],
+      "rules": [{"before": ["start_date", "end_date"], "allow_equal": true}],
+      "examples": [{"operation": "spending", "start_date": "2026-11-01", "end_date": "2026-11-30"}]
+    },
+    "transactions": {
+      "description": "Single transactions, newest first, optionally only for given merchants, categories or tags.",
+      "effect": "read",
+      "fields": ["start_date", "end_date", "merchant_ids", "category_ids", "tag_ids", "limit", "offset"],
+      "required": ["start_date", "end_date"],
+      "rules": [{"before": ["start_date", "end_date"], "allow_equal": true}],
+      "examples": [{"operation": "transactions", "start_date": "2026-11-01", "end_date": "2026-11-30", "merchant_ids": ["1234567890"]}]
+    },
     "cash_flow": {
       "description": "Income, expenses and what was left for one period. To compare periods, call once for each.",
       "effect": "read",
       "fields": ["start_date", "end_date"], "required": ["start_date", "end_date"],
       "rules": [{"before": ["start_date", "end_date"], "allow_equal": true}],
       "examples": [{"operation": "cash_flow", "start_date": "2026-11-01", "end_date": "2026-11-30"}]
+    },
+    "recurring": {
+      "description": "Recurring bills and subscriptions, credit card payments, income and transfers, each with its amount and next date. `due_from` and `due_to` keep only items due in that window.",
+      "effect": "read",
+      "fields": ["due_from", "due_to"],
+      "rules": [{"before": ["due_from", "due_to"], "allow_equal": true}],
+      "examples": [{"operation": "recurring", "due_from": "2026-11-01", "due_to": "2026-11-30"}]
+    },
+    "budget": {
+      "description": "One month's budget against actual: the overall result, every budget item with Monarch's own status, and subtotals per group.",
+      "effect": "read",
+      "fields": ["month"], "required": ["month"],
+      "examples": [{"operation": "budget", "month": "2026-11"}]
+    },
+    "merchants": {
+      "description": "Find merchants by part of their name, to get ids for `transactions`.",
+      "effect": "read",
+      "fields": ["search"], "required": ["search"],
+      "examples": [{"operation": "merchants", "search": "corner bakery"}]
+    },
+    "categories": {
+      "description": "All categories by group, with ids for `transactions`.",
+      "effect": "read",
+      "fields": [],
+      "examples": [{"operation": "categories"}]
+    },
+    "tags": {
+      "description": "The person's tags, all or those matching part of a name, with ids for `transactions`.",
+      "effect": "read",
+      "fields": ["search"],
+      "examples": [{"operation": "tags", "search": "holiday"}]
     }
   },
   "errors": {
