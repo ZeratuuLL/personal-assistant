@@ -51,7 +51,8 @@ carries the same calls as ``call_started`` ``{turn, call_id, tool, at}`` and ``c
 ``{turn, call_id, outcome}``. A call still open when the turn ends gets no ``call_ended``.
 These ``call_id`` values may differ from those of the ``tool_progress``, ``tool_readiness``
 and ``tool_result`` events, so the two sets are never matched. Loading a skill's
-instructions is not listed; a ``call_ended`` without a ``call_started`` is one, to be ignored.
+instructions is such a call too, with the tool "Skill" and, there and in ``call_started``, one more field,
+``skill``: the skill's name, or "" when the call names none of ours.
 
 Each of ``turns`` also has ``thinking``, the blocks of the model's thinking that its provider showed,
 in order as ``{text, at, after}``: ``at`` as in ``calls``, and ``after`` is how many of ``calls`` came

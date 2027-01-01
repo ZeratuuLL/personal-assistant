@@ -13,7 +13,7 @@ from pathlib import Path
 
 from .. import assistant_mode
 from .base import (CatalogFailed, CatalogModel, Final, Launch, Native, Text, Thinking, ToolCall, ToolResult,
-                   TurnContext, printed_result, usable)
+                   TurnContext, printed_load, printed_result, usable)
 
 DENIED_TOOLS = ("mcp__claude_ai_*", "Bash", "Read", "Edit", "Write", "NotebookEdit")
 DESCRIPTION_LIMIT = 20_000
@@ -92,6 +92,7 @@ class ClaudeCodeLocal:
             self._reader.message = None
             self._reader.text_blocks = set()
             self._reader.streamed = set()
+            self._reader.loads = set()
             return [Native({"session_id": event["session_id"]})]
         if kind == "stream_event":
             if not _top_level(event):
@@ -124,8 +125,11 @@ class ClaudeCodeLocal:
             message = message if isinstance(message, dict) else {}
             content = message.get("content")
             blocks = [block for block in content if isinstance(block, dict)] if isinstance(content, list) else []
+            loads = self._reader.__dict__.setdefault("loads", set())   # the skill loads of this process
             if kind == "user":
-                return [ToolResult(block["tool_use_id"], *printed_result(block.get("content")))
+                return [ToolResult(block["tool_use_id"], *(
+                            printed_load(block.get("content"), bool(block.get("is_error")))
+                            if block["tool_use_id"] in loads else printed_result(block.get("content"))))
                         for block in blocks if block.get("type") == "tool_result" and usable(block.get("tool_use_id"))]
             streamed = getattr(self._reader, "streamed", set())
             message_id = message.get("id") if isinstance(message.get("id"), str) else None
@@ -135,7 +139,9 @@ class ClaudeCodeLocal:
                 if block.get("type") == "text" and type(text) is str and message_id not in streamed:
                     items.append(Text(text + MESSAGE_END))
                 elif (block.get("type") == "tool_use" and usable(block.get("id")) and usable(name)
-                      and name.startswith(TOOL_PREFIX) and name != TOOL_PREFIX + assistant_mode.SKILL_TEXT):
+                      and name.startswith(TOOL_PREFIX)):
+                    if name == TOOL_PREFIX + assistant_mode.SKILL_TEXT:
+                        loads.add(block["id"])
                     arguments = block.get("input")
                     items.append(ToolCall(block["id"], name.removeprefix(TOOL_PREFIX),
                                           arguments if isinstance(arguments, dict) else {}))

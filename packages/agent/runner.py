@@ -20,8 +20,8 @@ from .context import NativeHistoryUnavailable, owned_clocks, public_history
 from .model_catalog import family as model_family
 from .runtimes.base import (RUNTIME_ERROR_CODES, AssistantMessage, Cancellation, Continuation, Final,
                             Launch, ManagedCallbacks, ManagedRequest, Native, Picture, Text, Thinking, ToolCall,
-                            ToolResult, TurnContext, Usage, shown_outcome)
-from .store import HIDDEN_TOOL, Store, open_turn, tool_label, utf16_length
+                            ToolResult, TurnContext, Usage)
+from .store import Store, call_outcome, open_turn, shown_call, utf16_length
 
 STDERR_KEPT_CHARS = 65536
 SINK_ENV, TOKEN_ENV = "PA_EVENT_SINK", "PA_EVENT_TOKEN"
@@ -601,10 +601,10 @@ class Turns:
             if not isinstance(item, Thinking):
                 self._end_thinking(turn)
             # Results of already dispatched calls remain evidence during cancellation. A stopped CLI's
-            # late calls are saved too, and a result only when it is the tool's own; neither is streamed.
+            # late calls are saved too, and a result only when the tool itself gave it; neither is streamed.
             if turn.stop and not (isinstance(item, (Continuation, Usage))
                                   or isinstance(item, ToolResult) and item.call_id in turn.pending
-                                  and (not turn.ordinary or item.result is not None)
+                                  and (not turn.ordinary or item.result is not None or item.outcome != "uncertain")
                                   or turn.ordinary and isinstance(item, ToolCall)):
                 return
             if turn.ordinary and not isinstance(item, (Text, Thinking, Usage, ToolCall, ToolResult)):
@@ -628,13 +628,15 @@ class Turns:
             elif isinstance(item, ToolCall):
                 if item.call_id in turn.called:
                     raise ValueError("duplicate tool call")
+                # A CLI's model has read the skill by itself; the record must not reach another one's history.
+                shown_only = {"shown_only": True} if turn.ordinary and item.name == assistant_mode.SKILL_TEXT else {}
                 self.store.append(turn.conversation_id, turn.number, "tool_call", call_id=item.call_id,
-                                  name=item.name, arguments=item.arguments)
+                                  name=item.name, arguments=item.arguments, **shown_only)
                 turn.pending.add(item.call_id)
                 turn.called[item.call_id] = item.name
-                if item.name != HIDDEN_TOOL and not turn.stop:
+                if not turn.stop:
                     turn.events.put(("call_started", {"turn": turn.number, "call_id": item.call_id,
-                                                      "tool": tool_label(item.name), "at": turn.said}))
+                                                      **shown_call(item.name, item.arguments), "at": turn.said}))
             elif isinstance(item, ToolResult):
                 if item.call_id not in turn.pending:
                     raise ValueError("unmatched tool result")
@@ -645,7 +647,7 @@ class Turns:
                 if not (turn.stop and turn.ordinary):
                     turn.events.put(("call_ended", {"turn": turn.number, "call_id": item.call_id,
                                                     "outcome": item.outcome if turn.ordinary
-                                                    else shown_outcome(item.result)}))
+                                                    else call_outcome(turn.called[item.call_id], item.result)}))
             elif isinstance(item, Usage):
                 self.store.append(turn.conversation_id, turn.number, "usage", data=item.data)
             elif isinstance(item, Continuation):
@@ -655,7 +657,7 @@ class Turns:
 
     def _think(self, turn: _Turn, piece: Thinking) -> None:
         """Stream one piece, in the open block when it has the same place in the reply, else in a new one."""
-        after = sum(name != HIDDEN_TOOL for name in turn.called.values()) + piece.calls_before
+        after = len(turn.called) + piece.calls_before
         block = turn.thinking
         if block and (block["at"], block["after"]) != (turn.streamed, after):
             self._end_thinking(turn)
@@ -673,7 +675,7 @@ class Turns:
         block, turn.thinking = turn.thinking, None
         if block:
             self.store.append(turn.conversation_id, turn.number, "thinking", text="".join(block["text"]),
-                              at=block["at"], after=block["after"])
+                              at=block["at"], after_calls=block["after"])
 
     def _on_child(self, turn: _Turn, child: dict) -> None:
         """Durably own a still-blocked utility before its launch barrier releases."""

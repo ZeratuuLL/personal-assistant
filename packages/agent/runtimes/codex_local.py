@@ -59,7 +59,7 @@ import os
 
 from .. import assistant_mode
 from .base import (CatalogFailed, CatalogModel, Final, Launch, Native, Text, Thinking, ToolCall, ToolResult, TurnContext,
-                   printed_result, usable)
+                   printed_load, printed_result, usable)
 
 # Codex's own tools that run commands, and the sources of other tools and skills.
 DISABLED_FEATURES = ("shell_tool", "unified_exec", "apps", "plugins", "code_mode_host", "multi_agent",
@@ -158,15 +158,14 @@ class CodexLocal:
             return [Thinking("\n\n"), Thinking(item["text"])] if isinstance(item.get("text"), str) else []
         if kind in ("item.started", "item.completed"):
             if (item.get("type") != "mcp_tool_call" or item.get("server") != assistant_mode.SERVER_NAME
-                    or not usable(item.get("id")) or not usable(item.get("tool"))
-                    or item["tool"] == assistant_mode.SKILL_TEXT):
+                    or not usable(item.get("id")) or not usable(item.get("tool"))):
                 return []
             if kind == "item.started":
                 arguments = item.get("arguments")
                 return [ToolCall(item["id"], item["tool"], arguments if isinstance(arguments, dict) else {})]
-            result = item.get("result")
-            return [ToolResult(item["id"],
-                               *printed_result(result.get("content") if isinstance(result, dict) else None))]
+            content = item["result"].get("content") if isinstance(item.get("result"), dict) else None
+            return [ToolResult(item["id"], *(printed_load(content, item.get("status") != "completed")
+                                             if item["tool"] == assistant_mode.SKILL_TEXT else printed_result(content)))]
         if kind == "turn.completed":
             return [Final(True)]
         if kind == "turn.failed":

@@ -5,7 +5,6 @@ import hashlib
 import json
 from pathlib import Path
 
-from ..assistant_mode import SKILL_TEXT
 from ..context import public_history
 from ..runtimes.base import AssistantMessage, ToolCall
 from ..store import utf16_length
@@ -317,9 +316,9 @@ def public_event(event):
 
 
 def shown_calls(provider, output):
-    """How many of a response's items or blocks are calls that a person sees; reading a skill is not one."""
+    """How many of a response's items or blocks are calls, which a person sees."""
     kind = "function_call" if provider == "openai" else "tool_use"
-    return sum(item.get("type") == kind and item.get("name") != SKILL_TEXT for item in output)
+    return sum(item.get("type") == kind for item in output)
 
 
 def earlier_thinking(records, continuation):
@@ -329,14 +328,14 @@ def earlier_thinking(records, continuation):
     ``initial`` never goes back; a state that does not fit its records gives none.
     """
     try:
-        place, turn, anchor = {}, None, 0   # by anchor: the turn, its text and its shown calls so far
+        place, turn, anchor = {}, None, 0   # by anchor: the turn, its text and its calls so far
         for entry in public_history(records, lambda row: None):
             if entry["turn"] != turn:
                 turn, at, after = entry["turn"], 0, 0
             if entry["type"] == "assistant":
                 at += utf16_length(entry["text"])
                 continue
-            after += entry["type"] == "tool_call" and entry["name"] != SKILL_TEXT
+            after += entry["type"] == "tool_call"
             anchor += 1
             if entry["type"] != "turn_end":
                 place[anchor] = turn, at, after

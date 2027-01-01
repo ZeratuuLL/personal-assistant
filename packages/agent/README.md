@@ -539,7 +539,14 @@ Every backend's calls are saved in `turns.jsonl` in place among the reply text, 
 the website and the iPhone app show them as bubbles. A chat read gives them as
 `turns[].calls`; a stream gives `call_started` and `call_ended`. The
 [server](server.py) module text has the fields.
-Arguments and answers stay in the file: no chat read or stream carries them.
+Arguments and answers stay in the file: no chat read or stream carries them, except the name of
+a loaded skill.
+
+Loading a skill is a call like the others, shown as "Skill" with the skill's name. On Codex and Claude
+Code its record is only for showing: it is marked `shown_only`, holds the outcome without the skill's
+text, and is left out of the history that an API backend gets. Chats of these two from before loads were
+reported show none.
+
 For Codex and Claude Code they are read from the CLI's own output, where an odd tool
 record never fails the reply. The start of a call in an unknown shape is skipped, so that
 call has no bubble. An unreadable result of a recognized call leaves its bubble with an
@@ -556,7 +563,9 @@ model's context; Codex shortens long answers for its model by itself.
 
 What a provider shows of the model's thinking is streamed as `thinking` events, saved in
 `turns.jsonl` as `thinking` records and given in a chat read as `turns[].thinking`, each block
-with its place among the text and the calls. It is for the person only: it is never part of the
+with its place among the text and the calls. In replies saved before skill loads were shown, that place
+is worked out from the order of the records; between a load and the next call of one model response it
+can be off by that load. Thinking is for the person only: it is never part of the
 reply, of the history sent to a model, or of the server's log, and it never fails a reply.
 How much there is differs:
 

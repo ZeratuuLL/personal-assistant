@@ -170,8 +170,8 @@ class Runtime(Protocol):
     def parse(self, line: str) -> list["Text | Thinking | Native | Final | ToolCall | ToolResult"]:
         """Meaning of one stdout line, without its newline.
 
-        A task call of our tool server is given with its arguments, and its result as printed when it
-        is the tool's own. Skill loads are left out. A tool record of an unknown shape is skipped,
+        A call of our tool server is given with its arguments, and its result as printed when it
+        is the tool's own; of a skill load only the outcome. A tool record of an unknown shape is skipped,
         never raised.
         """
 
@@ -184,7 +184,7 @@ class Thinking:
     """A piece of the model's thinking, to show and save for the person only: never reply text or history.
 
     A parser starts each of the provider's thinking items with a blank-line piece. ``calls_before`` is how
-    many shown calls precede it in a response whose calls are given only once it is complete.
+    many calls precede it in a response whose calls are given only once it is complete.
     """
     text: str
     calls_before: int = 0
@@ -236,13 +236,31 @@ def printed_result(content) -> tuple[dict | None, str]:
     connection or of an answer it cut, gives no result and leaves the outcome unknown.
     """
     try:
-        if isinstance(content, list):
-            content = "".join(block["text"] if block["type"] == "text" else None for block in content)
-        body = json.loads(content)
+        body = json.loads(_printed_text(content))
     except (KeyError, TypeError, ValueError, RecursionError):
         return None, "uncertain"
     ours = isinstance(body, dict) and body.get("status") in ("ok", "error", "rejected")
     return body if ours else None, shown_outcome(body)
+
+
+def _printed_text(content):
+    if isinstance(content, list):
+        return "".join(block["text"] if block["type"] == "text" else None for block in content)
+    return content
+
+
+def printed_load(content, error: bool) -> tuple[None, str]:
+    """The same for a skill load, which answers with the skill's text: that text is not returned.
+
+    ``error`` is whether the CLI marks the answer as one. Then only our own error body says how it ended.
+    """
+    result, outcome = printed_result(content)
+    if result is None and not error:
+        try:
+            outcome = "completed" if _printed_text(content).strip() else "uncertain"
+        except (AttributeError, KeyError, TypeError):
+            pass
+    return None, outcome
 
 
 def usable(value) -> bool:
