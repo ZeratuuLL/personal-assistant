@@ -91,7 +91,7 @@ class CatalogModel:
     """One model a runtime offers for a new selection.
 
     ``id`` is the exact value passed to ``Runtime.argv`` as the model. ``efforts``
-    are the efforts this model takes, in the runtime's order: an empty tuple when
+    are the efforts this model takes, in the runtime's order, from low to high: an empty tuple when
     it takes none, and None when the runtime does not say, which is never filled
     in from another model or from ``Runtime.efforts``.
     """
@@ -99,7 +99,6 @@ class CatalogModel:
     label: str | None = None                 # shown to the user; the id when None
     resolved_id: str | None = None           # what an alias currently stands for, when the runtime says
     efforts: tuple[str, ...] | None = None
-    default_effort: str | None = None        # one of ``efforts``, when the runtime names one
     family: str | None = None               # family of the resolved ID, when independently known
 
 

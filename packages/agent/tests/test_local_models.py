@@ -50,7 +50,7 @@ class LocalModelTests(unittest.TestCase):
         catalogs = Catalogs(runtimes.get, ".")
         answer = catalogs.get("local-api")
         self.assertEqual([(entry["id"], entry["default_effort"]) for entry in answer["models"]],
-                         [("muse-glimmer-1.5-30b-int4", "xhigh"), ("qwen4-35b-a3b-ud-q4", "high"),
+                         [("muse-glimmer-1.5-30b-int4", "medium"), ("qwen4-35b-a3b-ud-q4", "high"),
                           ("qwen4-35b-a3b-q8", "high")])
         self.assertEqual(answer["older"], [])
         store, runtime = Store(self.root / "home"), SplashRuntime()

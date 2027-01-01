@@ -43,23 +43,23 @@ class LocalModel(Model):
         return replace(super().catalog(), label=self.label, family="local")
 
 
-def _model(id, label, splash_id, weights, pictures, efforts, default_effort):
-    return LocalModel("openai", id, efforts, default_effort, 32_000, {}, label=label, splash_id=splash_id,
+def _model(id, label, splash_id, weights, pictures, efforts):
+    return LocalModel("openai", id, efforts, 32_000, {}, label=label, splash_id=splash_id,
                       weights=weights, pictures=pictures)
 
 
-# Efforts and defaults as Splash 1.9.3 serves each model.
+# Efforts as Splash 1.9.3 serves each model.
 _QWEN_EFFORTS = ("none", "low", "high", "xhigh")
 _QWEN_PICTURES = "qwen4-35b-a3b-mmproj-f16/mmproj-F16.gguf"
 MODELS = (
     _model("muse-glimmer-1.5-30b-int4", "Muse Glimmer 1.5 30B INT4", "meta-models/Muse-Glimmer-1.5-30B-GGUF:INT4-Q4_K",
            "muse-glimmer-15-30b-int4-q4_k/Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
            "muse-glimmer-15-30b-int4-q4_k/mmproj-Muse-Glimmer-1.5-30B-INT4.gguf",
-           ("low", "medium", "high", "xhigh"), "xhigh"),
+           ("low", "medium", "high", "xhigh")),
     _model("qwen4-35b-a3b-ud-q4", "Qwen4 35B-A3B UD-Q4", "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL",
-           "qwen4-35b-a3b-ud-q4_k_xl/UD-Q4_K_XL", _QWEN_PICTURES, _QWEN_EFFORTS, "high"),
+           "qwen4-35b-a3b-ud-q4_k_xl/UD-Q4_K_XL", _QWEN_PICTURES, _QWEN_EFFORTS),
     _model("qwen4-35b-a3b-q8", "Qwen4 35B-A3B Q8", "unsloth/Qwen4-35B-A3B-GGUF:Q8_0",
-           "qwen4-35b-a3b-q8_0/Q8_0", _QWEN_PICTURES, _QWEN_EFFORTS, "high"),
+           "qwen4-35b-a3b-q8_0/Q8_0", _QWEN_PICTURES, _QWEN_EFFORTS),
 )
 
 
