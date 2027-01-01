@@ -1765,19 +1765,27 @@ if (typeof document !== 'undefined') (() => {
     keepTables(box, () => box.replaceChildren(content || text));
   }
 
-  // Draw `root` again without a table in it losing its sideways place or the keyboard.
+  // Draw `root` again without a table in it losing its sideways place or the keyboard. A table is known
+  // by its turn and its number there among those of the answer or of the thinking. Opening another
+  // chat empties the thread first, so nothing is handed over from there.
   function keepTables(root, draw) {
-    const tables = () => [...root.querySelectorAll('.md-table')];
-    const head = (table) => table.querySelector('tr').textContent;
-    const before = tables();
-    const places = before.map((table) => table.scrollLeft);
-    const focused = before.indexOf(document.activeElement);
+    const tables = () => {
+      const counts = {};
+      return [...root.querySelectorAll('.md-table')].map((table) => {
+        const part = `${table.closest('.exchange')?.dataset.turn} ${table.closest('.thinking') ? 'thinking' : 'answer'}`;
+        counts[part] = (counts[part] || 0) + 1;
+        return [`${part} ${counts[part]}`, table];
+      });
+    };
+    const before = tables().map(([name, table]) => [name, table.scrollLeft, table === document.activeElement]);
     draw();
-    tables().forEach((table, index) => {
-      if (!before[index] || head(table) !== head(before[index])) return;
-      if (places[index]) table.scrollLeft = places[index];
-      if (index === focused) table.focus({ preventScroll: true });
-    });
+    const after = new Map(tables());
+    for (const [name, left, focused] of before) {
+      const table = after.get(name);
+      if (!table) continue;
+      table.scrollLeft = left;
+      if (focused) table.focus({ preventScroll: true });
+    }
   }
 
   // The syntax tree as elements. Every element made here is named in this function; a node
