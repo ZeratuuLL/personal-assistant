@@ -67,9 +67,10 @@ function safeHref(destination) {
   return ['http:', 'https:', 'mailto:'].includes(url.protocol) ? destination : null;
 }
 
-// Pure: what is said of one tool call, or of `count` neighbouring equal ones.
-function callLine({ tool, outcome }, count = 1) {
-  const line = outcome === null ? `Calling tool ${tool}…`
+// Pure: what is said of one tool call, or of `count` neighbouring equal ones. Only the
+// load of a skill has `skill`, its name, or '' when the model asked for none that exists.
+function callLine({ tool, outcome, skill }, count = 1) {
+  const line = skill !== undefined ? skillLine(skill, outcome) : outcome === null ? `Calling tool ${tool}…`
     : outcome === 'completed' ? `Tool ${tool} succeeded`
       : outcome === 'failed' ? `Tool ${tool} failed`
         : outcome === 'cancelled' ? `Tool ${tool} stopped`
@@ -77,10 +78,19 @@ function callLine({ tool, outcome }, count = 1) {
   return count > 1 ? `${line} (${count} calls)` : line;
 }
 
-// Pure: a reply's text with its calls ({tool, outcome, at}) and its thinking ({text, at, after})
+function skillLine(skill, outcome) {
+  const state = outcome === null ? 'Loading skill'
+    : outcome === 'completed' ? 'Skill loaded'
+      : outcome === 'failed' ? 'Skill failed'
+        : outcome === 'cancelled' ? 'Skill stopped'
+          : 'Skill interrupted, result unknown';
+  return skill ? `${state}: ${skill}` : state;
+}
+
+// Pure: a reply's text with its calls ({tool, outcome, at, skill}) and its thinking ({text, at, after})
 // where they happened, as an ordered list of {text}, {call, count} and {thinking}. `at` is how much
-// of the text came before, `after` how many of the calls. Neighbouring calls of one tool with the
-// same outcome share an entry, as do neighbouring blocks of thinking. A saved turn that ended
+// of the text came before, `after` how many of the calls. Neighbouring calls of one tool, or
+// loads of one skill, with the same outcome share an entry, as do neighbouring blocks of thinking. A saved turn that ended
 // without a reply has no text; a running one has its text so far. The iPhone app follows the same rule.
 function replyParts(text, calls, thinking) {
   const whole = text || '';
@@ -106,7 +116,7 @@ function replyParts(text, calls, thinking) {
     think(index);
     upTo(call.at);
     const last = parts.at(-1);
-    if (last && last.call && call.outcome !== null && last.call.tool === call.tool
+    if (last && last.call && call.outcome !== null && last.call.tool === call.tool && last.call.skill === call.skill
       && last.call.outcome === call.outcome && last.call.at === call.at) last.count += 1;
     else parts.push({ call, count: 1 });
   }
@@ -118,7 +128,7 @@ function replyParts(text, calls, thinking) {
 // Keep a live reply's `calls` up to date with one stream event; true when that changed them.
 function applyCall(live, name, data) {
   if (name === 'call_started') {
-    live.calls = [...(live.calls || []), { id: data.call_id, tool: data.tool, outcome: null, at: data.at }];
+    live.calls = [...(live.calls || []), { id: data.call_id, tool: data.tool, skill: data.skill, outcome: null, at: data.at }];
     return true;
   }
   const call = name === 'call_ended' && (live.calls || []).find((item) => item.id === data.call_id);

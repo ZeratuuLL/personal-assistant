@@ -141,8 +141,10 @@ phone, so there it survives closing the app.
 A small line marks where each of the app's tools was called: `Calling tool Weather…` while it
 runs, then `Tool Weather succeeded`, `failed`, `stopped`, or `interrupted, result unknown`
 when the outcome was never confirmed. Neighbouring calls of one tool with the same outcome
-share a line with their count. The lines are saved with the chat, also for a reply that was
-cut off. They show no arguments or results.
+share a line with their count. Loading a skill has a line too: `Loading skill: weather`, then
+`Skill loaded: weather` and so on, without a name when it is not one of the app's skills.
+The lines are saved with the chat, also for a reply that was cut off. They show no arguments
+or results.
 
 ## Thinking in a reply
 
