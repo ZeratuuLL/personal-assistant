@@ -44,9 +44,10 @@ INSTRUCTION = ("Write a short phrase of at most 8 words that names the main topi
                "like a chat title in an app's sidebar. If it covers several main topics, name each one.\n"
                "Reply with only the phrase.")
 IN_ENGLISH = " Write it in English."
-# "The title must be in simplified Chinese, even with much English in the chat. Only product names and
-# proper nouns may stay in English."
-IN_CHINESE = "\n标题必须用简体中文写，即使聊天里有很多英文。只有产品名和专有名词可以保留英文。"
+# "The title must be in simplified Chinese, even with much English in the chat. Only proper nouns stay in
+# English: copy names of people, places, brands and products as the chat writes them, do not translate."
+IN_CHINESE = ("\n标题必须用简体中文写，即使聊天里有很多英文。"
+              "只有专有名词保留英文：人名、地名、品牌和产品名照抄聊天里的写法，不要翻译。")
 
 # Lengths of chat text in units: an ASCII character is one, any other two. The examples take half of
 # the model's window, and a chat within ``CHAT_UNITS`` fits in the rest.
@@ -60,12 +61,13 @@ _CHINESE_GRAMMAR = re.compile("[的了是我你吗呢怎么什哪这那个和跟
 _ENGLISH_GRAMMAR = re.compile(r"\b(the|an?|is|are|was|do|does|did|can|could|should|what|how|why|when|where|which|who|i|my|me|you|your|"
                               r"it|this|that|to|of|for|in|on|at|and|or|with|between|from|please)\b", re.IGNORECASE)
 _QUOTED = re.compile(r'"[^"]*"|“[^”]*”|「[^」]*」|《[^》]*》')
-# A request about a text, whose own words say nothing about the person's language: "What does … mean?",
-# "Translate …", "… 是什么意思？", "请翻译 …", and a line such as "Reply to this message:" above the text.
+# A line that starts as a request about a text, whose own words say nothing about the person's language:
+# "What does … mean?", "Translate …", "请翻译 …", "这句话是什么意思"; and a line such as "Reply to this message:" above the text.
 _ENGLISH_ABOUT = re.compile(r"(?:(?:can|could|would|will) you |please |help me )*(?:(?:translate|explain|summari[sz]e)\b(?!\s*一下)|"
                             r"what (?:does|do|did|is)\b.*\bmean|how (?:do|would|should|can) (?:you|i|we) (?:say|write|read|pronounce)\b)",
                             re.IGNORECASE)
-_CHINESE_ABOUT = re.compile("翻译|什么意思|怎么说|怎么读|解释一下|总结一下")
+_CHINESE_ABOUT = re.compile("(?:请|帮我|帮忙|麻烦|能不能|可不可以|能|可以|你)+(?:翻译|解释|总结)|(?:翻译|解释|总结) *[:：\u4e00-\u9fff]|"
+                            "这.{0,8}(?:什么意思|怎么说|怎么读)")
 _INTRODUCES = re.compile(r"(?:\b(?:this|these|following|below)\b|这|下面|以下).*[:：]$", re.IGNORECASE)
 _LABEL = re.compile(r"\**(?:title|标题)\**\s*[:：]\**\s*", re.IGNORECASE)
 _MARKS = ("**", "**"), ("*", "*"), ("`", "`"), ('"', '"'), ("'", "'"), ("“", "”"), ("‘", "’"), ("「", "」")
@@ -135,14 +137,15 @@ def mostly_chinese(messages: list[dict]) -> bool:
 
 def _about_a_text(line: str) -> bool:
     return _units(line) <= OWN_LINE_UNITS and any(
-        (_ENGLISH_ABOUT.match(line), _CHINESE_ABOUT.search(line), _INTRODUCES.search(line.rstrip())))
+        (_ENGLISH_ABOUT.match(line), _CHINESE_ABOUT.match(line), _INTRODUCES.search(line.rstrip())))
 
 
 def _in_chinese(line: str) -> bool:
     line = _QUOTED.sub("", line).strip() or line
-    return not _ENGLISH_ABOUT.match(line) and (
-        (len(_CHINESE_GRAMMAR.findall(line)), len(_CHINESE.findall(line)))
-        > (len(_ENGLISH_GRAMMAR.findall(line)), len(_LATIN_WORD.findall(line))))
+    if _ENGLISH_ABOUT.match(line) or _CHINESE_ABOUT.match(line):
+        return not _ENGLISH_ABOUT.match(line)
+    return ((len(_CHINESE_GRAMMAR.findall(line)), len(_CHINESE.findall(line)))
+            > (len(_ENGLISH_GRAMMAR.findall(line)), len(_LATIN_WORD.findall(line))))
 
 
 def clean(answer: str) -> str:
