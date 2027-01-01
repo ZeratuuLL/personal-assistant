@@ -1554,7 +1554,7 @@ if (typeof document !== 'undefined') (() => {
         running ? el('span', { class: 'pill', text: 'Running' }) : null,
         el('time', { class: 'session-time', datetime: item.created_at, text: formatTime(item.created_at) })),
       el('span', { class: 'session-settings', text: `${modelName(item.runtime, item.model, item.model_name)} · ${item.effort} effort` }),
-      el('span', { class: 'session-preview', text: item.title || item.preview || 'No messages yet' })));
+      el('span', { class: `session-preview${item.title ? ' title' : ''}`, text: item.title || item.preview || 'No messages yet' })));
     }));
   }
 
