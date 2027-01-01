@@ -14,11 +14,12 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx
 from mcp.client.auth import OAuthClientProvider, OAuthTokenError
+from mcp.client.auth.utils import create_oauth_metadata_request
 from mcp.types import Tool
 
 from packages.monarch import cli, login
-from packages.monarch.common import ENDPOINT, MonarchError, check_url
-from packages.monarch.connection import Connection
+from packages.monarch.common import ENDPOINT, TOKEN_URL, MonarchError, check_url
+from packages.monarch.connection import Connection, renewal_client
 
 SCRATCH = Path(__file__).resolve().parents[2] / '.dev'
 WIDE = 'mcp:read mcp:write'
@@ -194,6 +195,21 @@ class SignInTests(WithFolder, unittest.IsolatedAsyncioTestCase):
                     'https://api.monarch.com:8443/mcp', 'https://api.monarch.com@example.com/mcp']:
             with self.subTest(url=url), self.assertRaises(MonarchError):
                 await cli.check_request(httpx.Request('POST', url))
+
+
+    async def test_every_request_names_this_app(self):
+        sent = []
+
+        def keep(request):  # Takes the place of the network.
+            sent.append(request)
+            return httpx.Response(204)
+        async with cli.http_client(headers={'Authorization': 'Bearer made-up'}, transport=httpx.MockTransport(keep)) as http:
+            await http.post(ENDPOINT)
+            await http.send(create_oauth_metadata_request('https://api.monarch.com/.well-known/oauth-protected-resource'))
+        with renewal_client(transport=httpx.MockTransport(keep)) as http:
+            http.post(TOKEN_URL)
+        self.assertEqual([request.headers['User-Agent'] for request in sent], ['PersonalAssistant/0.1'] * 3)
+        self.assertEqual(sent[0].headers['Authorization'], 'Bearer made-up')
 
 
 class SmallPartTests(WithFolder, unittest.TestCase):

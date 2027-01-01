@@ -17,7 +17,7 @@ from mcp.shared.exceptions import McpError
 from mcp.types import Implementation
 
 from packages.device_state import files
-from .common import CLIENT_NAME, ENDPOINT, LOGIN_SECONDS, SCOPE, MonarchError, check_url, refused, sign_in_again
+from .common import CLIENT_NAME, ENDPOINT, LOGIN_SECONDS, SCOPE, USER_AGENT, MonarchError, check_url, refused, sign_in_again
 from .connection import Connection
 from .login import Callback, OAuth
 
@@ -28,12 +28,19 @@ WANTED = ('GetTransactions', 'GetSpendingByCategory', 'GetCashFlow', 'GetRecurri
 
 async def check_request(request):
     check_url(request.url)
+    # Set here because the SDK builds its sign-in requests without the client's headers.
+    request.headers['User-Agent'] = USER_AGENT
+
+
+def http_client(**options):
+    """The client for sign-in and MCP requests."""
+    return httpx.AsyncClient(timeout=30, follow_redirects=False, trust_env=False,
+                             event_hooks={'request': [check_request]}, **options)
 
 
 @asynccontextmanager
 async def session(**credentials):
-    async with (httpx.AsyncClient(timeout=30, follow_redirects=False, trust_env=False,
-                                  event_hooks={'request': [check_request]}, **credentials) as http,
+    async with (http_client(**credentials) as http,
                 streamable_http_client(ENDPOINT, http_client=http) as (read, write, _),
                 ClientSession(read, write, client_info=Implementation(name=CLIENT_NAME, version='1')) as monarch):
         await monarch.initialize()

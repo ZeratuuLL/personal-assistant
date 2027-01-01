@@ -4,6 +4,7 @@ from urllib.parse import urlsplit
 ENDPOINT = 'https://api.monarch.com/mcp'
 TOKEN_URL = 'https://api.monarch.com/oauth/token/'
 CLIENT_NAME = 'Personal Assistant'
+USER_AGENT = 'PersonalAssistant/0.1'
 SCOPE = 'mcp:read'
 LOGIN_SECONDS = 600
 

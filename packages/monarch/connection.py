@@ -8,7 +8,7 @@ import httpx
 from mcp.shared.auth import OAuthToken
 
 from packages.device_state import files
-from .common import SCOPE, TOKEN_URL, MonarchError, not_connected, refused, sign_in_again
+from .common import SCOPE, TOKEN_URL, USER_AGENT, MonarchError, not_connected, refused, sign_in_again
 
 SERVICE, ACCOUNT = 'personal-assistant.monarch', 'connection'
 FIELDS = {'client_id', 'resource', 'access_token', 'refresh_token', 'expires_at'}
@@ -31,8 +31,12 @@ def record_from(body, *, client_id, resource, refresh_token=None):
             'expires_at': time.time() + (token.expires_in or 0)}
 
 
+def renewal_client(**options):
+    return httpx.Client(timeout=20, follow_redirects=False, trust_env=False, headers={'User-Agent': USER_AGENT}, **options)
+
+
 def post_renewal(data):
-    with httpx.Client(timeout=20, follow_redirects=False, trust_env=False) as http:
+    with renewal_client() as http:
         return http.post(TOKEN_URL, data=data)
 
 
