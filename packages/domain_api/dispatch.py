@@ -12,6 +12,7 @@ returns the call instead, so a caller can ``cancel()`` it from another thread an
 4. **Shape** the result (``errors``): ``{"status": "ok", "data": ...}`` or an error summary.
    A write-classed call is marked ``uncertain`` when it ends as ``unknown_error``, was
    stopped, or fails with a code its table marks uncertain. Nothing is ever run again.
+   For ``_NO_PARTIAL_TOOLS`` an error carries nothing the command printed.
 
 The assistant's result carries no call identifier, path, standard error or hint. Every
 call that does not end ``ok``, and an ``ok`` call with an unclassified failure in one of its
@@ -36,6 +37,9 @@ _TRACE_OUTPUT_LIMIT = 20_000
 # Their output can hold where the person is, also inside Maps links, or the person's finances; the
 # trace keeps only the codes.
 _CODES_ONLY_TOOLS = frozenset({"weather", "map", "monarch"})
+# What a failed or stopped call of these printed is not returned either, only a listed error code. Weather
+# and maps do return it: their skills use the sections that came back and the places to choose from.
+_NO_PARTIAL_TOOLS = frozenset({"monarch"})
 _package_definitions: dict | None = None
 
 
@@ -184,6 +188,10 @@ def _shape(request: Request, outcome: dict, call_id: str) -> dict:
                          {**record, "returned": {"status": "ok"}})
         return {"status": "ok", "data": errors.clean(output)}
 
+    if request.tool in _NO_PARTIAL_TOOLS:
+        # Only the command's own error document is read: in an answer that was cut off, a name can look like a code.
+        named = errors.detect_code(definition, reported, "") if isinstance(reported, dict) else None
+        reported, stderr, output = {"code": named} if named in definition.errors else None, "", None
     code = None
     if outcome["status"] == "cancelled":
         result = errors.stopped_summary(partial=errors.partial_of(output, None, definition), uncertain=is_write)

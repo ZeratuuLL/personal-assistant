@@ -97,14 +97,32 @@ class MonarchFailureTest(RunsGet, unittest.TestCase):
                           "message": "Monarch did not accept this request. Stop and tell the person. Do not retry."}, result)
         self.assertNotIn("Quibblefort", json.dumps([result, record]))
 
-    def test_a_failed_or_stopped_call_traces_no_figure(self):
-        figures = json.dumps({**PERIOD, "income": 73519.37, "expenses": 48213.66, "net": 25305.71})
-        for status, code in (("completed", "TIMEOUT"), ("cancelled", None)):
-            with self.subTest(status=status):
-                _, record = self.shaped(status, 1, figures[:-20], f"TIMEOUT: 73519.37 {figures}")
-                self.assertEqual((code, 1, ["end_date", "start_date"]),
+    def test_nothing_a_failed_or_stopped_call_printed_is_returned_or_traced(self):
+        answer = {"total": 1, "transactions": [{"merchant": "MADE_UP_MERCHANT: Quibblefort", "amount": -73519.37}]}
+        whole = json.dumps(answer)
+        unknown = {"status": "error", "error": errors.UNKNOWN_CODE, "message": errors.UNKNOWN_MESSAGE}
+        timeout = {"status": "error", "error": "TIMEOUT", "message": MONARCH.errors["TIMEOUT"]}
+        for status, output, stderr, expected in [
+                ("completed", whole[:-9], "", unknown),
+                ("completed", whole[:-9].replace("MADE_UP_MERCHANT", "TIMEOUT"), "", unknown),  # a name, not the error
+                ("completed", answer, whole, unknown),
+                ("completed", "Error code: MADE_UP_MERCHANT", '{"error": "MADE_UP_MERCHANT"}', unknown),
+                ("completed", {"status": "error", "code": "MADE_UP_MERCHANT"}, "", unknown),
+                ("completed", {"status": "error", "code": "TIMEOUT", **answer}, whole, timeout),
+                ("cancelled", whole[:-9], whole, errors.stopped_summary()),
+                ("cancelled", answer, "", errors.stopped_summary())]:
+            with self.subTest(status=status, output=output, stderr=stderr):
+                result, record = self.shaped(status, 1, output, stderr)
+                self.assertEqual(expected, result)
+                self.assertEqual(("TIMEOUT" if expected is timeout else None, 1, ["end_date", "start_date"]),
                                  tuple(record["trace"][key] for key in ("code", "exit_code", "fields")))
-                self.assertNotRegex(json.dumps(record), r"73519|48213|25305|2001-02")
+                self.assertNotRegex(json.dumps(record), r"MADE_UP|Quibblefort|73519|2001-02")
+
+    def test_a_successful_answer_is_returned_whole(self):
+        page = {"total": 2, "shown": 1, "next_offset": 1, "more": "x", "transactions": [{"merchant": "MADE_UP_MERCHANT: Quibblefort"}]}
+        request = check(operation="transactions", **PERIOD)
+        self.assertEqual({"status": "ok", "data": page}, dispatch._shape(
+            request, {"status": "completed", "exit_code": 0, "output": page, "stderr": ""}, trace.call_id_for()))
 
 
 if __name__ == "__main__":

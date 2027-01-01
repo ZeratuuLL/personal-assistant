@@ -102,9 +102,11 @@ class WeatherMapTest(unittest.TestCase):
             for printed in (output, json.dumps(output)):
                 with self.subTest(tool=tool, printed=type(printed).__name__):
                     request, call_id = validate(tool, arguments, DEFINITIONS), trace.call_id_for()
-                    dispatch._shape(request, {
+                    result = dispatch._shape(request, {
                         "status": "completed", "exit_code": 2, "output": printed,
                         "stderr": f"{code}: no answer for 47.6205,-122.3493 {link}\n"}, call_id)
+                    if printed is output:  # The part that came back is still returned.
+                        self.assertEqual({key: value for key, value in output.items() if key != "status"}, result["partial"])
                     record = trace.lookup(call_id)
                     self.assertIsNotNone(record, "no trace was stored, so nothing was checked")
                     self.assertEqual((code, 2, sorted(request.arguments)),

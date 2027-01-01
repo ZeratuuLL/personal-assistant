@@ -199,9 +199,9 @@ Ask the assistant for weather, then make a read-only request for a service you
 connected. Local credential readiness and successful provider access are separate
 checks.
 
-After an update that adds a skill, start a new chat to use it. A chat on a local model, the
-OpenAI API or the Anthropic API keeps the instructions it began with, so an older chat does
-not know the new skill.
+After an update that adds a skill, start a new chat for reliable discovery. Older local and
+API chats keep their original instructions, although their skill loader can still offer the
+new skill.
 
 Rerun `npm run setup` after replacing Python or moving to another Mac. Device paths
 and signing permissions are resolved locally. Keep authenticated browser profiles
