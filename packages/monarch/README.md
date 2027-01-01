@@ -75,9 +75,12 @@ answers. See [where chats are saved](../agent/README.md#where-the-transcript-is-
 - The figures are only as current as Monarch's own.
 - A recurring item shows only its next date. A weekly bill therefore appears once in a
   30-day list, not four times.
-- A budget is read one month at a time.
-- A long list of transactions comes in parts, at most 100 at a time. The assistant must fetch
-  the rest or say that the list is incomplete.
+- Transactions are read for a period. If you name none, the assistant uses the last 12 months
+  and says so.
+- Long lists are cut: transactions come at most 100 at a time, and a search by name shows at most
+  100 merchants. The answer then says that it is incomplete.
+- A budget is read one month at a time. The overall result covers expenses only. What is left
+  includes money rolled over from earlier months.
 
 ## How it works
 
@@ -88,14 +91,15 @@ tool. None of them sees Monarch's own tools.
 
 [`lookups.py`](lookups.py) builds each request and keeps only the parts of Monarch's answer
 that it names. [`definitions/monarch.json`](../domain_api/definitions/monarch.json) owns the
-fields, their limits and the error lines.
+fields, their limits and the error lines. Monarch gives no overall budget result, so the code
+works it out from Monarch's own totals: budgeted expenses plus rollover, minus actual expenses.
 
 ### The eight lookups
 
 | Operation | Monarch's tool | What it answers |
 | --- | --- | --- |
 | `spending` | `GetSpendingByCategory` | Total spent in a period, and the amount per category |
-| `transactions` | `GetTransactions` | Single transactions, optionally only for given merchants, categories or tags |
+| `transactions` | `GetTransactions` | Single transactions in a period, optionally only for given merchants, categories or tags |
 | `cash_flow` | `GetCashFlow` | Income, expenses and what was left for one period |
 | `recurring` | `GetRecurring` | Recurring bills, credit card payments, income and transfers, each with its next date |
 | `budget` | `GetBudget` | One month's budget against what was spent |
@@ -113,7 +117,8 @@ neither saved nor used.
 
 - Monarch answers a request it does not accept with an ordinary sentence that is not marked as
   an error. Any answer that is not a JSON object is therefore reported as
-  `REQUEST_NOT_ACCEPTED`.
+  `REQUEST_NOT_ACCEPTED`. The one exception is the exact sentence `No transactions found.` from
+  `GetCashFlow`, which counts as zero income and expenses.
 - Monarch's own error text is never passed on or logged, because it can hold private data. Every
   error message is written in this code.
 - A lookup is never repeated, and never opens a browser.
@@ -155,4 +160,5 @@ npm run test:monarch
 uv run --frozen python -m unittest packages.domain_api.tests.test_monarch packages.agent.tests.test_monarch_skill
 ```
 
-They use made-up data and contact nobody.
+They use made-up data and contact nobody. Three things are proven only this way, not on a real
+account: matching tagged transactions, flex budget allocations and group budgets.
