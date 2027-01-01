@@ -7,9 +7,9 @@ Routes (JSON bodies; errors are ``{"error": {"code", "message"}}``):
 - ``GET /v1/runtimes/{name}/models`` -> ``{runtime, status, reason, models}``
 - ``POST /v1/runtimes/{name}/models/refresh`` -> the same, asked of the runtime again
 - ``POST /v1/conversations`` ``{runtime, model, effort}`` -> 201 metadata
-- ``GET /v1/conversations`` -> ``{"conversations": [metadata plus preview and running], "follow": true,
-  "picture_limits": {count, bytes}}``
-- ``GET /v1/conversations/{id}`` -> metadata plus ``next_actor``, ``messages`` and ``turns``
+- ``GET /v1/conversations`` -> ``{"conversations": [metadata plus title, preview and running], "follow": true,
+  "titles": true, "picture_limits": {count, bytes}}``
+- ``GET /v1/conversations/{id}`` -> metadata plus ``title``, ``next_actor``, ``messages`` and ``turns``
 - ``GET /v1/conversations/{id}/pictures/{name}`` -> the picture's file
 - ``POST /v1/conversations/{id}/turns`` ``{text, pictures?, timezone?, device?, location?}`` -> ``text/event-stream``
 - ``GET /v1/conversations/{id}/events`` -> ``text/event-stream`` of the running turn
@@ -17,6 +17,8 @@ Routes (JSON bodies; errors are ``{"error": {"code", "message"}}``):
 - ``POST /v1/conversations/{id}/dismiss`` ``{turn}`` -> 200 ``{turn, dismissed}``
 - ``POST /v1/conversations/{id}/delete`` ``{}`` -> 200 ``{id, deleted}``
 - ``POST /v1/conversations/{id}/cancel`` ``{turn?}`` -> 200 once the final record is written
+- ``POST /v1/conversations/{id}/left`` ``{}`` -> 200 ``{id, title}``
+- ``POST /v1/titles`` ``{}`` -> 200 ``{chats, titled, already, empty, failed}``
 - ``POST /v1/transcriptions`` with a recording as ``audio/mp4`` -> 200 ``{text}``
 - ``GET /v1/reminders`` -> ``{list, version, reminders}``
 - ``POST /v1/reminders`` ``{request_id, text, due, timezone}`` -> 201 ``{"reminder": R}``
@@ -27,6 +29,8 @@ Metadata is ``{id, runtime, model, effort, created_at}``; ``model`` and ``effort
 are the conversation's current settings, and ``preview`` is the start of its first
 user message on one line, ending in "…" at a word boundary when text was left out, or
 "Picture" or "N pictures" when that message has no text.
+``title`` is a short name for the chat or null, then ``preview`` names it. A first message gets one by
+itself, which a later read of the list shows.
 ``running`` says whether the chat has a turn in progress now, and ``follow`` that this
 server has the ``events`` request.
 A read returns the saved messages in order and ``next_actor``, the saved owner of the
@@ -100,6 +104,13 @@ leaves the list for every client; a running turn refuses it with 409 ``turn_in_p
 No route restores it or empties the trash, and the runtime's own session data stays. A
 request that was waiting on it, like any later one, gets 404 ``not_found``.
 
+``left`` says that a client stopped showing the chat; ``titles`` in the list says that this server has
+it. With a turn that the title does not cover yet, the answer waits up to ``titles.LEFT_SECONDS`` for
+a new one, made from the saved messages, also while a reply runs. Otherwise it comes at once. It always
+holds the title saved then, and a title that could not be made is no error.
+``POST /v1/titles`` is for maintenance: it titles every chat that has a turn and no title and answers
+with counts when it is done, or 503 ``titles_off`` when the title model is not set up (see ``titles``).
+
 A turn's ``device`` and ``location`` say which device sent the message and where it was
 (see ``origin``). They are held in memory for that reply's ``location`` tool only, never
 saved or logged; a field not in the documented form counts as absent.
@@ -172,7 +183,7 @@ from ..app import WEB_DIR
 from ..todo import reminders
 from ..todo.models import TodoError
 from ..todo.store import Store as TodoStore
-from . import origin, runtimes, store as storage, transcribe
+from . import origin, runtimes, store as storage, titles, transcribe
 from .model_catalog import Catalogs, stated_name
 from .api import splash, wire
 from .api.usage import summarize
@@ -356,6 +367,13 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _late(self, body) -> None:
+        """An answer that took a while: whoever asked may have gone, which is no error."""
+        try:
+            self._json(200, body)
+        except OSError:
+            pass
+
     def _body(self, limit: int = MAX_BODY_BYTES) -> dict:
         try:
             length = int(self.headers.get("Content-Length") or 0)
@@ -417,16 +435,22 @@ class Handler(BaseHTTPRequestHandler):
             listed = []
             for meta in store.all():
                 try:
-                    listed.append({**_public(meta), "preview": store.preview(meta["id"]),
-                                   "running": turns.events(meta["id"]) is not None})
+                    listed.append({**_public(meta), "title": self.server.titles.title(meta["id"]),
+                                   "preview": store.preview(meta["id"]), "running": turns.events(meta["id"]) is not None})
                 except storage.Missing:  # deleted while listing
                     pass
-            return self._json(200, {"conversations": listed, "follow": True,
+            return self._json(200, {"conversations": listed, "follow": True, "titles": True,
                                     "picture_limits": {"count": MAX_PICTURES, "bytes": MAX_PICTURE_BYTES}})
         if (method, parts) == ("POST", ["v1", "conversations"]):
             return self._create(self._body())
         if method == "GET" and parts[:2] == ["v1", "conversations"] and parts[3:4] == ["pictures"] and len(parts) == 5:
             return self._picture(parts[2], parts[4])
+        if (method, parts) == ("POST", ["v1", "titles"]):
+            self._body()
+            try:
+                return self._late(self.server.titles.untitled())
+            except titles.TitlesOff:
+                raise _Reply(503, "titles_off", "The title model is not set up on the Mac.") from None
         if (method, parts) == ("POST", ["v1", "transcriptions"]):
             try:
                 return self._json(200, {"text": self.server.transcriber(self._audio(), AUDIO_TYPE)})
@@ -440,7 +464,8 @@ class Handler(BaseHTTPRequestHandler):
                 saved_turns = storage.turns(records, meta.get("dismissed", ()),
                                             default_runtime=meta.get("original_runtime", meta["runtime"]))
                 thinking = _thinking(meta, records, saved_turns)
-                return self._json(200, {**_public(meta), "next_actor": storage.next_actor(records),
+                return self._json(200, {**_public(meta), "title": self.server.titles.title(meta["id"]),
+                                        "next_actor": storage.next_actor(records),
                                         "messages": storage.messages(records),
                                         "turns": [{**turn, "model_name": _model_name(
                                                        turn.get("runtime"), turn["model"], turn["model_identity"]),
@@ -456,6 +481,9 @@ class Handler(BaseHTTPRequestHandler):
                 if joined is None:
                     raise _not_running()
                 return self._stream(events, *joined)
+            if method == "POST" and parts[3:] == ["left"]:
+                self._body()
+                return self._late({"id": meta["id"], "title": self.server.titles.left(meta["id"])})
             if method == "POST" and parts[3:] == ["settings"]:
                 return self._settings(meta, self._body())
             if method == "POST" and parts[3:] == ["dismiss"]:
@@ -576,6 +604,8 @@ class Handler(BaseHTTPRequestHandler):
             raise _Reply(409, "turn_in_progress", "This conversation already has a turn in progress.") from None
         except Refused as refused:
             raise _Reply(409, refused.code, refused.message) from None
+        if events.after(0, 0)[0][0][1]["turn"] == 1:   # ``turn_started``
+            self.server.titles.first(conversation_id, body["text"])
         self._stream(events)
 
     def _stream(self, events: Events, opening=(), position: int = 0) -> None:
@@ -605,8 +635,10 @@ class Server(ThreadingHTTPServer):
     request_queue_size = 32
 
     def __init__(self, port: int, store: storage.Store, turns: Turns, allow_host: str | None = None,
-                 catalogs: Catalogs | None = None, transcriber: transcribe.Transcriber | None = None):
+                 catalogs: Catalogs | None = None, transcriber: transcribe.Transcriber | None = None,
+                 title_service: titles.Titles | None = None):
         self.store, self.turns = store, turns
+        self.titles = title_service or titles.Titles(store)   # without a service, no title is made
         self.transcriber = transcriber or transcribe.local()
         # Probed runtimes start where their turns run, so both see the same configuration.
         self.catalogs = catalogs or Catalogs(turns.lookup, turns.cwd)
@@ -627,9 +659,12 @@ def serve(port: int = DEFAULT_PORT, allow_host: str | None = None, *, browser_in
     try:
         recover(store)
         splash.SERVER.recover()
+        title_model = titles.LocalModel(store.root)
+        title_model.recover()
         turns = Turns(store, str(SKILL_CHECKOUT), runtimes.get, browser_installation=browser_installation)
         try:
-            httpd = Server(port, store, turns, allow_host, transcriber=transcriber)
+            httpd = Server(port, store, turns, allow_host, transcriber=transcriber,
+                           title_service=titles.Titles(store, title_model))
         except OSError as error:
             print(f"Cannot listen on {HOST}:{port}: {error.strerror or error}", file=sys.stderr)
             return 1
@@ -643,6 +678,7 @@ def serve(port: int = DEFAULT_PORT, allow_host: str | None = None, *, browser_in
         httpd.serve_forever()
         turns.shutdown()
         splash.SERVER.stop()
+        httpd.titles.stop()
         httpd.catalogs.shutdown()
         httpd.server_close()
         return 0
