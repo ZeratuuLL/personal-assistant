@@ -16,6 +16,9 @@ LOOKUPS = {
     'tags': ('GetTags', 'spending_analysis'),
 }
 MERCHANTS_SHOWN = 100
+# GetCashFlow's whole answer for a period without transactions: a sentence, but not a refusal.
+NO_TRANSACTIONS = 'No transactions found.'
+NO_CASH_FLOW = {'total_income': 0, 'total_expense': 0, 'net_savings': 0}
 
 
 def arguments_for(operation, fields):
@@ -37,9 +40,10 @@ def given(source, *names):
 
 
 def read_answer(result):
-    """Monarch's JSON document. A refusal is a plain sentence, and is not marked as an error."""
+    """Monarch's JSON document. A refusal is another plain sentence, and is not marked as an error."""
     try:
-        answer = json.loads(result.structuredContent['result'], parse_float=Decimal)
+        text = result.structuredContent['result']
+        answer = NO_CASH_FLOW if text == NO_TRANSACTIONS else json.loads(text, parse_float=Decimal)
     except (KeyError, TypeError, ValueError):
         answer = None
     if result.isError or not isinstance(answer, dict):

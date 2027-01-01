@@ -64,6 +64,10 @@ class LookupTests(unittest.TestCase):
         self.assertEqual(self.shaped('cash_flow', PERIOD, CASH_FLOW),
                          {**PERIOD, 'income': 4444.44, 'expenses': 3333.33, 'net': 1111.11})
 
+    def test_a_period_without_transactions_has_no_cash_flow(self):
+        answer = lookups.read_answer(answered('No transactions found.'))
+        self.assertEqual(lookups.shape('cash_flow', PERIOD, answer), {**PERIOD, 'income': 0.0, 'expenses': 0.0, 'net': 0.0})
+
     def test_spending_is_positive_and_money_back_is_negative(self):
         answer = {**PERIOD, 'total_spending': {'raw': '-380.5', 'absolute': '380.50', 'display': '$380.50', 'is_net_inflow': False},
                   'top_categories': [{'category_id': 45, 'category_name': 'Made-up Food'}],
