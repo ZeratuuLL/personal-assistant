@@ -17,7 +17,8 @@ The assistant's result carries no call identifier, path, standard error or hint.
 call that does not end ``ok``, and an ``ok`` call with an unclassified failure in one of its
 parts, is filed in the private trace under the call identifier (``trace.record``), with
 the names of the request's fields but not their values. For the tools that take a position
-(``_POSITION_TOOLS``) the record also leaves out what the command printed.
+or read the person's finances (``_CODES_ONLY_TOOLS``) the record also leaves out what the
+command printed.
 
 Every call also opens and closes a value-free ``request_trace`` timeline under the same
 call identifier, which the child joins through ``PA_TRACE_ID``; old timelines are pruned
@@ -32,8 +33,9 @@ from . import errors, execute, trace, request_trace
 from .validate import Request, validate
 
 _TRACE_OUTPUT_LIMIT = 20_000
-# Their output can hold where the person is, also inside Maps links; the trace keeps only the codes.
-_POSITION_TOOLS = frozenset({"weather", "map"})
+# Their output can hold where the person is, also inside Maps links, or the person's finances; the
+# trace keeps only the codes.
+_CODES_ONLY_TOOLS = frozenset({"weather", "map", "monarch"})
 _package_definitions: dict | None = None
 
 
@@ -173,7 +175,7 @@ def _shape(request: Request, outcome: dict, call_id: str) -> dict:
     record = {"tool": request.tool, "operation": request.operation, "effect": request.effect,
               "fields": sorted(request.arguments), "outcome": outcome["status"], "exit_code": outcome["exit_code"],
               "unclassified_failures": unclassified}
-    keeps_output = request.tool not in _POSITION_TOOLS
+    keeps_output = request.tool not in _CODES_ONLY_TOOLS
     if keeps_output:
         record["stderr"] = stderr[-_TRACE_OUTPUT_LIMIT:]
     if outcome["status"] == "completed" and outcome["exit_code"] == 0:

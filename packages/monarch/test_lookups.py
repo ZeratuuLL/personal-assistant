@@ -43,7 +43,9 @@ class LookupTests(unittest.TestCase):
                 self.assertEqual(str(lookups.amount(value)), str(number))
 
 
-class CommandTests(WithFolder, unittest.TestCase):
+class RunsGet(WithFolder):
+    """Runs ``get cash_flow`` in this process; Monarch's answer is given."""
+
     def get(self, connection, fields=PERIOD):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), patch('sys.stdin', io.StringIO(json.dumps(fields))):
@@ -59,6 +61,8 @@ class CommandTests(WithFolder, unittest.TestCase):
         with patch.object(cli, 'session', session):
             return self.get(self.connection({**RECORD, 'expires_at': time.time() + 3600}))
 
+
+class CommandTests(RunsGet, unittest.TestCase):
     def test_refusals_and_strange_answers_give_fixed_errors(self):
         for result, code in [(answered(SENTENCE), 'REQUEST_NOT_ACCEPTED'),
                              (answered(json.dumps(CASH_FLOW), error=True), 'REQUEST_NOT_ACCEPTED'),

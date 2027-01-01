@@ -1,0 +1,36 @@
+{
+  "tool": "monarch",
+  "description": "Read the person's own money records in Monarch Money: spending by category, transactions, income and expenses, upcoming recurring items and the monthly budget. It only reads: nothing in Monarch can be changed and no money can be moved. Dates are YYYY-MM-DD and both ends of a period are included; take today from the date of the current message. Amounts are numbers in the account's currency. Totals (`spent`, `income`, `expenses`, budget figures) are sizes. A single transaction or recurring item is signed: negative is money out, positive is money in. Ids come from `merchants`, `categories` and `tags`. An answer that has `more` is incomplete.",
+  "selector": "operation",
+  "launcher": ["bin/monarch"],
+  "payload": true,
+  "command": ["get", "$words"],
+  "max_invocation_seconds": 300,
+  "fields": {
+    "start_date": {"type": "string", "format": "date", "description": "First day of the period, YYYY-MM-DD. The day is included."},
+    "end_date": {"type": "string", "format": "date", "description": "Last day of the period, YYYY-MM-DD. The day is included."}
+  },
+  "operations": {
+    "cash_flow": {
+      "description": "Income, expenses and what was left for one period. To compare periods, call once for each.",
+      "effect": "read",
+      "fields": ["start_date", "end_date"], "required": ["start_date", "end_date"],
+      "rules": [{"before": ["start_date", "end_date"], "allow_equal": true}],
+      "examples": [{"operation": "cash_flow", "start_date": "2026-11-01", "end_date": "2026-11-30"}]
+    }
+  },
+  "errors": {
+    "NOT_CONNECTED": "Monarch Money is not connected on the person's Mac. Tell the person; connecting is done on the Mac, not in this chat. Do not call this tool again until they say it is done.",
+    "LOGIN_REQUIRED": "Monarch no longer accepts the saved sign-in. Tell the person that Monarch needs a new sign-in on the Mac. Do not call this tool again until they say it is done.",
+    "CREDENTIAL_ERROR": "The saved Monarch sign-in cannot be used. Tell the person that Monarch needs a new sign-in on the Mac. Do not call this tool again until they say it is done.",
+    "KEYCHAIN_ERROR": "The Mac could not open the saved Monarch sign-in. Tell the person; the Mac may need to be unlocked.",
+    "REFUSED": "Monarch refused this connection. Nothing was retried; tell the person.",
+    "REQUEST_NOT_ACCEPTED": "Monarch did not accept this request. Stop and tell the person. Do not retry.",
+    "UNEXPECTED_ANSWER": "Monarch's answer was not in the expected form, so no figures are shown. Nothing was retried.",
+    "TIMEOUT": "Monarch did not answer in time. Try again later.",
+    "CONNECTION_ERROR": "Monarch could not be reached. Try again later.",
+    "UNAVAILABLE": "Monarch is unavailable right now. Try again later.",
+    "BUSY": "Another request is renewing the Monarch connection. Try again in a moment."
+  },
+  "readiness": []
+}

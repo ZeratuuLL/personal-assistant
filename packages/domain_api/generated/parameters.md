@@ -244,6 +244,23 @@ Rules:
 - `route`: `transit_preference` is only allowed when `modes` includes "transit".
 - `route`: `rail_only` is only allowed when `modes` includes "transit".
 
+## monarch
+
+Read the person's own money records in Monarch Money: spending by category, transactions, income and expenses, upcoming recurring items and the monthly budget. It only reads: nothing in Monarch can be changed and no money can be moved. Dates are YYYY-MM-DD and both ends of a period are included; take today from the date of the current message. Amounts are numbers in the account's currency. Totals (`spent`, `income`, `expenses`, budget figures) are sizes. A single transaction or recurring item is signed: negative is money out, positive is money in. Ids come from `merchants`, `categories` and `tags`. An answer that has `more` is incomplete.
+
+| Parameter | Type or values | Description |
+| --- | --- | --- |
+| `start_date` | string (date) | First day of the period, YYYY-MM-DD. The day is included. |
+| `end_date` | string (date) | Last day of the period, YYYY-MM-DD. The day is included. |
+
+| Operation (`operation`) | Effect | Required | Also accepted |
+| --- | --- | --- | --- |
+| `cash_flow` | read | `start_date`, `end_date` | — |
+
+Rules:
+
+- `cash_flow`: `start_date` must be on or before `end_date` when both are given.
+
 ## notion
 
 Search, read, create and edit pages, comments, databases and views in a saved Notion profile and workspace; check a connection without signing in.
