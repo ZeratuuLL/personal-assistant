@@ -102,7 +102,12 @@ gws files remain untouched and require explicit reauthorization before the new
 tools can use that profile; see [Google profiles](google-workspace.md). Notion uses a
 `notion/` device directory for salted account/workspace bindings and saved workspace
 names/UUIDs, with separate OS secure-store generations for each connection. See
-[Notion setup](notion.md); no app-global MCP connection is registered. No
+[Notion setup](notion.md); no app-global MCP connection is registered.
+Monarch Money uses one Keychain item, service `personal-assistant.monarch` and account
+`connection`. It holds the key, what is needed to renew it, and the ID Monarch gave this app.
+The `monarch/` directory holds only a lock file without data. Every checkout and test server on
+the Mac shares both, whatever its `PA_AGENT_HOME`; see the
+[Monarch guide](../packages/monarch/README.md). No
 credentials need to be copied into a new worktree. Set up each device separately;
 do not copy authenticated browser profiles between devices. Linux/Windows Slack storage
 uses XDG/LocalAppData.

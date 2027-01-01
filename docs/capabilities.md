@@ -59,6 +59,17 @@ current official alerts for one local day, 1940 to 15 days ahead.
 
 See the [weather skill](../skills/weather/SKILL.md).
 
+## Spending and budgets
+
+See what you spent by category, find transactions, compare income and expenses between
+months, and check upcoming bills and your monthly budget.
+
+- Monarch Money
+
+The assistant only reads: it changes nothing in Monarch, moves no money and gives no
+investment advice. The [Monarch guide](../packages/monarch/README.md) says who receives your
+figures and what the limits are.
+
 ## Email
 
 Search, read, and summarize email conversations, find messages by date or sender,
