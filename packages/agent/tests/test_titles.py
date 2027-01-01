@@ -469,7 +469,6 @@ class RequestTests(TitleCase):
         self.assertEqual(status, 200)
         self.assertIn(b"turn_completed", stream)   # while the title is still being made
         listed = self.ask("GET", "/conversations")[1]
-        self.assertTrue(listed["titles"])
         self.assertEqual([(row["title"], row["preview"]) for row in listed["conversations"]], [(None, "A flat tire")])
         self.model.free.set()
         wait_until("the first message is titled", lambda: self.store.title(chat))

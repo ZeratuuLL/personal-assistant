@@ -202,7 +202,6 @@ if (typeof document !== 'undefined') (() => {
     retryTimer: 0,
     creating: false,
     gone: '',             // the id of a chat that was opened and no longer exists
-    titles: false,        // whether the server makes titles; see tellLeft
     composing: false,     // whether an input method is composing a word in the message box
     hideThinking: false,
     openCards: new Set(), // the thinking cards shown in full; see thinkingCard
@@ -906,7 +905,6 @@ if (typeof document !== 'undefined') (() => {
       const listed = Array.isArray(body.conversations) ? body.conversations : [];
       const same = JSON.stringify(listed) === JSON.stringify(state.conversations);
       state.conversations = listed;
-      state.titles = body.titles === true;
       if (!same) renderList();
     } catch (error) {
       if (!quiet && error.code !== 'replaced') showBanner(error.message);
@@ -1256,7 +1254,7 @@ if (typeof document !== 'undefined') (() => {
       live.left = true;
       return;
     }
-    if (!state.titles || id === state.gone) return;
+    if (id === state.gone) return;
     try {
       // Kept alive, because the page itself may be closing.
       const response = await request(`v1/conversations/${id}/left`, {}, undefined, true);

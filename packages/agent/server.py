@@ -8,7 +8,7 @@ Routes (JSON bodies; errors are ``{"error": {"code", "message"}}``):
 - ``POST /v1/runtimes/{name}/models/refresh`` -> the same, asked of the runtime again
 - ``POST /v1/conversations`` ``{runtime, model, effort}`` -> 201 metadata
 - ``GET /v1/conversations`` -> ``{"conversations": [metadata plus title, preview and running], "follow": true,
-  "titles": true, "picture_limits": {count, bytes}}``
+  "picture_limits": {count, bytes}}``
 - ``GET /v1/conversations/{id}`` -> metadata plus ``title``, ``next_actor``, ``messages`` and ``turns``
 - ``GET /v1/conversations/{id}/pictures/{name}`` -> the picture's file
 - ``POST /v1/conversations/{id}/turns`` ``{text, pictures?, timezone?, device?, location?}`` -> ``text/event-stream``
@@ -104,10 +104,10 @@ leaves the list for every client; a running turn refuses it with 409 ``turn_in_p
 No route restores it or empties the trash, and the runtime's own session data stays. A
 request that was waiting on it, like any later one, gets 404 ``not_found``.
 
-``left`` says that a client stopped showing the chat; ``titles`` in the list says that this server has
-it. With a turn that the title does not cover yet, the answer waits up to ``titles.LEFT_SECONDS`` for
-a new one, made from the saved messages, also while a reply runs. Otherwise it comes at once. It always
-holds the title saved then, and a title that could not be made is no error.
+``left`` says that a client stopped showing the chat. With a turn that the title does not cover yet,
+the answer waits up to ``titles.LEFT_SECONDS`` for a new one, made from the saved messages, also while a
+reply runs. Otherwise it comes at once. It always holds the title saved then, and a title that could not
+be made is no error.
 ``POST /v1/titles`` is for maintenance: it titles every chat that has a turn and no title and answers
 with counts when it is done, or 503 ``titles_off`` when the title model is not set up (see ``titles``).
 
@@ -439,7 +439,7 @@ class Handler(BaseHTTPRequestHandler):
                                    "preview": store.preview(meta["id"]), "running": turns.events(meta["id"]) is not None})
                 except storage.Missing:  # deleted while listing
                     pass
-            return self._json(200, {"conversations": listed, "follow": True, "titles": True,
+            return self._json(200, {"conversations": listed, "follow": True,
                                     "picture_limits": {"count": MAX_PICTURES, "bytes": MAX_PICTURE_BYTES}})
         if (method, parts) == ("POST", ["v1", "conversations"]):
             return self._create(self._body())

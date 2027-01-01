@@ -55,9 +55,8 @@ func list(_ chat: String, _ extra: String) throws -> ConversationList {
 let joinable = try list(#", "running": true"#, #", "follow": true"#), older = try list("", "")
 check(joinable.follow == true && joinable.conversations[0].running == true, "a list from a server whose turns can be joined")
 check(older.follow == nil && older.conversations[0].running == nil, "a list from an older server")
-let titled = try list(#", "title": "Flat bike tire""#, #", "titles": true"#), untitled = try list(#", "title": null"#, #", "titles": true"#)
-check(titled.titles == true && titled.conversations[0].title == "Flat bike tire" && untitled.titles == true && untitled.conversations[0].title == nil, "titles from the server")
-check(older.titles == nil && older.conversations[0].title == nil, "a server without titles")
+let titled = try list(#", "title": "Flat bike tire""#, ""), untitled = try list(#", "title": null"#, "")
+check(titled.conversations[0].title == "Flat bike tire" && untitled.conversations[0].title == nil, "titles from the server")
 func shownName(_ title: String?, _ preview: String?) -> String? {
     var chat = older.conversations[0]
     (chat.title, chat.preview) = (title, preview)

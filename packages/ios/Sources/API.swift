@@ -58,7 +58,7 @@ struct Conversation: Decodable, Identifiable, Equatable {
     var modelName: String?  // what a person is shown instead of the ID; absent on older servers
     var effort: String
     let createdAt: String
-    var title: String?  // the server's short name for it; absent on older servers
+    var title: String?  // the server's short name for it, once it has one
     var preview: String?
     var running: Bool?  // a turn is in progress on the server; absent on older servers
 
@@ -74,8 +74,6 @@ struct ConversationList: Decodable, Equatable {
     let follow: Bool?
     /// What one message may carry. Absent on servers that take no pictures.
     let pictureLimits: PictureLimits?
-    /// The server gives chats titles and wants to know when one is left. Absent on older ones.
-    let titles: Bool?
 }
 
 struct PictureLimits: Decodable, Equatable {

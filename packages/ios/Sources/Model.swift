@@ -92,7 +92,6 @@ struct ListNotice: Equatable {
     var conversations: [Conversation] { all.filter { !deleting.contains($0.id) } }
     private(set) var catalogs: [String: CatalogState] = [:]
     private(set) var follows = false  // the server's turns outlive their streams and can be joined
-    private(set) var titles = false  // the server titles chats and wants to know when one is left
     private(set) var pictureLimits: PictureLimits?  // nil while the server is not known to take pictures
     private(set) var listLoaded = false
     private(set) var listError: String?
@@ -129,7 +128,6 @@ struct ListNotice: Equatable {
         loadingCatalogs = [:]
         chats = [:]
         follows = false
-        titles = false
         pictureLimits = nil
         listLoaded = false
         listError = nil
@@ -157,7 +155,6 @@ struct ListNotice: Equatable {
                 follows = list.follow == true
                 streamsChanged()
             }
-            if titles != (list.titles == true) { titles = list.titles == true }
             if pictureLimits != list.pictureLimits { pictureLimits = list.pictureLimits }
             for item in all { chats[item.id]?.update(item) }
             for (id, chat) in chats where chat.live == nil && !all.contains(where: { $0.id == id }) {
@@ -602,7 +599,7 @@ struct Exchange: Identifiable {
     private func reportLeave() {
         guard unreportedLeave else { return }
         unreportedLeave = false
-        guard !gone, let app, app.titles, app.server == api.server else { return }
+        guard !gone, let app, app.server == api.server else { return }
         Task {
             guard (try? await api.left(id)) != nil else { return }
             await app.refresh()

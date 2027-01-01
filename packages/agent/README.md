@@ -351,8 +351,7 @@ that chat is not touched.
 
 A chat gets a short title from its first message, without waiting for the reply, and a new one
 when a client leaves the chat after a turn that the title does not cover yet. `title` is in each
-chat of the list and in a chat read, or null; `titles: true` beside the list says that this
-server has the requests below. Without a title, clients show the `preview`.
+chat of the list and in a chat read, or null; then clients show the `preview`.
 
 `POST /v1/conversations/{id}/left` with `{}` says that a client has left the chat. It answers 200
 `{id, title}`: at once when there is nothing new, otherwise when the title is made, for which it
