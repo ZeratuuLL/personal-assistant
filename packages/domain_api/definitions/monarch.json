@@ -1,0 +1,100 @@
+{
+  "tool": "monarch",
+  "description": "Read the person's own money records in Monarch Money: spending by category, transactions, income and expenses, upcoming recurring items and the monthly budget. It only reads: nothing in Monarch can be changed and no money can be moved. Dates are YYYY-MM-DD and both ends of a period are included; take today from the date of the current message. Amounts are numbers in the account's currency. Totals (`spent`, `income`, `expenses`, budget figures) are sizes; a budget's `remaining` is what is left and is negative when over. A single transaction or recurring item is signed: negative is money out, positive is money in. Ids come from `merchants`, `categories` and `tags`. An answer that has `more` is incomplete.",
+  "selector": "operation",
+  "launcher": ["bin/monarch"],
+  "payload": true,
+  "command": ["get", "$words"],
+  "max_invocation_seconds": 300,
+  "fields": {
+    "start_date": {"type": "string", "format": "date", "description": "First day of the period, YYYY-MM-DD. The day is included."},
+    "end_date": {"type": "string", "format": "date", "description": "Last day of the period, YYYY-MM-DD. The day is included."},
+    "month": {"type": "string", "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$", "description": "The budget month, YYYY-MM."},
+    "merchant_ids": {
+      "type": "array", "description": "Only transactions at these merchants. Ids come from `merchants`; never make one up.",
+      "minItems": 1, "maxItems": 20, "uniqueItems": true, "items": {"type": "string", "minLength": 1, "maxLength": 64}
+    },
+    "category_ids": {
+      "type": "array", "description": "Only transactions in these categories. Ids come from `categories`; never make one up.",
+      "minItems": 1, "maxItems": 50, "uniqueItems": true, "items": {"type": "string", "minLength": 1, "maxLength": 64}
+    },
+    "tag_ids": {
+      "type": "array", "description": "Only transactions that carry any of these tags. Ids come from `tags`; never make one up.",
+      "minItems": 1, "maxItems": 20, "uniqueItems": true, "items": {"type": "string", "minLength": 1, "maxLength": 64}
+    },
+    "limit": {"type": "integer", "description": "Most transactions to return.", "minimum": 1, "maximum": 100, "default": 50},
+    "offset": {"type": "integer", "description": "Matching transactions to skip: the `next_offset` of the previous answer.", "minimum": 0, "default": 0},
+    "search": {"type": "string", "description": "Part of the merchant's or tag's name; letter case does not matter.", "minLength": 1, "maxLength": 100},
+    "due_from": {"type": "string", "format": "date", "description": "Only items whose next date is on or after this day, YYYY-MM-DD."},
+    "due_to": {"type": "string", "format": "date", "description": "Only items whose next date is on or before this day, YYYY-MM-DD."}
+  },
+  "operations": {
+    "spending": {
+      "description": "Total spent in a period and the amount per category, biggest first.",
+      "effect": "read",
+      "fields": ["start_date", "end_date"], "required": ["start_date", "end_date"],
+      "rules": [{"before": ["start_date", "end_date"], "allow_equal": true}],
+      "examples": [{"operation": "spending", "start_date": "2026-11-01", "end_date": "2026-11-30"}]
+    },
+    "transactions": {
+      "description": "Single transactions in a period, newest first, optionally only for given merchants, categories or tags.",
+      "effect": "read",
+      "fields": ["start_date", "end_date", "merchant_ids", "category_ids", "tag_ids", "limit", "offset"],
+      "required": ["start_date", "end_date"],
+      "rules": [{"before": ["start_date", "end_date"], "allow_equal": true}],
+      "examples": [{"operation": "transactions", "start_date": "2026-11-01", "end_date": "2026-11-30", "merchant_ids": ["1234567890"]}]
+    },
+    "cash_flow": {
+      "description": "Income, expenses and what was left for one period. To compare periods, call once for each.",
+      "effect": "read",
+      "fields": ["start_date", "end_date"], "required": ["start_date", "end_date"],
+      "rules": [{"before": ["start_date", "end_date"], "allow_equal": true}],
+      "examples": [{"operation": "cash_flow", "start_date": "2026-11-01", "end_date": "2026-11-30"}]
+    },
+    "recurring": {
+      "description": "Recurring bills and subscriptions, credit card payments, income and transfers, each with its amount and next date. `due_from` and `due_to` keep only items due in that window.",
+      "effect": "read",
+      "fields": ["due_from", "due_to"],
+      "rules": [{"before": ["due_from", "due_to"], "allow_equal": true}],
+      "examples": [{"operation": "recurring", "due_from": "2026-11-01", "due_to": "2026-11-30"}]
+    },
+    "budget": {
+      "description": "One month's budget against actual: overall expenses, every budget item with Monarch's own status, and subtotals per group.",
+      "effect": "read",
+      "fields": ["month"], "required": ["month"],
+      "examples": [{"operation": "budget", "month": "2026-11"}]
+    },
+    "merchants": {
+      "description": "Find merchants by part of their name, to get ids for `transactions`.",
+      "effect": "read",
+      "fields": ["search"], "required": ["search"],
+      "examples": [{"operation": "merchants", "search": "corner bakery"}]
+    },
+    "categories": {
+      "description": "All categories by group, with ids for `transactions`.",
+      "effect": "read",
+      "fields": [],
+      "examples": [{"operation": "categories"}]
+    },
+    "tags": {
+      "description": "The person's tags, all or those matching part of a name, with ids for `transactions`.",
+      "effect": "read",
+      "fields": ["search"],
+      "examples": [{"operation": "tags", "search": "holiday"}]
+    }
+  },
+  "errors": {
+    "NOT_CONNECTED": "Monarch Money is not connected on the person's Mac. Tell the person; connecting is done on the Mac, not in this chat. Do not call this tool again until they say it is done.",
+    "LOGIN_REQUIRED": "Monarch no longer accepts the saved sign-in. Tell the person that Monarch needs a new sign-in on the Mac. Do not call this tool again until they say it is done.",
+    "CREDENTIAL_ERROR": "The saved Monarch sign-in cannot be used. Tell the person that Monarch needs a new sign-in on the Mac. Do not call this tool again until they say it is done.",
+    "KEYCHAIN_ERROR": "The Mac could not open the saved Monarch sign-in. Tell the person; the Mac may need to be unlocked.",
+    "REFUSED": "Monarch refused this connection. Nothing was retried; tell the person.",
+    "REQUEST_NOT_ACCEPTED": "Monarch did not accept this request. Stop and tell the person. Do not retry.",
+    "UNEXPECTED_ANSWER": "Monarch's answer was not in the expected form, so no figures are shown. Nothing was retried.",
+    "TIMEOUT": "Monarch did not answer in time. Try again later.",
+    "CONNECTION_ERROR": "Monarch could not be reached. Try again later.",
+    "UNAVAILABLE": "Monarch is unavailable right now. Try again later.",
+    "BUSY": "Another request is renewing the Monarch connection. Try again in a moment."
+  },
+  "readiness": []
+}

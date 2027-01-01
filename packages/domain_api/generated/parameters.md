@@ -244,6 +244,40 @@ Rules:
 - `route`: `transit_preference` is only allowed when `modes` includes "transit".
 - `route`: `rail_only` is only allowed when `modes` includes "transit".
 
+## monarch
+
+Read the person's own money records in Monarch Money: spending by category, transactions, income and expenses, upcoming recurring items and the monthly budget. It only reads: nothing in Monarch can be changed and no money can be moved. Dates are YYYY-MM-DD and both ends of a period are included; take today from the date of the current message. Amounts are numbers in the account's currency. Totals (`spent`, `income`, `expenses`, budget figures) are sizes; a budget's `remaining` is what is left and is negative when over. A single transaction or recurring item is signed: negative is money out, positive is money in. Ids come from `merchants`, `categories` and `tags`. An answer that has `more` is incomplete.
+
+| Parameter | Type or values | Description |
+| --- | --- | --- |
+| `start_date` | string (date) | First day of the period, YYYY-MM-DD. The day is included. |
+| `end_date` | string (date) | Last day of the period, YYYY-MM-DD. The day is included. |
+| `merchant_ids` | list of string | Only transactions at these merchants. Ids come from `merchants`; never make one up. |
+| `category_ids` | list of string | Only transactions in these categories. Ids come from `categories`; never make one up. |
+| `tag_ids` | list of string | Only transactions that carry any of these tags. Ids come from `tags`; never make one up. |
+| `limit` | integer, default `50` | Most transactions to return. |
+| `offset` | integer, default `0` | Matching transactions to skip: the `next_offset` of the previous answer. |
+| `due_from` | string (date) | Only items whose next date is on or after this day, YYYY-MM-DD. |
+| `due_to` | string (date) | Only items whose next date is on or before this day, YYYY-MM-DD. |
+| `month` | string | The budget month, YYYY-MM. |
+| `search` | string | Part of the merchant's or tag's name; letter case does not matter. |
+
+| Operation (`operation`) | Effect | Required | Also accepted |
+| --- | --- | --- | --- |
+| `spending` | read | `start_date`, `end_date` | — |
+| `transactions` | read | `start_date`, `end_date` | `merchant_ids`, `category_ids`, `tag_ids`, `limit`, `offset` |
+| `cash_flow` | read | `start_date`, `end_date` | — |
+| `recurring` | read | — | `due_from`, `due_to` |
+| `budget` | read | `month` | — |
+| `merchants` | read | `search` | — |
+| `categories` | read | — | — |
+| `tags` | read | — | `search` |
+
+Rules:
+
+- `spending`, `transactions`, `cash_flow`: `start_date` must be on or before `end_date` when both are given.
+- `recurring`: `due_from` must be on or before `due_to` when both are given.
+
 ## notion
 
 Search, read, create and edit pages, comments, databases and views in a saved Notion profile and workspace; check a connection without signing in.

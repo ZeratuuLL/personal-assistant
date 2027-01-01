@@ -24,7 +24,8 @@ BOOTSTRAP_UPGRADES = {
         "3b4768c77b5085541642ae7529f68c048b84e5a56a7f2c4c93da234e63bcc475",  # 7bbd99dc
         "9054f9cb1eac8e0ef804b4e8b47a6ee2fca469d8afbb78437e0c1e3aede974fb",  # reminders branch
         "b91bdcb7bce60bc45b66dee7c5be155c138e734a2b65bedd17704a8abd2a3866",  # location branch
-    ), "38c6c4d13f0ba90ce0f93ccc3750eb95115f32d8a9148b7986b8eb1caf451628"),  # reminders and location joined
+        "38c6c4d13f0ba90ce0f93ccc3750eb95115f32d8a9148b7986b8eb1caf451628",  # reminders and location joined
+    ), "8818452aca11b6dd353777c36522cc33be37b41ee3bea083a805feed2ce3f651"),  # monarch skill
     "anthropic": ((
         "207e8b230cb9a85126781b02d65363e3676a800eabe6d97ac55febcb4eadf246",
         "1017953769e6d83feeb422f8c5c08dfdef067eb02223db46e7561d06451bdde3",
@@ -32,7 +33,8 @@ BOOTSTRAP_UPGRADES = {
         "e88988e0dd8284bdcfef84ad666e59858798f1ec223fd6ec3ecf2063d79f6bef",  # 7bbd99dc
         "8b9ea2403432af445fef16e173708a85541c74a418263b80b125e56958bccf78",  # reminders branch
         "b1dc00f43a0f555ed103dabba1de7d04292a3211bec648c33808d12e7138c974",  # location branch
-    ), "f6d399a23b5642ae066a17153a3fef7ada3daaa581bf39f45bf8122d8d4a56ab"),
+        "f6d399a23b5642ae066a17153a3fef7ada3daaa581bf39f45bf8122d8d4a56ab",  # reminders and location joined
+    ), "926b3cef0a9ff1f23d75877705a8dc307211a0e88a5e6a49dea0b2ba523cb9bb"),  # monarch skill
 }
 
 

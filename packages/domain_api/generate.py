@@ -44,7 +44,7 @@ REFERENCE_FILE = PACKAGE_DIR / "generated" / "parameters.md"
 SKILLS_DIR = PACKAGE_DIR.parents[1] / "skills"
 # The skills whose maintained text ``skill_text`` may return, by directory under ``skills/``.
 SKILLS = ("calendar-events", "flight-search", "gmail-reading", "hotel-search", "meeting-scheduling",
-          "notion", "place-info", "route-planning", "slack", "todo", "weather")
+          "monarch", "notion", "place-info", "route-planning", "slack", "todo", "weather")
 # The tools named by each authored skill; a tool no skill names is always visible.
 SKILL_TOOLS = {
     "calendar-events": ("calendar",),
@@ -52,6 +52,7 @@ SKILL_TOOLS = {
     "gmail-reading": ("gmail",),
     "hotel-search": ("hotel",),
     "meeting-scheduling": ("gmail", "calendar"),
+    "monarch": ("monarch",),
     "notion": ("notion",),
     "place-info": ("map",),
     "route-planning": ("map",),

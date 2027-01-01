@@ -138,6 +138,7 @@ workspace. Credentials stay in the service's secure prompt or device storage.
 | Airline flight sources | Native credential support, shared Chrome extension and selected airline/profile | [Flight setup](flight-accounts.md) |
 | Hotel chain sources | Native credential support, shared Chrome extension and selected provider/profile | [Hotel setup](../packages/hotel-harness/README.md#owner-credential-setup) |
 | Expedia hotel and flight searches | Shared profile and private contact setup; a Google connection for the contact's email, from which a search reads its verification code | [Expedia setup](flight-accounts.md#expedia-profiles) |
+| Monarch Money, read-only | One browser sign-in on this Mac | [Monarch connection](../packages/monarch/README.md#connect-this-mac) |
 | Weather | No key or sign-in | [Weather](../packages/weather/README.md) |
 
 Airlines and hotel chains use one [Personal Assistant extension](#the-personal-assistant-extension).
@@ -197,6 +198,10 @@ available from startup; see [visibility](../packages/domain_api/README.md#tool-v
 Ask the assistant for weather, then make a read-only request for a service you
 connected. Local credential readiness and successful provider access are separate
 checks.
+
+After an update that adds a skill, start a new chat for reliable discovery. Older local and
+API chats keep their original instructions, although their skill loader can still offer the
+new skill.
 
 Rerun `npm run setup` after replacing Python or moving to another Mac. Device paths
 and signing permissions are resolved locally. Keep authenticated browser profiles

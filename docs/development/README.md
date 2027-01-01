@@ -20,6 +20,7 @@ contracts. Include the relevant links in assignments and review briefs.
 | Gmail and Calendar | [Google Workspace](../google-workspace.md) |
 | Notion | [Notion connection](../notion.md) |
 | Slack | [Slack connection](../slack.md) |
+| Monarch Money | [Monarch component](../../packages/monarch/README.md) |
 | Routes and place information | [Route utility](../route-planning.md), [place utility](../place-info.md), [place component](../../packages/place_info/README.md) |
 | Tasks and saved notes | [Todo component](../../packages/todo/README.md) |
 | Weather | [Weather component](../../packages/weather/README.md) |
@@ -61,15 +62,16 @@ universally implemented current behavior. Browser sessions use protected device
 storage; Keychain is the current macOS choice for saved passwords and supported
 API/OAuth credentials. Follow the existing enrollment owners:
 [airlines](../flight-accounts.md),
-[Google](../google-workspace.md), [Notion](../notion.md), and
-[Slack](../slack.md). Provider-specific fallback
-availability is documented in those guides.
+[Google](../google-workspace.md), [Notion](../notion.md),
+[Slack](../slack.md) and [Monarch](../../packages/monarch/README.md#connect-this-mac).
+Provider-specific fallback availability is documented in those guides.
 
 ## Checking a change
 
 Real-world checks exercise the normal assistant flow against the actual services
 and data, including tool-owned login fallback when needed. Start a fresh worker in
-the checkout under test and give it only the user's request.
+the checkout under test and give it only the user's request. Monarch Money is the exception:
+[no development agent sees real figures](../../packages/monarch/README.md#no-development-agent-sees-real-figures).
 
 Worktrees, plans and run records stay in the ignored `.dev/`.
 

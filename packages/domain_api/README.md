@@ -23,6 +23,8 @@ saved connection and supported credentials, then requests human sign-in only
 when needed. The same call resumes after verified sign-in. There is no separate
 assistant login or enrollment operation, and an unregistered account does not
 silently use another account. A read-only connection check must not start login.
+Monarch calls never ask for a sign-in: they end with an error, and the person
+[signs in on the Mac](../monarch/README.md#if-the-sign-in-is-lost).
 
 A flight search or any hotel view may leave the profile out. The utility then
 settles it for each source, by the same rule on every call:
@@ -192,11 +194,12 @@ the tool server dies.
 
 Private state, results, captures and traces belong in protected device storage
 outside every checkout and system temporary directory. Trace records retain the
-useful original error with secrets redacted, indexed by a trusted host call ID
-or an ID assigned by the backend. For `weather` and `map` they keep only the codes, because
-what those commands print can hold where the person is. The assistant receives no trace lookup tool,
-path or debugging identifier. See [device storage](../../docs/device-local-state.md)
-for integration-specific state.
+useful original error with secrets redacted, indexed by a trusted host call ID or an ID
+assigned by the backend. For `weather`, `map` and `monarch` they leave out what the command
+printed and keep only the codes, because it can hold where the person is or, for `monarch`, the
+person's finances. A failed or stopped `monarch` call also returns none of what the command
+printed. The assistant receives no trace lookup tool, path or debugging identifier. See [device
+storage](../../docs/device-local-state.md) for integration-specific state.
 
 Maintainers read the private `<call-id>.json` file in the trace directory using
 the internal call ID. Trace retention is 24 hours. Each call also has a value-free
