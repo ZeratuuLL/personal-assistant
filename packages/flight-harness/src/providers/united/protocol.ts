@@ -6,7 +6,7 @@ export const unitedProducts={
  'Economy Basic':'ECO-BASIC','Economy Standard':'ECONOMY','Economy Flexible':'ECONOMY-UNRESTRICTED',
  'Economy Plus Standard':'ECONOMY-MERCH-EPLUS','Economy Plus Flexible':'ECONOMY-UNRESTRICTED-MERCH-EPLUS',
  'Premium Plus Standard':'ECO-PREMIUM','Premium Plus Flexible':'ECO-PREMIUM-UNRESTRICTED',
- 'First Standard':'MIN-BUSINESS-OR-FIRST','First Flexible':'MIN-BUSINESS-OR-FIRST-UNRESTRICTED',
+ 'First Base':'MIN-BUSINESS-OR-FIRST-BASIC','First Standard':'MIN-BUSINESS-OR-FIRST','First Flexible':'MIN-BUSINESS-OR-FIRST-UNRESTRICTED',
 } as const;
 export const unitedProductTier=(product:UnitedProduct):Tier=>product==='Economy Basic'?'Saver':product.startsWith('First')?'First':'Main';
 export const unitedProductCabin=(product:UnitedProduct):UnitedCabin=>{const family=unitedProducts[product];return family.startsWith('MIN-')?'MIN-BUSINESS-OR-FIRST':family.includes('EPLUS')?'ECONOMY-MERCH-EPLUS':family.startsWith('ECO-PREMIUM')?'ECO-PREMIUM':'ECO-BASIC';};
@@ -15,7 +15,7 @@ export const unitedCabins=['ECO-BASIC','ECONOMY-MERCH-EPLUS','ECO-PREMIUM','MIN-
 export type UnitedCabin=typeof unitedCabins[number];
 export interface UnitedSearchQuery {origin:string;destination:string;depart:string;returnDate:string|null;outboundFlight:string|null;outboundFare:UnitedProduct|null}
 export interface UnitedSearchRequest {action:'united-search';source:'united';profile:string;/** null: signed out, no account check (route-search.ts). */expected:AccountProof|null;query:UnitedSearchQuery;captureFilters?:CaptureScope}
-export interface UnitedRow {key:string;origin:string;destination:string;departureTime:string;arrivalTime:string;arrivalDate:string;durationMinutes:number;stops:number;cabins:UnitedCabin[]}
+export interface UnitedRow {key:string;origin:string;destination:string;departureTime:string;arrivalTime:string;arrivalDate:string;durationMinutes:number;stops:number;cabins:UnitedCabin[];/** Codes of available columns whose fares cannot be read (page-policy/united-fares.ts). */columnsNotRead?:string[]}
 export interface UnitedSegment {origin:string;destination:string;departureTime:string;arrivalTime:string;arrivalDayOffset:number;durationMinutes:number;connectionMinutes:number|null;flightNumber:string;operatingAirline:string|null}
 export interface UnitedFare {product:UnitedProduct;amount:number;from:boolean}
 export interface UnitedOption extends UnitedRow {segments:UnitedSegment[];fares:UnitedFare[]}
@@ -68,7 +68,7 @@ export const validUnitedFareCode=(v:unknown):v is UnitedFareCode=>typeof v==='st
 export const validUnitedColumnCode=(v:unknown):v is string=>typeof v==='string'&&/^[A-Z][A-Z0-9-]{0,63}$/.test(v);
 export const unitedColumnStates=['available','not-available','malformed'] as const;
 export interface UnitedColumn {code:string;state:typeof unitedColumnStates[number]}
-export type UnitedPageRow=Omit<UnitedRow,'cabins'>&{columns:UnitedColumn[]};
+export type UnitedPageRow=Omit<UnitedRow,'cabins'|'columnsNotRead'>&{columns:UnitedColumn[]};
 // `acknowledged` is null when the group has no acknowledgement checkbox.
 export interface UnitedFareGroup {code:UnitedFareCode;amount:number;from:boolean;acknowledged:boolean|null}
 // Panel waits default to 5 s (local policy), never exceed this and are always armed.
@@ -89,8 +89,12 @@ export function validUnitedQuery(v:unknown):v is UnitedSearchQuery {
 export function validUnitedSearchRequest(v:unknown):v is UnitedSearchRequest {return keysWithOptional(v,['action','source','profile','expected','query'],['captureFilters'])&&(!('captureFilters' in v)||validCaptureScope(v.captureFilters))&&v.action==='united-search'&&v.source==='united'&&validScope(v)&&(v.expected===null||validProof(v.expected))&&validUnitedQuery(v.query);}
 const rowKeys=['key','origin','destination','departureTime','arrivalTime','arrivalDate','durationMinutes','stops'];
 const validRowSummary=(v:Record<string,unknown>)=>text(v.key,600)&&code(v.origin)&&code(v.destination)&&v.origin!==v.destination&&time(v.departureTime)&&time(v.arrivalTime)&&date(v.arrivalDate)&&integer(v.durationMinutes,1,10080)&&integer(v.stops,0,3);
+// Only an option may have columns that were not read, and then it needs no cabin and no fare. A row
+// with one is no valid row for the response path (candidate.ts), which could not say so.
+const unreadColumns=(v:unknown):boolean=>!!v&&typeof v==='object'&&Object.hasOwn(v,'columnsNotRead');
 export function validUnitedRow(v:unknown,option=false):v is UnitedRow {
- return exactKeys(v,option?[...rowKeys,'cabins','segments','fares']:[...rowKeys,'cabins'])&&validRowSummary(v)&&arr(v.cabins,4,c=>unitedCabins.includes(c as UnitedCabin),1)&&new Set(v.cabins as unknown[]).size===(v.cabins as unknown[]).length;
+ const unread=option&&unreadColumns(v);
+ return exactKeys(v,option?[...rowKeys,'cabins','segments','fares',...(unread?['columnsNotRead']:[])]:[...rowKeys,'cabins'])&&validRowSummary(v)&&(!unread||arr(v.columnsNotRead,8,validUnitedColumnCode,1)&&new Set(v.columnsNotRead as unknown[]).size===(v.columnsNotRead as unknown[]).length)&&arr(v.cabins,4,c=>unitedCabins.includes(c as UnitedCabin),unread?0:1)&&new Set(v.cabins as unknown[]).size===(v.cabins as unknown[]).length;
 }
 export const validUnitedRows=(v:unknown):v is UnitedRow[]=>arr(v,250,r=>validUnitedRow(r),1);
 export function validUnitedPageRow(v:unknown):v is UnitedPageRow {
@@ -117,7 +121,7 @@ export function validUnitedSegment(v:unknown):v is UnitedSegment {
  return exactKeys(v,['origin','destination','departureTime','arrivalTime','arrivalDayOffset','durationMinutes','connectionMinutes','flightNumber','operatingAirline'])&&code(v.origin)&&code(v.destination)&&v.origin!==v.destination&&time(v.departureTime)&&time(v.arrivalTime)&&integer(v.arrivalDayOffset,-1,3)&&integer(v.durationMinutes,1,10080)&&(v.connectionMinutes===null||integer(v.connectionMinutes,0,10080))&&typeof v.flightNumber==='string'&&/^[A-Z0-9]{2}\d{1,4}$/.test(v.flightNumber)&&(v.operatingAirline===null||text(v.operatingAirline));
 }
 export function validUnitedFare(v:unknown):v is UnitedFare {return exactKeys(v,['product','amount','from'])&&validUnitedProduct(v.product)&&typeof v.amount==='number'&&Number.isFinite(v.amount)&&v.amount>=0&&v.amount<=1000000&&typeof v.from==='boolean';}
-export function validUnitedOption(v:unknown):v is UnitedOption {return validUnitedRow(v,true)&&arr((v as UnitedOption).segments,4,validUnitedSegment,1)&&arr((v as UnitedOption).fares,9,validUnitedFare,1)&&new Set((v as UnitedOption).fares.map(f=>f.product)).size===(v as UnitedOption).fares.length;}
+export function validUnitedOption(v:unknown):v is UnitedOption {return validUnitedRow(v,true)&&arr((v as UnitedOption).segments,4,validUnitedSegment,1)&&arr((v as UnitedOption).fares,10,validUnitedFare,unreadColumns(v)?0:1)&&new Set((v as UnitedOption).fares.map(f=>f.product)).size===(v as UnitedOption).fares.length;}
 // Leave room for the bounded response envelope below the 1 MB host frame cap.
 export function unitedCaptureFitsTransport(v:UnitedCapture):boolean {return new TextEncoder().encode(JSON.stringify(v)).byteLength<=900000;}
 export function validUnitedCapture(v:unknown):v is UnitedCapture {

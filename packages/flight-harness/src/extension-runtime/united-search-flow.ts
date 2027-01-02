@@ -7,7 +7,7 @@ import type {FlightPort} from './port.js';
 import type {PageState} from '../../../flight-transport/src/account-protocol.js';
 import {initialAccountIdentity,runAccountFlow} from './account-flow.js';
 import {unitedProductTier,unitedProductCabin,validUnitedSearchRequest,validUnitedCapture,unitedCaptureFitsTransport,unitedResultFitsTransport,validUnitedPageResult,unitedProducts,type UnitedSearchRequest,type UnitedSearchResult,type UnitedSearchFailure,type UnitedPageAction,type UnitedPageInput,type UnitedPageResult,type UnitedPageRow,type UnitedColumn,type UnitedRow,type UnitedOption,type UnitedCabin,type UnitedTiming,type UnitedCost,type UnitedExecution,type UnitedPending,type UnitedListDiagnostic,unitedExecutionCauses} from '../providers/united/protocol.js';
-import {unitedCabinColumn,unitedExpectedFareCodes,unitedFareSelection,unitedPanelFares,unitedPanelWaitMs,unitedRowCabins,unitedFirstExcluded} from '../page-policy/united-fares.js';
+import {unitedCabinColumn,unitedExpectedFareCodes,unitedFareSelection,unitedPanelFares,unitedPanelWaitMs,unitedNamedRow,unitedFirstExcluded,unitedUnreadInScope,unitedCapturedOption,unitedChosenFare,unitedNothingRead,unitedLeftUnread,unitedFirstBaseCell} from '../page-policy/united-fares.js';
 class SearchFailure extends Error {constructor(readonly reason:UnitedSearchFailure,readonly pending?:UnitedPending,readonly list?:UnitedListDiagnostic){super(reason);}}
 // This operation accepts criteria and an account proof only. Authentication
 // recovery stays in the outer ordinary search request, never inside the parser.
@@ -17,7 +17,7 @@ export async function performUnitedSearch(request:UnitedSearchRequest,port:Fligh
  const expected=request.expected;
  const observing=policy.observeTiming===true;
  const scope=request.captureFilters;
- // The observed First Basic column is skipped whenever the capture excludes First.
+ // The First Base column is skipped whenever the capture excludes First.
  const firstExcluded=unitedFirstExcluded(scope,request.query);
  const keepFares=(o:UnitedOption):UnitedOption=>({...o,fares:o.fares.filter(f=>matchesCaptureTier(scope,unitedProductTier(f.product)))});
  const allowedCabin=(c:UnitedCabin)=>(Object.keys(unitedProducts) as (keyof typeof unitedProducts)[]).some(p=>unitedProductCabin(p)===c&&matchesCaptureTier(scope,unitedProductTier(p)));
@@ -105,10 +105,12 @@ export async function performUnitedSearch(request:UnitedSearchRequest,port:Fligh
   const rows=async(phase:'outbound'|'return',loading=false):Promise<UnitedPageRow[]>=>{
    const r=await read('state',{query:request.query,phase},'rows',loading);if(r.state!=='rows')throw new SearchFailure('invalid-response');return r.rows;
   };
-  // Local policy names each row's cabins; any unsupported column refuses the whole list.
-  const withCabins=(page:UnitedPageRow[]):UnitedRow[]=>page.map(({columns,...row})=>{
-   const decided=unitedRowCabins(columns,firstExcluded);if(decided.state==='error')throw new SearchFailure(decided.reason);
-   return {...row,cabins:decided.cabins};
+  // Local policy names each row's cabins and its columns that cannot be read; a refused row refuses the whole list.
+  // The First Base column stays unread here: a panel that never completes does not say in this flow whether it
+  // opened, and only an open one may be left unread (providers/united/search-flow.ts reads it).
+  const withCabins=(page:UnitedPageRow[]):UnitedRow[]=>page.map(row=>{
+   const named=unitedNamedRow(row,firstExcluded);if(!named)throw new SearchFailure('unsupported-products');
+   return unitedCabinColumn(row.columns,'MIN-BUSINESS-OR-FIRST')===unitedFirstBaseCell&&!firstExcluded?unitedLeftUnread(named,unitedFirstBaseCell):named;
   });
   const outboundColumns=new Map<string,UnitedColumn[]>();
   // One complete fare panel for a cabin, interpreted by the local policy.
@@ -135,7 +137,7 @@ export async function performUnitedSearch(request:UnitedSearchRequest,port:Fligh
    return null;
   };
   const capture=async(phase:'outbound'|'return'):Promise<UnitedOption[]>=>{
-   const initialPage=await rows(phase,true),initial=withCabins(initialPage),options:UnitedOption[]=[],compared:UnitedComparisonRow[]=[];
+   const initialPage=await rows(phase,true),initial=withCabins(initialPage),options:UnitedOption[]=[],compared:UnitedComparisonRow[]=[];let faresRead=0;
    if(phase==='outbound')for(const row of initialPage)outboundColumns.set(row.key,row.columns);
    if(request.query.returnDate!==null&&policy.useResponse===true){
     const candidate=await responseCandidate(phase,initial);
@@ -156,7 +158,7 @@ export async function performUnitedSearch(request:UnitedSearchRequest,port:Fligh
     // Nearby-airport suggestions are never priced or selected for an exact route.
     if(row.origin!==(phase==='return'?request.query.destination:request.query.origin)||row.destination!==(phase==='return'?request.query.origin:request.query.destination))continue;
     const control=phase==='outbound'&&!!request.query.outboundFlight;
-    if(!control&&(!matchesCaptureLeg(scope,phase,row)||!row.cabins.some(allowedCabin)))continue;
+    if(!control&&(!matchesCaptureLeg(scope,phase,row)||!row.cabins.some(allowedCabin)&&!unitedUnreadInScope(row,scope).length))continue;
     const input={query:request.query,phase,key:row.key};
     const details=await panel('capture-details',{...input,waitMs:panelWait()});
     if(details.state!=='details')throw new SearchFailure('invalid-response');
@@ -171,14 +173,16 @@ export async function performUnitedSearch(request:UnitedSearchRequest,port:Fligh
      if(scope&&(control?cabin!==unitedProductCabin(request.query.outboundFare!):!allowedCabin(cabin)))continue;
      rowFares.push(...(await fares(phase,row.key,initialPage[index]!.columns,cabin)).fares);
     }
-    observationRow.fares=rowFares;
-    const option={...row,segments:details.segments,fares:control?rowFares:rowFares.filter(f=>matchesCaptureTier(scope,unitedProductTier(f.product)))};
-    if(option.fares.length)options.push(option);
+    // A row with a column that was not read has no complete fares to compare with the response.
+    observationRow.fares=row.columnsNotRead?null:rowFares;faresRead+=rowFares.length;
+    const option=unitedCapturedOption(row,details.segments,rowFares,scope,control);if(option)options.push(option);
    }
    const final=await rows(phase);executionStage='validate-capture';
    if(JSON.stringify(final)!==JSON.stringify(initialPage))throw new SearchFailure('results-changed');
    // Skipped panels cannot establish independent full-response parity.
    if(request.query.returnDate!==null&&!scope)responseComparison.push(compareUnitedFlightObservation(await owned.readUnitedFlightObservation(phase),request.query,phase,compared));
+   // A chosen flight is judged by its chosen fare instead, below.
+   if(!(phase==='outbound'&&request.query.outboundFlight)&&unitedNothingRead(faresRead,options))throw new SearchFailure('unsupported-products');
    return options;
   };
   const outbound=await capture('outbound');mark('outbound-capture');let options=outbound,selectedOutbound:UnitedOption|null=null;
@@ -187,7 +191,7 @@ export async function performUnitedSearch(request:UnitedSearchRequest,port:Fligh
    const candidates=outbound.filter(o=>o.segments.map(s=>s.flightNumber).join(',')===request.query.outboundFlight);
    if(candidates.length!==1)throw new SearchFailure('selection-unavailable');selectedOutbound=candidates[0]!;
    const product=request.query.outboundFare!;
-   if(!selectedOutbound.fares.some(f=>f.product===product))throw new SearchFailure('selection-unavailable');
+   const chosen=unitedChosenFare(selectedOutbound,product);if(chosen!=='offered')throw new SearchFailure(chosen==='not-read'?'unsupported-products':'selection-unavailable');
    if(!matchesCaptureLeg(scope,'outbound',selectedOutbound)){options=[];}else{
    const target=unitedFareSelection(product),key=selectedOutbound.key;
    const opened=await fares('outbound',key,outboundColumns.get(key)??[],target.cabin);

@@ -161,7 +161,9 @@ operation fails or is cancelled. User tabs remain open.
 Closing the tab ends the wait at once. The person has two minutes once
 the tab has been shown, and at most three minutes from the handoff when the tab
 waits for the front. A search whose sign-in ends either way continues as a visitor
-who is not signed in and says so in its result.
+who is not signed in and says so in its result. After a sign-in that worked, a
+search that fails reports its own error and does not run again as a visitor;
+only one whose account could no longer be confirmed does (`session_lost`).
 For `LOGIN_TIMEOUT`, follow the [flight skill](../skills/flight-search/SKILL.md#profiles-and-session-checks).
 Relay the actual readiness
 message while the existing command remains active. Do not start another login or ask for a code
@@ -222,7 +224,16 @@ says what it holds and leaves out.
 
 Successful credential access and verified sign-in do not establish successful
 flight retrieval. Follow each source's current scope and limitations in
-[SKILL.md](../skills/flight-search/SKILL.md). Multi-account switching remains unverified live.
+[SKILL.md](../skills/flight-search/SKILL.md). A Delta fare panel that cannot be
+read costs only its own cell, which the result labels as not read; the trace steps
+`delta-fares-unread` and `delta-fare-card-unread` say what it showed
+(`packages/flight-harness/src/providers/delta/fare-panels.ts`). A United fare
+column that this search does not support (Premium Plus Basic, or a new one) is
+labelled the same way when the search includes First, and `united-fares-unread`
+names it. United's First Base fares are read like the others; if their panel
+opens but shows something else, First is labelled not read, that column is not
+opened again in the search, and `united-panel-unread` names the fare codes seen
+(`packages/flight-harness/src/page-policy/united-fares.ts`). Multi-account switching remains unverified live.
 
 ## Expedia profiles
 

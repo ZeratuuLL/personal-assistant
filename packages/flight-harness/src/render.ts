@@ -2,6 +2,8 @@ import { sourceCatalog } from "./sources.js";
 import { pricingHeader } from "./pricing.js";
 import type { Fare, FlightOption, FlightSegment, SearchResult } from "./types.js";
 function clean(text: string): string { return text.replace(/[\x00-\x1f\x7f-\x9f]/g, " ").trim(); }
+/** After the fares that were read: which cells were not, in words that never look like an unavailable fare. */
+const notReadText = (option: FlightOption): string[] => (option.faresNotRead ?? []).map(cell => `${clean(cell.cabin)}: ${cell.partial ? "another fare not read" : "not read"}`);
 function fareText(fare: Fare): string {
   const name = clean(fare.product) + (fare.standard ? " (Standard main)" : "");
   if (!fare.available) return `${name}: unavailable`;
@@ -26,6 +28,7 @@ export function renderResults(result: SearchResult, limit = result.displayLimit 
   const group = (name: string, flights: FlightOption[]) => {
     lines.push("", `${name} (${flights.length} options)`);
     flights.slice(0, limit).forEach((f, i) => {
+      if (!f.fares.length && f.faresNotRead && (i === 0 || flights[i - 1]!.fares.length)) lines.push("Not confirmed to match, as their fares were not read:");
       const shown = result.query.outboundFlight && f.returnSegments ? f.returnSegments : f.segments;
       const shownDuration = result.query.outboundFlight && f.returnDurationMinutes !== undefined ? Math.floor(f.returnDurationMinutes / 60) + "h " + (f.returnDurationMinutes % 60) + "m" : f.duration;
       lines.push(`${i + 1}. ${shown.map(s => clean(s.flightNumber)).join(" / ")} · ${stopsText(shown)} · ${clean(shownDuration)}`);
@@ -41,11 +44,12 @@ export function renderResults(result: SearchResult, limit = result.displayLimit 
       }
       // A source-supplied booking link belongs to one fare. When any fare has one, each
       // fare gets its own line, followed by its own link.
-      if (!f.fares.some(fare => fare.link)) lines.push(`   ${f.fares.map(fareText).join("; ")}`);
+      if (!f.fares.some(fare => fare.link)) lines.push(`   ${[...f.fares.map(fareText), ...notReadText(f)].join("; ")}`);
       else for (const fare of f.fares) {
         lines.push(`   ${fareText(fare)}`);
         if (fare.link) lines.push(`   Book: ${clean(fare.link)}`);
       }
+      if (f.fares.some(fare => fare.link)) for (const text of notReadText(f)) lines.push(`   ${text}`);
     });
     if (flights.length > limit) lines.push(`Showing first ${limit} of ${flights.length}; narrow the search for fewer results.`);
   };
@@ -53,6 +57,7 @@ export function renderResults(result: SearchResult, limit = result.displayLimit 
   // A result Expedia itself served from its cache is stated in its own note.
   if (result.cache) lines.push(result.cache.source === "cache" ? `Cached snapshot from ${result.searchedAt}; not refreshed. Retained until ${result.cache.expiresAt}. Ask for a fresh search to refresh.` : "Fetched live for this request.");
   else if (expedia) lines.push("Fetched live for this request.");
+  else if (result.notSaved) lines.push("Fetched live for this request; not saved, because some fares were not read.");
   group(result.query.outboundFlight ? `Return choices for ${result.query.outboundFlight} (${result.query.outboundFare})` : result.query.returnDate ? (complete ? "Round-trip itineraries" : "Initial outbound candidates") : "Outbound", result.outbound);
   if (result.inbound) group("Return", result.inbound);
   for (const warning of result.warnings) lines.push(`Note: ${clean(warning)}`);

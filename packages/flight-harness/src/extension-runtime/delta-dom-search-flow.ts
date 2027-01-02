@@ -4,6 +4,7 @@ import {deltaExecutionCauses,type deltaExecutionStages,type DeltaExecutionFailur
 import {deltaResponseSegments} from '../providers/delta/response-segments.js';
 import {deltaCurrencyRows,deltaCurrencyIdentities} from '../providers/delta/currency-proof.js';
 import {validDeltaCapture,deltaCaptureMatches,type DeltaSearchQuery} from '../providers/delta/search-protocol.js';
+import {nothingRead,PanelClock,panelPassedOver,refusedSelection,selectFare} from '../providers/delta/fare-panels.js';
 import {AccountTab,AccountTabError,pause} from './account-tabs.js';
 import type {FlightPort} from './port.js';
 import {initialAccountIdentity,checkDeltaSession} from './account-flow.js';
@@ -28,18 +29,6 @@ export async function prepareDeltaSearchForm(owned:Pick<AccountTab,'ready'|'run'
   await pause(deltaFormPauseMs,signal);
  }
  return 'expired';
-}
-// A Basic fare is acknowledged by at most one click on its own restriction box;
-// an already acknowledged one reports `waiting`. One selection follows, which
-// rereads the panel and refuses an unacknowledged fare. Nothing is repeated.
-export async function selectDeltaFare(product:DeltaDomProduct,call:(action:'acknowledge-basic'|'select')=>Promise<DeltaDomPageResult>,settle:()=>Promise<void>):Promise<void> {
- const refused=(result:DeltaDomPageResult)=>new SearchFailure(result.state==='error'?result.reason:'selection-unavailable',undefined,undefined,result.state==='error'?result.query:undefined,result.state==='error'?result.layout:undefined);
- if(product.endsWith(' Basic')){
-  const acknowledged=await call('acknowledge-basic');
-  if(acknowledged.state==='acted')await settle();else if(acknowledged.state!=='waiting')throw refused(acknowledged);
- }
- const selection=await call('select');
- if(selection.state!=='acted')throw refused(selection);
 }
 // The clock is injectable for the polling-boundary regression; production keeps
 // the same twenty-second preparation allowance and owned-document guards.
@@ -76,7 +65,7 @@ export async function performDeltaDomSearch(request:DeltaDomSearchRequest,port:F
  };
  const controller=new AbortController(),cancel=()=>controller.abort();signal.addEventListener('abort',cancel,{once:true});if(signal.aborted)cancel();
  let timedOut=false;const timer=observeTiming?undefined:setTimeout(()=>{timedOut=true;controller.abort();},timeout);
- let farePanel:DeltaFarePanelDiagnostic|undefined,panelKey:string|undefined;const panelRows=new Map<string,{rowIndex:number;rowCount:number}>();
+ let farePanel:DeltaFarePanelDiagnostic|undefined,panelKey:string|undefined;const panels=new PanelClock();const panelRows=new Map<string,{rowIndex:number;rowCount:number}>();
  let tab:AccountTab|undefined;let executionStage:typeof deltaExecutionStages[number]='account-before';
  let injection:DeltaInjectionDiagnostic|undefined;
  try{
@@ -127,7 +116,7 @@ export async function performDeltaDomSearch(request:DeltaDomSearchRequest,port:F
    }
   };
   const read=async(action:DeltaDomPageAction,input:DeltaDomPageInput,expected:'rows'|'details'|'fares',loading=false):Promise<DeltaDomPageResult>=>{
-   const started=Date.now(),end=observeTiming?Infinity:started+(loading||expected==='fares'?20000:5000);let last=new SearchFailure('timed-out');
+   const started=Date.now(),end=observeTiming?Infinity:action==='read-fares'?panels.start(started):started+(loading?20000:5000);let last=new SearchFailure('timed-out');
    const paginationCounts=new Set<number>();let previousPageCount=0;
    // Diagnostics belong to this read only. Return fares have no open action;
    // they must not inherit an outbound row's panel or elapsed time.
@@ -146,6 +135,7 @@ export async function performDeltaDomSearch(request:DeltaDomSearchRequest,port:F
     }else if(result.state!=='waiting')throw new SearchFailure('invalid-response');
     else if(result.reason){
      last=new SearchFailure(result.reason,undefined,result.list);
+     if(!observeTiming&&action==='read-fares'&&panelPassedOver(result.reason)&&panels.settled(JSON.stringify([result.reason,result.farePanel]),Date.now()))break;
      const list=result.list;
      if(loading&&action==='state'&&expected==='rows'&&result.reason==='row-count-mismatch'&&list&&!list.truncated&&list.visibleGrids>previousPageCount&&list.visibleGrids<list.total&&list.allGrids===list.visibleGrids&&list.indexedGrids===list.visibleGrids&&list.otherGrids===0&&list.indices.length===list.visibleGrids&&list.indices.every((n,i)=>n===i)&&list.controls.filter(c=>c.label==='see-more').length===1&&list.controls.some(c=>c.label==='see-more'&&c.enabled)&&paginationCounts.size<2&&!paginationCounts.has(list.visibleGrids)){
       paginationCounts.add(list.visibleGrids);previousPageCount=list.visibleGrids; // Mark before injection; never replay a lost click.
@@ -195,6 +185,7 @@ export async function performDeltaDomSearch(request:DeltaDomSearchRequest,port:F
    const observed=await owned.run('delta-search-observer','delta','read');
    let responseRefusal:DeltaDomSearchFailure='details-response-unavailable';const responseRefusals=new Map<string,DeltaDomSearchFailure>();
    const responseSegments=observed.state==='captured'?deltaResponseSegments(observed.data,formQuery,phase,retainedRows,(reason,rowKey)=>{if(rowKey)responseRefusals.set(rowKey,reason);else responseRefusal=reason;}):undefined;
+   let faresAsked=0,faresRead=0,unread:SearchFailure|undefined;
    for(const row of retainedRows){
     // Full summaries stay in the final checkpoint; only secondary reads are pruned.
     const input={query:request.query,phase,key:row.key,...(selectedOutbound?{selected:selectedOutbound}:{})};
@@ -211,14 +202,19 @@ export async function performDeltaDomSearch(request:DeltaDomSearchRequest,port:F
     }
     // A selected summary is control data only after its details confirm identity.
     if(segments.map(s=>s.flightNumber).join(',')!==row.flightNumbers.join(','))throw new SearchFailure('row-flight-numbers');
-    const fares:DeltaDomOption['fares']=[];
+    const fares:DeltaDomOption['fares']=[],notRead:NonNullable<DeltaDomOption['faresNotRead']>=[];
     for(const cabin of requiredCabins.get(row.key)!){
-     if(phase==='outbound')await act('open-fares',{...input,cabin});const result=await read('read-fares',{...input,cabin},'fares');
-     if(result.state!=='fares')throw new SearchFailure('invalid-response');fares.push(...result.fares);
+     if(phase==='outbound')await act('open-fares',{...input,cabin});
+     faresAsked++;
+     // The page parser of this flow cannot take part of a panel: a cell that did not become readable is not read at all.
+     const result=await read('read-fares',{...input,cabin},'fares').catch((error:unknown)=>{if(!(error instanceof SearchFailure)||!panelPassedOver(error.reason))throw error;panels.unread(Date.now());unread=error;return undefined;});
+     if(!result){notRead.push({cabin,products:deltaCabinProducts(cabin,phase)});continue;}
+     if(result.state!=='fares')throw new SearchFailure('invalid-response');fares.push(...result.fares);faresRead+=result.fares.length;
     }
     const retained=control?fares:fares.filter(f=>deltaProductTiers(f.product,f.mixedCabins).every(tier=>matchesCaptureTier(scope,tier)));
-    if(retained.length)options.push({...row,segments,fares:retained});
+    if(retained.length||notRead.length)options.push({...row,segments,fares:retained,...(notRead.length?{faresNotRead:notRead}:{})});
    }
+   if(unread&&nothingRead(faresAsked,faresRead,unread.reason))throw unread;
    if(JSON.stringify(await rows(phase,false,retainedRows.map(row=>row.key)))!==JSON.stringify(initial))throw new SearchFailure('results-changed');
    return options;
   };
@@ -242,7 +238,8 @@ export async function performDeltaDomSearch(request:DeltaDomSearchRequest,port:F
    const beforeSelection=await owned.run('delta-search-observer','delta','read');
    const selectionEvidence=beforeSelection.state==='captured'?{currencyKeys:deltaCurrencyIdentities(beforeSelection.data,formQuery,'outbound'),currencyRows:deltaCurrencyRows(beforeSelection.data,formQuery,'outbound')}:undefined;
    await owned.run('delta-search-observer','delta','remove');await owned.run('delta-search-observer','delta','install');
-   await selectDeltaFare(product,action=>call(action,input,selectionEvidence),()=>pause(150,controller.signal));
+   const refused=await selectFare(product,action=>call(action,input,selectionEvidence),()=>pause(150,controller.signal));
+   if(refused)throw new SearchFailure(refusedSelection(refused),undefined,undefined,refused.state==='error'?refused.query:undefined,refused.state==='error'?refused.layout:undefined);
    await resultsGate('return');options=await capture('return');
    }
    mark('return-capture');

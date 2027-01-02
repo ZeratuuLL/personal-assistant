@@ -16,7 +16,7 @@ const fields=['buildMatched','ignoredEvents','ignoredCount','candidateEligible',
 export function validUnitedResponseComparisons(value:unknown):value is UnitedResponseComparison[]{
  return Array.isArray(value)&&value.length<=2&&new Set(value.map(v=>v?.phase)).size===value.length&&value.every(v=>exactKeys(v,fields)&&
   ['outbound','return'].includes(String(v.phase))&&['matched','mismatch','unobserved','incomplete','ambiguous'].includes(String(v.state))&&['sse','ndjson','unknown'].includes(String(v.wire))&&
-  Object.entries({requests:3,responses:2,events:4096,responseRows:50,domRows:250,comparedFares:2250,skippedFareRows:250,ignoredCount:4096,eligibleRows:50,ineligibleRows:50}).every(([k,max])=>Number.isInteger(v[k])&&Number(v[k])>=0&&Number(v[k])<=max)&&
+  Object.entries({requests:3,responses:2,events:4096,responseRows:50,domRows:250,comparedFares:250*Object.keys(unitedProducts).length,skippedFareRows:250,ignoredCount:4096,eligibleRows:50,ineligibleRows:50}).every(([k,max])=>Number.isInteger(v[k])&&Number(v[k])>=0&&Number(v[k])<=max)&&
   typeof v.buildMatched==='boolean'&&typeof v.candidateEligible==='boolean'&&validIgnored(v.ignoredEvents)&&validCandidateReasons(v.candidateReasons)&&
   Number(v.ignoredCount)<=Number(v.events)&&Number(v.eligibleRows)+Number(v.ineligibleRows)===Number(v.responseRows)&&
   (!v.candidateEligible||(v.buildMatched&&v.state==='matched'&&v.ineligibleRows===0&&v.eligibleRows===v.domRows&&v.candidateReasons.length===0&&Number(v.comparedFares)>0&&Number(v.eligibleRows)>0&&['metadata','rows','segments','families','prices'].every(k=>v[k]===true)))&&

@@ -16,7 +16,9 @@ export function pageSearchError(code:ErrorCode,page:string,detail?:PageRefusalDe
 }
 export class RouteSearchError extends FlightError {
  /** `detail`: a classified page refusal (errors.ts `PageRefusalError`), with code SITE_CHANGED. */
- constructor(code:ErrorCode,readonly failure:SearchFailure,readonly detail?:PageRefusalDetail){super(code);}
+ constructor(code:ErrorCode,readonly failure:SearchFailure,readonly detail?:PageRefusalDetail,
+  /** The site showed a different account. Only the words for the person use it; `failure` alone routes. */
+  readonly otherAccount=false){super(code);}
 }
 /** A prepared credential entry refused before any dispatch (M-account's `preDispatchRefusal`).
  * `pairing-required` (no joint worker pairing) and `pairing-ambiguous` (not unique) are setup the
@@ -72,7 +74,7 @@ export function recoveryRefusals<C extends {signal:AbortSignal},R>(recover:(cont
 // For Alaska a different signed-in account is a refusal, never a reason to recover:
 // recovery would sign that account out and submit this profile's credentials.
 export function accountRouteFailure(account:Exclude<AccountCheck,{status:'authenticated'}>,prompted=false,source?:string):RouteSearchError {
- const fail=(code:ErrorCode,reason:Reason,eligibility:SearchFailure['eligibility'])=>new RouteSearchError(code,{kind:'failure',phase:'session',reason,eligibility,cleanup:'confirmed'});
+ const fail=(code:ErrorCode,reason:Reason,eligibility:SearchFailure['eligibility'])=>new RouteSearchError(code,{kind:'failure',phase:'session',reason,eligibility,cleanup:'confirmed'},undefined,account.status==='identity-mismatch');
  if(prompted&&account.status==='flow-timeout')return fail('LOGIN_TIMEOUT','login-timeout','terminal');
  if(source==='alaska'&&account.status==='identity-mismatch')return fail('IDENTITY_MISMATCH','identity-conflict','terminal');
  switch(account.status){

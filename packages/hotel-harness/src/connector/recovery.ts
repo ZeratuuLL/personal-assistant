@@ -6,7 +6,7 @@ import type {CredentialStoreUnavailableReason} from '../credentials.js';
 import type {PreparedCredential} from './credential-entry.js';
 import type {HumanProofTrigger, HumanTabEvidence, PrimitiveHumanHooks} from './primitive-human.js';
 import {HotelError} from '../errors.js';
-import {noProfile as noProfileSession, signedIn as signedInSession, signInFailed, type PricingCause, type PricingSession} from '../pricing-session.js';
+import {noProfile as noProfileSession, sessionLost as sessionLostSession, signedIn as signedInSession, signInFailed, type PricingCause, type PricingSession} from '../pricing-session.js';
 import {immutableAccountSnapshot} from '../verified-account-work.js';
 import {ConnectorError} from './client.js';
 import {LocalHotelOperation} from './operation.js';
@@ -183,6 +183,8 @@ export class InvocationAuth {
     /** A signed-out read's page already showed a signed-in account (read at no extra cost): its prices
      * may be that account's, though no sign-in of the requested profile was proven. */
     markSiteShowsSignedIn(): void { if (this.signedOut && !this.pricing!.site_shows_signed_in) this.pricing = Object.freeze({...this.pricing!, site_shows_signed_in: true as const}); }
+    /** A proven session that was no longer confirmed before the work was finished. */
+    markSessionLost(): void { if (!this.signedOut) this.pricing = sessionLostSession; }
     markSignInFailed(cause: PricingCause): void { if (!this.signedOut) this.pricing = signInFailed(cause); }
     /** The saved layer is still available: unused, not vetoed, and no human fallback entered yet. */
     savedOpen(): boolean { return !this.saved && !this.human && !this.vetoed; }
@@ -572,7 +574,7 @@ export class HotelRecoveryPolicy {
         // and no account claim afterwards. Nothing signs anyone out.
         if (this.invocation.signedOut) {
             hotelTrace({source: this.operation.snapshot.source, stage: 'sign-in', step: 'pricing-session', phase: 'point', outcome: 'skipped',
-                cause: this.invocation.session!.reason === 'no_profile' ? 'no-profile' : `sign-in-failed.${this.invocation.session!.cause?.replaceAll('_', '-')}`});
+                cause: this.invocation.session!.reason === 'no_profile' ? 'no-profile' : this.invocation.session!.reason === 'session_lost' ? 'session-lost' : `sign-in-failed.${this.invocation.session!.cause?.replaceAll('_', '-')}`});
             try { return await this.operation.outsideLocks(() => withTraceStage('search', () => work(this.operation))); }
             finally { await this.operation.outsideLocks(() => this.driver.settle(this.operation)).catch(() => {}); }
         }
@@ -615,10 +617,10 @@ export class HotelRecoveryPolicy {
         // No catch around original work or final proof: neither can enter recovery. A work
         // failure is the command's to report; a failed final proof ends this provider's part.
         // With the fallback on, a session lost during the work or found lost by the final proof is the
-        // user's rule too: the work reruns signed out (cause `unknown`: the session ended without a
-        // person's or the site's account answer) instead of the command failing.
+        // user's rule too: the work reruns signed out (`session_lost`: the sign-in itself had worked)
+        // instead of the command failing.
         const lost = (): never => {
-            this.invocation.markSignInFailed('unknown');
+            this.invocation.markSessionLost();
             hotelTrace({source: this.operation.snapshot.source, stage: 'search', step: 'pricing-session', phase: 'point', outcome: 'failed', cause: 'session-lost'});
             throw new SignedOutRetry(this.operation.humanMs);
         };

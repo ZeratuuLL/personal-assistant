@@ -7,7 +7,7 @@ import type {BatchStep,ReadRow} from '../../../../browser-extension/src/primitiv
 import type {UnitedPageObservation,UnitedParserFailure,UnitedSelectorSite} from './parser-diagnostic.js';
 import type {UnitedPageAction,UnitedPageInput,UnitedPageResult,UnitedPageRow,UnitedColumn,UnitedSegment,UnitedFareGroup,UnitedSearchFailure,UnitedListDiagnostic} from './protocol.js';
 import {readEvery,UnitedStaleError,unitedOrigin,type Query,type UnitedTab} from './page.js';
-import {flightTrace} from '../../flight-trace.js';
+import {flightTrace,labelWord} from '../../flight-trace.js';
 
 const S={
  // Page-level leaves only: the loading text, fare copy and counter sit outside the
@@ -90,6 +90,12 @@ function one(found:{count:number;rows:ReadRow[]},site:UnitedSelectorSite,family?
 }
 const texts=(rows:readonly ReadRow[])=>rows.map(r=>clean(r.text));
 
+/** A column code with its public name, as one trace word; digits are masked, so never an amount. */
+export const unitedCodeWords=(code:string,name:string)=>`${code.toLowerCase()}.${labelWord(clean(name).replace(/\d/g,'n'),40)}`.slice(0,64);
+
+/** The fare codes a panel shows, as trace counts: each with its place. */
+export const unitedCodesSeen=(codes:readonly string[]):Record<string,number>=>({groups:codes.length,...Object.fromEntries(codes.slice(0,8).map((code,i)=>[`seen.${labelWord(code,58)}`,i+1]))});
+
 interface ParsedRow {row:UnitedPageRow;node:string;cells:{code:string;node:string;state:UnitedColumn['state']}[]}
 
 /** The results page of one search tab. Rows are addressed by the keys this page
@@ -131,6 +137,12 @@ export class UnitedResultsPage {
    const failure=(failures as readonly string[]).includes(reason.reason)?reason.reason:'page-unrecognized';
    return failure==='page-unrecognized'?{state:'error',reason:failure,parserFailure:reason.label}:{state:'error',reason:failure};
   }
+ }
+
+ /** The column's public header: the element that its cells name with `aria-describedby`. */
+ async columnName(code:string):Promise<string>{
+  const [header]=await this.tab.query([{css:`[id="${code}"]`,fields:['text'],limit:1}]);
+  return header!.rows[0]?.text??'';
  }
 
  /** The tab's address carries exactly this query (United drops the trailing zero
@@ -398,6 +410,14 @@ export class UnitedResultsPage {
   const expanded=attr(cell.button,'aria-expanded');
   if(expanded!=='true'&&!await this.guardedClick(cell.cell,S.fareButton,{expanded,mark:'fares'}))return refuse('query-mismatch');
   return {state:'acted'};
+ }
+
+ /** The fare codes the row's panel shows now, in order; null unless this column's button says it is open. Reads only. */
+ async openFareCodes(input:UnitedPageInput):Promise<string[]|null>{
+  const target=await this.target(input),{button}=await this.fareCell(target,input);
+  if(attr(button,'aria-expanded')!=='true')return null;
+  const [groups]=await this.tab.query([{root:target.node,css:S.group,fields:['visible','attributes'],attributes:['aria-labelledby']}]);
+  return visibleRows(groups!.rows).map(g=>attr(g,'aria-labelledby')!.slice('fare-option-label-'.length));
  }
 
  private async fares(action:UnitedPageAction,target:ParsedRow,cell:string,input:UnitedPageInput):Promise<UnitedPageObservation>{

@@ -86,6 +86,9 @@ export function traceAccountEvent(...[step,phase,outcome,error]:Parameters<Accou
 const slugPattern=/^[a-z][a-z0-9.-]{0,63}$/;
 /** A closed label as given, or `unrecognized`: never a free value. */
 export const closedLabel=(value:unknown)=>typeof value==='string'&&slugPattern.test(value)?value:'unrecognized';
+/** A fixed label of a page (never an amount or account data) as a trace word: lower case, a space as `.`, any
+ * other mark as `-`, so `One-Way` and `One Way` stay apart; `absent` when nothing is shown. */
+export const labelWord=(v:string,most=24):string=>v.toLowerCase().replace(/ /g,'.').replace(/[^a-z0-9.]/g,'-').slice(0,most)||'absent';
 /** The closed code or reason an error carries (FlightError, host, tab or transport), never its message. */
 export function errorSlug(error:unknown):string {
  try{

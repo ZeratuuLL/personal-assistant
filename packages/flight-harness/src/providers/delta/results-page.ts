@@ -4,7 +4,8 @@
  * (`DeltaDom`). Each call sees one consistent snapshot and performs at most one act, last. */
 import {attr, classes, id, Snapshot, type DeltaDom, type El, type Prefetch} from './dom.js';
 import {dateLabel, dateText, deltaOrigin, deltaPaths, providerErrorShown} from './page-rules.js';
-import {flightTrace} from '../../flight-trace.js';
+import {partialFares, restrictionStep, soldOutBasic, unreadProducts, type BasicCard} from './fare-panels.js';
+import {flightTrace, labelWord} from '../../flight-trace.js';
 import {deltaDomNativeCatalog, type DeltaCabinFamily, type DeltaCurrencyDiagnostic, type DeltaCurrencyNode, type DeltaDomCabin, type DeltaDomFare,
     type DeltaDomPageAction, type DeltaDomPageInput, type DeltaDomPageResult, type DeltaDomProduct, type DeltaDomRow, type DeltaDomSearchFailure, type DeltaDomSegment,
     type DeltaEmptyCells, type DeltaFarePanelState, type DeltaLayoutDiagnostic, type DeltaLayoutFamily, type DeltaListDiagnostic, type DeltaQueryDiagnostic} from './dom-protocol.js';
@@ -40,9 +41,6 @@ const milesLabel = (place: 'widget' | 'cell' | 'drawer') => flightTrace('search'
 /** The fare amount on the page, or null for an empty or cut-off `$` amount, which drops only that
  * fare. Any other text (another currency's, say) is refused as before. */
 const shownAmount = (v: string): number | null => !v || v.startsWith('$') && !/^\$(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{2})?$/.test(v) ? null : amount(v);
-/** A fixed label of the page (never an amount) as a trace word: lower case, a space as `.`, any other
- * mark as `-`, so `One-Way` and `One Way` stay apart; `absent` when nothing is shown. */
-export const labelWord = (v: string, most = 24): string => v.toLowerCase().replace(/ /g, '.').replace(/[^a-z0-9.]/g, '-').slice(0, most) || 'absent';
 /** Delta's label for a cabin this flight does not have (live 2026-12-24: First cells, SEA to JFK one way).
  * Only a cell whose whole text is this label counts, so one with an amount or anything else never does. */
 export const cabinNotOffered = (cellText: string): boolean => /^not\s*offered$/i.test(cellText.trim());
@@ -52,6 +50,12 @@ export const emptyCellWords = (text: string, children: readonly El[]): {text: st
     text: labelWord(text.replace(/\d/g, 'n'), 40),
     children: children.slice(0, 6).map(e => labelWord([e.tag, ...classes(e)].join(' '), 60)),
 });
+/** A fare card that names no fare of its cabin, for the trace: its brand label and its heading, or its first
+ * text where it has none. Fixed words of the page, with digits masked, so never an amount. */
+export const unreadCardWords = (brand: string, heading: string): string => {
+    const word = (v: string) => labelWord(v.replace(/\d/g, 'n'));
+    return `brand-${word(brand)}.heading-${word(heading)}`;
+};
 const resolveDate = (v: string, base: string): string => {
     const clean = v.replace(/^Arrives on /, ''), matches: string[] = [];
     for (let offset = -7; offset <= 7; offset++) {
@@ -435,7 +439,16 @@ export async function deltaResultsPage(dom: DeltaDom, action: DeltaDomPageAction
         };
         const fareWaiting = async (reason: DeltaDomSearchFailure): Promise<DeltaDomPageResult> => ({state: 'waiting', reason, farePanel: await panelState()});
         // Never infer a fare from a placeholder. Even hidden controls or prices disqualify it.
-        // Only Main and Comfort use this first-slot short label.
+        // A sold-out Basic fare is one too, by its short label (`soldOutBasic`).
+        const basicCard = async (card: El, at: number, cards: El[]): Promise<BasicCard> => {
+            const labels = await s.raw('[data-testid="drawer-card-brand-name"]', card), markers = await s.raw('[data-testid="drawer-card-sold-out"]', card);
+            const headings = await s.raw('div.text-heading.text-label-lg-semibold', card), heading = headings[0], next = cards.slice(at + 1, at + 3);
+            const sold = (await s.raw('div.text-disabled', card)).filter(node => node.text === 'Sold Out'), names: string[] = [];
+            for (const other of next) { await cardFacts(other); names.push(await brandName(other)); }
+            return {family, at, cards: cards.length, headings: headings.length, headingVisible: heading?.visible === true, headingChildren: heading ? (await s.rawFacts('*', heading)).length : 0,
+                headingDisabled: !!heading && classes(heading).includes('!text-disabled'), labelsElsewhere: labels.filter(label => label.node !== heading?.node).length,
+                soldOut: sold.length, soldOutVisible: sold[0]?.visible === true, markersElsewhere: markers.filter(marker => marker.node !== sold[0]?.node).length, next: names};
+        };
         const placeholder = async (card: El, index: number, cards: El[]): Promise<boolean> => {
             await cardFacts(card);
             if ((await s.rawFacts(drawerControls, card)).length) return false;
@@ -444,13 +457,19 @@ export async function deltaResultsPage(dom: DeltaDom, action: DeltaDomPageAction
             const headings = await s.raw('div.text-heading.text-label-lg-semibold', card);
             if (!headings.length || !headings.some(h => h.text === 'Basic'))
                 return labels.length <= 1 && labels.every(label => label.text === '') && markers.length === 1 && markers[0]!.visible && markers[0]!.text === 'Sold Out';
-            const heading = headings[0]!;
-            if (index !== 0 || cards.length !== 3 || (family !== 'Main' && family !== 'Comfort') || headings.length !== 1 || !heading.visible ||
-                (await s.rawFacts('*', heading)).length || !classes(heading).includes('!text-disabled') || labels.some(label => label.node !== heading.node)) return false;
-            const sold = (await s.raw('div.text-disabled', card)).filter(node => node.text === 'Sold Out');
-            if (cards[1]) await cardFacts(cards[1]); if (cards[2]) await cardFacts(cards[2]);
-            return sold.length === 1 && sold[0]!.visible && markers.every(marker => marker.node === sold[0]!.node) &&
-                await brandName(cards[1]) === family + ' Classic' && await brandName(cards[2]) === family + ' Extra';
+            return soldOutBasic(await basicCard(card, index, cards));
+        };
+        // Enough to say, from one run, what the card is: its words, its place and every condition of `soldOutBasic`.
+        const noteUnreadCard = async (card: El, at: number, cards: El[]) => {
+            const labels = await s.raw('[data-testid="drawer-card-brand-name"]', card), headings = await s.raw('div.text-heading.text-label-lg-semibold', card);
+            const first = headings[0]?.text || (await s.allFacts('*:not(:has(*))', card)).find(e => e.text)?.text || '';
+            const seen = await basicCard(card, at, cards);
+            const soldOut = (selector: string) => s.rawFacts(selector, card).then(found => found.filter(e => e.visible && e.text === 'Sold Out').length);
+            flightTrace('search', 'delta-fare-card-unread', 'point', {source: 'delta', cause: unreadCardWords(labels[0]?.text ?? '', first),
+                counts: {at, cards: cards.length, labels: labels.length, headings: headings.length, 'disabled-headings': headings.filter(h => classes(h).includes('!text-disabled')).length,
+                    'sold-out-markers': await soldOut('[data-testid="drawer-card-sold-out"]'), 'sold-out-texts': await soldOut('div.text-disabled'), controls: (await s.rawFacts(drawerControls, card)).length,
+                    'heading-visible': Number(seen.headingVisible), 'heading-children': seen.headingChildren, 'labels-elsewhere': seen.labelsElsewhere, 'sold-out-all': seen.soldOut, 'markers-elsewhere': seen.markersElsewhere,
+                    'next-classic': Number(seen.next[0] === family + ' Classic'), 'next-extra': Number(seen.next[1] === family + ' Extra')}});
         };
         const named = async (cards: El[]) => { const out: El[] = []; for (const [i, c] of cards.entries()) if (!await placeholder(c, i, cards)) out.push(c); return out; };
         if (action === 'open-fares') {
@@ -461,12 +480,14 @@ export async function deltaResultsPage(dom: DeltaDom, action: DeltaDomPageAction
             const loading = (await s.allFacts('idp-drawer-skeleton,.drawer-skeleton', element)).length > 0;
             const before = await panelState();
             let mismatched = false;
-            for (const c of cards) if (!(await brandName(c)).startsWith(family + ' ')) mismatched = true;
+            // A partly read panel is open when it shows this cabin's own fare; a second click could close it.
+            if (input.partial) { mismatched = true; for (const c of cards) if (await brandName(c) === product) mismatched = false; }
+            else for (const c of cards) if (!(await brandName(c)).startsWith(family + ' ')) mismatched = true;
             const shouldClick = !loading && (!cards.length || mismatched);
             if (shouldClick) await click(cell);
             return {state: 'acted', fareOpen: {disposition: shouldClick ? 'clicked' : loading ? 'skipped-loading' : 'skipped-ready', before}};
         }
-        let fares: DeltaDomFare[];
+        let fares: DeltaDomFare[], unread: DeltaDomProduct[] = [];
         if (phase === 'return') {
             if (action !== 'read-fares') return error('selection-unavailable');
             await s.prefetch(['.from-label', '.sold-out-fare-cell', '.rounded-amount', '.fare-cell-trip-type', '.currency-symbol'].map(facts => ({facts})), cell);
@@ -477,7 +498,7 @@ export async function deltaResultsPage(dom: DeltaDom, action: DeltaDomPageAction
             } else {
                 const symbol = await s.field('.currency-symbol', cell), shown = await s.field('.rounded-amount', cell), price = shown ? shownAmount('$' + shown) : null;
                 if (price !== null && (await s.field('.fare-cell-trip-type', cell) !== 'Round Trip' || symbol !== '$')) return error('fare-return-cell');
-                fares = price === null ? [] : [{product, available: true, amount: price, from: false}];
+                fares = price === null ? [] : [{product, available: true, amount: price, from: false}]; if (price === null) unread = [product];
             }
         } else {
             const cards = await s.all('[data-testid="drawer-card"]', element);
@@ -504,14 +525,22 @@ export async function deltaResultsPage(dom: DeltaDom, action: DeltaDomPageAction
                 if (!await s.contains(hosts[0]!, '[data-testid="drawer-card"]', content[0]!) || !cards.some(c => c.node === content[0]!.node)) return fareWaiting('fare-panel-host-containment');
             }
             // Structure validation above covers every card, including placeholders.
-            const namedCards = await named(cards);
-            for (const card of namedCards) if (!(await brandName(card)).startsWith(family + ' ')) return fareWaiting('fare-panel-family');
+            let namedCards = await named(cards);
+            const own: El[] = []; for (const card of namedCards) if ((await brandName(card)).startsWith(family + ' ')) own.push(card);
+            const unrecognised = own.length < namedCards.length;
+            if (unrecognised) {
+                if (!input.partial) return fareWaiting('fare-panel-family');
+                for (const card of namedCards) if (!own.includes(card)) await noteUnreadCard(card, cards.indexOf(card), cards);
+                let shown = false; for (const card of own) if (await brandName(card) === product) shown = true;
+                if (!shown) return fareWaiting('fare-panel-family');
+                namedCards = own;
+            }
             const expectedNames = ['Basic', 'Classic', 'Extra'].map(v => family + ' ' + v);
             const names: string[] = []; for (const card of namedCards) names.push(await brandName(card));
             if (!names.includes(product) || names.some(name => !Object.values(products).includes(name as DeltaDomProduct)) || names.some((name, index) => expectedNames.indexOf(name) < 0 || (index > 0 && expectedNames.indexOf(name) <= expectedNames.indexOf(names[index - 1]!)))) {
                 noteLabel('delta-fare-card', `names-${names.length}.first-${labelWord(names[0] ?? '')}`); return error('fare-drawer-card');
             }
-            fares = [];
+            fares = []; const missing: DeltaDomProduct[] = [];
             for (const [i, card] of namedCards.entries()) {
                 const name = names[i] as DeltaDomProduct;
                 const money = await s.oneFacts('[data-testid="drawer-footer-price-revenue-amount"]', card);
@@ -521,26 +550,28 @@ export async function deltaResultsPage(dom: DeltaDom, action: DeltaDomPageAction
                 }
                 if (fromPage && await milesShown(card, '[data-testid^="drawer-footer-price"]')) { milesLabel('drawer'); continue; }
                 const price = shownAmount(money?.text ?? '');
-                if (price === null) continue;
+                if (price === null) { missing.push(name); continue; }
                 const button = await s.oneFacts('[data-testid="drawer-card-select-button"]', card), code = Object.keys(products).find(k => products[k as DeltaDomCabin] === name)!;
                 const priceLabel = await s.field('[data-testid="drawer-footer-price-revenue-label"]', card), selects = id(button) === `drawer-select-cta-${code}`;
                 if (priceLabel !== (oneWay ? 'One-Way' : 'Round Trip From') || !selects) { noteLabel('delta-fare-card', `price-${labelWord(priceLabel)}.button-${selects ? 'known' : button ? 'other' : 'absent'}`); reject('fare-drawer-card'); }
                 fares.push({product: name, available: true, amount: price, from: !oneWay});
             }
+            unread = unreadProducts(cabin, names as DeltaDomProduct[], missing, unrecognised);
+            if (unrecognised) { const kept = partialFares(fares, product); if (!kept) return fareWaiting('fare-panel-family'); fares = kept; }
         }
         const mixed = row.mixedCabins?.[cabin];
         if (mixed) fares = fares.map(f => ({...f, mixedCabins: mixed}));
-        if (action === 'read-fares') return {state: 'fares', fares};
+        if (action === 'read-fares') return {state: 'fares', fares, ...(unread.length ? {unread} : {})};
         if (action === 'select' || action === 'acknowledge-basic') {
             // Both act only on the named row and available product in this read.
-            if (phase !== 'outbound' || !input.product || !fares.some(f => f.product === input.product && f.available)) return error('selection-unavailable');
+            if (phase !== 'outbound' || !input.product || !fares.some(f => f.product === input.product && f.available)) return error(input.product && unread.includes(input.product) ? 'results-not-loaded' : 'selection-unavailable');
             const code = Object.keys(products).find(k => products[k as DeltaDomCabin] === input.product)!, basic = input.product.endsWith(' Basic');
             const check = basic ? await s.one('[data-testid="drawer-card-restriction-checkbox"]', element) : null;
-            if (basic && (!check || check.tag !== 'input' || check.props.type !== 'checkbox')) return error('selection-unavailable');
+            const box = basic ? restrictionStep(action, check) : undefined;
+            if (box === 'unrecognized') return error('page-unrecognized');
             // One acknowledgement click for an unacknowledged Basic fare; an acknowledged one
             // reports `waiting` and is never clicked again. Selection never acknowledges.
-            if (action === 'acknowledge-basic') { if (!check) return error('selection-unavailable'); if (check.props.checked === true) return {state: 'waiting'}; await click(check); return {state: 'acted'}; }
-            if (check && check.props.checked !== true) return error('selection-unavailable');
+            if (action === 'acknowledge-basic') { if (!box) return error('selection-unavailable'); if (box === 'ticked') return {state: 'waiting'}; await click(check); return {state: 'acted'}; }
             await click(await s.one(`#drawer-select-cta-${code}`, element)); return {state: 'acted'};
         }
         return error('page-unrecognized');

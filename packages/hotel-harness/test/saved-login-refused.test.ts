@@ -5,7 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import {releaseSavedLogin} from '../../flight-harness/src/account/saved-login.js';
 import {loginRefused} from '../src/connector/login-refusal.js';
-import {pricingFields, savedLoginRefused, signedIn, signInFailed} from '../src/pricing-session.js';
+import {pricingFields, savedLoginRefused, signedIn, sessionLost, signInFailed} from '../src/pricing-session.js';
 import {primitiveCredentials} from '../src/providers/connector-run.js';
 import {classifyLogin, digestOf} from '../src/providers/hilton/recognition.js';
 import {ihgLoginRefused} from '../src/providers/ihg/primitive/account.js';
@@ -54,10 +54,11 @@ test('a locked account and a login called wrong are refusals; a site block or an
 });
 
 test('the result names the command that saves the login again, however the person\'s turn ended', () => {
-    for (const session of [signedIn, signInFailed('timed_out')]) {
+    for (const session of [signedIn, signInFailed('timed_out'), sessionLost]) {
         const {pricing_session, pricing_note} = pricingFields(savedLoginRefused(session, 'hilton', 'personal'));
         assert.equal(pricing_session.state, session.state);
-        assert.notEqual(pricing_session.cause, 'timed_out');
+        // The refused login is the cause of a failed sign-in, not of one that worked and was lost.
+        assert.equal(pricing_session.cause, session.reason === 'sign_in_failed' ? 'not_accepted' : undefined);
         assert.ok(pricing_note!.endsWith('npm run hotel -- auth enroll --source hilton --profile personal'));
     }
 });

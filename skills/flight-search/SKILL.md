@@ -16,7 +16,8 @@ saved account, and the result names it. An airline with none saved is searched a
 a visitor who is not signed in. With several saved, the search returns
 `PROFILE_CHOICE_REQUIRED`: choose from `list_profiles` the one the user or
 established context means, else ask. Set `"profile": "@visitor"` only for visitor
-prices the user asked for, or after a failed sign-in as described below; Expedia
+prices the user asked for, or after a failed or lost sign-in (one that worked but
+could no longer be confirmed) as described below; Expedia
 does not take it. `connection_status` needs an alias from `list_profiles`. An alias is source-specific and remains bound to its verified account.
 Do not create, migrate, delete or rebind profiles through a task request.
 
@@ -116,8 +117,12 @@ United's one-way exact-product fares are ticket amounts per person in USD;
 initial round-trip amounts are starting round-trip prices per person.
 Selected-return amounts are full round-trip prices, not an addition to the
 outbound quote. Use its exact returned products, such as Economy Standard.
-Cabin groups are coarse: Basic is Saver; Economy, Economy Plus and Premium Plus
-are Main; First is First. Native fare names retain flexibility distinctions.
+Cabin groups are coarse: Economy Basic is Saver; Economy, Economy Plus and
+Premium Plus are Main; First is First, First Base included. Native fare names
+retain flexibility distinctions. First Base is United's most restrictive First
+fare and often the cheapest one: name it whenever you quote its price, say that
+it is the restricted fare, and give the First Standard price beside it. Never
+recommend it by default; recommend it only if the user chooses it.
 
 Delta's one-way exact-product fares are USD per-person ticket amounts including
 taxes/fees. Initial round-trip quotes are starting totals; selected-return
@@ -130,6 +135,13 @@ Delta applies fare experience across the trip. Selecting an outbound product
 does not guarantee the final trip experience: a different return experience can
 change the outbound experience and total. Preserve that warning and do not add
 outbound/return quotes together.
+
+A Delta or United fare line may say `First: not read` or `First: another fare not read` (or
+another cabin; `Other cabin` when the page's name for it is new to this search): that
+part of the airline's page could not be read. Whether that
+fare is on sale, and its price, are unknown: say so, never that it is sold out or
+not offered, and point to that airline's site for it.
+Flights listed after "Not confirmed to match" may or may not meet the filters.
 
 ## Saved results and concurrency
 
@@ -144,7 +156,7 @@ source, profile, route/dates, passengers, payment and selected outbound/fare. A 
 serve local filters; a capture narrowed during retrieval can serve only
 compatible equal or narrower hard filters. Broader requests fetch again when
 needed. Price, airline, layover, sort and limit selection remains local to
-captured details.
+captured details. A result with a fare that was not read is not saved.
 
 `fresh: true` requests live retrieval. Failed fresh retrieval does not silently
 return stale data. Report the returned saved/capture time and coverage. A cache
@@ -185,7 +197,8 @@ and the command it names, for them to run; never run it yourself. The prices are
 still valid. Never present prices whose state is not `signed_in` as member prices or
 as the person's account prices. Expedia prices are always `not_member_priced`.
 
-After a search fell back to visitor prices (reason `sign_in_failed`), set the
+After a search fell back to visitor prices (reason `sign_in_failed`, or
+`session_lost` when the sign-in worked but could no longer be confirmed), set the
 profile to `@visitor` in that source's later steps for the same trip, such as the
 return step, so the person is not asked to sign in again. Leaving the profile out
 would start another sign-in. Use the saved account again only when the user asks.
@@ -201,7 +214,7 @@ incorrect password. Unknown pages, identity mismatches, credential access failur
 and connection failures remain distinct. An authenticated session followed by
 a search failure is not a reason to request another login.
 
-A failed search's `partial` may say that the sign-in failed before it, and name
+A failed search's `partial` may say that the sign-in failed or was lost before it, and name
 the command that saves the login again. Pass both on to the user with the error;
 never run the command yourself.
 
